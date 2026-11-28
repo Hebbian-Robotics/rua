@@ -205,7 +205,7 @@ jobs:
         run: |
           HEBBIAN_RUA_SERVER="$(uv run --no-sync python -c 'from rua_dev.native_build import build_server; print(build_server())')"
           export HEBBIAN_RUA_SERVER
-          uv run --no-sync pytest -m server -n 2 --durations=10
+          uv run --no-sync pytest -m server -n 4 --durations=10
 
   installed-wheel:
     needs: changes
