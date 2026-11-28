@@ -135,13 +135,12 @@ jobs:
         with:
           name: rua-wheels-${{ matrix.os }}
           path: dist/repaired
-      - name: Install the linker used by source development tools
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mold
+      - name: Install wheel-check tooling
+        run: uv sync --locked --package rua-dev --no-dev --no-install-package hebbian-rua
       - name: Verify a clean wheel installation and simulator connection
         run: |
           for wheel_path in dist/repaired/*.whl; do
-            uv run --locked rua-dev package check "${wheel_path}"
+            uv run --no-sync rua-dev package check "${wheel_path}"
           done
 
   sdk-packages:
