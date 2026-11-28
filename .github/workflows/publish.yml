@@ -319,7 +319,6 @@ jobs:
       pull-requests: write
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name }}
-      UV_EXCLUDE_NEWER: ""
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -353,8 +352,8 @@ jobs:
             examples/python/pyproject.toml examples/mujoco_sim/pyproject.toml
           sed -i -E "s/\"hebbian-rua\": \"[^\"]+\"/\"hebbian-rua\": \"${version}\"/" \
             package.json examples/typescript/agent/package.json
-          uv lock --project examples/python
-          uv lock --project examples/mujoco_sim
+          env -u UV_EXCLUDE_NEWER uv lock --project examples/python
+          env -u UV_EXCLUDE_NEWER uv lock --project examples/mujoco_sim
           pnpm install --lockfile-only
       - name: Open the example pin pull request
         env:

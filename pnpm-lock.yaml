@@ -203,8 +203,8 @@ importers:
         specifier: ^0.1.1
         version: 0.1.1
       hebbian-rua:
-        specifier: 0.1.9
-        version: 0.1.9
+        specifier: 0.1.10
+        version: 0.1.10
       hono:
         specifier: 4.13.19
         version: 4.13.19
@@ -324,8 +324,8 @@ importers:
         specifier: 15.1.0
         version: 15.1.0
       hebbian-rua:
-        specifier: 0.1.9
-        version: 0.1.9
+        specifier: 0.1.10
+        version: 0.1.10
       openai:
         specifier: 7.62.0
         version: 7.62.0(google-auth-library@10.9.1)(undici@7.30.2)(ws@8.23.0)(zod@4.6.7)
@@ -2983,8 +2983,8 @@ packages:
     resolution: {integrity: sha512-EQfezRg0NCZGNlhlDR3Evrw1FVL2G3LhU7EgPoxufQKruNBSYA8MiRPHeWbU+36o+Fhel0wMwM+sLEiBAlNLJA==}
     engines: {node: '>=10.0.0'}
 
-  hebbian-rua@0.1.9:
-    resolution: {integrity: sha512-uChIqgg+uMY5vKDZgJIcX3cq+eX1AOq5luiTDrYQDLH9/UIvTIr0UHdu5KiPeR6R9B0NC5g4N26DKI6Ql/txrQ==}
+  hebbian-rua@0.1.10:
+    resolution: {integrity: sha512-VHz99eTR38hQQvcZYaXdMKRE2P0+kVl9fOiIdCj/cL8zu2CreFTFaUzX4mmVwMQoEv5Tfa84i5cxTeQEDdgcPQ==}
 
   hls.js@1.7.4:
     resolution: {integrity: sha512-3GlxGdPvT2YHvQYOt+yOzT/DEior/qJVNIylHA77kgeoBTdQQqi70GwefNEUmHQeNGyjC8U62+bruqW/Tpm+tg==}
@@ -6742,7 +6742,7 @@ snapshots:
 
   heap-js@2.7.1: {}
 
-  hebbian-rua@0.1.9:
+  hebbian-rua@0.1.10:
     dependencies:
       effect: 4.1.5
       eventsource-parser: 4.1.3
