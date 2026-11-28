@@ -10,8 +10,10 @@ The [Check workflow](../.github/workflows/check.yml) runs on Namespace. Pull
 requests select checks by changed path. Pushes to `main` and manual runs execute
 the full suite. Pull requests can reuse
 [Cache Volumes](https://namespace.so/docs/solutions/github-actions/caching), and
-only `main` can persist cache updates. The required `integration` check waits for the station tests and a clean-wheel
-installation check, which run in parallel with separate cache volumes. The wheel
+only `main` can persist cache updates. The required `integration` check waits for
+station tests, generated-contract checks and a clean-wheel installation check,
+which run in parallel. The wheel and station jobs share a cache, with the wheel
+job as its writer. The wheel
 check builds the assembled distribution and verifies its installed commands,
 assets, SDK and simulator socket. Station tests also exercise the packed
 TypeScript SDK against a deterministic station and camera. The CI wheel build
@@ -25,11 +27,13 @@ and run `cargo build --locked -p hebbian-rua-server --timings`. Open
 `target/cargo-timings/cargo-timing.html` to see which crates recompiled and
 where their compilation overlapped.
 
-For station integration tests, install JavaScript dependencies with
-`pnpm install --frozen-lockfile`, then run `uv run pytest -m server`. Keep these
-tests serial so simulated stations can meet control-loop deadlines. Pytest
-builds the station on demand. To use an existing binary, set
-`HEBBIAN_RUA_SERVER` to its absolute path.
+The server and full validation lanes build the station once and run their Python
+server tests with four workers. The full lane includes TypeScript integration
+tests and requires `pnpm install --frozen-lockfile`. For direct parallel pytest
+runs, build the station first and set `HEBBIAN_RUA_SERVER` to its absolute path
+so workers use the same binary; then run `uv run --no-sync pytest -m server -n 4`.
+Rust tests default to eight threads; set `RUST_TEST_THREADS` to override that
+default for constrained machines.
 
 The optional SO-101 policy preview tests exercise the real model through ONNX
 Runtime. Set `ORT_DYLIB_PATH` to a compatible runtime and place the private

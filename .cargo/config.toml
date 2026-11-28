@@ -15,4 +15,8 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 # CC = "clang-21"
 # CXX = "clang++-21"
 
+[env]
+# Integration tests use isolated simulated stations; callers can override this.
+RUST_TEST_THREADS = { value = "8", force = false }
+
 # Configure sccache in your user Cargo configuration if you use it.

@@ -115,6 +115,7 @@ def check_python_tests(lane: ValidationLane, *, server: bool) -> None:
         [
             "pytest",
             *(["-m", " and ".join(selection)] if selection else []),
+            *(["-n", "4"] if server else []),
             "--durations=25",
             "--durations-min=0.1",
             f"--junitxml={report_directory}/python-{lane}-{test_lane}.xml",
