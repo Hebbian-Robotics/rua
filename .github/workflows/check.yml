@@ -212,9 +212,10 @@ jobs:
     if: needs.changes.outputs.integration == 'true'
     runs-on:
       - nscloud-ubuntu-24.04-amd64-4x16-with-cache
-      - nscloud-cache-tag-rua-check-contracts
+      - nscloud-cache-tag-rua-check-rust-ubuntu-24.04
       - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
+      - nscloud-cache-exp-do-not-commit
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
