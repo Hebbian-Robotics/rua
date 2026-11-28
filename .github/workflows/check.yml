@@ -207,6 +207,25 @@ jobs:
           export HEBBIAN_RUA_SERVER
           uv run --no-sync pytest -m server -n 4 --durations=10
 
+  contracts:
+    needs: changes
+    if: needs.changes.outputs.integration == 'true'
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-4x16-with-cache
+      - nscloud-cache-tag-rua-check-contracts
+      - nscloud-cache-size-50gb
+      - nscloud-cache-allow-commit-from-main
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-check-station
+        with:
+          install-python-sdk: 'false'
+      - uses: ./.github/actions/setup-check-node
+      - run: uv run --no-sync rua-dev contracts --check
+
   installed-wheel:
     needs: changes
     if: needs.changes.outputs.integration == 'true'
@@ -227,10 +246,6 @@ jobs:
       - uses: ./.github/actions/setup-check-station
         with:
           install-python-sdk: 'false'
-      - uses: ./.github/actions/setup-check-node
-      # Run generation alongside station tests in a separate checkout: the
-      # generator rewrites files even when checking that their contents match.
-      - run: uv run --no-sync rua-dev contracts --check
       - name: Build and check the installed wheel
         env:
           CARGO_PROFILE_RELEASE_LTO: 'off'
@@ -240,12 +255,13 @@ jobs:
           uv run --no-sync rua-dev package check "$wheel"
 
   integration:
-    needs: [changes, station-integration, installed-wheel]
+    needs: [changes, station-integration, installed-wheel, contracts]
     if: always() && needs.changes.outputs.integration == 'true'
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
-      - name: Require station and installed wheel checks to pass
+      - name: Require station, installed wheel, and contract checks to pass
         env:
           STATION_RESULT: ${{ needs.station-integration.result }}
           WHEEL_RESULT: ${{ needs.installed-wheel.result }}
-        run: '[[ "$STATION_RESULT" == success && "$WHEEL_RESULT" == success ]]'
+          CONTRACT_RESULT: ${{ needs.contracts.result }}
+        run: '[[ "$STATION_RESULT" == success && "$WHEEL_RESULT" == success && "$CONTRACT_RESULT" == success ]]'
