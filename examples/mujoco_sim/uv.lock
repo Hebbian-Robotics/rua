@@ -70,15 +70,15 @@ wheels = [
 
 [[package]]
 name = "hebbian-rua"
-version = "0.1.10"
+version = "0.1.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "python-dotenv" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/56/85/9f3b3d42e25dc580a2b7f96a9e5e99951d0bbc3580ddf53c21efaf9637e3/hebbian_rua-0.1.10-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:78f2769bd4b9ec50bfd99976ac536aacd278d64b0dbf74b642f80bd4422e5bf4", size = 40010090, upload-time = "2026-11-28T17:31:08.976Z" },
-    { url = "https://files.pythonhosted.org/packages/54/ee/def75b07c2b14932c62a5d83c5bbe0367011a28b5a92d1a354bd7980feb3/hebbian_rua-0.1.10-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:ad59403f21ccc5ea1a74ad53681f82947cef3bc8d5f7ccd53d51dd7e90b4467b", size = 44298708, upload-time = "2026-11-28T17:31:12.714Z" },
+    { url = "https://files.pythonhosted.org/packages/97/37/b291faa58fed4ac428c43194cb6d365a2774d309c17ffc44098884e0b086/hebbian_rua-0.1.11-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:160dbc3c9a7386c7a8bf9043709c29b0327010c8fd46e34b53830d9facc696d7", size = 40075192, upload-time = "2026-11-28T23:17:30.088Z" },
+    { url = "https://files.pythonhosted.org/packages/80/4c/1613a1822a8216eb00795a7c752b40fd1f0d1558d2470194d749e966b369/hebbian_rua-0.1.11-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:ae163f6a5fc784971b27471c3b2073fe5e54ec24454e07b7aefc083958228711", size = 44361484, upload-time = "2026-11-28T23:17:33.054Z" },
 ]
 
 [[package]]
@@ -542,7 +542,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "cyclopts", specifier = ">=5.3.2" },
-    { name = "hebbian-rua", specifier = "==0.1.10" },
+    { name = "hebbian-rua", specifier = "==0.1.11" },
     { name = "mujoco", specifier = ">=3.17.0" },
     { name = "numpy", specifier = ">=2" },
     { name = "pillow", specifier = ">=12.3.0" },

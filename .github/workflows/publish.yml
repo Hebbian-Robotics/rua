@@ -354,7 +354,15 @@ jobs:
             package.json examples/typescript/agent/package.json
           env -u UV_EXCLUDE_NEWER uv lock --project examples/python
           env -u UV_EXCLUDE_NEWER uv lock --project examples/mujoco_sim
-          pnpm install --lockfile-only
+          # npm and pnpm may observe different registry replicas immediately after publication.
+          for ((attempt = 0; attempt < 60; attempt++)); do
+            if pnpm install --lockfile-only --no-prefer-offline; then
+              exit 0
+            fi
+            sleep 10
+          done
+          printf 'Could not resolve the published npm package after retries\n' >&2
+          exit 1
       - name: Open the example pin pull request
         env:
           GH_TOKEN: ${{ github.token }}
