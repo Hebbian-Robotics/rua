@@ -81,6 +81,7 @@ jobs:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-4x16-with-cache
       - nscloud-cache-tag-rua-check-python-3.14
+      - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -91,10 +92,12 @@ jobs:
           version: "0.13.6"
           python-version: "3.14"
           enable-cache: false
-      - name: Attach the uv cache volume
+      - name: Attach the Rust and uv cache volume
         uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
-          cache: uv
+          cache: |
+            rust
+            uv
       - name: Install source-doc-lint
         run: bash tooling/source-doc-lint/install-ci.sh
       - name: Install the Linux linker for the Python extension
