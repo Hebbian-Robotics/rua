@@ -32,6 +32,7 @@ const stationState: StationState = {
       revision: 0,
       sampled_unix_nano: "1",
       segment: null,
+      shoulder_pan_axis_position_meters: null,
       tool: null,
     },
   ],
