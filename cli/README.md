@@ -37,6 +37,9 @@ uv run hebbian-rua move-pose arm --position-mm 200,0,100 --approach down --jaw-y
 uv run hebbian-rua preview-pose arm --position-mm 200,0,100
 ```
 
+Starting with the release after 0.1.10, `cargo install hebbian-rua` also installs
+the CLI from crates.io. Match the CLI version to the station version.
+
 Without a project, pin the station’s version: `uvx hebbian-rua==<station version> state`.
 From a source checkout, `cargo run --locked -p hebbian-rua-cli -- state` builds and runs
 the current source, and `cargo install --locked --path cli` installs it. The

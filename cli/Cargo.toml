@@ -9,7 +9,7 @@ publish = false
 
 [[bin]]
 name = "hebbian-rua"
-path = "src/main.rs"
+path = "../sdk/src/bin/cli/main.rs"
 # WHY: The binary shares its name with the hebbian-rua library, so documenting both would collide.
 doc = false
 

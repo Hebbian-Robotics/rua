@@ -7,7 +7,7 @@ source commit. The Python wheels include the station, media companion, `hebbian-
 | --- | --- | --- |
 | PyPI | `hebbian-rua` | Python SDK and station runtime |
 | npm | `hebbian-rua` | TypeScript SDK |
-| crates.io | `hebbian-rua` | Rust SDK |
+| crates.io | `hebbian-rua` | Rust SDK and CLI |
 | crates.io | `hebbian-rua-contracts` | Shared station wire types, installed automatically by Cargo |
 
 ## Prepare and verify

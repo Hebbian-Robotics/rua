@@ -176,6 +176,7 @@ jobs:
       - name: Build and check crates.io packages
         run: |
           cargo package --locked -p hebbian-rua-contracts -p hebbian-rua
+          cargo run --locked -p hebbian-rua --bin hebbian-rua -- --help > /dev/null
           version="$(node -p 'require("./typescript-client/package.json").version')"
           cp "target/package/hebbian-rua-${version}.crate" \
             "target/package/hebbian-rua-contracts-${version}.crate" dist/sdk/

@@ -1345,6 +1345,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "clap",
  "futures-util",
  "hebbian-rua-contracts",
  "hebbian-rua-core",

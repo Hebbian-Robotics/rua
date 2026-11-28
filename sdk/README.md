@@ -2,7 +2,14 @@
 
 Use this SDK when writing a Rust program that controls a running station.
 Install a released version with `cargo add hebbian-rua`. To use a local source
-checkout, add it as a path dependency.
+checkout, add it as a path dependency. The package also includes the CLI:
+
+```sh
+cargo install hebbian-rua
+hebbian-rua --help
+```
+
+Library users can disable the default `cli` feature to avoid the CLI dependencies.
 
 ```sh
 cargo add --path /path/to/rua/sdk
