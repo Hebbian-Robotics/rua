@@ -22,11 +22,11 @@ version you are preparing, for example
 verify affected contracts with `uv run --locked rua-dev contracts --check` after
 committing the generated files.
 
-Run [Publish](../.github/workflows/publish.yml) manually on a branch or tag that points
-to the intended release commit. This builds the Linux and macOS wheels and checks clean installations,
-packs and smoke-tests the npm tarball, and builds and verifies both crates
-together against a temporary local registry. Download the `rua-sdk-packages`
-artifact and keep the run associated with the commit.
+The release-triggered [Publish](../.github/workflows/publish.yml) workflow builds
+the Linux and macOS wheels and checks clean installations, packs and smoke-tests
+the npm tarball, and builds and verifies both crates together against a temporary
+local registry before publishing. A manual run can verify a candidate before
+the GitHub release is visible, but is not required.
 
 Before the first publication, verify ownership of any existing package and
 confirm the npm and crates.io accounts can create the new names. Build
@@ -65,8 +65,8 @@ Trusted Publishing, and
 
 ## Publish an approved release
 
-Publish the GitHub release with the matching `v<version>` tag on the verified
-release commit. After the build and installation checks pass, the workflow
+Publish the GitHub release with the matching `v<version>` tag on the intended
+release commit on `main`. The GitHub release is visible before its checks complete. After the build and installation checks pass, the workflow
 publishes to all three registries using short-lived GitHub Actions credentials.
 It uploads the contracts crate before the Rust SDK and publishes the tested npm
 tarball. Then it publishes the wheels to PyPI and attaches the packages and
