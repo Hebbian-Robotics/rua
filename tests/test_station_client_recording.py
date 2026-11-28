@@ -20,6 +20,7 @@ from hebbian_rua.client.contract.station_api import (
 from hebbian_rua.client.station_client import StationClient
 from tests.fixture_station import (
     ARM,
+    MUJOCO_PROFILE,
     RunningStation,
     station_process,
     wait_until_station_live,
@@ -39,9 +40,17 @@ def test_station_requires_livekit_credentials(
     server_binary: Path, tmp_path: Path, disable_recording: bool
 ) -> None:
     result = subprocess.run(
-        [server_binary, "serve", *(["--no-recording"] if disable_recording else [])],
+        [
+            server_binary,
+            "serve",
+            "--profile",
+            str(MUJOCO_PROFILE),
+            *(["--no-recording"] if disable_recording else []),
+        ],
         cwd=tmp_path,
-        env=os.environ | dict.fromkeys(LIVEKIT_CREDENTIALS, ""),
+        env=os.environ
+        | dict.fromkeys(LIVEKIT_CREDENTIALS, "")
+        | {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)},
         capture_output=True,
         text=True,
         timeout=5,
