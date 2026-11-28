@@ -105,7 +105,7 @@ also watch the feed under **Workspace**.
 ## Add a phone
 
 With LiveKit configured, run
-`cargo run --locked -p hebbian-rua-cli -- phone-invite overhead` from the
+`cargo run --locked -p hebbian-rua --bin hebbian-rua -- phone-invite overhead` from the
 checkout root on the station host and open the printed URL on your phone.
 You can also use the HTTP request below and open the response’s `url`. On the
 camera page, allow camera access and select **Start streaming**. Check the feed
@@ -141,8 +141,8 @@ With the station running, list available camera names and save a JPEG from
 the checkout root:
 
 ```sh
-cargo run --locked -p hebbian-rua-cli -- camera list
-cargo run --locked -p hebbian-rua-cli -- camera snapshot wrist --out wrist.jpg
+cargo run --locked -p hebbian-rua --bin hebbian-rua -- camera list
+cargo run --locked -p hebbian-rua --bin hebbian-rua -- camera snapshot wrist --out wrist.jpg
 ```
 
 If you installed the release wheel, use [its `hebbian-rua` command](../cli/README.md).

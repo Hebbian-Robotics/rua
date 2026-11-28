@@ -143,7 +143,7 @@ profiles inherit a 0.5-second timeout by default.
 
 ## Controls
 
-From the checkout root, use `cargo run --locked -p hebbian-rua-cli -- state`
+From the checkout root, use `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state`
 to read the same arms. Replace `state` with `enable <arm>` or `stop <arm>`
 for power or stop commands. While the viewer holds the lease, motion commands
 exit 4 and report the holder. See the [CLI guide](../cli/README.md) for the

@@ -51,7 +51,7 @@ def check_rust_architecture() -> None:
         ("station/Cargo.toml", "server"),
         *(
             (manifest, "client")
-            for manifest in ("sdk/Cargo.toml", "cli/Cargo.toml")
+            for manifest in ("sdk/Cargo.toml",)
             if Path(manifest).is_file()
         ),
     ]

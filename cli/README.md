@@ -42,8 +42,8 @@ available through Cargo starting with 0.1.11; match its version to the station
 version.
 
 Without a project, pin the station’s version: `uvx hebbian-rua==<station version> state`.
-From a source checkout, `cargo run --locked -p hebbian-rua-cli -- state` builds and runs
-the current source, and `cargo install --locked --path cli` installs it. The
+From a source checkout, `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state` builds and runs
+the current source, and `cargo install --locked --path sdk` installs it. The
 examples below omit the `uv run` prefix.
 
 These examples use `arm`, the name assigned by native SO-101 setup. Run
@@ -179,5 +179,5 @@ and `stop` to request a stop without claiming control. See
 [control leases and command outcomes](../docs/control-model.md#control-leases).
 
 ```sh
-cargo test -p hebbian-rua-cli   # the real binary against an in-process controller on the simulated SO-101
+cargo test -p hebbian-rua --test cli   # the real binary against an in-process controller on the simulated SO-101
 ```

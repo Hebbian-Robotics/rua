@@ -117,7 +117,7 @@ def build_component_wheels(repository: Path, output_directory: Path) -> None:
         cli_assets.mkdir(parents=True)
         shutil.copy2(repository / "LICENSE", cli_assets / "LICENSE")
         collect_rust_licenses(
-            repository, "hebbian-rua-cli", cli_assets / "licenses/rust", target
+            repository, "hebbian-rua", cli_assets / "licenses/rust", target
         )
 
         build_arguments = [
@@ -133,12 +133,13 @@ def build_component_wheels(repository: Path, output_directory: Path) -> None:
             "--out",
             str(output_directory),
         ]
-        for manifest_path in ("station/Cargo.toml", "cli/Cargo.toml"):
+        for manifest_path in ("station/Cargo.toml",):
             subprocess.run(
                 [*build_arguments, "--manifest-path", manifest_path],
                 cwd=repository,
                 check=True,
             )
+        subprocess.run(build_arguments, cwd=repository / "cli", check=True)
         media_environment = os.environ | {
             "CXX": os.environ.get(
                 "CXX", "clang++" if platform.system() == "Darwin" else "clang++-21"

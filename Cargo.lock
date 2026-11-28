@@ -1360,21 +1360,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hebbian-rua-cli"
-version = "0.1.11"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "clap",
- "hebbian-rua",
- "hebbian-rua-core",
- "hebbian-rua-server",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "hebbian-rua-contracts"
 version = "0.1.11"
 dependencies = [

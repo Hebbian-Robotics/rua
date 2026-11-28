@@ -13,4 +13,5 @@ build-backend = "maturin"
 
 [tool.maturin]
 bindings = "bin"
+manifest-path = "../sdk/Cargo.toml"
 data = "wheel-data"

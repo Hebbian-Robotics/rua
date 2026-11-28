@@ -17,7 +17,7 @@ use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-#[path = "../../sdk/tests/support/simulated_station.rs"]
+#[path = "support/simulated_station.rs"]
 mod simulated_station;
 use simulated_station::{ARM, REST, SimulatedStation};
 

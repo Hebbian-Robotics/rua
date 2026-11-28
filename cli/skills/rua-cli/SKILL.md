@@ -10,7 +10,7 @@ from `rua serve`, which starts the station. Both come with the published
 `hebbian-rua` Python wheel. In a project that installs the wheel, call it as
 `uv run hebbian-rua`; without a project, use `uvx hebbian-rua==<station version>`
 so the CLI matches the station. From a RUA source checkout, use
-`cargo run --locked -p hebbian-rua-cli --`.
+`cargo run --locked -p hebbian-rua --bin hebbian-rua --`.
 
 Choose commands according to the task. `state` reports arm names, joint order,
 measured joints, faults, interlocks, and the lease holder without changing

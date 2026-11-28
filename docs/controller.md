@@ -91,8 +91,8 @@ capacity and drop accounting. From the checkout root, use the CLI to list
 traces and download gzip-compressed files:
 
 ```sh
-cargo run --locked -p hebbian-rua-cli -- traces list
-cargo run --locked -p hebbian-rua-cli -- traces pull --output ./traces
+cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces list
+cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces pull --output ./traces
 ```
 
 The [release wheel](../cli/README.md) provides the same commands through
