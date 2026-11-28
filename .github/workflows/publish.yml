@@ -34,10 +34,10 @@ jobs:
       - nscloud-cache-allow-commit-from-main
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.6"
           python-version: "3.14"
@@ -119,10 +119,10 @@ jobs:
       - nscloud-cache-tag-rua-release-wheel-check-${{ matrix.os }}
       - nscloud-cache-allow-commit-from-main
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.6"
           python-version: "3.14"
@@ -151,7 +151,7 @@ jobs:
       - nscloud-cache-tag-rua-release-sdk-packages
       - nscloud-cache-allow-commit-from-main
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-check-node
@@ -242,7 +242,7 @@ jobs:
           check_package rust 'https://crates.io/api/v1/crates/hebbian-rua' \
             'select(.version.yanked == false) | .version.num'
           check_package npm 'https://registry.npmjs.org/hebbian-rua' '.version'
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.registry.outputs.contracts == 'true' || steps.registry.outputs.rust == 'true' || steps.registry.outputs.npm == 'true'
         with:
           persist-credentials: false
@@ -260,7 +260,7 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
         run: cargo publish --locked --no-verify -p hebbian-rua
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.registry.outputs.npm == 'true'
         with:
           node-version-file: .nvmrc
@@ -321,23 +321,23 @@ jobs:
       RELEASE_TAG: ${{ github.event.release.tag_name }}
       UV_EXCLUDE_NEWER: ""
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.6"
           enable-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - name: Wait for the release on PyPI and npm
         run: |
           version="${RELEASE_TAG#v}"
-          for attempt in $(seq 60); do
+          for ((attempt = 0; attempt < 60; attempt++)); do
             if curl --silent --fail --output /dev/null "https://pypi.org/pypi/hebbian-rua/${version}/json" \
               && npm view "hebbian-rua@${version}" version > /dev/null 2>&1; then
               exit 0

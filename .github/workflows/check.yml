@@ -24,7 +24,7 @@ jobs:
       rust: ${{ steps.classify.outputs.rust }}
       integration: ${{ steps.classify.outputs.integration }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -41,7 +41,7 @@ jobs:
     env:
       CARGO_INSTALL_ROOT: ${{ github.workspace }}/.cache/ci-cargo-tools
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-check-node
@@ -68,7 +68,7 @@ jobs:
     if: ${{ needs.changes.outputs.comments == 'true' }}
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install source-doc-lint
@@ -84,10 +84,10 @@ jobs:
       - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.6"
           python-version: "3.14"
@@ -130,7 +130,7 @@ jobs:
     env:
       CARGO_INSTALL_ROOT: ${{ github.workspace }}/.cache/ci-cargo-tools
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.rust == 'true'
         with:
           persist-credentials: false
@@ -172,7 +172,7 @@ jobs:
       - nscloud-cache-tag-rua-check-pnpm
       - nscloud-cache-allow-commit-from-main
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-check-node
@@ -196,7 +196,7 @@ jobs:
       CARGO_PROFILE_PYTHON_EXTENSION_LTO: 'off'
       CARGO_PROFILE_PYTHON_EXTENSION_CODEGEN_UNITS: '16'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-check-station
@@ -221,7 +221,7 @@ jobs:
       CARGO_PROFILE_PYTHON_EXTENSION_LTO: 'off'
       CARGO_PROFILE_PYTHON_EXTENSION_CODEGEN_UNITS: '16'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-check-station
