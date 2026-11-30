@@ -419,6 +419,23 @@ export const apiSchemas = z.object({
                 .describe("Why a command was not accepted."),
               stage: z.literal("preparation"),
               step: z.number().int().gte(0),
+              stop_required_waypoint_indices: z
+                .union([
+                  z
+                    .array(z.number().int().gte(0))
+                    .describe(
+                      "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+                    ),
+                  z
+                    .null()
+                    .describe(
+                      "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+                    ),
+                ])
+                .describe(
+                  "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+                )
+                .optional(),
             }),
             z.object({
               detail: z.string(),
@@ -520,6 +537,23 @@ export const apiSchemas = z.object({
                     .describe("Why a command was not accepted."),
                   stage: z.literal("preparation"),
                   step: z.number().int().gte(0),
+                  stop_required_waypoint_indices: z
+                    .union([
+                      z
+                        .array(z.number().int().gte(0))
+                        .describe(
+                          "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+                        ),
+                      z
+                        .null()
+                        .describe(
+                          "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+                        ),
+                    ])
+                    .describe(
+                      "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+                    )
+                    .optional(),
                 }),
                 z.object({
                   detail: z.string(),
@@ -10001,6 +10035,23 @@ export const apiSchemas = z.object({
           .describe("Why a command was not accepted."),
         stage: z.literal("preparation"),
         step: z.number().int().gte(0),
+        stop_required_waypoint_indices: z
+          .union([
+            z
+              .array(z.number().int().gte(0))
+              .describe(
+                "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+              ),
+            z
+              .null()
+              .describe(
+                "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+              ),
+          ])
+          .describe(
+            "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+          )
+          .optional(),
       }),
       z.object({
         detail: z.string(),
@@ -21407,6 +21458,23 @@ export const apiSchemas = z.object({
                               .describe("Why a command was not accepted."),
                             stage: z.literal("preparation"),
                             step: z.number().int().gte(0),
+                            stop_required_waypoint_indices: z
+                              .union([
+                                z
+                                  .array(z.number().int().gte(0))
+                                  .describe(
+                                    "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+                                  ),
+                                z
+                                  .null()
+                                  .describe(
+                                    "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+                                  ),
+                              ])
+                              .describe(
+                                "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+                              )
+                              .optional(),
                           }),
                           z.object({
                             detail: z.string(),

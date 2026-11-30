@@ -1075,7 +1075,7 @@
     }
   },
   {
-    "name": "reversal failure suggests splitting waypoint steps",
+    "name": "stop-required waypoint indices reach the model",
     "keep_station_context": false,
     "input": {
       "arms": [
@@ -1088,7 +1088,8 @@
           "step": 1,
           "arm": "arm",
           "reason": "invalid_target",
-          "detail": "Waypoint 15 requires a stop or reversal; use a separate step"
+          "detail": "Waypoints at zero-based indices [1, 3] require a stop or reversal. End a step at each listed waypoint and resubmit for validation.",
+          "stop_required_waypoint_indices": [1, 3]
         }
       },
       "requested_steps": [
@@ -1108,8 +1109,8 @@
           "step": 1,
           "arm": "arm",
           "reason": "invalid_target",
-          "detail": "Waypoint 15 requires a stop or reversal; use a separate step",
-          "hint": "Waypoint index is zero-based. Split this move into two steps at that waypoint; each step can still have waypoints."
+          "detail": "Waypoints at zero-based indices [1, 3] require a stop or reversal. End a step at each listed waypoint and resubmit for validation.",
+          "stop_required_waypoint_indices": [1, 3]
         }
       },
       "requested_step_count": 2,
@@ -1127,8 +1128,8 @@
           "step": 1,
           "arm": "arm",
           "reason": "invalid_target",
-          "detail": "Waypoint 15 requires a stop or reversal; use a separate step",
-          "hint": "Waypoint index is zero-based. Split this move into two steps at that waypoint; each step can still have waypoints."
+          "detail": "Waypoints at zero-based indices [1, 3] require a stop or reversal. End a step at each listed waypoint and resubmit for validation.",
+          "stop_required_waypoint_indices": [1, 3]
         }
       },
       "requested_step_count": 2,
@@ -1197,7 +1198,7 @@
     }
   },
   {
-    "name": "reversal words from another failure stage",
+    "name": "legacy waypoint text passes through unchanged",
     "keep_station_context": false,
     "input": {
       "arms": [
@@ -1206,7 +1207,7 @@
       "phase": {
         "state": "stopped",
         "failure": {
-          "stage": "execution",
+          "stage": "preparation",
           "step": 1,
           "arm": "arm",
           "reason": "invalid_target",
@@ -1226,7 +1227,7 @@
       "phase": {
         "state": "stopped",
         "failure": {
-          "stage": "execution",
+          "stage": "preparation",
           "step": 1,
           "arm": "arm",
           "reason": "invalid_target",
@@ -1244,71 +1245,11 @@
       "phase": {
         "state": "stopped",
         "failure": {
-          "stage": "execution",
+          "stage": "preparation",
           "step": 1,
           "arm": "arm",
           "reason": "invalid_target",
           "detail": "Waypoint 15 requires a stop or reversal; use a separate step"
-        }
-      },
-      "requested_step_count": 2,
-      "recorded_step_count": 0,
-      "steps": []
-    }
-  },
-  {
-    "name": "malformed waypoint identifier",
-    "keep_station_context": false,
-    "input": {
-      "arms": [
-        "arm"
-      ],
-      "phase": {
-        "state": "stopped",
-        "failure": {
-          "stage": "preparation",
-          "step": 1,
-          "arm": "arm",
-          "reason": "invalid_target",
-          "detail": "Waypoint x requires a stop or reversal; use a separate step"
-        }
-      },
-      "requested_steps": [
-        {},
-        {}
-      ],
-      "steps": []
-    },
-    "concise": {
-      "arms": [
-        "arm"
-      ],
-      "phase": {
-        "state": "stopped",
-        "failure": {
-          "stage": "preparation",
-          "step": 1,
-          "arm": "arm",
-          "reason": "invalid_target",
-          "detail": "Waypoint x requires a stop or reversal; use a separate step"
-        }
-      },
-      "requested_step_count": 2,
-      "recorded_step_count": 0,
-      "steps": []
-    },
-    "expected": {
-      "arms": [
-        "arm"
-      ],
-      "phase": {
-        "state": "stopped",
-        "failure": {
-          "stage": "preparation",
-          "step": 1,
-          "arm": "arm",
-          "reason": "invalid_target",
-          "detail": "Waypoint x requires a stop or reversal; use a separate step"
         }
       },
       "requested_step_count": 2,

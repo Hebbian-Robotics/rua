@@ -11,6 +11,7 @@ use hebbian_contracts::{
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant, sleep_until};
 
+use super::commands::ActionPreparationError;
 use super::executions::{ActiveExecution, ExecutionProgress, ExecutionRefusal, ExecutionRegistry};
 use super::programs::ProgramArtifact;
 use crate::compiler::{CompiledStep, requested_joints};
@@ -35,16 +36,28 @@ fn prepare_step(
                 arm: arm.clone(),
                 reason: RejectionReason::InvalidTarget,
                 detail: format!("No arm named {arm}"),
+                stop_required_waypoint_indices: None,
             })?;
         let action = super::commands::prepare_compiled_action(link, arm, &commands.action)
-            .map_err(
-                |crate::arm::Rejection { reason, detail }| ExecutionFailure::Preparation {
+            .map_err(|error| {
+                let (reason, detail, stop_required_waypoint_indices) = match error {
+                    ActionPreparationError::Rejected(rejection) => {
+                        (rejection.reason, rejection.detail, None)
+                    }
+                    ActionPreparationError::StopRequired(stops) => (
+                        RejectionReason::InvalidTarget,
+                        stops.to_string(),
+                        Some(stops.indices),
+                    ),
+                };
+                ExecutionFailure::Preparation {
                     step: source_step,
                     arm: arm.clone(),
                     reason,
                     detail,
-                },
-            )?;
+                    stop_required_waypoint_indices,
+                }
+            })?;
         actions.push(action);
     }
     Ok(actions)

@@ -8,6 +8,23 @@ use rsruckig::prelude::{
 use super::{CONTINUITY_RADIANS, INITIAL_PERIOD_SECONDS, plan_initial_corner, validate_plan};
 use crate::reference_filter::Reference;
 
+#[derive(Debug)]
+pub(crate) struct StopRequiredWaypoints {
+    pub(crate) indices: Vec<usize>,
+}
+
+impl std::fmt::Display for StopRequiredWaypoints {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Waypoints at zero-based indices {:?} require a stop or reversal. End a step at each listed waypoint and resubmit for validation.",
+            self.indices
+        )
+    }
+}
+
+impl std::error::Error for StopRequiredWaypoints {}
+
 pub(crate) struct ContinuousPath {
     trajectory: Trajectory<0>,
     pub(crate) peak_joint_speed: f64,
@@ -87,19 +104,24 @@ impl ContinuousPath {
                     peak_joint_speed.max(section_peak_speed(&trajectory, index, joint)?);
             }
         }
-        for (index, end) in section_ends[..intermediate.len()]
+        let stop_required_indices: Vec<_> = section_ends[..intermediate.len()]
             .iter()
             .copied()
             .enumerate()
-        {
-            ensure!(
-                trajectory
+            .filter_map(|(index, end)| {
+                let is_moving = trajectory
                     .state_at(end)
                     .velocity
                     .iter()
-                    .any(|velocity| velocity.abs() > 1e-9),
-                "Waypoint {index} requires a stop or reversal; use a separate step"
-            );
+                    .any(|velocity| velocity.abs() > 1e-9);
+                (!is_moving).then_some(index)
+            })
+            .collect();
+        if !stop_required_indices.is_empty() {
+            return Err(StopRequiredWaypoints {
+                indices: stop_required_indices,
+            }
+            .into());
         }
 
         ensure!(

@@ -319,6 +319,11 @@ pub enum ExecutionFailure {
         arm: String,
         reason: crate::RejectionReason,
         detail: String,
+        /// All zero-based indices in the failed arm's waypoint list that require a stop or
+        /// reversal, in ascending order. Present only for this continuous-path failure.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("x-omit-when-none" = true))]
+        stop_required_waypoint_indices: Option<Vec<usize>>,
     },
     #[schemars(title = "AdmissionFailure")]
     Admission {

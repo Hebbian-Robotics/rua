@@ -1540,38 +1540,77 @@ async fn model_tools_execute_against_the_simulated_station() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn waypoint_reversal_hint_reaches_the_model_without_changing_raw_failure() -> TestResult {
+async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> TestResult {
     let station = TestStation::start().await?;
     let client = station.connect().await?;
-    let lease = within(client.acquire_lease(agent("waypoint hint"))).await??;
+    let lease = within(client.acquire_lease(agent("waypoint stops"))).await??;
     within(client.enable(ARM)).await??;
     let tools = RobotTools::new(&lease, ARM);
-    let mut waypoint = REST.map(f64::to_degrees);
-    waypoint[0] += 15.0;
-    let result = within(tools.execute(
-        RobotToolCall {
-            id: "reversal".into(),
-            name: "action_sequence".into(),
-            arguments: json!({"steps": [{
-                "waypoints": [{"at": {"joints_degrees": waypoint}}],
-                "goal": {"joints_degrees": REST.map(f64::to_degrees)}
-            }]}),
-        },
-        CommandOptions::default(),
-    ))
-    .await??;
-    let raw = result.data();
+    let joints_at = |base_offset_degrees: f64| {
+        let mut joints = REST.map(f64::to_degrees);
+        joints[0] += base_offset_degrees;
+        joints
+    };
+    let move_through = |waypoints: &[f64], goal| {
+        let waypoints: Vec<_> = waypoints
+            .iter()
+            .map(|&offset| json!({"at": {"joints_degrees": joints_at(offset)}}))
+            .collect();
+        json!({"waypoints": waypoints, "goal": {"joints_degrees": joints_at(goal)}})
+    };
+    let run = |steps: Vec<serde_json::Value>| {
+        within(tools.execute(
+            RobotToolCall {
+                id: "waypoint-stops".into(),
+                name: "action_sequence".into(),
+                arguments: json!({"steps": steps}),
+            },
+            CommandOptions::default(),
+        ))
+    };
+
+    let original = run(vec![move_through(&[5.0, 15.0, 5.0, -15.0, -5.0], 0.0)]).await??;
+    let raw = original.data();
     assert_eq!(raw["phase"]["state"], "stopped");
+    assert_eq!(raw["phase"]["failure"]["stage"], "preparation");
+    assert_eq!(raw["phase"]["failure"]["step"], 0);
+    assert_eq!(raw["phase"]["failure"]["arm"], ARM);
     assert_eq!(
-        raw["phase"]["failure"]["detail"],
-        "Waypoint 0 requires a stop or reversal; use a separate step"
+        raw["phase"]["failure"]["stop_required_waypoint_indices"],
+        json!([1, 3]),
+        "{raw}"
     );
-    assert!(raw["phase"]["failure"].get("hint").is_none());
-    let model = result.model_data();
+    assert_eq!(raw["steps"], json!([]));
     assert_eq!(
-        model["phase"]["failure"]["hint"],
-        "Waypoint index is zero-based. Split this move into two steps at that waypoint; each step can still have waypoints."
+        original.model_data()["phase"]["failure"],
+        raw["phase"]["failure"]
     );
+
+    let partial = run(vec![
+        move_through(&[5.0], 15.0),
+        move_through(&[5.0, -15.0, -5.0], 0.0),
+    ])
+    .await??
+    .data();
+    assert_eq!(partial["phase"]["state"], "stopped");
+    assert_eq!(partial["phase"]["failure"]["stage"], "preparation");
+    assert_eq!(partial["phase"]["failure"]["step"], 1);
+    assert_eq!(
+        partial["phase"]["failure"]["stop_required_waypoint_indices"],
+        json!([1]),
+        "{partial}"
+    );
+    assert_eq!(partial["steps"].as_array().unwrap().len(), 1);
+
+    // WHY: Only the first split step ran, so retry from its goal without replaying it.
+    let revised = run(vec![
+        move_through(&[5.0], -15.0),
+        move_through(&[-5.0], 0.0),
+    ])
+    .await??
+    .data();
+    assert_eq!(revised["phase"]["state"], "completed", "{revised}");
+    assert_eq!(revised["steps"].as_array().unwrap().len(), 2);
     Ok(())
 }
 

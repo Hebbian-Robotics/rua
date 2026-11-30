@@ -619,6 +619,13 @@ class Event2(BaseModel):
     kind: Literal["controller_available"] = "controller_available"
 
 
+class StopRequiredWaypointIndice(RootModel[int]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0)]
+
+
 class UncertainAdmission(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1727,6 +1734,12 @@ class PreparationFailure(BaseModel):
     reason: RejectionReason
     stage: Literal["preparation"] = "preparation"
     step: Annotated[int, Field(ge=0)]
+    stop_required_waypoint_indices: Annotated[
+        list[StopRequiredWaypointIndice] | None,
+        Field(
+            description="All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure."
+        ),
+    ] = None
 
 
 class AdmissionFailure(BaseModel):

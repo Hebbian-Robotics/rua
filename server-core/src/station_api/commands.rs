@@ -4,6 +4,7 @@ use super::submissions::ControllerStreamCommand;
 use crate::action_step::{PreparedArmAction, PreparedGripper, PreparedMovement};
 use crate::config::ControllerConfig;
 use crate::control_link::LinkHandle;
+use crate::corner_path::StopRequiredWaypoints;
 use crate::planning::Planner;
 use hebbian_contracts::{
     ArmMode, Command, CompiledArmAction, CompiledGoal, CompiledSequenceWaypoint, GripperOpening,
@@ -348,13 +349,24 @@ pub(crate) fn arm_command(
     prepare_movement(link, movement).map(PreparedMovement::into_command)
 }
 
+pub(super) enum ActionPreparationError {
+    Rejected(Rejection),
+    StopRequired(StopRequiredWaypoints),
+}
+
+impl From<Rejection> for ActionPreparationError {
+    fn from(rejection: Rejection) -> Self {
+        Self::Rejected(rejection)
+    }
+}
+
 fn prepare_waypoint_crossings(
     link: &LinkHandle,
     arm: &str,
     movement: &mut PreparedMovement,
     waypoints: &[CompiledSequenceWaypoint],
     gripper_opening: Option<GripperOpening>,
-) -> Result<(), Rejection> {
+) -> Result<(), ActionPreparationError> {
     let PreparedMovement::Trajectory {
         plan,
         path_limited,
@@ -362,13 +374,14 @@ fn prepare_waypoint_crossings(
         ..
     } = movement
     else {
-        return Err(rejection(RejectionReason::InvalidTarget, POLICY_POSES_ONLY));
+        return Err(rejection(RejectionReason::InvalidTarget, POLICY_POSES_ONLY).into());
     };
     if path_limited.is_some() || pose_limited.is_some() {
         return Err(rejection(
             RejectionReason::InvalidTarget,
             "Continuous move cannot reach its requested path",
-        ));
+        )
+        .into());
     }
     let (_, waypoint_sections) = plan
         .segments
@@ -400,15 +413,17 @@ fn prepare_waypoint_crossings(
             latest_sample(link)?.gripper_angle,
             initial_jaw_goal,
         )
-        .map_err(|error| rejection(RejectionReason::InvalidTarget, format!("{error:#}")))?;
-    Ok(())
+        .map_err(|error| match error.downcast::<StopRequiredWaypoints>() {
+            Ok(stops) => ActionPreparationError::StopRequired(stops),
+            Err(error) => rejection(RejectionReason::InvalidTarget, format!("{error:#}")).into(),
+        })
 }
 
 pub(super) fn prepare_compiled_action(
     link: &LinkHandle,
     arm: &str,
     action: &CompiledArmAction,
-) -> Result<PreparedArmAction, Rejection> {
+) -> Result<PreparedArmAction, ActionPreparationError> {
     match action {
         CompiledArmAction::Move {
             waypoints,
@@ -423,7 +438,8 @@ pub(super) fn prepare_compiled_action(
                 return Err(rejection(
                     RejectionReason::InvalidTarget,
                     "Timing requires a planned move",
-                ));
+                )
+                .into());
             }
             let movement = if waypoints.is_empty() {
                 match goal {

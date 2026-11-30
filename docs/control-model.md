@@ -144,9 +144,21 @@ require. A late section shifts later arrivals by the same delay. The controller
 advances the reference in control cycles and the physical arm can lag behind.
 The arm settles at the goal before the next step starts with its own clock.
 
-Use moving waypoints. A waypoint that requires a stop or reversal needs a
-separate step to settle there. A positive duration on a direct move requires
-joint travel. Timing is available for planned moves in single-arm steps.
+Use moving waypoints. When the planned arm would come to a stop at intermediate waypoints,
+the preparation failure's
+`phase.failure.stop_required_waypoint_indices` lists every such waypoint in
+ascending order. The indices are zero-based within the failed arm's
+`waypoints` array. Turn each listed waypoint into the goal of its own
+step and keep the intervening waypoints in order. For timed moves, express
+each arrival relative to the start of its new step. Move a gripper command
+at a split waypoint to the start of the following step, or give it a
+separate step if it must finish before that move.
+
+Resubmit the revised steps for validation. The station replans and checks
+each step from measured state before admitting it. If earlier steps already
+ran, [continue the execution](#continue-a-finished-execution) from the failed
+step. A positive duration on a direct move requires joint travel. Timing is
+available for planned moves in single-arm steps.
 
 ### Per-move trajectory caps
 
@@ -260,7 +272,9 @@ Saved operations,
 configuration identities and compiler versions grant no authority. The imported
 result has a new compilation ID and still requires explicit execution.
 
-To continue a finished execution, compile the revised full action sequence and pass an
+### Continue a finished execution
+
+Compile the revised full action sequence and pass an
 explicit `ProgramContinuation(prior_execution_id=execution.id, next_step=N)` to
 `lease.start_compiled_execution(..., continuation=...)`. `next_step` is zero-based,
 and the preceding source prefix must match the prior execution. The runtime rejects
