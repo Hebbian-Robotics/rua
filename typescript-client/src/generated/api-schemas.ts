@@ -344,6 +344,348 @@ export const apiSchemas = z.object({
     .describe(
       "An arm action must name a goal or gripper opening. When both are present they start together.\nThe compiler validates the opening and motion limits with step and arm context.",
     ),
+  ActionSequenceContinueRequest: z
+    .object({
+      capture_cameras: z
+        .array(
+          z
+            .string()
+            .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
+            .describe(
+              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            ),
+        )
+        .describe(
+          "Best-effort image capture for this execution. Empty disables capture.",
+        )
+        .optional(),
+      lease_token: z.string(),
+      prior_execution_id: z.string(),
+      remaining: z
+        .object({
+          expected_revisions: z
+            .record(z.string(), z.number().int().gte(0))
+            .describe(
+              "Revisions fence every participating arm throughout the sequence.",
+            )
+            .default({}),
+          steps: z.array(
+            z
+              .object({
+                arms: z.record(
+                  z.string(),
+                  z
+                    .union([
+                      z
+                        .object({
+                          at_seconds: z
+                            .union([
+                              z
+                                .number()
+                                .gte(0)
+                                .describe(
+                                  "Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
+                                ),
+                              z
+                                .null()
+                                .describe(
+                                  "Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
+                                ),
+                            ])
+                            .describe(
+                              "Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
+                            )
+                            .optional(),
+                          goal: z
+                            .union([
+                              z
+                                .object({
+                                  joints: z.array(z.number()),
+                                  kind: z.literal("joints"),
+                                  max_joint_speed: z
+                                    .union([z.number(), z.null()])
+                                    .default(null),
+                                })
+                                .strict(),
+                              z
+                                .object({
+                                  kind: z.literal("pose"),
+                                  max_joint_speed: z
+                                    .union([z.number(), z.null()])
+                                    .default(null),
+                                  orientation: z
+                                    .union([
+                                      z
+                                        .object({
+                                          approach: z
+                                            .union([
+                                              z
+                                                .union([
+                                                  z
+                                                    .literal("down")
+                                                    .describe("World -Z."),
+                                                  z
+                                                    .literal("forward")
+                                                    .describe("World +X."),
+                                                ])
+                                                .describe(
+                                                  "A named approach direction.",
+                                                ),
+                                              z.array(z.number()).min(3).max(3),
+                                            ])
+                                            .describe(
+                                              "The direction the jaws point along: a named one, or a nonzero world direction.",
+                                            ),
+                                          jaw_yaw_radians: z
+                                            .number()
+                                            .describe("Jaw yaw in radians."),
+                                          kind: z.literal("grasp"),
+                                        })
+                                        .strict()
+                                        .describe(
+                                          "The approach direction and the jaw yaw about it.",
+                                        ),
+                                      z
+                                        .object({
+                                          kind: z.literal("quaternion"),
+                                          quaternion: z
+                                            .array(z.number())
+                                            .min(4)
+                                            .max(4),
+                                        })
+                                        .strict()
+                                        .describe(
+                                          "A raw quaternion, `[x, y, z, w]`.",
+                                        ),
+                                    ])
+                                    .describe(
+                                      "A tool orientation as a client gives it.",
+                                    ),
+                                  position: z.array(z.number()).min(3).max(3),
+                                })
+                                .strict(),
+                            ])
+                            .describe(
+                              "The final pose or joint configuration where this move settles.",
+                            ),
+                          gripper_opening: z
+                            .union([z.number().gte(0).lte(1), z.null()])
+                            .default(null),
+                          max_joint_acceleration: z
+                            .union([
+                              z
+                                .number()
+                                .gt(0)
+                                .describe(
+                                  "Joint acceleration cap in rad/s²; defaults to the arm profile.",
+                                ),
+                              z
+                                .null()
+                                .describe(
+                                  "Joint acceleration cap in rad/s²; defaults to the arm profile.",
+                                ),
+                            ])
+                            .describe(
+                              "Joint acceleration cap in rad/s²; defaults to the arm profile.",
+                            )
+                            .optional(),
+                          max_joint_jerk: z
+                            .union([
+                              z
+                                .number()
+                                .gt(0)
+                                .describe(
+                                  "Joint jerk cap in rad/s³; defaults to the arm profile.",
+                                ),
+                              z
+                                .null()
+                                .describe(
+                                  "Joint jerk cap in rad/s³; defaults to the arm profile.",
+                                ),
+                            ])
+                            .describe(
+                              "Joint jerk cap in rad/s³; defaults to the arm profile.",
+                            )
+                            .optional(),
+                          max_joint_speed: z
+                            .union([
+                              z
+                                .number()
+                                .describe(
+                                  "Speed for both resources in rad/s; overrides the goal speed when provided.",
+                                ),
+                              z
+                                .null()
+                                .describe(
+                                  "Speed for both resources in rad/s; overrides the goal speed when provided.",
+                                ),
+                            ])
+                            .describe(
+                              "Speed for both resources in rad/s; overrides the goal speed when provided.",
+                            )
+                            .default(null),
+                          waypoints: z
+                            .array(
+                              z
+                                .object({
+                                  at: z.union([
+                                    z
+                                      .object({
+                                        joints: z.array(z.number()),
+                                        kind: z.literal("joints"),
+                                      })
+                                      .strict(),
+                                    z
+                                      .object({
+                                        kind: z.literal("pose"),
+                                        orientation: z
+                                          .union([
+                                            z
+                                              .object({
+                                                approach: z
+                                                  .union([
+                                                    z
+                                                      .union([
+                                                        z
+                                                          .literal("down")
+                                                          .describe(
+                                                            "World -Z.",
+                                                          ),
+                                                        z
+                                                          .literal("forward")
+                                                          .describe(
+                                                            "World +X.",
+                                                          ),
+                                                      ])
+                                                      .describe(
+                                                        "A named approach direction.",
+                                                      ),
+                                                    z
+                                                      .array(z.number())
+                                                      .min(3)
+                                                      .max(3),
+                                                  ])
+                                                  .describe(
+                                                    "The direction the jaws point along: a named one, or a nonzero world direction.",
+                                                  ),
+                                                jaw_yaw_radians: z
+                                                  .number()
+                                                  .describe(
+                                                    "Jaw yaw in radians.",
+                                                  ),
+                                                kind: z.literal("grasp"),
+                                              })
+                                              .strict()
+                                              .describe(
+                                                "The approach direction and the jaw yaw about it.",
+                                              ),
+                                            z
+                                              .object({
+                                                kind: z.literal("quaternion"),
+                                                quaternion: z
+                                                  .array(z.number())
+                                                  .min(4)
+                                                  .max(4),
+                                              })
+                                              .strict()
+                                              .describe(
+                                                "A raw quaternion, `[x, y, z, w]`.",
+                                              ),
+                                          ])
+                                          .describe(
+                                            "A tool orientation as a client gives it.",
+                                          ),
+                                        position: z
+                                          .array(z.number())
+                                          .min(3)
+                                          .max(3),
+                                      })
+                                      .strict(),
+                                  ]),
+                                  at_seconds: z
+                                    .union([
+                                      z
+                                        .number()
+                                        .gte(0)
+                                        .describe(
+                                          "Earliest reference crossing in seconds from the start of this move.",
+                                        ),
+                                      z
+                                        .null()
+                                        .describe(
+                                          "Earliest reference crossing in seconds from the start of this move.",
+                                        ),
+                                    ])
+                                    .describe(
+                                      "Earliest reference crossing in seconds from the start of this move.",
+                                    )
+                                    .optional(),
+                                  gripper_opening: z
+                                    .union([
+                                      z
+                                        .number()
+                                        .gte(0)
+                                        .lte(1)
+                                        .describe(
+                                          "Start moving the gripper when passing this waypoint.",
+                                        ),
+                                      z
+                                        .null()
+                                        .describe(
+                                          "Start moving the gripper when passing this waypoint.",
+                                        ),
+                                    ])
+                                    .describe(
+                                      "Start moving the gripper when passing this waypoint.",
+                                    )
+                                    .optional(),
+                                })
+                                .strict()
+                                .describe(
+                                  "An intermediate configuration along one continuous move.",
+                                ),
+                            )
+                            .describe(
+                              "Pass through these intermediate configurations before settling at the goal.",
+                            )
+                            .default([]),
+                        })
+                        .strict(),
+                      z
+                        .object({
+                          gripper_opening: z.number().gte(0).lte(1),
+                          max_joint_speed: z
+                            .union([
+                              z.number().describe("Gripper speed in rad/s."),
+                              z.null().describe("Gripper speed in rad/s."),
+                            ])
+                            .describe("Gripper speed in rad/s.")
+                            .default(null),
+                        })
+                        .strict(),
+                    ])
+                    .describe(
+                      "An arm action must name a goal or gripper opening. When both are present they start together.\nThe compiler validates the opening and motion limits with step and arm context.",
+                    ),
+                ),
+              })
+              .strict()
+              .describe(
+                "One synchronized step; a single-arm action is a map with one entry.",
+              ),
+          ),
+        })
+        .strict()
+        .describe(
+          "Replacement steps and fresh revision fences. The station supplies the attempted prefix.",
+        ),
+      request_id: z.string(),
+      station_instance_id: z.string(),
+    })
+    .strict()
+    .describe(
+      "Continue a retained terminal execution with replacement steps for its unattempted suffix.",
+    ),
   ActionSequenceGoal: z
     .union([
       z

@@ -274,7 +274,22 @@ result has a new compilation ID and still requires explicit execution.
 
 ### Continue a finished execution
 
-Compile the revised full action sequence and pass an
+Use `lease.continue_sequence_execution(prior_execution_id, remaining)` in
+Python or `lease.continueSequenceExecution(priorExecutionId, remaining)` in
+TypeScript. Pass an action-sequence request with the replacement steps and
+any fresh revision fences. The station supplies the earlier steps from the
+retained execution and validates and prepares the new steps through the
+normal execution path. In Rust, `continue_sequence_execution` also takes a
+list of cameras to capture. The HTTP route is `POST /action_sequence/continue`.
+
+The station starts at the first unattempted step. A step with recorded
+command outcomes or uncertain admission counts as attempted. Inspect the
+station state before expressing any recovery as new steps. At least one
+replacement step is required. The returned execution reports step numbers
+relative to the full sequence and contains only its own command records.
+
+To choose a later starting step explicitly, compile the revised full action
+sequence and pass an
 explicit `ProgramContinuation(prior_execution_id=execution.id, next_step=N)` to
 `lease.start_compiled_execution(..., continuation=...)`. `next_step` is zero-based,
 and the preceding source prefix must match the prior execution. The runtime rejects

@@ -528,6 +528,84 @@ async fn compiled_sequence_can_run_and_continue_under_a_live_lease() -> TestResu
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix() -> TestResult {
+    let prefix_arm = "prefix_arm";
+    let station = TestStation::start_with_arms(&[prefix_arm, ARM], None).await?;
+    let client = station.connect().await?;
+    let lease = within(client.acquire_lease(agent("revise remaining steps"))).await??;
+    within(client.enable(prefix_arm)).await??;
+    within(client.enable(ARM)).await??;
+    let first = ActionSequenceStep::single(
+        prefix_arm,
+        ActionSequenceArmAction::Gripper {
+            gripper_opening: 0.3,
+            max_joint_speed: None,
+        },
+    );
+    let invalid = joint_sequence_step(vec![100.0, -0.5, 0.5, 0.0, 0.0], None);
+    let program = |steps| ActionSequenceRequest {
+        steps,
+        expected_revisions: BTreeMap::new(),
+    };
+    let stopped =
+        within(lease.run_action_sequence(program(vec![first.clone(), invalid.clone()]))).await??;
+    assert_eq!(stopped.steps.len(), 1);
+    assert_eq!(stopped.steps[0][0].arm, prefix_arm);
+    assert!(matches!(
+        stopped.phase,
+        ActionSequencePhase::Stopped {
+            failure: ExecutionFailure::Preparation { step: 1, .. }
+        }
+    ));
+    within(lease.set_gripper(prefix_arm, 0.75.try_into()?, None)).await??;
+
+    let invalid_revision =
+        within(lease.continue_sequence_execution(&stopped.id, program(vec![invalid]), Vec::new()))
+            .await??;
+    let rejected = within(invalid_revision.wait()).await??;
+    assert_eq!(rejected.steps.len(), 0, "{rejected:?}");
+    assert!(matches!(
+        rejected.phase,
+        ActionSequencePhase::Stopped {
+            failure: ExecutionFailure::Preparation { step: 1, .. }
+        }
+    ));
+
+    let replacement = joint_sequence_step(vec![-0.2, -0.5, 0.5, 0.0, 0.0], None);
+    let prior_reference = format!("{}~{}", invalid_revision.station_instance_id(), rejected.id);
+    let execution = within(lease.continue_sequence_execution(
+        &prior_reference,
+        program(vec![replacement.clone()]),
+        Vec::new(),
+    ))
+    .await??;
+    let completed = within(execution.wait()).await??;
+    assert_eq!(completed.phase, ActionSequencePhase::Completed);
+    assert_eq!(completed.arms, vec![ARM]);
+    assert_eq!(completed.requested_steps, vec![first, replacement]);
+    assert_eq!(
+        completed.continuation,
+        Some(hebbian_contracts::ProgramContinuation {
+            prior_execution_id: rejected.id,
+            next_step: 1,
+        })
+    );
+    assert_eq!(completed.steps.len(), 1);
+    assert_eq!(
+        completed.steps[0][0].record.destination_joints(),
+        Some([-0.2, -0.5, 0.5, 0.0, 0.0].as_slice())
+    );
+    let state = client.get_state().await?;
+    let opening = state
+        .arms
+        .iter()
+        .find(|arm| arm.arm == prefix_arm)
+        .and_then(|arm| arm.gripper_opening);
+    assert!(opening.is_some_and(|opening| (opening - 0.75).abs() < 0.02));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn imported_compilations_rebuild_source_without_trusting_saved_operations() -> TestResult {
     let station = TestStation::start().await?;
     let client = station.connect().await?;

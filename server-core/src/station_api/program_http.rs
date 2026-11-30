@@ -6,10 +6,12 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hebbian_contracts::{
-    ActionSequenceRequest, ActionSequenceStartRequest, CompilationArtifact, CompilationOutcome,
-    ProgramContinuation, RunCompiledProgramRequest, SnapshotName,
+    ActionSequenceContinueRequest, ActionSequenceRequest, ActionSequenceStartRequest,
+    CompilationArtifact, CompilationOutcome, ProgramContinuation, RunCompiledProgramRequest,
+    SnapshotName,
 };
 
+use super::executions::ExecutionRefusal;
 use super::http_state::{SHUTTING_DOWN, StationHttpState};
 use super::programs::{
     COMPILATION_SCHEMA_VERSION, CompilationRetention, ProgramArtifact, ProgramCompilation,
@@ -141,6 +143,15 @@ pub(crate) async fn run_program(
     submit_program(station_state, ProgramSubmissionRequest::Compiled(request)).await
 }
 
+pub(crate) async fn continue_execution(
+    State(station_state): State<Arc<StationHttpState>>,
+    Json(mut request): Json<ActionSequenceContinueRequest>,
+) -> Result<Json<String>, HttpFailure> {
+    let prior_id = station_state.execution_id(request.prior_execution_id)?;
+    request.prior_execution_id = super::parse_operation_id(&prior_id)?.canonical_string();
+    submit_program(station_state, ProgramSubmissionRequest::Continue(request)).await
+}
+
 async fn submit_program(
     station_state: Arc<StationHttpState>,
     request: ProgramSubmissionRequest,
@@ -214,11 +225,7 @@ async fn execute_submission(
 ) -> Result<String, ProgramSubmissionError> {
     check_admission(&station_state)?;
     let links = station_links(&station_state)?.clone();
-    let worker_station = Arc::clone(&station_state);
-    let prepared =
-        tokio::task::spawn_blocking(move || prepare_submission(&worker_station, request))
-            .await
-            .map_err(|error| ProgramSubmissionError::Internal(error.to_string()))??;
+    let prepared = prepare_submission(Arc::clone(&station_state), request).await?;
     let owner = station_state.admission.clone();
     station_state
         .admission
@@ -269,41 +276,73 @@ struct PreparedProgram {
     capture_cameras: Vec<SnapshotName>,
 }
 
-fn prepare_submission(
-    station_state: &StationHttpState,
+async fn prepare_submission(
+    station_state: Arc<StationHttpState>,
     request: ProgramSubmissionRequest,
 ) -> Result<PreparedProgram, ProgramSubmissionError> {
-    Ok(match request {
-        ProgramSubmissionRequest::Source(request) => {
-            let artifact = match station_state
-                .compile_program(request.action_sequence, CompilationRetention::InMemory)
-                .map_err(|error| ProgramSubmissionError::Internal(format!("{error:#}")))?
-            {
-                ProgramCompilation::Ready(artifact) => artifact,
-                ProgramCompilation::Rejected(diagnostic) => {
-                    return Err(ProgramSubmissionError::CompilationRejected(diagnostic));
-                }
-            };
-            let expected_revisions = artifact.compilation.source.expected_revisions.clone();
-            PreparedProgram {
-                lease_token: request.lease_token,
-                artifact,
-                expected_revisions,
-                continuation: None,
-                capture_cameras: request.capture_cameras,
-            }
+    let (source, lease_token, capture_cameras, continuation) = match request {
+        ProgramSubmissionRequest::Source(request) => (
+            request.action_sequence,
+            request.lease_token,
+            request.capture_cameras,
+            None,
+        ),
+        ProgramSubmissionRequest::Continue(request) => {
+            let prior = station_state
+                .admission
+                .decide(move |state| state.executions.lookup(&request.prior_execution_id))
+                .await
+                .map_err(|_| {
+                    ProgramSubmissionError::Unavailable("Station admission is unavailable")
+                })?
+                .ok_or(ProgramSubmissionError::ExecutionRefused(
+                    ExecutionRefusal::PriorUnknown,
+                ))?;
+            let (source, continuation) =
+                super::runtime::revise_remaining_steps(prior, request.remaining)
+                    .map_err(ProgramSubmissionError::ExecutionRefused)?;
+            (
+                source,
+                request.lease_token,
+                request.capture_cameras,
+                Some(continuation),
+            )
         }
         ProgramSubmissionRequest::Compiled(request) => {
-            let artifact = station_state.lookup_compilation(&request.compilation_id)?;
-            PreparedProgram {
-                lease_token: request.lease_token,
+            return tokio::task::spawn_blocking(move || {
+                let artifact = station_state.lookup_compilation(&request.compilation_id)?;
+                Ok(PreparedProgram {
+                    lease_token: request.lease_token,
+                    artifact,
+                    expected_revisions: request.expected_revisions,
+                    continuation: request.continuation,
+                    capture_cameras: Vec::new(),
+                })
+            })
+            .await
+            .map_err(|error| ProgramSubmissionError::Internal(error.to_string()))?;
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        let expected_revisions = source.expected_revisions.clone();
+        match station_state
+            .compile_program(source, CompilationRetention::InMemory)
+            .map_err(|error| ProgramSubmissionError::Internal(format!("{error:#}")))?
+        {
+            ProgramCompilation::Ready(artifact) => Ok(PreparedProgram {
+                lease_token,
                 artifact,
-                expected_revisions: request.expected_revisions,
-                continuation: request.continuation,
-                capture_cameras: Vec::new(),
+                expected_revisions,
+                continuation,
+                capture_cameras,
+            }),
+            ProgramCompilation::Rejected(diagnostic) => {
+                Err(ProgramSubmissionError::CompilationRejected(diagnostic))
             }
         }
     })
+    .await
+    .map_err(|error| ProgramSubmissionError::Internal(error.to_string()))?
 }
 
 fn check_admission(station_state: &StationHttpState) -> Result<(), ProgramSubmissionError> {

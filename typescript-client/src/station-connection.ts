@@ -196,6 +196,12 @@ export interface Lease {
     action_sequence: ActionSequenceRequest,
     captureCameras?: readonly string[],
   ): Promise<SequenceExecution>;
+  /** Replace a retained execution's unattempted steps and return a station-bound handle. */
+  continueSequenceExecution(
+    priorExecutionId: string,
+    remaining: ActionSequenceRequest,
+    captureCameras?: readonly string[],
+  ): Promise<SequenceExecution>;
   /** Submit a retained compilation with fresh lease and admission checks. */
   startCompiledExecution(
     compilationId: string,
@@ -1513,6 +1519,24 @@ export function createStationConnection(
       startSequenceExecution(actionSequence, captureCameras) {
         return runLeasedRequest(
           startActionSequence(actionSequence, captureCameras),
+        );
+      },
+      continueSequenceExecution(priorExecutionId, remaining, captureCameras) {
+        return runLeasedRequest(
+          submitSequence(
+            {
+              lease_token: token,
+              prior_execution_id: priorExecutionId,
+              remaining,
+              capture_cameras: captureCameras ? [...captureCameras] : undefined,
+            },
+            (submission) =>
+              api.continueActionSequenceHttp(
+                apiSchemas.shape.ActionSequenceContinueRequest.parse(
+                  submission,
+                ),
+              ),
+          ),
         );
       },
       stopArm(arm) {

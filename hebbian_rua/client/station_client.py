@@ -345,6 +345,15 @@ class Lease:
         )
         return SequenceExecution(self._client, *identity)
 
+    async def continue_sequence_execution(
+        self, prior_execution_id: str, remaining: ActionSequenceRequest
+    ) -> SequenceExecution:
+        """Replace unattempted steps of a retained execution under this lease."""
+        identity = await self._guard.continue_sequence_execution(
+            prior_execution_id, remaining.model_dump(mode="json")
+        )
+        return SequenceExecution(self._client, *identity)
+
     async def start_compiled_execution(
         self,
         compilation_id: str,

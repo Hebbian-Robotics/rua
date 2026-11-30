@@ -240,6 +240,15 @@ pub fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            "continue_action_sequence_http",
+            "post",
+            "/action_sequence/continue",
+            "Continue a retained execution with replacement steps for its unattempted suffix.",
+            Some(schema_of::<hebbian_contracts::ActionSequenceContinueRequest>),
+            Reply::Json(schema_of::<String>),
+            true,
+        ),
+        route(
             "cancel_action_sequence_http",
             "post",
             "/action_sequence/{id}/cancel",

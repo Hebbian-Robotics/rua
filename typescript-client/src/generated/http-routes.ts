@@ -22,6 +22,17 @@ export function createStationEffectApi(
         body,
       );
     },
+    /** Continue a retained execution with replacement steps for its unattempted suffix. */
+    continueActionSequenceHttp(
+      body: ApiSchemas["ActionSequenceContinueRequest"],
+    ) {
+      return stationParsedJsonEffect(
+        () => new URL(`/action_sequence/continue`, stationUrl),
+        "POST",
+        (payload) => z.string().parse(payload),
+        body,
+      );
+    },
     /** A running or recently finished action sequence by identifier. */
     getActionSequence(id: string) {
       return stationParsedJsonEffect(

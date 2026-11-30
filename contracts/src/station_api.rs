@@ -186,6 +186,21 @@ pub struct ActionSequenceStartRequest {
     pub capture_cameras: Vec<crate::SnapshotName>,
 }
 
+/// Continue a retained terminal execution with replacement steps for its unattempted suffix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionSequenceContinueRequest {
+    pub request_id: String,
+    pub station_instance_id: String,
+    pub lease_token: String,
+    pub prior_execution_id: String,
+    /// Replacement steps and fresh revision fences. The station supplies the attempted prefix.
+    pub remaining: ActionSequenceRequest,
+    /// Best-effort image capture for this execution. Empty disables capture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capture_cameras: Vec<crate::SnapshotName>,
+}
+
 /// Why a best-effort sequence image was requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

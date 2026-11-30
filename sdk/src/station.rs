@@ -10,13 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hebbian_contracts::{
-    ActionSequenceRecord, ActionSequenceRequest, ActionSequenceStartRequest, ArmRecord,
-    CommandAnswer, CommandCancellationRequest, CommandOutcome, CommandRecord,
-    CommandSubmissionRequest, GroupCommandSubmissionRequest, LeaseCameraReport, LeaseHolder,
-    LeaseRefusal, LeaseRevokeRequest, LeaseStatus, LeaseToken, MoveArmsCommand, OnInterruption,
-    PoseOrientation, PosePreviewBatchRequest, PosePreviewCandidate, PoseProjection, PreviewAnswer,
-    PreviewPose, RejectionReason, RunCompiledProgramRequest, RunEvent, StationCommand,
-    StationInstance, StationState, TraceContext, TraceSpan,
+    ActionSequenceContinueRequest, ActionSequenceRecord, ActionSequenceRequest,
+    ActionSequenceStartRequest, ArmRecord, CommandAnswer, CommandCancellationRequest,
+    CommandOutcome, CommandRecord, CommandSubmissionRequest, GroupCommandSubmissionRequest,
+    LeaseCameraReport, LeaseHolder, LeaseRefusal, LeaseRevokeRequest, LeaseStatus, LeaseToken,
+    MoveArmsCommand, OnInterruption, PoseOrientation, PosePreviewBatchRequest,
+    PosePreviewCandidate, PoseProjection, PreviewAnswer, PreviewPose, RejectionReason,
+    RunCompiledProgramRequest, RunEvent, StationCommand, StationInstance, StationState,
+    TraceContext, TraceSpan,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -1089,6 +1090,35 @@ impl LeaseGuard {
         };
         let execution_id =
             retry_operation_request(|| self.station.start_action_sequence_http(&submission))
+                .await?;
+        Ok(SequenceExecution {
+            station: self.station.clone(),
+            instance_id: submission.station_instance_id,
+            execution_id,
+        })
+    }
+
+    /// Replace a retained execution's unattempted steps and return a station-bound handle.
+    ///
+    /// # Errors
+    /// The prior execution is still running or unavailable, the replacement is invalid,
+    /// or the station refuses admission.
+    pub async fn continue_sequence_execution(
+        &self,
+        prior_execution_id: &str,
+        remaining: ActionSequenceRequest,
+        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+    ) -> Result<SequenceExecution> {
+        let submission = ActionSequenceContinueRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            station_instance_id: self.station.get_station_instance().await?.id,
+            lease_token: self.lease_token.clone(),
+            prior_execution_id: prior_execution_id.to_owned(),
+            remaining,
+            capture_cameras,
+        };
+        let execution_id =
+            retry_operation_request(|| self.station.continue_action_sequence_http(&submission))
                 .await?;
         Ok(SequenceExecution {
             station: self.station.clone(),

@@ -120,6 +120,23 @@ impl NativeLease {
             ))
         })
     }
+    fn continue_sequence_execution<'py>(
+        &self,
+        py: Python<'py>,
+        prior_execution_id: String,
+        remaining: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let remaining = depythonize(remaining)?;
+        self.operation(py, move |guard| async move {
+            let execution = guard
+                .continue_sequence_execution(&prior_execution_id, remaining, Vec::new())
+                .await?;
+            Ok((
+                execution.station_instance_id().to_owned(),
+                execution.id().to_owned(),
+            ))
+        })
+    }
     fn start_compiled_execution<'py>(
         &self,
         py: Python<'py>,

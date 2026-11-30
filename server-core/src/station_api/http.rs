@@ -198,6 +198,10 @@ fn router(station_state: Arc<StationHttpState>) -> Router {
             "/action_sequence",
             post(super::program_http::execute_source),
         )
+        .route(
+            "/action_sequence/continue",
+            post(super::program_http::continue_execution),
+        )
         .route("/compilations/run", post(super::program_http::run_program))
         .route(
             "/compilations/{id}",

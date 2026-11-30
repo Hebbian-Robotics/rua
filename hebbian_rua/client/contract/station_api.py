@@ -27,6 +27,19 @@ class ActionSequenceGripper(BaseModel):
     ] = None
 
 
+class CaptureCamera(RootModel[str]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        str,
+        Field(
+            description="Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+        ),
+    ]
+
+
 class ActionSequenceJointsMovement(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -55,19 +68,6 @@ class ActionSequenceCompleted(BaseModel):
 
 
 type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
-
-
-class CaptureCamera(RootModel[str]):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        str,
-        Field(
-            description="Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-        ),
-    ]
 
 
 class ApproachDirection(RootModel[list[StrictFloat]]):
@@ -3267,6 +3267,29 @@ class ActionSequenceState(BaseModel):
     )
     action_sequence: ActionSequenceRecord | None = None
     kind: Literal["action_sequence_state"] = "action_sequence_state"
+
+
+class ActionSequenceContinueRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    capture_cameras: Annotated[
+        list[CaptureCamera] | None,
+        Field(
+            description="Best-effort image capture for this execution. Empty disables capture."
+        ),
+    ] = None
+    lease_token: str
+    prior_execution_id: str
+    remaining: Annotated[
+        ActionSequenceRequest,
+        Field(
+            description="Replacement steps and fresh revision fences. The station supplies the attempted prefix."
+        ),
+    ]
+    request_id: str
+    station_instance_id: str
 
 
 class SnapshotTaken(BaseModel):

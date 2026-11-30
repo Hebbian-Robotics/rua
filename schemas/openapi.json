@@ -193,6 +193,45 @@
         ],
         "description": "An arm action must name a goal or gripper opening. When both are present they start together.\nThe compiler validates the opening and motion limits with step and arm context."
       },
+      "ActionSequenceContinueRequest": {
+        "additionalProperties": false,
+        "description": "Continue a retained terminal execution with replacement steps for its unattempted suffix.",
+        "properties": {
+          "capture_cameras": {
+            "description": "Best-effort image capture for this execution. Empty disables capture.",
+            "items": {
+              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lease_token": {
+            "type": "string"
+          },
+          "prior_execution_id": {
+            "type": "string"
+          },
+          "remaining": {
+            "$ref": "#/components/schemas/ActionSequenceRequest",
+            "description": "Replacement steps and fresh revision fences. The station supplies the attempted prefix."
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "station_instance_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "station_instance_id",
+          "lease_token",
+          "prior_execution_id",
+          "remaining"
+        ],
+        "type": "object"
+      },
       "ActionSequenceGoal": {
         "description": "The final pose or joint configuration where this move settles.",
         "oneOf": [
@@ -6375,6 +6414,54 @@
           }
         },
         "summary": "Start an action sequence under a lease.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/action_sequence/continue": {
+      "post": {
+        "operationId": "continue_action_sequence_http",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionSequenceContinueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Continue a retained execution with replacement steps for its unattempted suffix.",
         "x-sdk": true,
         "x-server": "station"
       }

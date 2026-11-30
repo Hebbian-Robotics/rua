@@ -90,6 +90,7 @@ pub type LeaseRevocations =
 #[derive(Clone, PartialEq)]
 pub(crate) enum ProgramSubmissionRequest {
     Source(hebbian_contracts::ActionSequenceStartRequest),
+    Continue(hebbian_contracts::ActionSequenceContinueRequest),
     Compiled(hebbian_contracts::RunCompiledProgramRequest),
 }
 
@@ -97,6 +98,7 @@ impl ProgramSubmissionRequest {
     pub(super) fn submission_identity(&self) -> (&str, &str) {
         match self {
             Self::Source(request) => (&request.station_instance_id, &request.request_id),
+            Self::Continue(request) => (&request.station_instance_id, &request.request_id),
             Self::Compiled(request) => (&request.station_instance_id, &request.request_id),
         }
     }
@@ -104,6 +106,7 @@ impl ProgramSubmissionRequest {
     fn lease_token(&self) -> &str {
         match self {
             Self::Source(request) => &request.lease_token,
+            Self::Continue(request) => &request.lease_token,
             Self::Compiled(request) => &request.lease_token,
         }
     }

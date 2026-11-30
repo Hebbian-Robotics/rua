@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::action_step::PreparedArmAction;
@@ -6,7 +6,7 @@ use crate::control_link::LinkHandle;
 use crate::lease::{ArmGate, GenerationTicket};
 use hebbian_contracts::{
     ActionSequencePhase, ActionSequenceRecord, ActionSequenceRequest, ArmMode, ArmRecord,
-    CommandOutcome, CommandRecord, ExecutionFailure, RejectionReason,
+    CommandOutcome, CommandRecord, ExecutionFailure, ProgramContinuation, RejectionReason,
 };
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant, sleep_until};
@@ -17,7 +17,7 @@ use super::programs::ProgramArtifact;
 use crate::compiler::{CompiledStep, requested_joints};
 
 struct ProgramExecution {
-    continuation: Option<hebbian_contracts::ProgramContinuation>,
+    first_step: usize,
     artifact: Arc<ProgramArtifact>,
     expected_revisions: BTreeMap<String, u64>,
 }
@@ -188,7 +188,7 @@ async fn execute_program(
     cancellation: watch::Receiver<bool>,
 ) {
     let ProgramExecution {
-        continuation,
+        first_step,
         artifact,
         expected_revisions,
     } = sequence;
@@ -207,7 +207,11 @@ async fn execute_program(
         });
     }
     let steps = &artifact.compilation.compiled.steps;
-    let arms = &artifact.compilation.compiled.arms;
+    let execution_updates = progress.subscribe();
+    let (execution_id, arms) = {
+        let record = execution_updates.borrow();
+        (record.id.clone(), record.arms.clone())
+    };
     let lease_link = &links[&arms[0]];
     let mut wait = ExecutionWait {
         admission: &admission,
@@ -215,13 +219,9 @@ async fn execute_program(
         cancellation,
         updates,
     };
-    let execution_id = progress.subscribe().borrow().id.clone();
-    artifact.persist_execution_updates(progress.subscribe());
+    artifact.persist_execution_updates(execution_updates);
     let result = async {
         let step_count = steps.len();
-        let first_step = continuation
-            .as_ref()
-            .map_or(0, |continuation| continuation.next_step);
         for (source_step, commands) in steps.iter().enumerate().skip(first_step) {
             wait.check_cancellation(source_step)?;
             let records = submit_step(
@@ -264,13 +264,13 @@ async fn execute_program(
             if advance == StepAdvance::End {
                 break;
             }
-            wait.for_holding(arms, source_step).await?;
+            wait.for_holding(&arms, source_step).await?;
         }
         Ok::<(), ExecutionFailure>(())
     }
     .await;
     if let Err(failure) = result {
-        stop_program_motion(&admission, arms).await;
+        stop_program_motion(&admission, &arms).await;
         let _ = update_execution(&admission.owner, progress, move || {
             ExecutionUpdate::Stopped(failure)
         })
@@ -655,19 +655,32 @@ pub(super) fn run_compiled_program(
         expected_revisions,
         continuation,
     } = start;
-    if let Some(continuation) = &continuation {
+    let first_step = if let Some(continuation) = &continuation {
         let prior = executions
             .lookup(&continuation.prior_execution_id)
             .ok_or(ExecutionRefusal::PriorUnknown)?;
         check_continuation(&prior, &artifact.compilation.source, continuation.next_step)?;
-    }
+        continuation.next_step
+    } else {
+        0
+    };
     let mut sequence = ProgramExecution {
-        continuation,
+        first_step,
         artifact,
         expected_revisions,
     };
-    let arms = &sequence.artifact.compilation.compiled.arms;
-    for arm in arms {
+    let compiled = &sequence.artifact.compilation.compiled;
+    let arms = if first_step > 0 {
+        compiled.steps[first_step..]
+            .iter()
+            .flat_map(|step| step.keys().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    } else {
+        compiled.arms.clone()
+    };
+    for arm in &arms {
         let link = links
             .get(arm)
             .ok_or_else(|| ExecutionRefusal::UnknownArm(arm.clone()))?;
@@ -688,13 +701,8 @@ pub(super) fn run_compiled_program(
         compilation_id: sequence.artifact.compilation.compilation_id.clone(),
         arms: arms.clone(),
         requested_steps: sequence.artifact.compilation.source.steps.clone(),
-        phase: ActionSequencePhase::Running {
-            step: sequence
-                .continuation
-                .as_ref()
-                .map_or(0, |continuation| continuation.next_step),
-        },
-        continuation: sequence.continuation.clone(),
+        phase: ActionSequencePhase::Running { step: first_step },
+        continuation,
         steps: vec![],
     };
     let cancellation_receiver = cancellation.subscribe();
@@ -735,23 +743,7 @@ fn check_continuation(
     revised: &ActionSequenceRequest,
     next_step: usize,
 ) -> Result<(), ExecutionRefusal> {
-    if matches!(prior.phase, ActionSequencePhase::Running { .. }) {
-        return Err(ExecutionRefusal::PriorRunning);
-    }
-    let prior_start = prior
-        .continuation
-        .as_ref()
-        .map_or(0, |continuation| continuation.next_step);
-    let recorded = prior_start + prior.steps.len();
-    let consumed = match &prior.phase {
-        ActionSequencePhase::Stopped {
-            failure: ExecutionFailure::AdmissionUnknown { step, .. },
-        } => recorded.max(step + 1),
-        ActionSequencePhase::Running { .. }
-        | ActionSequencePhase::Completed
-        | ActionSequencePhase::Stopped { .. } => recorded,
-    };
-    if next_step < consumed {
+    if next_step < first_unattempted_step(prior)? {
         return Err(ExecutionRefusal::StepAlreadyAttempted);
     }
     if next_step >= revised.steps.len() {
@@ -763,6 +755,44 @@ fn check_continuation(
         return Err(ExecutionRefusal::PrefixChanged);
     }
     Ok(())
+}
+
+pub(super) fn revise_remaining_steps(
+    prior: ActionSequenceRecord,
+    remaining: ActionSequenceRequest,
+) -> Result<(ActionSequenceRequest, ProgramContinuation), ExecutionRefusal> {
+    let next_step = first_unattempted_step(&prior)?;
+    if remaining.steps.is_empty() {
+        return Err(ExecutionRefusal::NoRemainingStep);
+    }
+    let mut steps = prior.requested_steps;
+    steps.truncate(next_step);
+    steps.extend(remaining.steps);
+    Ok((
+        ActionSequenceRequest {
+            steps,
+            expected_revisions: remaining.expected_revisions,
+        },
+        ProgramContinuation {
+            prior_execution_id: prior.id,
+            next_step,
+        },
+    ))
+}
+
+fn first_unattempted_step(prior: &ActionSequenceRecord) -> Result<usize, ExecutionRefusal> {
+    let prior_start = prior
+        .continuation
+        .as_ref()
+        .map_or(0, |continuation| continuation.next_step);
+    let recorded = prior_start + prior.steps.len();
+    match &prior.phase {
+        ActionSequencePhase::Running { .. } => Err(ExecutionRefusal::PriorRunning),
+        ActionSequencePhase::Stopped {
+            failure: ExecutionFailure::AdmissionUnknown { step, .. },
+        } => Ok(recorded.max(step + 1)),
+        ActionSequencePhase::Completed | ActionSequencePhase::Stopped { .. } => Ok(recorded),
+    }
 }
 
 #[cfg(test)]
@@ -988,6 +1018,16 @@ mod tests {
         };
         assert!(check_continuation(&prior, &source, 0).is_err());
         assert!(check_continuation(&prior, &source, 1).is_ok());
+        let remaining = ActionSequenceRequest {
+            steps: vec![source.steps[2].clone()],
+            expected_revisions: BTreeMap::new(),
+        };
+        let (revised, continuation) = revise_remaining_steps(prior, remaining).unwrap();
+        assert_eq!(continuation.next_step, 1);
+        assert_eq!(
+            revised.steps,
+            vec![source.steps[0].clone(), source.steps[2].clone()]
+        );
     }
 
     #[test]
