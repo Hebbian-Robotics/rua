@@ -54,14 +54,19 @@ The [station route table](../station/src/openapi.rs) owns those descriptions.
   operation ID. See [request tracking](../server-core/src/station_api/submissions.rs).
 - Send stream goal updates with increasing sequence numbers for the same
   operation ID. The stream keeps the speed set when it started.
-- Resume the event stream with the last event ID. HTTP 409 means the cursor
-  is no longer available. Open a fresh stream to get a snapshot. See
-  [event replay](../server-core/src/station_api/events.rs).
-- Add `X-RUA-Run-Cursor` to subscribe to run records on the same HTTP stream.
-  Use `latest` to begin with the current run snapshot or
-  `<station-instance>:<sequence>` to resume after a delivered run record. The
-  response echoes the current instance in this header. Run events are sent
-  as SSE events named `run`. An expired run cursor or a station restart
+- Resume the event stream with the last event ID. If its history is unavailable,
+  the station begins that stream with a fresh state snapshot.
+  [Event replay](../server-core/src/station_api/events.rs).
+- Revoke control with `POST /leases/revoke`. Include the station instance ID
+  and reuse the request ID on retry. A successful response confirms that the
+  stop settled and the lease cleared. When acquisition is refused because
+  another client holds the lease, the JSON reply includes the holder observed
+  at refusal. [Station routes](../station/src/openapi.rs).
+- Run telemetry travels on the same HTTP stream as SSE events named `run`.
+  Omit `X-RUA-Run-Cursor` or use `latest` to begin with the current run
+  snapshot. Use `<station-instance>:<sequence>` to resume after a delivered
+  run record. The response returns the current station instance in this
+  header. An expired run cursor or a station restart
   produces `run_resync` and a fresh run snapshot while state replay uses
   its own cursor.
 - Request [observations](../station/src/openapi.rs) to read arm state and camera

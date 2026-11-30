@@ -34,7 +34,8 @@ Use `observe` with `source: "last_sequence"` for the latest captured sequence
 or `source: "current"` for a fresh observation. Provider adapters attach
 labelled images to their tool replies. The SDKs expose the last retrieved
 history through `sequence_images()` in Python and Rust or `sequenceImages()`
-in TypeScript.
+in TypeScript. The most recently started model sequence submission owns the
+history selection, even when submission replies arrive out of order.
 
 An HTTP client can opt in by including `capture_cameras` when starting
 `POST /action_sequence`. Read `GET /action_sequence/{id}/images` with the

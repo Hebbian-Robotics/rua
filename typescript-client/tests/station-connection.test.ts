@@ -43,7 +43,6 @@ test("a stalled command request times out and cancels its transport", async () =
       if (String(input).endsWith("/instance")) {
         return Response.json({
           id: "11111111-1111-4111-8111-111111111111",
-          supports_operation_completion: true,
         });
       }
       notifyCommandStarted();
@@ -75,7 +74,7 @@ test("a stalled command request times out and cancels its transport", async () =
   }
 });
 
-test("a silent event stream reconnects and refreshes an expired cursor immediately", async () => {
+test("a silent event stream applies the snapshot on the reconnect request", async () => {
   const cursor = "11111111-1111-4111-8111-111111111111:1";
   const requestedCursors: (string | string[] | undefined)[] = [];
   let onFreshSnapshotRequest: () => void = () => {};
@@ -83,20 +82,12 @@ test("a silent event stream reconnects and refreshes an expired cursor immediate
     onFreshSnapshotRequest = resolve;
   });
   const server = createServer((request, response) => {
-    if (request.url?.startsWith("/run/records?")) {
-      response.writeHead(200, { "Content-Type": "application/json" }).end("[]");
-      return;
-    }
     requestedCursors.push(request.headers["last-event-id"]);
-    if (requestedCursors.length === 2) {
-      response.writeHead(409).end();
-      return;
-    }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     response.write(
       `id: ${cursor}\nevent: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
     );
-    if (requestedCursors.length === 3) onFreshSnapshotRequest();
+    if (requestedCursors.length === 2) onFreshSnapshotRequest();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
@@ -110,7 +101,7 @@ test("a silent event stream reconnects and refreshes an expired cursor immediate
     await connection.waitUntilConnected();
     await vi.advanceTimersByTimeAsync(30_000);
     await freshSnapshotRequested;
-    expect(requestedCursors).toEqual([undefined, cursor, undefined]);
+    expect(requestedCursors).toEqual([undefined, cursor]);
     await connection.waitUntilConnected();
   } finally {
     connection.close();
@@ -122,26 +113,34 @@ test("a silent event stream reconnects and refreshes an expired cursor immediate
   }
 });
 
-test("closing and restarting releases the old event stream", async () => {
-  let requestCount = 0;
-  const tracingHeaders: (string | string[] | undefined)[] = [];
-  let notifyFirstStreamClosed: () => void = () => {};
-  const firstStreamClosed = new Promise<void>((resolve) => {
-    notifyFirstStreamClosed = resolve;
-  });
+test("lease refusal reports the holder from the rejection payload", async () => {
+  const instance = "11111111-1111-4111-8111-111111111111";
   const server = createServer((request, response) => {
-    if (request.url?.startsWith("/run/records?")) {
-      response.writeHead(200, { "Content-Type": "application/json" }).end("[]");
-      return;
+    if (request.url === "/events") {
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.write(
+        `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
+      );
+    } else if (request.url === "/instance") {
+      response
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ id: instance }));
+    } else if (request.url === "/leases") {
+      response.writeHead(409, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          kind: "held",
+          status: {
+            holder: "manual",
+            label: "other operator",
+            required_cameras: [],
+            on_interruption: "wait_for_approval",
+            expires_in_seconds: 15,
+          },
+        }),
+      );
+    } else {
+      response.writeHead(404).end();
     }
-    tracingHeaders.push(request.headers["traceparent"], request.headers["b3"]);
-    requestCount += 1;
-    const currentRequest = requestCount;
-    if (currentRequest === 1) response.on("close", notifyFirstStreamClosed);
-    response.writeHead(200, { "Content-Type": "text/event-stream" });
-    response.write(
-      `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{ revision: currentRequest }])] })}\n\n`,
-    );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
@@ -150,22 +149,10 @@ test("closing and restarting releases the old event stream", async () => {
     "agent",
   );
   try {
-    connection.start();
-    await connection.waitForState((state) => state.arms[0]?.revision === 1);
-    connection.close();
-    connection.start();
-    await firstStreamClosed;
-    const state = await connection.waitForState(
-      (current) => current.arms[0]?.revision === 2,
-    );
-    expect(state.arms[0]?.revision).toBe(2);
-    expect(requestCount).toBe(2);
-    expect(tracingHeaders).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    await expect(connection.acquireLease("test")).rejects.toMatchObject({
+      name: "LeaseHeldElsewhereError",
+      answer: { kind: "holder", status: { label: "other operator" } },
+    });
   } finally {
     connection.close();
     server.closeAllConnections();
@@ -174,6 +161,79 @@ test("closing and restarting releases the old event stream", async () => {
     );
   }
 });
+
+test.each(["after receiving state", "inside a state listener"] as const)(
+  "closing and restarting %s replaces the old event stream",
+  async (timing) => {
+    let requestCount = 0;
+    const tracingHeaders: (string | string[] | undefined)[] = [];
+    let notifyFirstStreamClosed: () => void = () => {};
+    const firstStreamClosed = new Promise<void>((resolve) => {
+      notifyFirstStreamClosed = resolve;
+    });
+    const server = createServer((request, response) => {
+      tracingHeaders.push(
+        request.headers["traceparent"],
+        request.headers["b3"],
+      );
+      requestCount += 1;
+      const currentRequest = requestCount;
+      if (currentRequest === 1) response.on("close", notifyFirstStreamClosed);
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      const items = [stateMessage([{ revision: currentRequest }])];
+      if (timing === "inside a state listener" && currentRequest === 1)
+        items.push(stateMessage([{ revision: 100 }]));
+      response.write(
+        `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items })}\n\n`,
+      );
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address() as AddressInfo;
+    const connection = createStationConnection(
+      `http://127.0.0.1:${address.port}`,
+      "agent",
+    );
+    try {
+      const observedRevisions: number[] = [];
+      connection.onState((state) => {
+        const revision = state.arms[0]?.revision;
+        if (revision === undefined) return;
+        observedRevisions.push(revision);
+        if (timing === "inside a state listener" && revision === 1) {
+          connection.close();
+          connection.start();
+        }
+      });
+      connection.start();
+      if (timing === "after receiving state") {
+        await connection.waitForState((state) => state.arms[0]?.revision === 1);
+        connection.close();
+        connection.start();
+      }
+      await firstStreamClosed;
+      const state = await connection.waitForState(
+        (current) => current.arms[0]?.revision === 2,
+      );
+      expect(state.arms[0]?.revision).toBe(2);
+      expect(requestCount).toBe(2);
+      expect(observedRevisions).toEqual([1, 2]);
+      expect(tracingHeaders).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    } finally {
+      connection.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  },
+);
 
 test("an aborted state wait stops observing later station updates", async () => {
   let stream: ServerResponse | undefined;
@@ -225,38 +285,28 @@ test("an aborted state wait stops observing later station updates", async () => 
   }
 });
 
-test("replays retained run records before publishing the snapshot", async () => {
+test("delivers the snapshot and deduplicated run replay on one stream", async () => {
   const delivered: string[] = [];
+  const instance = "11111111-1111-4111-8111-111111111111";
+  let requestedRunCursor: string | string[] | undefined;
   const server = createServer((request, response) => {
-    if (request.url?.startsWith("/run/records?")) {
-      response.writeHead(200, { "Content-Type": "application/json" }).end(
-        JSON.stringify([
-          {
-            kind: "run_event",
-            seq: 1,
-            received_unix_nano: "1",
-            event: { label: "first" },
-          },
-          {
-            kind: "run_event",
-            seq: 1,
-            received_unix_nano: "1",
-            event: { label: "duplicate" },
-          },
-          {
-            kind: "run_event",
-            seq: 2,
-            received_unix_nano: "2",
-            event: { label: "second" },
-          },
-        ]),
-      );
+    if (request.url !== "/events") {
+      response.writeHead(404).end();
       return;
     }
-    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    requestedRunCursor = request.headers["x-rua-run-cursor"];
+    response.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "X-RUA-Run-Cursor": instance,
+    });
     response.write(
-      `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 2, items: [stateMessage([{ revision: 1 }])] })}\n\n`,
+      `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ station_instance_id: instance, run_sequence: 2, items: [stateMessage([{ revision: 1 }])] })}\n\n`,
     );
+    for (const sequence of [1, 1, 2]) {
+      response.write(
+        `event: run\ndata: ${JSON.stringify({ kind: "run_event", seq: sequence, received_unix_nano: "1", event: { label: "replayed" } })}\n\n`,
+      );
+    }
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
@@ -272,59 +322,10 @@ test("replays retained run records before publishing the snapshot", async () => 
   try {
     connection.start();
     await connection.waitForState((state) => state.arms[0]?.revision === 1);
-    expect(delivered).toEqual(["run:1", "run:2", "state"]);
-  } finally {
-    connection.close();
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
+    await vi.waitFor(() =>
+      expect(delivered).toEqual(["state", "run:1", "run:2"]),
     );
-  }
-});
-
-test("restarting during replay cancels the old request and publishes only the new snapshot", async () => {
-  let eventRequests = 0;
-  let notifyReplayStarted: () => void = () => {};
-  let notifyReplayClosed: () => void = () => {};
-  const replayStarted = new Promise<void>((resolve) => {
-    notifyReplayStarted = resolve;
-  });
-  const replayClosed = new Promise<void>((resolve) => {
-    notifyReplayClosed = resolve;
-  });
-  const server = createServer((request, response) => {
-    if (request.url?.startsWith("/run/records?")) {
-      response.on("close", notifyReplayClosed);
-      notifyReplayStarted();
-      return;
-    }
-    eventRequests += 1;
-    const revision = eventRequests;
-    response.writeHead(200, {
-      "Content-Type": "text/event-stream",
-      ...(revision === 2 ? { "X-RUA-Run-Cursor": "new-instance:0" } : {}),
-    });
-    response.write(
-      `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{ revision }])] })}\n\n`,
-    );
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
-    `http://127.0.0.1:${address.port}`,
-    "agent",
-    { runAfter: 0 },
-  );
-  const revisions: (number | undefined)[] = [];
-  connection.onState((state) => revisions.push(state.arms[0]?.revision));
-  try {
-    connection.start();
-    await replayStarted;
-    connection.close();
-    connection.start();
-    await replayClosed;
-    await connection.waitForState((state) => state.arms[0]?.revision === 2);
-    expect(revisions).toEqual([2]);
+    expect(requestedRunCursor).toBe("0");
   } finally {
     connection.close();
     server.closeAllConnections();
@@ -601,7 +602,6 @@ test("HTTP completion waits for the station's state cursor to reach the cache", 
   const received = new Promise<void>((resolve) => {
     completionReceived = resolve;
   });
-  let supportsCompletion = false;
   const commandId = "completed-command";
   const publish = (sequence: number, kind: string, data: unknown) =>
     stream?.write(
@@ -622,7 +622,7 @@ test("HTTP completion waits for the station's state cursor to reach the cache", 
         items: [stateMessage([{}])],
       });
     } else if (request.url === "/instance") {
-      json({ id: instance, supports_operation_completion: supportsCompletion });
+      json({ id: instance });
     } else if (request.url === "/commands") {
       request.resume();
       json({
@@ -646,10 +646,6 @@ test("HTTP completion waits for the station's state cursor to reach the cache", 
   );
   try {
     await connection.waitUntilConnected();
-    await expect(connection.arm("follower").enable()).rejects.toThrow(
-      "Update the station",
-    );
-    supportsCompletion = true;
     let finished = false;
     const command = connection
       .arm("follower")
@@ -685,11 +681,12 @@ test("HTTP completion waits for the station's state cursor to reach the cache", 
   }
 });
 
-test.each(["reconnection", "close"] as const)(
-  "a lease granted after %s is released",
+test.each(["reconnection", "close", "close before submission"] as const)(
+  "an acquisition interrupted by %s leaves no lease",
   async (interruption) => {
     const instance = "11111111-1111-4111-8111-111111111111";
     let eventStream: ServerResponse | undefined;
+    let instanceResponse: ServerResponse | undefined;
     let leaseResponse: ServerResponse | undefined;
     let leaseRequested: (() => void) | undefined;
     let leaseReleased: (() => void) | undefined;
@@ -707,24 +704,26 @@ test.each(["reconnection", "close"] as const)(
           `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ station_instance_id: instance, sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
         );
       } else if (request.url === "/instance") {
-        response.writeHead(200, { "Content-Type": "application/json" }).end(
-          JSON.stringify({
-            id: instance,
-            supports_operation_completion: true,
-          }),
-        );
+        if (interruption === "close before submission") {
+          instanceResponse = response;
+          leaseRequested?.();
+        } else {
+          response.writeHead(200, { "Content-Type": "application/json" }).end(
+            JSON.stringify({
+              id: instance,
+            }),
+          );
+        }
       } else if (request.url === "/leases") {
         leaseResponse = response;
+        if (interruption === "close before submission")
+          response.writeHead(500).end("Unexpected lease submission");
         leaseRequested?.();
       } else if (request.url === "/leases/renew") {
         response.writeHead(204).end();
       } else if (request.url === "/leases/release") {
         response.writeHead(204).end();
         leaseReleased?.();
-      } else if (request.url?.startsWith("/run/records")) {
-        response
-          .writeHead(200, { "Content-Type": "application/json" })
-          .end("[]");
       } else {
         response.writeHead(404).end();
       }
@@ -745,6 +744,19 @@ test.each(["reconnection", "close"] as const)(
         "lost while acquiring",
       );
       await requested;
+      if (interruption === "close before submission") {
+        connection.close();
+        instanceResponse
+          ?.writeHead(200, { "Content-Type": "application/json" })
+          .end(
+            JSON.stringify({
+              id: instance,
+            }),
+          );
+        await rejected;
+        expect(leaseResponse).toBeUndefined();
+        return;
+      }
       if (interruption === "close") {
         connection.close();
       } else {
@@ -800,9 +812,7 @@ async function startLeaseStation(
     } else if (request.url === "/instance") {
       response
         .writeHead(200, { "Content-Type": "application/json" })
-        .end(
-          JSON.stringify({ id: instance, supports_operation_completion: true }),
-        );
+        .end(JSON.stringify({ id: instance }));
     } else if (request.url === "/leases") {
       response.writeHead(200, { "Content-Type": "application/json" }).end(
         JSON.stringify({
@@ -817,8 +827,6 @@ async function startLeaseStation(
           },
         }),
       );
-    } else if (request.url?.startsWith("/run/records")) {
-      response.writeHead(200, { "Content-Type": "application/json" }).end("[]");
     } else handleRequest(request, response);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -954,30 +962,36 @@ test("a lease grant is released when its initial renewal fails", async () => {
   }
 });
 
-test("renewal failure invalidates a held lease", async () => {
-  let renewalCount = 0;
-  const { connection, close } = await startLeaseStation(
-    0.3,
-    (request, response) => {
-      if (request.url !== "/leases/renew") {
-        response.writeHead(404).end();
-        return;
-      }
-      renewalCount += 1;
-      response.writeHead(renewalCount === 1 ? 204 : 503).end();
-    },
-  );
-  try {
-    connection.start();
-    await connection.waitUntilConnected();
-    const lease = await connection.acquireLease("test");
-    expect(lease.isHeld()).toBe(true);
-    await vi.waitFor(() => expect(lease.isHeld()).toBe(false));
-    expect(() => lease.arm("follower").streamJoints([0, 0, 0, 0, 0])).toThrow();
-  } finally {
-    await close();
-  }
-});
+test.each(["rejected", "stalled"] as const)(
+  "a %s lease renewal invalidates the lease",
+  async (failure) => {
+    let renewalCount = 0;
+    const { connection, close } = await startLeaseStation(
+      0.3,
+      (request, response) => {
+        if (request.url !== "/leases/renew") {
+          response.writeHead(404).end();
+          return;
+        }
+        renewalCount += 1;
+        if (renewalCount === 1) response.writeHead(204).end();
+        else if (failure === "rejected") response.writeHead(503).end();
+      },
+    );
+    try {
+      connection.start();
+      await connection.waitUntilConnected();
+      const lease = await connection.acquireLease("test");
+      expect(lease.isHeld()).toBe(true);
+      await vi.waitFor(() => expect(lease.isHeld()).toBe(false));
+      expect(() =>
+        lease.arm("follower").streamJoints([0, 0, 0, 0, 0]),
+      ).toThrow();
+    } finally {
+      await close();
+    }
+  },
+);
 
 test("returning a lease interrupts an in-flight renewal", async () => {
   let renewalCount = 0;

@@ -2,6 +2,8 @@
 
 Use the TypeScript client to control a running station from a browser or Node.js.
 Install a released version with `pnpm add hebbian-rua`.
+Use ordinary Promises, callbacks, and `AbortSignal` with the public API.
+The SDK manages its Effect runtime internally.
 Use the [motion unit converters](../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
 
@@ -134,7 +136,7 @@ use millimeters and degrees; station SDK arguments use meters and radians.
 `createStationConnection(url, holder, { runAfter })` sends requests over HTTP and
 receives state through the station's event stream. It reconnects immediately,
 then backs off from 100 ms to a 1 s cap, using the last station event cursor. If
-that cursor is outside retained history, the client resynchronizes from a snapshot;
+that cursor is outside retained history, the station sends a fresh snapshot on the reconnect request;
 it cannot recover every missed event. Command submissions retry transport failures
 for up to 30 seconds with the same operation ID and station instance ID, so the
 station can recognize a repeated submission. A failed request does not by itself
@@ -142,6 +144,8 @@ establish whether the station acted; inspect the resulting state before deciding
 what to do next. An operation request that times out throws `StationTimeoutError`.
 Supply an operation ID when submitting if you need to check its outcome after a timeout.
 `waitUntilConnected()` rejects when the station refuses the connection.
+`close()` interrupts requests and waits owned by the connection, discards queued
+telemetry, and attempts to release its lease. Call `start()` to reopen it.
 
 - `connection.arm("arm")` has the commands that need no lease: `enable()`,
   `disable()`, `clearFault()`, `approveRecovery()` and `stop()`. `lease.arm("arm")`
@@ -166,7 +170,8 @@ Supply an operation ID when submitting if you need to check its outcome after a 
   one holds it and returns the `Lease` handle (throwing `LeaseHeldElsewhereError`,
   which names the holder, otherwise); `takeLease` takes it from the holder;
   `lease.return()` gives it back and `onLeaseLost` reports a lease that ended
-  otherwise. `revokeLease()` ends whoever holds it and resolves once the station
+  otherwise. A background renewal that exceeds its renewal interval is treated
+  as lease loss. `revokeLease()` ends whoever holds it and resolves once the station
   reports no holder. The lease needs no powered arm. See
   [the control model](../docs/control-model.md).
 - `lease.runCommand(arm, command, expectedRevision)` and `lease.runGroup(command, expectedRevisions)`
@@ -202,7 +207,10 @@ execution for a loop you write. It uses the same Rust-derived catalog as the oth
 Pass `descriptions: { observe: "Your description" }` when creating the tools to
 customize model-facing text. `robot.tools` contains definitions, `await robot.context()`
 provides robot facts for your own prompt, and `await robot.execute(calls)` returns
-results with structured `data`, `text`, and outcome flags. Calls use `{ id, name,
+results with structured `data`, `text`, and outcome flags. Pass a `signal` when
+creating the tools to interrupt the batch and request cancellation of pending
+single-arm and group commands. Action sequences have their own cancellation
+handle. Calls use `{ id, name,
 arguments }` with parsed JSON arguments. Model inputs use `position_mm`,
 `joints_degrees`, and `max_joint_speed_degrees_per_second`. `data` retains full SI
 payloads; `text` and `modelData` provide the selected model view. Preview candidates contain only a `pose`; results follow input order

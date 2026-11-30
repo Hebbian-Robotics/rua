@@ -13,7 +13,7 @@ use hebbian_contracts::{
 };
 use serde_json::Value;
 
-use crate::sequence_images::SequenceImages;
+use crate::sequence_images::{SequenceImageSelection, SequenceImages};
 use crate::tool_operations::{ToolOperation, ToolOperationAnswer};
 use crate::{CommandOptions, Error, LeaseGuard};
 
@@ -365,9 +365,9 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         tokio::time::sleep(std::time::Duration::from_secs_f64(wait_seconds)).await;
         if source == ObservationSource::LastSequence {
             if self.sequence_images().is_none()
-                && let Some(id) = self.sequence_images.execution()
+                && let Some(selection) = self.sequence_images.selection()
             {
-                self.refresh_sequence_images(&id).await;
+                self.refresh_sequence_images(&selection).await;
             }
             return Ok(self.history_observation(call_id));
         }
@@ -501,7 +501,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             .map(hebbian_contracts::SnapshotName::try_from)
             .collect::<Result<Vec<_>, _>>()?;
         let capture = !cameras.is_empty();
-        self.sequence_images.select(None);
+        let submission = self.sequence_images.begin_submission(call_id);
         let execution = match self.lease.start_sequence_execution(request, cameras).await {
             Ok(id) => id,
             Err(Error::Refused { reason, detail }) => {
@@ -511,26 +511,27 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             }
             Err(error) => return Err(error),
         };
-        let id = execution.id().to_owned();
-        if capture {
-            self.sequence_images
-                .select(Some((id.clone(), call_id.to_owned())));
-        }
+        let selection = submission.complete(capture.then(|| execution.id()));
         let outcome = self
             .operation_outcome(ToolOperationAnswer::ActionSequence { execution })
             .await;
-        if capture && outcome.is_ok() {
-            self.refresh_sequence_images(&id).await;
+        if let Some(selection) = selection
+            && outcome.is_ok()
+        {
+            self.refresh_sequence_images(&selection).await;
         }
         outcome
     }
 
-    async fn refresh_sequence_images(&self, id: &str) {
-        let history = self.lease.station().get_sequence_camera_history(id);
+    async fn refresh_sequence_images(&self, selection: &SequenceImageSelection) {
+        let history = self
+            .lease
+            .station()
+            .get_sequence_camera_history(selection.execution_id());
         if let Ok(Ok(Some(history))) =
             tokio::time::timeout(std::time::Duration::from_secs(2), history).await
         {
-            self.sequence_images.cache(id, history);
+            self.sequence_images.cache(selection, history);
         }
     }
 

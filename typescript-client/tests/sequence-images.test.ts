@@ -167,3 +167,86 @@ test("observe exposes retained images only when history is requested", async () 
     );
   }
 });
+
+test("a delayed sequence submission reply cannot replace newer image history", async () => {
+  const { createRobotTools, createStationConnection, apiSchemas } =
+    await import("../src/index.js");
+  const { fakeLease, stateMessage } = await import("./station-fakes.js");
+  const connection = createStationConnection("http://unused.invalid", "agent");
+  const state = apiSchemas.shape.StationState.parse(stateMessage([{}]).state);
+  vi.spyOn(connection, "waitForState").mockResolvedValue(state);
+  vi.spyOn(connection, "getSequenceCameraHistory").mockImplementation(
+    async (id) => ({
+      images: [],
+      expires_in_seconds: 300,
+      missed_samples: id === "newer" ? 2 : 1,
+      truncated: false,
+    }),
+  );
+
+  function execution(id: string) {
+    const record = apiSchemas.shape.ActionSequenceRecord.parse({
+      id,
+      arms: ["follower"],
+      phase: { state: "completed" },
+      requested_steps: [],
+      compilation_id: "compilation",
+      continuation: null,
+      steps: [],
+    });
+    return {
+      id,
+      stationInstanceId: "station",
+      status: async () => record,
+      wait: async () => record,
+      cancel: async () => {},
+    };
+  }
+
+  let notifyOlderStarted: () => void = () => {};
+  const olderStarted = new Promise<void>((resolve) => {
+    notifyOlderStarted = resolve;
+  });
+  let resolveOlderReply: (value: ReturnType<typeof execution>) => void =
+    () => {};
+  const olderReply = new Promise<ReturnType<typeof execution>>((resolve) => {
+    resolveOlderReply = resolve;
+  });
+  let submitted = 0;
+  const robot = createRobotTools({
+    connection,
+    lease: fakeLease({
+      startSequenceExecution: async () => {
+        submitted += 1;
+        if (submitted === 1) {
+          notifyOlderStarted();
+          return olderReply;
+        }
+        return execution("newer");
+      },
+    }),
+    arm: "follower",
+    cameras: ["front"],
+  });
+  const sequenceCall = (id: string) => ({
+    id,
+    name: "action_sequence",
+    arguments: { steps: [{ gripper_opening: 0.5 }] },
+  });
+  try {
+    const older = robot.execute([sequenceCall("older-call")]);
+    await olderStarted;
+    const [newer] = await robot.execute([sequenceCall("newer-call")]);
+    expect(newer?.isError).toBe(false);
+    resolveOlderReply(execution("older"));
+    expect((await older)[0]?.isError).toBe(false);
+    expect(robot.sequenceImages()).toMatchObject({
+      callId: "newer-call",
+      missedSamples: 2,
+    });
+  } finally {
+    resolveOlderReply(execution("older"));
+    robot.close();
+    connection.close();
+  }
+});

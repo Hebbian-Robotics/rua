@@ -116,6 +116,11 @@ struct TakeoverStopPlan {
     acknowledgements: Vec<StopAcknowledgement>,
 }
 
+pub(crate) struct PendingLeaseRevocation {
+    reservation: TakeoverReservation,
+    stop_plan: TakeoverStopPlan,
+}
+
 struct PendingArmStop {
     arm: ArmHandle,
     readiness: Receiver<Result<bool, Rejection>>,
@@ -570,19 +575,7 @@ impl Lease {
                 AcquireMode::Takeover => TakeoverMode::Replace,
             },
             Instant::now(),
-            || {
-                let acknowledgements = arms
-                    .iter()
-                    .map(|arm| {
-                        arm.generation.fetch_add(1, Ordering::AcqRel);
-                        arm.arm.submit_unawaited(Command::Stop, None)
-                    })
-                    .collect();
-                TakeoverStopPlan {
-                    arms,
-                    acknowledgements,
-                }
-            },
+            || Self::queue_handoff_stops(arms),
         )?;
         let result = self.wait_for_takeover_stop(&reservation, stop_plan);
         let completion = if result.is_ok() {
@@ -604,6 +597,78 @@ impl Lease {
                 reason: refusal.reason,
                 detail: refusal.detail,
             }),
+        }
+    }
+
+    pub(crate) fn begin_revocation(
+        &self,
+        cancel_executions: impl FnOnce(&str),
+    ) -> Result<Option<PendingLeaseRevocation>, AcquireError> {
+        let arms = self.arms.lock_unpoisoned().clone();
+        let mut authority = self.authority.lock_unpoisoned();
+        let controller = authority.controller;
+        let Some(claim) = authority.held.as_mut() else {
+            return Ok(None);
+        };
+        if !claim.phase.can_start_takeover(TakeoverMode::Replace) {
+            return Err(AcquireError::StopFailed {
+                reason: RejectionReason::ArmBusy,
+                detail: "A lease transfer is already in progress".to_owned(),
+            });
+        }
+        let controller_epoch = controller
+            .ready_epoch()
+            .ok_or_else(controller_unavailable)?;
+        let reservation = TakeoverReservation {
+            token: claim.token.clone(),
+            controller_epoch,
+        };
+        // ROBOT-SAFETY: Fence the old token and queue stops before releasing admission.
+        claim.phase = LeasePhase::Transferring;
+        cancel_executions(&reservation.token.0);
+        let stop_plan = Self::queue_handoff_stops(arms);
+        self.authority_changes.send_replace(());
+        Ok(Some(PendingLeaseRevocation {
+            reservation,
+            stop_plan,
+        }))
+    }
+
+    pub(crate) fn finish_revocation(
+        &self,
+        pending: PendingLeaseRevocation,
+    ) -> Result<(), AcquireError> {
+        let result = self.wait_for_takeover_stop(&pending.reservation, pending.stop_plan);
+        let completion = if result.is_ok() {
+            TakeoverResult::Settled
+        } else {
+            TakeoverResult::Failed
+        };
+        let revoked = self.finish_handoff(pending.reservation, completion, |held, _| {
+            *held = None;
+            Some(())
+        });
+        result.map_err(|refusal| AcquireError::StopFailed {
+            reason: refusal.reason,
+            detail: refusal.detail,
+        })?;
+        revoked.ok_or_else(|| AcquireError::StopFailed {
+            reason: RejectionReason::ArmBusy,
+            detail: "Lease revocation was interrupted".into(),
+        })
+    }
+
+    fn queue_handoff_stops(arms: Vec<LeasedArm>) -> TakeoverStopPlan {
+        let acknowledgements = arms
+            .iter()
+            .map(|arm| {
+                arm.generation.fetch_add(1, Ordering::AcqRel);
+                arm.arm.submit_unawaited(Command::Stop, None)
+            })
+            .collect();
+        TakeoverStopPlan {
+            arms,
+            acknowledgements,
         }
     }
 
@@ -916,6 +981,23 @@ impl Lease {
         now: Instant,
         result: TakeoverResult,
     ) -> Option<LeaseGrant> {
+        self.finish_handoff(token, result, |held, token| {
+            let reservation = held.as_mut()?;
+            reservation.expires_at = now + self.duration;
+            Some(LeaseGrant {
+                lease_token: token.0,
+                lease_seconds: self.duration.as_secs_f64(),
+                status: reservation.status(now),
+            })
+        })
+    }
+
+    fn finish_handoff<T>(
+        &self,
+        token: TakeoverReservation,
+        result: TakeoverResult,
+        settle: impl FnOnce(&mut Option<Held>, LeaseSecret) -> Option<T>,
+    ) -> Option<T> {
         let mut authority = self.authority.lock_unpoisoned();
         if authority.controller.ready_epoch() != Some(token.controller_epoch) {
             return None;
@@ -925,17 +1007,12 @@ impl Lease {
             .as_mut()
             .filter(|reservation| reservation.token.matches(&token.token.0))?;
         let completion = reservation.phase.finish_takeover(result)?;
+        let outcome = match completion {
+            TakeoverResult::Settled => settle(held, token.token),
+            TakeoverResult::Failed => None,
+        };
         self.authority_changes.send_replace(());
-        match completion {
-            TakeoverResult::Settled => {}
-            TakeoverResult::Failed => return None,
-        }
-        reservation.expires_at = now + self.duration;
-        Some(LeaseGrant {
-            lease_token: token.token.0,
-            lease_seconds: self.duration.as_secs_f64(),
-            status: reservation.status(now),
-        })
+        outcome
     }
 
     pub fn retain(&self, token: Option<&str>, now: Instant) -> bool {

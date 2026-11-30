@@ -1,5 +1,14 @@
-import { Clock, Duration, Effect, Schedule } from "effect";
-import { HttpClient } from "effect/http";
+import {
+  Cause,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Schedule,
+  Scope,
+  Semaphore,
+} from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { match, P } from "ts-pattern";
 import type { z } from "zod";
 import { apiSchemas } from "./generated/api-schemas.js";
@@ -7,10 +16,8 @@ import {
   armMotionCommands,
   armPowerCommands,
 } from "./generated/arm-commands.js";
-import {
-  createStationApi,
-  createStationEffectApi,
-} from "./generated/http-routes.js";
+import { createStationEffectApi } from "./generated/http-routes.js";
+import { attempt, runSdkEffect, withUnrefTimers } from "./sdk-effect.js";
 import {
   LeaseHeldElsewhereError,
   LeaseLostError,
@@ -20,16 +27,19 @@ import {
 } from "./station-errors.js";
 import {
   type IncomingStationMessage,
-  parseRunReplay,
   parseStationEvent,
   readStationEvents,
   type StationEvent,
 } from "./station-events.js";
 import {
-  jsonRequestInit,
+  canInstallLease,
+  initialStationLifecycle,
+  type StationLifecycleEvent,
+  transitionStationLifecycle,
+} from "./station-lifecycle.js";
+import {
   provideStationHttpClient,
-  stationFetch,
-  stationJsonEffect,
+  runStationEffect,
 } from "./station-request.js";
 import {
   type ActionSequenceRecord,
@@ -244,6 +254,7 @@ export interface StationConnection {
   preview(arm: string, pose: PreviewPose): Promise<PreviewAnswer>;
   previewPoses(
     body: z.input<typeof apiSchemas.shape.PosePreviewBatchRequest>,
+    signal?: AbortSignal,
   ): Promise<
     import("./generated/api-schemas.js").ApiSchemas["PosePreviewBatchResponse"]
   >;
@@ -266,8 +277,9 @@ export interface StationConnection {
   getSequenceCameraHistory?(
     executionId: string,
     signal?: AbortSignal,
-  ): ReturnType<
-    ReturnType<typeof createStationApi>["getSequenceCameraHistory"]
+  ): Promise<
+    | import("./generated/api-schemas.js").ApiSchemas["SequenceCameraHistory"]
+    | null
   >;
   /** Wait for a terminal result. Aborting or timing out ends the wait; cancel the sequence to stop motion. */
   waitForActionSequence(
@@ -287,8 +299,7 @@ export interface StationConnection {
   /** Take the lease from whoever holds it, stopping every arm first. */
   takeLease(label: string, options?: LeaseOptions): Promise<Lease>;
   /**
-   * The operator's override: end whoever holds the lease. Resolves once the
-   * station reports that no one holds it, so an acquire made right after succeeds.
+   * Revoke the current holder and wait for the station to confirm the stop.
    */
   revokeLease(): Promise<void>;
   /** The latest state, waiting up to 10 s for the first one. */
@@ -323,10 +334,9 @@ export interface StationConnection {
   onLeaseLost(listener: () => void): () => void;
 }
 
-interface Wait {
-  signal?: AbortSignal;
-  /** Reject with this after the timeout. */
-  timeout?: { milliseconds: number; error: () => Error };
+interface WaitDeadline {
+  milliseconds: number;
+  error: () => Error;
 }
 
 function asError(error: unknown): Error {
@@ -361,41 +371,125 @@ export function createStationConnection(
   const connectionListeners = new Set<(connected: boolean) => void>();
   const leaseLostListeners = new Set<() => void>();
   const changeListeners = new Set<() => void>();
+  const api = createStationEffectApi(stationAddress, stationAddress);
   let operationLifetime = new AbortController();
   let runAfter = options.runAfter;
   let runInstance: string | undefined;
-  let connectionLoop: AbortController | null = null;
+  let eventReader: Scope.Closeable | undefined;
+  let renewal: Scope.Closeable | undefined;
   let eventCursor: string | null = null;
-  let closed = false;
-  let ready = false;
-  let connectionGeneration = 0;
-  let lastError: string | null = null;
-  let leaseState:
-    | { kind: "idle" }
-    | { kind: "acquiring" }
-    | { kind: "held"; token: string } = { kind: "idle" };
-  let leaseRenewal: AbortController | null = null;
+  let lifecycle = initialStationLifecycle;
+  const isClosed = () => lifecycle.connection.kind === "closed";
+  const isConnected = () => lifecycle.connection.kind === "streaming";
   const heldLeaseToken = (): string | null =>
-    leaseState.kind === "held" ? leaseState.token : null;
+    lifecycle.lease.kind === "held" ? lifecycle.lease.token : null;
   let latestState: StationState | null = null;
   let stateFrameCount = 0;
-  let telemetryTail: Promise<void> = Promise.resolve();
+  const telemetry = Semaphore.makeUnsafe(1);
 
-  function reportTelemetry(send: () => Promise<void>): void {
-    telemetryTail = telemetryTail.then(send).catch((error: unknown) => {
-      console.warn("Run telemetry unavailable", error);
+  function startBackground<Value>(
+    operation: Effect.Effect<Value, unknown>,
+    message: string,
+    signal?: AbortSignal,
+  ) {
+    const fiber = Effect.runFork(operation, { signal });
+    fiber.addObserver((exit) => {
+      if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+        console.warn(message, Cause.squash(exit.cause));
     });
+    return fiber;
+  }
+
+  function reportTelemetry(
+    send: Effect.Effect<void, unknown, HttpClient.HttpClient>,
+  ): void {
+    if (isClosed()) return;
+    startBackground(
+      telemetry.withPermit(send).pipe(provideStationHttpClient),
+      "Run telemetry unavailable",
+      operationLifetime.signal,
+    );
+  }
+
+  function requestSignal(signal?: AbortSignal): AbortSignal {
+    return signal
+      ? AbortSignal.any([signal, operationLifetime.signal])
+      : operationLifetime.signal;
   }
 
   function notify(): void {
     for (const listener of [...changeListeners]) listener();
   }
 
-  function setReady(connected: boolean): void {
-    if (ready && !connected) connectionGeneration += 1;
-    ready = connected;
-    for (const listener of connectionListeners) listener(connected);
-    notify();
+  function stopScope(scope: Scope.Closeable, message: string): void {
+    startBackground(Scope.close(scope, Exit.void), message);
+  }
+
+  function startScoped<Value>(
+    scope: Scope.Closeable,
+    operation: Effect.Effect<Value, unknown>,
+    message: string,
+  ) {
+    return startBackground(
+      Effect.forkIn(operation, scope).pipe(Effect.flatMap(Fiber.join)),
+      message,
+    );
+  }
+
+  function dispatch(event: StationLifecycleEvent): boolean {
+    const previous = lifecycle;
+    const next = transitionStationLifecycle(previous, event);
+    if (previous === next) return false;
+    lifecycle = next;
+
+    if (
+      event.kind === "close" ||
+      event.kind === "stream_disconnected" ||
+      event.kind === "reader_stopped"
+    )
+      latestState = null;
+
+    if (event.kind === "close") {
+      const reader = eventReader;
+      eventReader = undefined;
+      operationLifetime.abort(
+        new StationConnectionError("The station connection is closed"),
+      );
+      if (reader) stopScope(reader, "Could not stop the event reader");
+    }
+    if (previous.lease.kind === "held" && next.lease.kind !== "held") {
+      const scope = renewal;
+      renewal = undefined;
+      if (scope) stopScope(scope, "Could not stop lease renewal");
+      if (event.kind === "close") {
+        startBackground(
+          releaseLease(previous.lease.token, true).pipe(
+            provideStationHttpClient,
+          ),
+          "Could not release lease",
+        );
+      }
+      if (event.kind !== "return_lease")
+        for (const listener of leaseLostListeners) listener();
+    }
+    if (event.kind === "install_lease" && next.lease.kind === "held")
+      scheduleLeaseRenewal(next.lease.token, next.lease.seconds);
+
+    // WHY: A listener can close or reopen the connection while notifications are in flight.
+    if (
+      lifecycle.connection === next.connection &&
+      previous.connection !== next.connection
+    ) {
+      if (event.kind !== "start") {
+        const connected = isConnected();
+        for (const listener of connectionListeners) {
+          if (lifecycle.connection !== next.connection) break;
+          listener(connected);
+        }
+      }
+      notify();
+    }
+    return true;
   }
 
   /**
@@ -404,7 +498,7 @@ export function createStationConnection(
    */
   function waitForEffect<Result>(
     check: () => Result | undefined,
-    timeout?: Wait["timeout"],
+    timeout?: WaitDeadline,
   ): Effect.Effect<Result, Error> {
     const changes = Effect.callback<Result, Error>((resume) => {
       function finish(result: Effect.Effect<Result, Error>): void {
@@ -412,7 +506,7 @@ export function createStationConnection(
         resume(result);
       }
       function evaluate(): void {
-        if (closed) {
+        if (isClosed()) {
           finish(
             Effect.fail(
               new StationConnectionError("The station connection is closed"),
@@ -443,27 +537,9 @@ export function createStationConnection(
         );
   }
 
-  async function waitFor<Result>(
-    check: () => Result | undefined,
-    wait: Wait = {},
-  ): Promise<Result> {
-    try {
-      return await runOperationEffect(
-        waitForEffect(check, wait.timeout),
-        wait.signal,
-      );
-    } catch (error) {
-      if (wait.signal?.aborted) throw asError(wait.signal.reason);
-      throw error;
-    }
-  }
-
   function loseLease(): void {
-    if (leaseState.kind !== "held") return;
-    leaseState = { kind: "idle" };
-    leaseRenewal?.abort();
-    leaseRenewal = null;
-    for (const listener of leaseLostListeners) listener();
+    const token = heldLeaseToken();
+    if (token !== null) dispatch({ kind: "lose_lease", token });
   }
 
   /** Deliver a run record once, in order, after a resume or a duplicate. */
@@ -518,14 +594,11 @@ export function createStationConnection(
 
   function applyStationEvent(
     event: StationEvent,
-    streamUrl: URL,
     runStreamInstance: string | null,
-  ): Effect.Effect<void, unknown, HttpClient.HttpClient> {
+    reader: Scope.Closeable,
+  ): Effect.Effect<void, unknown> {
     return Effect.gen(function* () {
-      const incoming = yield* Effect.try({
-        try: () => parseStationEvent(event),
-        catch: (error) => error,
-      });
+      const incoming = yield* attempt(() => parseStationEvent(event));
       if (incoming.kind === "resync_required")
         return yield* Effect.fail(
           new StationReplayGap("Station event replay requires a snapshot"),
@@ -538,74 +611,40 @@ export function createStationConnection(
         return;
       }
       if (event.kind === "run" && incoming.kind !== "snapshot") {
-        yield* Effect.try({
-          try: () => {
-            receive(incoming);
-            runInstance = runStreamInstance ?? runInstance;
-          },
-          catch: (error) => error,
+        yield* attempt(() => {
+          if (eventReader !== reader) return;
+          receive(incoming);
+          if (eventReader !== reader) return;
+          runInstance = runStreamInstance ?? runInstance;
         });
         return;
       }
       const previousStateFrameCount = stateFrameCount;
-      const replay =
-        incoming.kind === "snapshot" &&
-        runStreamInstance === null &&
-        runAfter !== undefined
-          ? yield* replayRunRecords(streamUrl, runAfter)
-          : [];
-      yield* Effect.try({
-        try: () => {
-          if (incoming.kind === "snapshot") {
-            // INVARIANT: Parse both batches before replacing cached state or notifying listeners.
-            latestState = null;
-            runAfter ??= incoming.runSequence;
-            runInstance ??= incoming.stationInstanceId;
-            for (const record of replay) receive(record);
-            for (const message of incoming.messages) receive(message);
-          } else {
-            receive(incoming);
+      yield* attempt(() => {
+        if (eventReader !== reader) return;
+        if (incoming.kind === "snapshot") {
+          latestState = null;
+          runAfter ??= incoming.runSequence;
+          runInstance ??= incoming.stationInstanceId;
+          for (const message of incoming.messages) {
+            if (eventReader !== reader) return;
+            receive(message);
           }
-          eventCursor = event.id || eventCursor;
-          lastError = null;
-          if (!ready) setReady(true);
-          else if (stateFrameCount !== previousStateFrameCount) notify();
-        },
-        catch: (error) => error,
+        } else {
+          receive(incoming);
+        }
+        if (eventReader !== reader) return;
+        eventCursor = event.id || eventCursor;
+        if (!isConnected()) dispatch({ kind: "stream_ready" });
+        else if (stateFrameCount !== previousStateFrameCount) notify();
       });
     });
   }
 
-  function replayRunRecords(
-    streamUrl: URL,
-    after: number,
-  ): Effect.Effect<
-    IncomingStationMessage[],
-    StationConnectionError,
-    HttpClient.HttpClient
-  > {
-    const url = new URL("/run/records", streamUrl);
-    url.searchParams.set("after", String(after));
-    return stationJsonEffect(url).pipe(
-      Effect.flatMap((payload) =>
-        Effect.try({
-          try: () => parseRunReplay(payload),
-          catch: (error) => error,
-        }),
-      ),
-      Effect.timeoutOrElse({
-        duration: REPLY_TIMEOUT_MILLISECONDS,
-        orElse: () =>
-          Effect.fail(new StationTimeoutError("Run replay timed out")),
-      }),
-      Effect.mapError(
-        (error) =>
-          new StationConnectionError("Run replay failed", { cause: error }),
-      ),
-    );
-  }
-
-  function consumeEventStream(url: URL): Effect.Effect<void, unknown> {
+  function consumeEventStream(
+    url: URL,
+    reader: Scope.Closeable,
+  ): Effect.Effect<void, unknown> {
     return Effect.gen(function* () {
       const client = HttpClient.withScope(yield* HttpClient.HttpClient);
       while (true) {
@@ -635,10 +674,6 @@ export function createStationConnection(
                     ),
                 }),
               );
-            if (response.status === 409 && cursor !== null) {
-              eventCursor = null;
-              return;
-            }
             if (response.status < 200 || response.status >= 300)
               return yield* Effect.fail(
                 new StationConnectionError(
@@ -650,8 +685,8 @@ export function createStationConnection(
               (event) =>
                 applyStationEvent(
                   event,
-                  url,
                   response.headers["x-rua-run-cursor"] ?? null,
+                  reader,
                 ),
               EVENT_READ_TIMEOUT_MILLISECONDS,
             ).pipe(
@@ -666,7 +701,7 @@ export function createStationConnection(
               return yield* Effect.fail(
                 new StationConnectionError("Station event stream ended"),
               );
-            const retry = eventCursor !== null && !ready;
+            const retry = eventCursor !== null && !isConnected();
             eventCursor = null;
             if (!retry)
               return yield* Effect.fail(
@@ -684,29 +719,32 @@ export function createStationConnection(
   }
 
   function connect(): void {
-    if (connectionLoop !== null || closed) return;
-    const lifetime = new AbortController();
-    connectionLoop = lifetime;
+    if (lifecycle.connection.kind !== "idle" && !isClosed()) return;
+    const url = new URL("/events", baseUrl());
+    if (isClosed()) operationLifetime = new AbortController();
+    const reader = Scope.makeUnsafe();
+    eventReader = reader;
+    dispatch({ kind: "start" });
     // WHY: Ending a healthy session starts a fresh retry budget. Opening HTTP
     // successfully is insufficient until we have applied a station event.
-    void Effect.runPromise(
-      consumeEventStream(new URL("/events", baseUrl())).pipe(
+    const fiber = startScoped(
+      reader,
+      consumeEventStream(url, reader).pipe(
         Effect.catch((error) =>
           Effect.suspend(() => {
+            if (eventReader !== reader) return Effect.interrupt;
             console.warn("Station event stream ended", error);
-            const wasReady = ready;
-            latestState = null;
-            if (!wasReady) lastError = "The station refused the connection";
-            loseLease();
-            setReady(false);
-            return wasReady
-              ? Effect.void
-              : Effect.fail(
-                  new StationConnectionError(
-                    "The station refused the connection",
-                    { cause: error },
-                  ),
-                );
+            dispatch({
+              kind: "stream_disconnected",
+              refusal: "The station refused the connection",
+            });
+            if (eventReader !== reader) return Effect.interrupt;
+            const phase = lifecycle.connection;
+            return phase.kind === "disconnected" && phase.refusal !== null
+              ? Effect.fail(
+                  new StationConnectionError(phase.refusal, { cause: error }),
+                )
+              : Effect.void;
           }),
         ),
         Effect.retry(
@@ -727,63 +765,41 @@ export function createStationConnection(
         ),
         Effect.forever,
       ),
-      { signal: lifetime.signal },
-    )
-      .catch((error: unknown) => {
-        if (!lifetime.signal.aborted)
-          console.warn("Station event reconnect stopped", error);
-      })
-      .finally(() => {
-        if (connectionLoop === lifetime) connectionLoop = null;
-      });
+      "Station event reconnect stopped",
+    );
+    fiber.addObserver(() => {
+      if (eventReader !== reader) return;
+      eventReader = undefined;
+      stopScope(reader, "Could not stop the event reader");
+      dispatch({ kind: "reader_stopped" });
+    });
   }
 
   function ensureConnecting(): void {
-    if (closed)
+    if (isClosed())
       throw new StationConnectionError("The station connection is closed");
-    if (connectionLoop === null) connect();
+    connect();
   }
 
   function noConnection(): StationConnectionError {
     return new StationConnectionError(`No connection to ${baseUrl()}`);
   }
 
-  async function waitUntilConnected(): Promise<void> {
-    ensureConnecting();
-    await waitFor(
+  const connected = Effect.gen(function* () {
+    yield* attempt(ensureConnecting);
+    yield* waitForEffect(
       () => {
-        if (ready) return true;
-        if (lastError !== null) throw new StationConnectionError(lastError);
+        const phase = lifecycle.connection;
+        if (phase.kind === "streaming") return true;
+        if (phase.kind === "disconnected" && phase.refusal !== null)
+          throw new StationConnectionError(phase.refusal);
         return undefined;
       },
-      {
-        timeout: {
-          milliseconds: CONNECT_TIMEOUT_MILLISECONDS,
-          error: noConnection,
-        },
-      },
+      { milliseconds: CONNECT_TIMEOUT_MILLISECONDS, error: noConnection },
     );
-  }
+  });
 
-  async function commandStationInstance(
-    base: string,
-    needsCompletion: boolean,
-    signal?: AbortSignal,
-  ): Promise<string> {
-    const instance = await createStationApi(
-      base,
-      base,
-      signal,
-    ).getStationInstance();
-    if (needsCompletion && !instance.supports_operation_completion) {
-      throw new StationConnectionError(
-        "Update the station to use command completion",
-      );
-    }
-    return instance.id;
-  }
-
-  async function sendCommand(
+  function sendCommand(
     arm: string,
     command: StationCommand,
     expectedRevision?: number,
@@ -792,48 +808,35 @@ export function createStationConnection(
     awaitCompletion = false,
     operationId?: string,
   ): Promise<CommandAnswer> {
-    if (signal?.aborted) throw asError(signal.reason);
-    const token = heldLeaseToken();
-    if (
-      token === null &&
-      ![
-        "enable",
-        "disable",
-        "stop",
-        "clear_fault",
-        "approve_recovery",
-      ].includes(command.kind)
-    )
-      throw new LeaseLostError();
-    const base = baseUrl();
-    const station_instance_id = await commandStationInstance(
-      base,
-      awaitCompletion || signal !== undefined,
-      signal,
-    );
-    if (signal?.aborted) throw asError(signal.reason);
-    const operation_id = operationId ?? newOperationId();
-    const submission = apiSchemas.shape.CommandSubmissionRequest.parse({
-      arm,
-      command,
-      station_instance_id,
-      operation_id,
-      lease_token: token,
-      ...(expectedRevision === undefined
-        ? {}
-        : { expected_revision: expectedRevision }),
-      ...(traceContext ? { trace_context: traceContext } : {}),
-    });
-    return submitHttpCommand(
-      base,
-      (api) => api.submitCommandHttp(submission),
-      { operation_id, station_instance_id, token },
+    const mayRunWithoutLease = [
+      "enable",
+      "disable",
+      "stop",
+      "clear_fault",
+      "approve_recovery",
+    ].includes(command.kind);
+    return runCommandSubmission(
+      (identity, lease_token) =>
+        api.submitCommandHttp(
+          apiSchemas.shape.CommandSubmissionRequest.parse({
+            ...identity,
+            lease_token,
+            arm,
+            command,
+            ...(expectedRevision === undefined
+              ? {}
+              : { expected_revision: expectedRevision }),
+            ...(traceContext ? { trace_context: traceContext } : {}),
+          }),
+        ),
+      mayRunWithoutLease,
       signal,
       awaitCompletion,
+      operationId,
     );
   }
 
-  async function sendGroup(
+  function sendGroup(
     command: MoveArmsCommand,
     expectedRevisions?: Record<string, number>,
     traceContext?: TraceContext,
@@ -841,35 +844,56 @@ export function createStationConnection(
     awaitCompletion = false,
     operationId?: string,
   ): Promise<CommandAnswer> {
-    if (signal?.aborted) throw asError(signal.reason);
-    const token = heldLeaseToken();
-    if (token === null) throw new LeaseLostError();
-    const base = baseUrl();
-    const station_instance_id = await commandStationInstance(
-      base,
-      awaitCompletion || signal !== undefined,
-      signal,
-    );
-    if (signal?.aborted) throw asError(signal.reason);
-    const operation_id = operationId ?? newOperationId();
-    const submission = apiSchemas.shape.GroupCommandSubmissionRequest.parse({
-      command,
-      operation_id,
-      station_instance_id,
-      lease_token: token,
-      ...(expectedRevisions ? { expected_revisions: expectedRevisions } : {}),
-      ...(traceContext ? { trace_context: traceContext } : {}),
-    });
-    return submitHttpCommand(
-      base,
-      (api) => api.submitGroupCommandHttp(submission),
-      {
-        operation_id,
-        station_instance_id,
-        token,
-      },
+    return runCommandSubmission(
+      (identity, lease_token) =>
+        api.submitGroupCommandHttp(
+          apiSchemas.shape.GroupCommandSubmissionRequest.parse({
+            ...identity,
+            command,
+            lease_token,
+            ...(expectedRevisions
+              ? { expected_revisions: expectedRevisions }
+              : {}),
+            ...(traceContext ? { trace_context: traceContext } : {}),
+          }),
+        ),
+      false,
       signal,
       awaitCompletion,
+      operationId,
+    );
+  }
+
+  function runCommandSubmission(
+    submit: (
+      identity: { operation_id: string; station_instance_id: string },
+      token: string | null,
+    ) => Effect.Effect<unknown, unknown, HttpClient.HttpClient>,
+    mayRunWithoutLease: boolean,
+    signal?: AbortSignal,
+    awaitCompletion = false,
+    operationId?: string,
+  ): Promise<CommandAnswer> {
+    const lifetime = requestSignal(signal);
+    return runStationEffect(
+      Effect.gen(function* () {
+        const token = heldLeaseToken();
+        if (token === null && !mayRunWithoutLease)
+          return yield* Effect.fail(new LeaseLostError());
+        const { id: station_instance_id } = yield* api.getStationInstance();
+        const operation_id = operationId ?? newOperationId();
+        const request = yield* attempt(() =>
+          submit({ operation_id, station_instance_id }, token),
+        );
+        return yield* submitHttpCommand(
+          request,
+          { operation_id, station_instance_id, token },
+          awaitCompletion,
+          lifetime,
+          signal,
+        );
+      }),
+      lifetime,
     );
   }
 
@@ -903,79 +927,57 @@ export function createStationConnection(
     );
   }
 
-  async function runOperationEffect<Result>(
-    operation: Effect.Effect<Result, unknown>,
-    signal?: AbortSignal,
-  ): Promise<Result> {
-    signal?.throwIfAborted();
-    try {
-      const result = await Effect.runPromise(
-        operation.pipe(
-          Effect.match({
-            onFailure: (error) => ({ kind: "failure" as const, error }),
-            onSuccess: (value) => ({ kind: "success" as const, value }),
-          }),
-        ),
-        { signal },
-      );
-      if (result.kind === "failure") throw result.error;
-      return result.value;
-    } catch (error) {
-      signal?.throwIfAborted();
-      throw error;
-    }
-  }
-
-  async function submitHttpCommand(
-    base: string,
-    submit: (
-      api: ReturnType<typeof createStationEffectApi>,
-    ) => Effect.Effect<unknown, unknown, HttpClient.HttpClient>,
+  function submitHttpCommand(
+    request: Effect.Effect<unknown, unknown, HttpClient.HttpClient>,
     identity: {
       operation_id: string;
       station_instance_id: string;
       token: string | null;
     },
+    awaitCompletion: boolean,
+    lifetime: AbortSignal,
     signal?: AbortSignal,
-    awaitCompletion = false,
-  ): Promise<CommandAnswer> {
+  ) {
     const { operation_id, station_instance_id, token } = identity;
     const cancel = () => {
       if (token === null) return;
-      void createStationApi(base, base)
-        .cancelOperationHttp(operation_id, {
-          station_instance_id,
-          lease_token: token,
-        })
-        .catch((error: unknown) =>
-          console.warn("Could not cancel command", error),
-        );
+      startBackground(
+        api
+          .cancelOperationHttp(operation_id, {
+            station_instance_id,
+            lease_token: token,
+          })
+          .pipe(provideStationHttpClient),
+        "Could not cancel command",
+      );
     };
-    const requestSignal = signal
-      ? AbortSignal.any([signal, operationLifetime.signal])
-      : operationLifetime.signal;
-    requestSignal.throwIfAborted();
-    signal?.addEventListener("abort", cancel, { once: true });
-    let retainedCancellation = false;
-    const effectApi = createStationEffectApi(base, base);
-    const completion = Effect.gen(function* () {
-      while (true) {
-        const result = yield* retryOperationEffect(
-          effectApi.waitOperationHttp(operation_id, {
-            id: station_instance_id,
+    const completion = waitForCompletion(
+      api.waitOperationHttp(operation_id, { id: station_instance_id }),
+    );
+
+    const whilePending = <Value, Requirements>(
+      operation: Effect.Effect<Value, unknown, Requirements>,
+    ) =>
+      operation.pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            if (
+              Exit.isFailure(exit) &&
+              (signal?.aborted ||
+                (!lifetime.aborted &&
+                  !(Cause.squash(exit.cause) instanceof StationHttpError)))
+            )
+              cancel();
           }),
-        );
-        if (result !== null) return result;
-      }
-    }).pipe(provideStationHttpClient);
-    try {
-      const answer = parseCommandAnswer(
-        operation_id,
-        await runOperationEffect(
-          retryOperationEffect(submit(effectApi)).pipe(
-            provideStationHttpClient,
+        ),
+      );
+
+    return Effect.gen(function* () {
+      const answer = yield* whilePending(
+        retryOperationEffect(request).pipe(
+          Effect.flatMap((response) =>
+            attempt(() => parseCommandAnswer(operation_id, response)),
           ),
-          requestSignal,
         ),
       );
       if (answer.status === "refused") return answer;
@@ -984,112 +986,89 @@ export function createStationConnection(
           signal &&
           answer.records.some(({ record }) => record.phase.kind === "pending")
         ) {
-          retainedCancellation = true;
-          // INVARIANT: Failure to read completion leaves the command cancellable.
-          const trackCompletion = Effect.gen(function* () {
-            const clock = yield* Clock.Clock;
-            // WHY: Background cancellation tracking must not keep a Node process alive.
-            const backgroundClock: Clock.Clock = Object.assign(
-              Object.create(clock),
-              {
-                sleep: (duration: Duration.Duration) =>
-                  Effect.callback<void>((resume) => {
-                    const timer = setTimeout(
-                      () => resume(Effect.void),
-                      Duration.toMillis(duration),
-                    );
-                    if (typeof timer === "object") timer.unref?.();
-                    return Effect.sync(() => clearTimeout(timer));
-                  }),
-              },
-            );
-            yield* completion.pipe(
-              Effect.retry(Schedule.spaced(RECONNECT_CAP_MILLISECONDS)),
-              Effect.provideService(Clock.Clock, backgroundClock),
-            );
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => signal.removeEventListener("abort", cancel)),
+          // INVARIANT: A failed completion lookup leaves an accepted command cancellable.
+          startBackground(
+            whilePending(
+              completion.pipe(
+                Effect.retry(Schedule.spaced(RECONNECT_CAP_MILLISECONDS)),
+                withUnrefTimers,
+                provideStationHttpClient,
+              ),
             ),
+            "Command completion tracking stopped",
+            lifetime,
           );
-          void Effect.runPromise(trackCompletion, {
-            signal: requestSignal,
-          }).catch(() => {});
         }
         return answer;
       }
-
-      const settledCompletion = completion.pipe(
-        Effect.flatMap((result) => {
-          if (!ready) return Effect.succeed(result);
-          const prefix = `${station_instance_id}:`;
-          const requiredSequence = BigInt(result.state_sequence);
-          return waitForEffect(
-            () => {
-              if (!ready) return true;
-              return latestState !== null &&
-                eventCursor?.startsWith(prefix) &&
-                BigInt(eventCursor.slice(prefix.length)) >= requiredSequence
-                ? true
-                : undefined;
-            },
-            {
-              milliseconds: REPLY_TIMEOUT_MILLISECONDS,
-              error: () =>
-                new StationTimeoutError(
-                  "Timed out waiting for the station state after command completion",
-                ),
-            },
-          ).pipe(Effect.as(result));
+      const result = yield* whilePending(completion);
+      if (isConnected()) {
+        const prefix = `${station_instance_id}:`;
+        const requiredSequence = BigInt(result.state_sequence);
+        yield* waitForEffect(
+          () => {
+            if (!isConnected()) return true;
+            return latestState !== null &&
+              eventCursor?.startsWith(prefix) &&
+              BigInt(eventCursor.slice(prefix.length)) >= requiredSequence
+              ? true
+              : undefined;
+          },
+          {
+            milliseconds: REPLY_TIMEOUT_MILLISECONDS,
+            error: () =>
+              new StationTimeoutError(
+                "Timed out waiting for the station state after command completion",
+              ),
+          },
+        );
+      }
+      return yield* attempt(() =>
+        parseCommandAnswer(operation_id, {
+          status: "accepted",
+          records: result.records,
         }),
       );
-      const { records } = await runOperationEffect(
-        settledCompletion,
-        requestSignal,
-      );
-      return parseCommandAnswer(operation_id, { status: "accepted", records });
-    } catch (error) {
-      if (!requestSignal.aborted && !(error instanceof StationHttpError))
-        cancel();
-      throw error;
-    } finally {
-      if (!retainedCancellation) signal?.removeEventListener("abort", cancel);
-    }
-  }
-
-  async function getActionSequence(
-    actionSequenceId: string,
-  ): Promise<ActionSequenceRecord> {
-    return stationApi().getActionSequence(actionSequenceId);
-  }
-
-  async function state(): Promise<StationState> {
-    ensureConnecting();
-    return waitFor(() => latestState ?? undefined, {
-      timeout: {
-        milliseconds: CONNECT_TIMEOUT_MILLISECONDS,
-        error: () =>
-          new StationTimeoutError("Timed out waiting for the station state"),
-      },
     });
   }
 
-  async function waitForState(
+  function waitForCompletion<Value, Requirements>(
+    request: Effect.Effect<Value | null, unknown, Requirements>,
+  ) {
+    const poll = retryOperationEffect(request);
+    return Effect.gen(function* () {
+      while (true) {
+        const result = yield* poll;
+        if (result !== null) return result;
+      }
+    });
+  }
+
+  const stationState = Effect.gen(function* () {
+    yield* attempt(ensureConnecting);
+    return yield* waitForEffect(() => latestState ?? undefined, {
+      milliseconds: CONNECT_TIMEOUT_MILLISECONDS,
+      error: () =>
+        new StationTimeoutError("Timed out waiting for the station state"),
+    });
+  });
+
+  function waitForStateEffect(
     predicate: (state: StationState) => boolean,
-    options: NonNullable<Parameters<StationConnection["waitForState"]>[1]> = {},
-    afterFrameCount = options.fresh ? stateFrameCount : undefined,
-  ): Promise<StationState> {
-    ensureConnecting();
-    return waitFor(
-      () =>
-        latestState !== null &&
-        (afterFrameCount === undefined || stateFrameCount > afterFrameCount) &&
-        predicate(latestState)
-          ? latestState
-          : undefined,
-      {
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-        timeout: {
+    options: { fresh?: boolean; timeoutMilliseconds?: number } = {},
+  ) {
+    const afterFrameCount = options.fresh ? stateFrameCount : undefined;
+    return Effect.gen(function* () {
+      yield* attempt(ensureConnecting);
+      return yield* waitForEffect(
+        () =>
+          latestState !== null &&
+          (afterFrameCount === undefined ||
+            stateFrameCount > afterFrameCount) &&
+          predicate(latestState)
+            ? latestState
+            : undefined,
+        {
           milliseconds:
             options.timeoutMilliseconds ?? REPLY_TIMEOUT_MILLISECONDS,
           error: () =>
@@ -1097,158 +1076,176 @@ export function createStationConnection(
               "Timed out waiting for the awaited station state",
             ),
         },
-      },
+      );
+    });
+  }
+
+  function ignoreHttpStatus<Value, Requirements>(
+    operation: Effect.Effect<Value, unknown, Requirements>,
+    status: number,
+  ) {
+    return operation.pipe(
+      Effect.catch((error) =>
+        error instanceof StationHttpError && error.status === status
+          ? Effect.void
+          : Effect.fail(error),
+      ),
     );
   }
 
-  async function returnLease(keepalive = false): Promise<void> {
-    const token = heldLeaseToken();
-    if (token === null) return;
-    if (keepalive) loseLease();
-    else {
-      leaseState = { kind: "idle" };
-      leaseRenewal?.abort();
-      leaseRenewal = null;
-    }
-    try {
-      if (keepalive) {
-        await stationFetch(new URL("/leases/release", baseUrl()), {
-          ...jsonRequestInit("POST", { lease_token: token }),
-          keepalive: true,
-        });
-      } else {
-        await stationApi().releaseLeaseHttp({ lease_token: token });
-      }
-    } catch (error) {
-      if (!(error instanceof StationHttpError && error.status === 409))
-        throw error;
-    }
+  function releaseLease(token: string, keepalive = false) {
+    const release = ignoreHttpStatus(
+      api.releaseLeaseHttp({ lease_token: token }),
+      409,
+    );
+    return keepalive
+      ? release.pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, {
+            keepalive: true,
+          }),
+        )
+      : release;
   }
 
-  async function requestLease(
+  function returnLease() {
+    return Effect.suspend(() => {
+      const token = heldLeaseToken();
+      if (token === null) return Effect.void;
+      dispatch({ kind: "return_lease", token });
+      return releaseLease(token);
+    });
+  }
+
+  function requestLease(
     kind: "acquire_lease" | "take_lease",
     label: string,
     options: LeaseOptions,
-  ): Promise<LeaseAnswer> {
-    if (leaseState.kind !== "idle")
-      throw new StationConnectionError(
-        "This client already holds or is acquiring a lease",
-      );
-    leaseState = { kind: "acquiring" };
-    try {
-      await waitUntilConnected();
-      const acquisitionGeneration = connectionGeneration;
-      const instance = await stationApi().getStationInstance();
-      const body = apiSchemas.shape.LeaseAcquireRequest.parse({
-        request_id: newOperationId(),
-        station_instance_id: instance.id,
-        take: kind === "take_lease",
-        request: {
-          holder,
-          label,
-          required_cameras: options.requiredCameras ?? [],
-          on_interruption: options.onInterruption ?? "wait_for_approval",
-        },
-      });
-      let grant: z.infer<typeof apiSchemas.shape.LeaseGrant>;
-      const deadline = Date.now() + REPLY_TIMEOUT_MILLISECONDS;
-      while (true) {
-        try {
-          grant = await stationApi().acquireLeaseHttp(body);
-          break;
-        } catch (error) {
-          if (
-            error instanceof StationHttpError &&
-            error.status === 409 &&
-            error.body.startsWith("The lease is held by ")
-          ) {
-            // CONSTRAINT: A holder can release between the refusal and the state read.
-            const status = await stationApi()
-              .getState()
-              .then(
-                (state) => state.lease ?? null,
-                () => null,
-              );
-            return { kind: "holder", status };
-          }
-          if (!(error instanceof TypeError) || Date.now() >= deadline)
-            throw error;
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-      }
-      try {
-        await stationApi().renewLeaseHttp({ lease_token: grant.lease_token });
-      } catch (error: unknown) {
-        try {
-          await stationApi().releaseLeaseHttp({
-            lease_token: grant.lease_token,
-          });
-        } catch (releaseError: unknown) {
-          console.warn(
-            "Could not release lease after initial renewal failed",
-            releaseError,
-          );
-        }
-        throw error;
-      }
-      if (closed || !ready || connectionGeneration !== acquisitionGeneration) {
-        await stationApi().releaseLeaseHttp({ lease_token: grant.lease_token });
-        throw new StationConnectionError(
+  ) {
+    return Effect.suspend(() => {
+      const reservation = Symbol();
+      if (!dispatch({ kind: "reserve_lease", reservation }))
+        return Effect.fail(
+          new StationConnectionError(
+            "This client already holds or is acquiring a lease",
+          ),
+        );
+      const lostDuringAcquisition = () =>
+        new StationConnectionError(
           "The station connection was lost while acquiring the lease",
         );
-      }
-      leaseState = { kind: "held", token: grant.lease_token };
-      scheduleLeaseRenewal(grant.lease_token, grant.lease_seconds);
-      return { kind: "granted", ...grant };
-    } finally {
-      if (leaseState.kind === "acquiring") leaseState = { kind: "idle" };
-    }
+      // WHY: Let a submitted acquisition read its grant even after close so it can release the token.
+      return Effect.gen(function* () {
+        yield* connected;
+        const acquisitionGeneration = lifecycle.generation;
+        const instance = yield* api.getStationInstance();
+        const body = yield* attempt(() =>
+          apiSchemas.shape.LeaseAcquireRequest.parse({
+            request_id: newOperationId(),
+            station_instance_id: instance.id,
+            take: kind === "take_lease",
+            request: {
+              holder,
+              label,
+              required_cameras: options.requiredCameras ?? [],
+              on_interruption: options.onInterruption ?? "wait_for_approval",
+            },
+          }),
+        );
+        if (!canInstallLease(lifecycle, reservation, acquisitionGeneration))
+          return yield* Effect.fail(lostDuringAcquisition());
+        const answer: LeaseAnswer = yield* retryOperationEffect(
+          api.acquireLeaseHttp(body),
+        ).pipe(
+          Effect.map((grant) => ({ ...grant, kind: "granted" as const })),
+          Effect.catch((error) => {
+            if (!(error instanceof StationHttpError && error.status === 409))
+              return Effect.fail(error);
+            return Effect.try({
+              try: () =>
+                apiSchemas.shape.LeaseRefusal.parse(JSON.parse(error.body)),
+              catch: () => error,
+            }).pipe(
+              Effect.flatMap((refusal) =>
+                refusal.kind === "held"
+                  ? Effect.succeed({
+                      kind: "holder" as const,
+                      status: refusal.status,
+                    })
+                  : Effect.fail(error),
+              ),
+            );
+          }),
+        );
+        if (answer.kind !== "granted") return answer;
+        const token = { lease_token: answer.lease_token };
+        yield* Effect.gen(function* () {
+          if (canInstallLease(lifecycle, reservation, acquisitionGeneration)) {
+            yield* api.renewLeaseHttp(token);
+            if (
+              dispatch({
+                kind: "install_lease",
+                reservation,
+                generation: acquisitionGeneration,
+                token: answer.lease_token,
+                seconds: answer.lease_seconds,
+              })
+            )
+              return;
+          }
+          return yield* Effect.fail(lostDuringAcquisition());
+        }).pipe(
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit)
+              ? Effect.void
+              : releaseLease(answer.lease_token).pipe(
+                  Effect.catch((error) =>
+                    Effect.sync(() =>
+                      console.warn(
+                        "Could not release uninstalled lease",
+                        error,
+                      ),
+                    ),
+                  ),
+                ),
+          ),
+        );
+        return answer;
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() =>
+            dispatch({ kind: "finish_acquisition", reservation }),
+          ),
+        ),
+      );
+    });
   }
 
   function scheduleLeaseRenewal(token: string, leaseSeconds: number): void {
-    const lifetime = new AbortController();
-    leaseRenewal = lifetime;
+    const interval = Math.max(100, (leaseSeconds * 1000) / 3);
     const renewLease = Effect.gen(function* () {
       while (true) {
-        yield* Effect.sleep(Math.max(100, (leaseSeconds * 1000) / 3));
-        if (heldLeaseToken() !== token) return;
-        if (!ready || latestState === null) {
-          loseLease();
+        yield* Effect.sleep(interval);
+        if (
+          heldLeaseToken() !== token ||
+          !isConnected() ||
+          latestState === null
+        )
           return;
-        }
-        const base = baseUrl();
-        yield* createStationEffectApi(base, base).renewLeaseHttp({
-          lease_token: token,
-        });
+        yield* api
+          .renewLeaseHttp({ lease_token: token })
+          .pipe(Effect.timeout(interval));
       }
-    }).pipe(
-      provideStationHttpClient,
-      Effect.catch((error) =>
-        Effect.sync(() => {
-          console.warn("Lease renewal failed", error);
-          if (heldLeaseToken() === token) loseLease();
-        }),
-      ),
-    );
-    void Effect.runPromise(renewLease, { signal: lifetime.signal })
-      .catch((error: unknown) => {
-        if (!lifetime.signal.aborted)
-          console.warn("Lease renewal stopped", error);
-      })
-      .finally(() => {
-        if (leaseRenewal === lifetime) leaseRenewal = null;
-      });
+    }).pipe(provideStationHttpClient);
+    const scope = Scope.makeUnsafe();
+    renewal = scope;
+    const fiber = startScoped(scope, renewLease, "Lease renewal failed");
+    fiber.addObserver(() => {
+      if (renewal === scope) dispatch({ kind: "lose_lease", token });
+    });
   }
 
   function baseUrl(): string {
     return stationAddress;
-  }
-
-  function stationApi(
-    signal?: AbortSignal,
-  ): ReturnType<typeof createStationApi> {
-    const base = baseUrl();
-    return createStationApi(base, base, signal);
   }
 
   function sendAs(
@@ -1307,58 +1304,66 @@ export function createStationConnection(
     );
   }
 
-  async function submitSequence<Payload extends object>(
+  function submitSequence<Payload extends object>(
     request: Payload,
     submit: (
-      api: ReturnType<typeof createStationEffectApi>,
       submission: Payload & { request_id: string; station_instance_id: string },
     ) => Effect.Effect<string, unknown, HttpClient.HttpClient>,
-  ): Promise<SequenceExecution> {
-    const base = baseUrl();
-    const payload = structuredClone(request);
-    const lifetime = operationLifetime.signal;
-    const request_id = newOperationId();
-    const effectApi = createStationEffectApi(base, base);
-    const submissionProgram = Effect.gen(function* () {
-      const { id: station_instance_id } = yield* effectApi.getStationInstance();
-      const submission = { ...payload, request_id, station_instance_id };
-      const requestEffect = yield* Effect.try({
-        try: () => submit(effectApi, submission),
-        catch: (error) => error,
-      });
-      const executionId = yield* retryOperationEffect(requestEffect);
-      return { station_instance_id, executionId };
-    }).pipe(provideStationHttpClient);
-    const { station_instance_id, executionId } = await runOperationEffect(
-      submissionProgram,
-      lifetime,
-    );
-    const reference = `${station_instance_id}~${executionId}`;
-    return {
-      id: executionId,
-      stationInstanceId: station_instance_id,
-      status: () => connection.getActionSequence(reference),
-      wait: (options) => connection.waitForActionSequence(reference, options),
-      cancel: () => stationApi().cancelActionSequenceHttp(reference),
-    };
+  ) {
+    return Effect.gen(function* () {
+      const payload = structuredClone(request);
+      const request_id = newOperationId();
+      const { id: station_instance_id } = yield* api.getStationInstance();
+      const submission = yield* attempt(() =>
+        submit({ ...payload, request_id, station_instance_id }),
+      );
+      const executionId = yield* retryOperationEffect(submission);
+      const reference = `${station_instance_id}~${executionId}`;
+      return {
+        id: executionId,
+        stationInstanceId: station_instance_id,
+        status: () => connection.getActionSequence(reference),
+        wait: (options?: Parameters<SequenceExecution["wait"]>[0]) =>
+          connection.waitForActionSequence(reference, options),
+        cancel: () => connection.cancelActionSequence(reference),
+      } satisfies SequenceExecution;
+    });
   }
 
-  async function startActionSequence(
+  function startActionSequence(
     action_sequence: ActionSequenceRequest,
     captureCameras?: readonly string[],
-  ): Promise<SequenceExecution> {
-    const token = heldLeaseToken();
-    if (token === null) throw new LeaseLostError();
-    return submitSequence(
-      {
-        lease_token: token,
-        action_sequence,
-        ...(captureCameras?.length ? { capture_cameras: captureCameras } : {}),
-      },
-      (api, submission) =>
-        api.startActionSequenceHttp(
-          apiSchemas.shape.ActionSequenceStartRequest.parse(submission),
-        ),
+  ) {
+    return Effect.suspend(() => {
+      const token = heldLeaseToken();
+      if (token === null) return Effect.fail(new LeaseLostError());
+      return submitSequence(
+        {
+          lease_token: token,
+          action_sequence,
+          ...(captureCameras?.length
+            ? { capture_cameras: captureCameras }
+            : {}),
+        },
+        (submission) =>
+          api.startActionSequenceHttp(
+            apiSchemas.shape.ActionSequenceStartRequest.parse(submission),
+          ),
+      );
+    });
+  }
+
+  function requireLease(
+    kind: "acquire_lease" | "take_lease",
+    label: string,
+    options: LeaseOptions,
+  ) {
+    return requestLease(kind, label, options).pipe(
+      Effect.flatMap((answer) =>
+        answer.kind === "granted"
+          ? Effect.succeed(answer)
+          : Effect.fail(new LeaseHeldElsewhereError(answer)),
+      ),
     );
   }
 
@@ -1367,13 +1372,27 @@ export function createStationConnection(
     label: string,
     options: LeaseOptions,
   ): Promise<Lease> {
-    const answer = await requestLease(kind, label, options);
-    if (answer.kind !== "granted") throw new LeaseHeldElsewhereError(answer);
+    const answer = await runStationEffect(requireLease(kind, label, options));
     const token = answer.lease_token;
     const isHeld = () => heldLeaseToken() === token;
     const requireCurrentLease = () => {
       if (!isHeld()) throw new LeaseLostError();
     };
+    const runLeasedRequest = <Value>(
+      request: Effect.Effect<Value, unknown, HttpClient.HttpClient>,
+      signal?: AbortSignal,
+    ) =>
+      runStationEffect(
+        attempt(requireCurrentLease).pipe(
+          Effect.andThen(request),
+          Effect.mapError((error) =>
+            error instanceof StationHttpError && error.status === 403
+              ? new LeaseLostError()
+              : error,
+          ),
+        ),
+        requestSignal(signal),
+      );
     const lease: Lease = {
       status: answer.status,
       leaseSeconds: answer.lease_seconds,
@@ -1395,32 +1414,36 @@ export function createStationConnection(
           operationId,
         );
       },
-      async cancelOperation(operationId) {
-        requireCurrentLease();
-        const station_instance_id = (await stationApi().getStationInstance())
-          .id;
-        requireCurrentLease();
-        await stationApi().cancelOperationHttp(operationId, {
-          station_instance_id,
-          lease_token: token,
-        });
-      },
-      async updateStreamGoal(operationId, goal, signal) {
-        requireCurrentLease();
-        const station_instance_id = (await stationApi().getStationInstance())
-          .id;
-        requireCurrentLease();
-        const answer = await stationApi(signal).updateStreamGoalHttp(
-          operationId,
-          {
-            ...goal,
-            station_instance_id,
-            lease_token: token,
-            expected_revision: goal.expected_revision ?? null,
-            gripper_opening: goal.gripper_opening ?? null,
-          },
+      cancelOperation(operationId) {
+        return runLeasedRequest(
+          Effect.gen(function* () {
+            const { id: station_instance_id } = yield* api.getStationInstance();
+            yield* attempt(requireCurrentLease);
+            yield* api.cancelOperationHttp(operationId, {
+              station_instance_id,
+              lease_token: token,
+            });
+          }),
         );
-        return parseCommandAnswer(operationId, answer);
+      },
+      updateStreamGoal(operationId, goal, signal) {
+        return runLeasedRequest(
+          Effect.gen(function* () {
+            const { id: station_instance_id } = yield* api.getStationInstance();
+            yield* attempt(requireCurrentLease);
+            const answer = yield* api.updateStreamGoalHttp(operationId, {
+              ...goal,
+              station_instance_id,
+              lease_token: token,
+              expected_revision: goal.expected_revision ?? null,
+              gripper_opening: goal.gripper_opening ?? null,
+            });
+            return yield* attempt(() =>
+              parseCommandAnswer(operationId, answer),
+            );
+          }),
+          signal,
+        );
       },
       sendGroup(command, revisions, traceContext, operationId) {
         requireCurrentLease();
@@ -1467,125 +1490,108 @@ export function createStationConnection(
         expectedRevisions = {},
         continuation,
       ) {
-        if (!isHeld()) throw new LeaseLostError();
-        return submitSequence(
-          {
-            compilation_id: compilationId,
-            continuation: continuation ?? null,
-            lease_token: token,
-            expected_revisions: expectedRevisions,
-          },
-          (api, submission) =>
-            api.runCompiledSequenceHttp(
-              apiSchemas.shape.RunCompiledProgramRequest.parse(submission),
-            ),
+        return runLeasedRequest(
+          submitSequence(
+            {
+              compilation_id: compilationId,
+              continuation: continuation ?? null,
+              lease_token: token,
+              expected_revisions: expectedRevisions,
+            },
+            (submission) =>
+              api.runCompiledSequenceHttp(
+                apiSchemas.shape.RunCompiledProgramRequest.parse(submission),
+              ),
+          ),
         );
       },
       async startActionSequence(actionSequence, captureCameras) {
-        requireCurrentLease();
-        return (await startActionSequence(actionSequence, captureCameras)).id;
+        return (
+          await lease.startSequenceExecution(actionSequence, captureCameras)
+        ).id;
       },
       startSequenceExecution(actionSequence, captureCameras) {
-        requireCurrentLease();
-        return startActionSequence(actionSequence, captureCameras);
+        return runLeasedRequest(
+          startActionSequence(actionSequence, captureCameras),
+        );
       },
-      async stopArm(arm) {
-        if (!isHeld()) throw new LeaseLostError();
-        try {
-          await stationApi().stopLeasedArmHttp(arm, { lease_token: token });
-        } catch (error) {
-          if (error instanceof StationHttpError && error.status === 403)
-            throw new LeaseLostError();
-          throw error;
-        }
+      stopArm(arm) {
+        return runLeasedRequest(
+          Effect.suspend(() =>
+            api.stopLeasedArmHttp(arm, { lease_token: token }),
+          ),
+        );
       },
       async waitForObservation(selection, arm, timeoutMilliseconds, signal) {
-        requireCurrentLease();
-        const requestSignal = signal
-          ? AbortSignal.any([signal, operationLifetime.signal])
-          : operationLifetime.signal;
         try {
-          return await stationApi(requestSignal).captureObservationHttp({
-            ...selection,
-            wait: {
-              arm,
+          return await runLeasedRequest(
+            api.captureObservationHttp({
+              ...selection,
+              wait: {
+                arm,
+                lease_token: token,
+                timeout_milliseconds: timeoutMilliseconds,
+              },
+            }),
+            signal,
+          );
+        } catch (error) {
+          if (!isHeld()) throw new LeaseLostError();
+          throw error;
+        }
+      },
+      reportCamera(camera, available) {
+        return runLeasedRequest(
+          Effect.suspend(() =>
+            api.reportLeaseCameraHttp({
               lease_token: token,
-              timeout_milliseconds: timeoutMilliseconds,
-            },
-          });
-        } catch (error) {
-          if (
-            !isHeld() ||
-            (error instanceof StationHttpError && error.status === 403)
-          )
-            throw new LeaseLostError();
-          throw error;
-        }
+              camera,
+              available,
+            }),
+          ),
+        );
       },
-      async reportCamera(camera, available) {
-        if (!isHeld()) throw new LeaseLostError();
-        try {
-          await stationApi().reportLeaseCameraHttp({
-            lease_token: token,
-            camera,
-            available,
-          });
-        } catch (error) {
-          if (error instanceof StationHttpError && error.status === 403)
-            throw new LeaseLostError();
-          throw error;
-        }
-      },
-      async stopRecording() {
-        try {
-          await stationApi().stopRecordingForLease({ lease_token: token });
-        } catch (error) {
-          if (!(error instanceof StationHttpError && error.status === 409))
-            throw error;
-        }
+      stopRecording() {
+        return runStationEffect(
+          ignoreHttpStatus(
+            api.stopRecordingForLease({ lease_token: token }),
+            409,
+          ),
+        );
       },
       async return() {
-        if (isHeld()) await returnLease();
+        if (isHeld()) await runStationEffect(returnLease());
       },
     };
     return lease;
   }
 
-  const previewPoses: StationConnection["previewPoses"] = (body) =>
-    stationApi().previewPoses(
-      apiSchemas.shape.PosePreviewBatchRequest.parse(body),
+  const previewPoses = (
+    body: Parameters<StationConnection["previewPoses"]>[0],
+  ) =>
+    attempt(() => apiSchemas.shape.PosePreviewBatchRequest.parse(body)).pipe(
+      Effect.flatMap(api.previewPoses),
     );
 
   const connection: StationConnection = {
     baseUrl,
-    start() {
-      if (closed) operationLifetime = new AbortController();
-      closed = false;
-      if (connectionLoop === null) connect();
+    start: connect,
+    close: () => {
+      dispatch({ kind: "close" });
     },
-    close() {
-      closed = true;
-      operationLifetime.abort(
-        new StationConnectionError("The station connection is closed"),
-      );
-      void returnLease(true).catch((error: unknown) =>
-        console.warn("Could not release lease", error),
-      );
-      const previous = connectionLoop;
-      connectionLoop = null;
-      latestState = null;
-      loseLease();
-      setReady(false);
-      previous?.abort();
-    },
-    waitUntilConnected,
+    waitUntilConnected: () => runSdkEffect(connected, requestSignal()),
     arm: (arm, options = {}) => armPowerCommands(sendAs(arm, options)),
     captureObservation: (selection, signal) =>
-      stationApi(signal).captureObservationHttp(selection),
-    getOperation: (operationId) => stationApi().getOperation(operationId),
-    getActionSequence,
+      runStationEffect(
+        api.captureObservationHttp(selection),
+        requestSignal(signal),
+      ),
+    getOperation: (operationId) =>
+      runStationEffect(api.getOperation(operationId), requestSignal()),
+    getActionSequence: (id) =>
+      runStationEffect(api.getActionSequence(id), requestSignal()),
     getSequenceCameraHistory: (id, signal) =>
-      stationApi(signal).getSequenceCameraHistory(id),
+      runStationEffect(api.getSequenceCameraHistory(id), requestSignal(signal)),
     async waitForActionSequence(actionSequenceId, options = {}) {
       const { signal, timeoutMilliseconds } = options;
       if (
@@ -1594,20 +1600,9 @@ export function createStationConnection(
           timeoutMilliseconds > 4_294_967_295)
       )
         throw new RangeError("Invalid action sequence timeout");
-      const requestSignal = signal
-        ? AbortSignal.any([operationLifetime.signal, signal])
-        : operationLifetime.signal;
-      const base = baseUrl();
-      const completion = Effect.gen(function* () {
-        while (true) {
-          const record = yield* retryOperationEffect(
-            createStationEffectApi(base, base).waitActionSequenceCompletion(
-              actionSequenceId,
-            ),
-          );
-          if (record !== null) return record;
-        }
-      });
+      const completion = waitForCompletion(
+        api.waitActionSequenceCompletion(actionSequenceId),
+      );
       const wait =
         timeoutMilliseconds === undefined
           ? completion
@@ -1622,19 +1617,13 @@ export function createStationConnection(
                   ),
               }),
             );
-      return runOperationEffect(
-        wait.pipe(provideStationHttpClient),
-        requestSignal,
-      );
+      return runStationEffect(wait, requestSignal(signal));
     },
-    async cancelActionSequence(actionSequenceId) {
-      try {
-        await stationApi().cancelActionSequenceHttp(actionSequenceId);
-      } catch (error) {
-        if (!(error instanceof StationHttpError && error.status === 404))
-          throw error;
-      }
-    },
+    cancelActionSequence: (id) =>
+      runStationEffect(
+        ignoreHttpStatus(api.cancelActionSequenceHttp(id), 404),
+        requestSignal(),
+      ),
     onActionSequence(listener) {
       actionSequenceListeners.add(listener);
       if (latestActionSequence !== undefined) listener(latestActionSequence);
@@ -1642,64 +1631,84 @@ export function createStationConnection(
         actionSequenceListeners.delete(listener);
       };
     },
-    async preview(arm, pose) {
-      const response = await previewPoses({
-        arm,
-        poses: [
-          {
-            id: newOperationId(),
-            pose: { ...pose, orientation: pose.orientation ?? null },
-            label: null,
-          },
-        ],
-      });
-      const result = response.results[0];
-      if (!result)
-        throw new StationConnectionError("Preview result is missing");
-      const message = serverMessageSchema.parse({
-        kind: "preview_answer",
-        request_id: null,
-        answer: result.answer,
-      });
-      if (message.kind !== "preview_answer")
-        throw new StationConnectionError("Unexpected preview result");
-      return message.answer;
-    },
-    compileActionSequence(source) {
-      return stationApi().compileActionSequence(
-        apiSchemas.shape.ActionSequenceRequest.parse(source),
-      );
-    },
-    importCompilation(artifact) {
-      return stationApi().importCompilation(
-        apiSchemas.shape.CompilationArtifact.parse(artifact),
-      );
-    },
-    inspectCompilation(compilationId) {
-      return stationApi().inspectCompilation(compilationId);
-    },
-    previewPoses,
+    preview: (arm, pose) =>
+      runStationEffect(
+        Effect.gen(function* () {
+          const response = yield* previewPoses({
+            arm,
+            poses: [
+              {
+                id: newOperationId(),
+                pose: { ...pose, orientation: pose.orientation ?? null },
+                label: null,
+              },
+            ],
+          });
+          const result = response.results[0];
+          if (!result)
+            return yield* Effect.fail(
+              new StationConnectionError("Preview result is missing"),
+            );
+          const message = yield* attempt(() =>
+            serverMessageSchema.parse({
+              kind: "preview_answer",
+              request_id: null,
+              answer: result.answer,
+            }),
+          );
+          if (message.kind !== "preview_answer")
+            return yield* Effect.fail(
+              new StationConnectionError("Unexpected preview result"),
+            );
+          return message.answer;
+        }),
+        requestSignal(),
+      ),
+    compileActionSequence: (source) =>
+      runStationEffect(
+        attempt(() =>
+          apiSchemas.shape.ActionSequenceRequest.parse(source),
+        ).pipe(Effect.flatMap(api.compileActionSequence)),
+        requestSignal(),
+      ),
+    importCompilation: (artifact) =>
+      runStationEffect(
+        attempt(() =>
+          apiSchemas.shape.CompilationArtifact.parse(artifact),
+        ).pipe(Effect.flatMap(api.importCompilation)),
+        requestSignal(),
+      ),
+    inspectCompilation: (id) =>
+      runStationEffect(api.inspectCompilation(id), requestSignal()),
+    previewPoses: (body, signal) =>
+      runStationEffect(previewPoses(body), requestSignal(signal)),
     acquireLease: (label, leaseOptions = {}) =>
       grantedLease("acquire_lease", label, leaseOptions),
     takeLease: (label, leaseOptions = {}) =>
       grantedLease("take_lease", label, leaseOptions),
-    async revokeLease() {
-      const answer = await requestLease("take_lease", "operator override", {});
-      if (answer.kind !== "granted") throw new LeaseHeldElsewhereError(answer);
-      // CONSTRAINT: The cached frame can predate the take and show no holder, so only a
-      // frame received after the take's reply counts.
-      const framesBeforeReturn = stateFrameCount;
-      await returnLease();
-      await waitForState(
-        (current) => current.lease === null,
-        {},
-        framesBeforeReturn,
-      );
-    },
-    state,
-    waitForState,
+    revokeLease: () =>
+      runStationEffect(
+        Effect.gen(function* () {
+          const token = heldLeaseToken();
+          const instance = yield* api.getStationInstance();
+          yield* retryOperationEffect(
+            api.revokeLeaseHttp({
+              request_id: newOperationId(),
+              station_instance_id: instance.id,
+            }),
+          );
+          if (token !== null) dispatch({ kind: "lose_lease", token });
+        }),
+        requestSignal(),
+      ),
+    state: () => runSdkEffect(stationState, requestSignal()),
+    waitForState: (predicate, options) =>
+      runSdkEffect(
+        waitForStateEffect(predicate, options),
+        requestSignal(options?.signal),
+      ),
     getState: () => latestState,
-    isConnected: () => ready,
+    isConnected,
     onState(listener) {
       stateListeners.add(listener);
       return () => {
@@ -1719,12 +1728,12 @@ export function createStationConnection(
       };
     },
     recordRunEvent(event) {
-      reportTelemetry(() => stationApi().recordRunEventHttp(event));
+      reportTelemetry(api.recordRunEventHttp(event));
     },
     recordRunSpans(spans) {
-      reportTelemetry(() =>
-        stationApi().recordRunSpansHttp(
-          apiSchemas.shape.RunSpansRequest.parse({ spans }),
+      reportTelemetry(
+        attempt(() => apiSchemas.shape.RunSpansRequest.parse({ spans })).pipe(
+          Effect.flatMap(api.recordRunSpansHttp),
         ),
       );
     },

@@ -36,10 +36,43 @@ pub struct SequenceImageHistory {
 #[derive(Clone, Default)]
 pub(crate) struct SequenceImages(Arc<Mutex<Option<LatestSequence>>>);
 
-struct LatestSequence {
-    id: String,
-    call_id: String,
-    cached: Option<CachedImages>,
+enum LatestSequence {
+    Submitting(Arc<str>),
+    Selected {
+        selection: SequenceImageSelection,
+        cached: Option<CachedImages>,
+    },
+}
+
+struct ExecutionImageIdentity {
+    execution_id: String,
+    call_id: Arc<str>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SequenceImageSelection(Arc<ExecutionImageIdentity>);
+
+impl SequenceImageSelection {
+    pub(crate) fn execution_id(&self) -> &str {
+        &self.0.execution_id
+    }
+}
+
+pub(crate) struct SequenceImageSubmission {
+    images: SequenceImages,
+    call_id: Arc<str>,
+}
+
+impl SequenceImageSubmission {
+    pub(crate) fn complete(self, execution_id: Option<&str>) -> Option<SequenceImageSelection> {
+        self.images.finish_submission(&self.call_id, execution_id)
+    }
+}
+
+impl Drop for SequenceImageSubmission {
+    fn drop(&mut self) {
+        self.images.finish_submission(&self.call_id, None);
+    }
 }
 
 struct CachedImages {
@@ -55,34 +88,71 @@ impl Drop for CachedImages {
 }
 
 impl SequenceImages {
-    pub(crate) fn select(&self, sequence: Option<(String, String)>) {
+    pub(crate) fn begin_submission(&self, call_id: &str) -> SequenceImageSubmission {
+        let call_id = Arc::<str>::from(call_id);
         *self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            sequence.map(|(id, call_id)| LatestSequence {
-                id,
-                call_id,
-                cached: None,
-            });
+            Some(LatestSequence::Submitting(Arc::clone(&call_id)));
+        SequenceImageSubmission {
+            images: self.clone(),
+            call_id,
+        }
     }
 
-    pub(crate) fn execution(&self) -> Option<String> {
-        let latest = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Some(latest.as_ref()?.id.clone())
-    }
-
-    pub(crate) fn cache(&self, id: &str, history: SequenceCameraHistory) {
+    fn finish_submission(
+        &self,
+        submission: &Arc<str>,
+        execution_id: Option<&str>,
+    ) -> Option<SequenceImageSelection> {
         let mut latest = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(latest) = latest.as_mut().filter(|latest| latest.id == id) else {
+        if !matches!(latest.as_ref(), Some(LatestSequence::Submitting(current)) if Arc::ptr_eq(current, submission))
+        {
+            return None;
+        }
+        let selection = execution_id.map(|execution_id| {
+            SequenceImageSelection(Arc::new(ExecutionImageIdentity {
+                execution_id: execution_id.to_owned(),
+                call_id: Arc::clone(submission),
+            }))
+        });
+        *latest = selection.clone().map(|selection| LatestSequence::Selected {
+            selection,
+            cached: None,
+        });
+        selection
+    }
+
+    pub(crate) fn selection(&self) -> Option<SequenceImageSelection> {
+        let latest = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match latest.as_ref()? {
+            LatestSequence::Selected { selection, .. } => Some(selection.clone()),
+            LatestSequence::Submitting(_) => None,
+        }
+    }
+
+    pub(crate) fn cache(&self, selection: &SequenceImageSelection, history: SequenceCameraHistory) {
+        let mut latest = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(LatestSequence::Selected {
+            selection: current,
+            cached,
+        }) = latest.as_mut()
+        else {
             return;
         };
+        if !Arc::ptr_eq(&current.0, &selection.0) {
+            return;
+        }
         let images = history
             .images
             .into_iter()
@@ -100,28 +170,32 @@ impl SequenceImages {
             let expires_at = Instant::now()
                 + Duration::from_secs_f64(history.expires_in_seconds.clamp(0.0, 300.0));
             let cache = Arc::downgrade(&self.0);
+            let selection = Arc::downgrade(&selection.0);
             let expiry = tokio::spawn(async move {
                 tokio::time::sleep_until(expires_at).await;
                 if let Some(cache) = cache.upgrade() {
                     let mut cache = cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(latest) = cache.as_mut()
-                        && latest
-                            .cached
+                    if let Some(LatestSequence::Selected {
+                        selection: current,
+                        cached,
+                    }) = cache.as_mut()
+                        && std::ptr::eq(selection.as_ptr(), Arc::as_ptr(&current.0))
+                        && cached
                             .as_ref()
                             .is_some_and(|entry| entry.expires_at <= Instant::now())
                     {
-                        latest.cached = None;
+                        *cached = None;
                     }
                 }
             })
             .abort_handle();
-            latest.cached = Some(CachedImages {
+            *cached = Some(CachedImages {
                 expires_at,
                 expiry,
                 history: SequenceImageHistory {
-                    call_id: latest.call_id.clone(),
+                    call_id: current.0.call_id.to_string(),
                     images,
                     missed_samples: history.missed_samples,
                     truncated: history.truncated,
@@ -135,7 +209,9 @@ impl SequenceImages {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cached = &mut latest.as_mut()?.cached;
+        let LatestSequence::Selected { cached, .. } = latest.as_mut()? else {
+            return None;
+        };
         if cached
             .as_ref()
             .is_some_and(|entry| entry.expires_at <= Instant::now())
@@ -151,28 +227,54 @@ mod tests {
     use super::*;
     use hebbian_contracts::{ObservationFrame, SequenceCameraImage, SnapshotName};
 
+    fn history(expires_in_seconds: f64, missed_samples: usize) -> SequenceCameraHistory {
+        SequenceCameraHistory {
+            expires_in_seconds,
+            images: vec![SequenceCameraImage {
+                camera: SnapshotName::try_from("front".to_owned()).unwrap(),
+                frame: ObservationFrame {
+                    jpeg_base64: "AQID".to_owned(),
+                    captured_at_unix_ns: None,
+                    retrieved_between_unix_seconds: [0.0, 1.0],
+                },
+                elapsed_seconds: 1.0,
+                boundary: SequenceImageBoundary::End,
+            }],
+            missed_samples,
+            truncated: false,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delayed_submission_and_history_cannot_replace_the_latest_selection() {
+        let images = SequenceImages::default();
+        let previous = images
+            .begin_submission("previous")
+            .complete(Some("execution"))
+            .unwrap();
+        let older_submission = images.begin_submission("older");
+        let latest = images
+            .begin_submission("latest")
+            .complete(Some("execution"))
+            .unwrap();
+        assert!(older_submission.complete(Some("late-reply")).is_none());
+
+        images.cache(&previous, history(10.0, 1));
+        assert!(images.snapshot().is_none());
+        images.cache(&latest, history(10.0, 2));
+        let snapshot = images.snapshot().unwrap();
+        assert_eq!(snapshot.call_id, "latest");
+        assert_eq!(snapshot.missed_samples, 2);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn idle_history_releases_jpeg_at_its_deadline() {
         let images = SequenceImages::default();
-        images.select(Some(("execution".to_owned(), "call".to_owned())));
-        images.cache(
-            "execution",
-            SequenceCameraHistory {
-                expires_in_seconds: 2.0,
-                images: vec![SequenceCameraImage {
-                    camera: SnapshotName::try_from("front".to_owned()).unwrap(),
-                    frame: ObservationFrame {
-                        jpeg_base64: "AQID".to_owned(),
-                        captured_at_unix_ns: None,
-                        retrieved_between_unix_seconds: [0.0, 1.0],
-                    },
-                    elapsed_seconds: 1.0,
-                    boundary: SequenceImageBoundary::End,
-                }],
-                missed_samples: 0,
-                truncated: false,
-            },
-        );
+        let selection = images
+            .begin_submission("call")
+            .complete(Some("execution"))
+            .unwrap();
+        images.cache(&selection, history(2.0, 0));
         let jpeg = Arc::downgrade(&images.snapshot().unwrap().images[0].jpeg);
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(jpeg.upgrade().is_some());

@@ -334,7 +334,7 @@ impl NativeStation {
 
     fn next_sequence<'py>(&self, py: Python<'py>, revision: u64) -> PyResult<Bound<'py, PyAny>> {
         self.operation(py, move |station| async move {
-            Ok(station.next_sequence(revision).await)
+            station.next_sequence(revision).await
         })
     }
 

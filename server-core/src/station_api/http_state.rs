@@ -18,7 +18,7 @@ use super::events::{EventJournal, EventSubscription, StationEvent, StreamPayload
 use super::programs::{
     ArtifactLookup, CompilationRetention, ProgramArtifact, ProgramCompilation, ProgramStore,
 };
-use super::submissions::{LeaseSubmissions, ProgramSubmissionError};
+use super::submissions::{LeaseRevocations, LeaseSubmissions, ProgramSubmissionError};
 use super::telemetry::RunTelemetry;
 
 pub(super) const SHUTTING_DOWN: &str = "Station is shutting down";
@@ -42,6 +42,7 @@ pub(super) struct StationHttpState {
     pub(super) admission: AdmissionOwner,
     pub(super) instance_id: String,
     pub(super) lease_submissions: LeaseSubmissions,
+    pub(super) lease_revocations: LeaseRevocations,
     events: Arc<EventJournal>,
 }
 
@@ -68,6 +69,7 @@ impl StationHttpState {
             admission: AdmissionOwner::start(runtime, Arc::clone(&events)),
             instance_id: Uuid::new_v4().to_string(),
             lease_submissions: LeaseSubmissions::default(),
+            lease_revocations: LeaseRevocations::default(),
             events,
         }
     }
@@ -206,10 +208,6 @@ impl StationHttpState {
         revision: &mut Option<u64>,
     ) -> super::telemetry::RunUpdates {
         self.telemetry.updates(sequence, revision)
-    }
-
-    pub(super) fn replay_run_records(&self, mut after: u64) -> Vec<ServerMessage> {
-        self.telemetry.updates(&mut after, &mut None).records
     }
 
     pub(super) fn arms(&self) -> Option<&BTreeMap<String, LinkHandle>> {

@@ -51,6 +51,31 @@ pub struct LeaseAcquireRequest {
     pub take: bool,
 }
 
+/// Revoke the station lease using an identity stable across retries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LeaseRevokeRequest {
+    pub request_id: String,
+    pub station_instance_id: String,
+}
+
+/// Why the station could not acquire or revoke a lease.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LeaseRefusal {
+    /// The holder observed when the station refused the request.
+    Held {
+        status: LeaseStatus,
+    },
+    Denied {
+        reason: crate::RejectionReason,
+        detail: String,
+    },
+    Unavailable {
+        detail: String,
+    },
+}
+
 /// Report a required camera's availability under the current lease.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

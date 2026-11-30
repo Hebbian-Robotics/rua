@@ -21,6 +21,8 @@ const EVENT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const RETAINED_RECORDS: usize = 10_000;
 
+pub(crate) const EVENT_STREAM_CLOSED: &str = "the station event stream is closed";
+
 /// What the telemetry stream of a model loop's run reports.
 #[derive(Debug, Clone)]
 pub enum RunUpdate {
@@ -106,13 +108,19 @@ enum EventStreamState {
         since: tokio::time::Instant,
         error: String,
     },
+    Closed,
+}
+
+pub(crate) enum HandshakeError {
+    Closed,
+    Refused(String),
 }
 
 impl EventStreamState {
     fn disconnected_since(&self) -> Option<tokio::time::Instant> {
         match self {
             Self::Disconnected { since, .. } => Some(*since),
-            Self::Starting | Self::Streaming => None,
+            Self::Starting | Self::Streaming | Self::Closed => None,
         }
     }
 }
@@ -120,6 +128,7 @@ impl EventStreamState {
 #[derive(Default)]
 pub(crate) struct Inner {
     stream: EventStreamState,
+    stream_updates: Option<StreamUpdates>,
     connection_generation: u64,
     event_cursor: Option<String>,
     pub(crate) state: Option<StationState>,
@@ -142,17 +151,41 @@ impl Inner {
         matches!(self.stream, EventStreamState::Streaming)
     }
 
-    pub(crate) fn handshake_result(&self) -> Option<Result<(), String>> {
+    pub(crate) fn stream_closed(&self) -> bool {
+        matches!(self.stream, EventStreamState::Closed)
+    }
+
+    fn leave_live_stream(&mut self, next: EventStreamState) -> (bool, bool) {
+        let was_streaming = self.is_connected();
+        if was_streaming {
+            self.connection_generation = self.connection_generation.wrapping_add(1);
+        }
+        self.stream = next;
+        self.state = None;
+        let lease_lost = self.lease_state.lose();
+        self.lease_loss_status |= lease_lost;
+        (was_streaming, lease_lost)
+    }
+
+    fn stream_disconnected(&mut self, now: tokio::time::Instant, error: String) -> (bool, bool) {
+        self.leave_live_stream(EventStreamState::Disconnected {
+            since: self.stream.disconnected_since().unwrap_or(now),
+            error,
+        })
+    }
+
+    pub(crate) fn handshake_result(&self) -> Option<Result<(), HandshakeError>> {
         match &self.stream {
             EventStreamState::Streaming => Some(Ok(())),
+            EventStreamState::Closed => Some(Err(HandshakeError::Closed)),
             EventStreamState::Disconnected { error, .. } if self.connection_generation == 0 => {
-                Some(Err(error.clone()))
+                Some(Err(HandshakeError::Refused(error.clone())))
             }
             EventStreamState::Starting | EventStreamState::Disconnected { .. } => None,
         }
     }
 
-    fn observation_cursor(&self) -> (u64, u64) {
+    pub(crate) fn observation_cursor(&self) -> (u64, u64) {
         (self.state_count, self.connection_generation)
     }
 
@@ -224,12 +257,15 @@ impl Inner {
     }
 }
 
+struct StreamUpdates {
+    run: broadcast::Sender<RunUpdate>,
+    action_sequence: watch::Sender<Option<ActionSequenceRecord>>,
+}
+
 pub(crate) struct Shared {
     pub(crate) url: String,
     inner: Mutex<Inner>,
     changed: watch::Sender<u64>,
-    run_updates: broadcast::Sender<RunUpdate>,
-    action_sequence_updates: watch::Sender<Option<ActionSequenceRecord>>,
     lease_lost: watch::Sender<bool>,
 }
 
@@ -238,25 +274,37 @@ impl Shared {
         Self {
             url,
             inner: Mutex::new(Inner {
+                stream_updates: Some(StreamUpdates {
+                    // WHY: Leave room for live events that arrive while the caller finishes connecting.
+                    run: broadcast::channel(MAX_RUN_REPLAY_RECORDS * 2).0,
+                    action_sequence: watch::channel(None).0,
+                }),
                 run_after,
                 ..Inner::default()
             }),
             changed: watch::channel(0).0,
-            // WHY: Leave room for live events that arrive while the caller finishes connecting.
-            run_updates: broadcast::channel(MAX_RUN_REPLAY_RECORDS * 2).0,
-            action_sequence_updates: watch::channel(None).0,
             lease_lost: watch::channel(false).0,
         }
     }
 
     pub(crate) fn subscribe_run(&self) -> broadcast::Receiver<RunUpdate> {
-        self.run_updates.subscribe()
+        self.read(|inner| {
+            inner.stream_updates.as_ref().map_or_else(
+                || broadcast::channel(1).1,
+                |updates| updates.run.subscribe(),
+            )
+        })
     }
 
     pub(crate) fn subscribe_action_sequence(
         &self,
     ) -> watch::Receiver<Option<ActionSequenceRecord>> {
-        self.action_sequence_updates.subscribe()
+        self.read(|inner| {
+            inner.stream_updates.as_ref().map_or_else(
+                || watch::channel(inner.action_sequence.clone()).1,
+                |updates| updates.action_sequence.subscribe(),
+            )
+        })
     }
 
     pub(crate) fn observation_cursor(&self) -> (u64, u64) {
@@ -264,8 +312,10 @@ impl Shared {
     }
 
     pub(crate) async fn wait_for_observation(&self, cursor: (u64, u64)) {
-        self.wait_for(|inner| (inner.observation_cursor() != cursor).then_some(()))
-            .await;
+        self.wait_for(|inner| {
+            (inner.stream_closed() || inner.observation_cursor() != cursor).then_some(())
+        })
+        .await;
     }
 
     pub(crate) async fn wait_for_state_event(&self, instance: &str, sequence: u64) {
@@ -349,7 +399,7 @@ impl Shared {
         }
     }
 
-    fn publish_lease_loss_status(&self) {
+    pub(crate) fn publish_lease_loss_status(&self) {
         // INVARIANT: Acquire the watch lock with no station lock held. Sample the
         // latest state once publications are serialized so a late publisher cannot
         // overwrite a newer transition with its own snapshot.
@@ -410,28 +460,33 @@ impl Shared {
         }
     }
 
+    pub(crate) fn close_event_stream(&self) -> bool {
+        let Some((lease_lost, updates)) = self.update_stream(|inner| {
+            let (_, lease_lost) = inner.leave_live_stream(EventStreamState::Closed);
+            (lease_lost, inner.stream_updates.take())
+        }) else {
+            return false;
+        };
+        drop(updates);
+        lease_lost
+    }
+
+    // INVARIANT: A frame or transport error already being handled cannot reopen a closed reader.
+    fn update_stream<R>(&self, change: impl FnOnce(&mut Inner) -> R) -> Option<R> {
+        self.update(|inner| (!inner.stream_closed()).then(|| change(inner)))
+    }
+
     /// Keep the event stream open, reconnecting with its last delivered cursor.
     pub(crate) async fn keep_connected(&self) {
         let mut backoff = hebbian_contracts::Backoff::new(RECONNECT_DELAY_CAP);
         loop {
             let Err(error) = self.serve().await;
-            let (was_connected, lease_lost) = self.update(|inner| {
-                let was_connected = inner.is_connected();
-                if was_connected {
-                    inner.connection_generation = inner.connection_generation.wrapping_add(1);
-                }
-                inner.stream = EventStreamState::Disconnected {
-                    since: inner
-                        .stream
-                        .disconnected_since()
-                        .unwrap_or_else(tokio::time::Instant::now),
-                    error,
-                };
-                inner.state = None;
-                let lease_lost = inner.lease_state.lose();
-                inner.lease_loss_status |= lease_lost;
-                (was_connected, lease_lost)
-            });
+            let now = tokio::time::Instant::now();
+            let Some((was_connected, lease_lost)) =
+                self.update_stream(|inner| inner.stream_disconnected(now, error))
+            else {
+                return;
+            };
             if lease_lost {
                 self.publish_lease_loss_status();
             }
@@ -466,10 +521,6 @@ impl Shared {
                 .await
                 .map_err(|error| error.to_string())?
                 .map_err(|error| error.to_string())?;
-            if response.status() == reqwest::StatusCode::CONFLICT && cursor.is_some() {
-                self.update(|inner| inner.event_cursor = None);
-                continue;
-            }
             let run_instance = response
                 .headers()
                 .get("x-rua-run-cursor")
@@ -483,20 +534,17 @@ impl Shared {
             while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
                 decoder.push(&chunk);
                 while let Some(event) = decoder.next_event().map_err(|error| error.to_string())? {
-                    let update = self
-                        .apply_event(
-                            &client,
-                            &event.kind,
-                            event.identifier.as_deref(),
-                            &event.data,
-                            run_instance.as_deref(),
-                        )
-                        .await?;
+                    let update = self.apply_event(
+                        &event.kind,
+                        event.identifier.as_deref(),
+                        &event.data,
+                        run_instance.as_deref(),
+                    )?;
                     if matches!(update, StreamUpdate::SnapshotRequired) {
-                        let retry_without_cursor = self.update(|inner| {
+                        let retry_without_cursor = self.update_stream(|inner| {
                             inner.event_cursor.take().is_some() && !inner.is_connected()
                         });
-                        if retry_without_cursor {
+                        if retry_without_cursor == Some(true) {
                             continue 'snapshot;
                         }
                         return Err("Station event replay requires a snapshot".into());
@@ -507,9 +555,8 @@ impl Shared {
         }
     }
 
-    async fn apply_event(
+    fn apply_event(
         &self,
-        client: &reqwest::Client,
         kind: &str,
         event_id: Option<&str>,
         data: &str,
@@ -527,29 +574,7 @@ impl Shared {
                 station_instance_id,
                 ..
             } = snapshot;
-            let replay_after = run_instance
-                .is_none()
-                .then(|| self.read(|inner| inner.run_after))
-                .flatten();
-            let records: Vec<Incoming> = if let Some(after) = replay_after {
-                let url = format!("{}/run/records", self.url.trim_end_matches('/'));
-                client
-                    .get(url)
-                    .query(&[("after", after)])
-                    .timeout(HANDSHAKE_TIMEOUT)
-                    .send()
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .error_for_status()
-                    .map_err(|error| error.to_string())?
-                    .json()
-                    .await
-                    .map_err(|error| format!("Invalid run replay: {error}"))?
-            } else {
-                Vec::new()
-            };
-            // INVARIANT: A replay failure must leave the previous snapshot and cursor intact.
-            self.update(|inner| {
+            self.update_stream(|inner| {
                 inner.state = None;
                 inner.records.clear();
                 inner.record_order.clear();
@@ -557,14 +582,14 @@ impl Shared {
                 inner.run_after.get_or_insert(run_sequence);
                 inner.run_instance.get_or_insert(station_instance_id);
             });
-            for item in records.into_iter().chain(items) {
+            for item in items {
                 self.receive(item);
             }
         } else if kind == "run" {
             let message = serde_json::from_str(data).map_err(|error| error.to_string())?;
             self.receive(message);
             if let Some(instance) = run_instance {
-                self.update(|inner| inner.run_instance = Some(instance.to_owned()));
+                self.update_stream(|inner| inner.run_instance = Some(instance.to_owned()));
             }
             return Ok(StreamUpdate::Continue);
         } else if kind == "station" {
@@ -576,7 +601,7 @@ impl Shared {
         } else {
             return Ok(StreamUpdate::Continue);
         }
-        self.update(|inner| {
+        self.update_stream(|inner| {
             if let Some(event_id) = event_id.filter(|id| !id.is_empty()) {
                 inner.event_cursor = Some(event_id.to_owned());
             }
@@ -595,27 +620,38 @@ impl Shared {
             }
         };
         match *message {
-            ServerMessage::State { state } => self.update(|inner| {
-                inner.state = Some(*state);
-                inner.state_count += 1;
-            }),
-            ServerMessage::ActionSequenceState { action_sequence } => {
-                self.action_sequence_updates
-                    .send_replace(action_sequence.clone());
-                self.update(|inner| {
-                    inner.action_sequence = action_sequence;
-                    inner.action_sequence_revision += 1;
+            ServerMessage::State { state } => {
+                self.update_stream(|inner| {
+                    inner.state = Some(*state);
+                    inner.state_count += 1;
                 });
             }
+            ServerMessage::ActionSequenceState { action_sequence } => {
+                let sender = self
+                    .update_stream(|inner| {
+                        inner.action_sequence.clone_from(&action_sequence);
+                        inner.action_sequence_revision += 1;
+                        inner
+                            .stream_updates
+                            .as_ref()
+                            .map(|updates| updates.action_sequence.clone())
+                    })
+                    .flatten();
+                if let Some(sender) = sender {
+                    sender.send_replace(action_sequence);
+                }
+            }
             ServerMessage::Frame { arm, frame } => {
-                self.update(|inner| inner.keep_frame(&arm, &frame));
+                self.update_stream(|inner| inner.keep_frame(&arm, &frame));
             }
             ServerMessage::LeaseLost { .. } => {
-                self.update(|inner| {
+                let received = self.update_stream(|inner| {
                     inner.lease_state.lose();
                     inner.lease_loss_status = true;
                 });
-                self.publish_lease_loss_status();
+                if received.is_some() {
+                    self.publish_lease_loss_status();
+                }
             }
             ServerMessage::RunEvent {
                 seq,
@@ -645,14 +681,18 @@ impl Shared {
                 oldest_retained,
                 newest,
             } => {
-                self.update(|inner| inner.run_after = Some(newest));
-                let _ = self.run_updates.send(RunUpdate::Resync {
-                    oldest_retained,
-                    newest,
-                });
+                if self
+                    .update_stream(|inner| inner.run_after = Some(newest))
+                    .is_some()
+                {
+                    self.publish_run_update(RunUpdate::Resync {
+                        oldest_retained,
+                        newest,
+                    });
+                }
             }
             ServerMessage::Run { run } => {
-                let _ = self.run_updates.send(RunUpdate::Snapshot(run));
+                self.publish_run_update(RunUpdate::Snapshot(run));
             }
             ServerMessage::Hello { .. }
             | ServerMessage::ActionSequenceAccepted { .. }
@@ -665,15 +705,27 @@ impl Shared {
 
     /// Deliver a run record once, in order, after a resume or a duplicate.
     fn run_record(&self, seq: u64, update: RunUpdate) {
-        let fresh = self.update(|inner| {
+        let fresh = self.update_stream(|inner| {
             let fresh = inner.run_after.is_none_or(|previous| seq > previous);
             if fresh {
                 inner.run_after = Some(seq);
             }
             fresh
         });
-        if fresh {
-            let _ = self.run_updates.send(update);
+        if fresh == Some(true) {
+            self.publish_run_update(update);
+        }
+    }
+
+    fn publish_run_update(&self, update: RunUpdate) {
+        let sender = self.read(|inner| {
+            inner
+                .stream_updates
+                .as_ref()
+                .map(|updates| updates.run.clone())
+        });
+        if let Some(sender) = sender {
+            let _ = sender.send(update);
         }
     }
 }

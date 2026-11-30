@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { createStationHttpClient } from "../src/index.js";
+import { createStationHttpClient, stationRequest } from "../src/index.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -165,4 +165,45 @@ test("a plain-text HTTP rejection keeps the station's explanation", async () => 
     status: 422,
     message: "Failed to parse the request: unknown command",
   });
+});
+
+test("aborting a JSON request releases an unfinished response body", async () => {
+  let headersReceived: () => void = () => {};
+  let responseClosed: () => void = () => {};
+  const received = new Promise<void>((resolve) => {
+    headersReceived = resolve;
+  });
+  const closed = new Promise<void>((resolve) => {
+    responseClosed = resolve;
+  });
+  const server = createServer((_request, response) => {
+    response.on("close", responseClosed);
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.write('{"partial":');
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const originalFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+    const response = await originalFetch(...args);
+    headersReceived();
+    return response;
+  });
+  const controller = new AbortController();
+  try {
+    const request = stationRequest(`http://127.0.0.1:${address.port}/state`, {
+      signal: controller.signal,
+    });
+    const reason = new Error("Stop waiting for the response");
+    const rejection = expect(request).rejects.toBe(reason);
+    await received;
+    controller.abort(reason);
+    await rejection;
+    await closed;
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
 });

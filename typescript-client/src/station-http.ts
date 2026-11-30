@@ -1,8 +1,12 @@
+import { Effect } from "effect";
 import type { z } from "zod";
 import { apiSchemas } from "./generated/api-schemas.js";
-import { createStationApi } from "./generated/http-routes.js";
+import { createStationEffectApi } from "./generated/http-routes.js";
 import { CameraUnavailableError, StationHttpError } from "./station-errors.js";
-import { stationRequest } from "./station-request.js";
+import {
+  runStationEffect,
+  stationParsedJsonEffect,
+} from "./station-request.js";
 
 export const DEFAULT_STATION_URL = "http://127.0.0.1:8792";
 /** Default direct media address for clients opting out of forwarding. */
@@ -55,36 +59,41 @@ export function createStationHttpClient(
   options: { stationUrl?: string; mediaUrl?: string } = {},
 ) {
   const stationUrl = options.stationUrl ?? DEFAULT_STATION_URL;
-  const api = createStationApi(stationUrl, options.mediaUrl ?? stationUrl);
-  async function cameraProblem(name: string): Promise<string | null> {
-    try {
-      const status = apiSchemas.shape.MediaStatusReport.parse(
-        await stationRequest(new URL("/media/status", stationUrl)),
-      );
-      const camera = status.cameras[name];
-      return camera ? snapshotProblem(camera) : null;
-    } catch {
-      return null;
-    }
+  const api = createStationEffectApi(
+    stationUrl,
+    options.mediaUrl ?? stationUrl,
+  );
+  function cameraProblem(name: string) {
+    return stationParsedJsonEffect(
+      () => new URL("/media/status", stationUrl),
+      "GET",
+      apiSchemas.shape.MediaStatusReport.parse,
+    ).pipe(
+      Effect.map((status) => {
+        const camera = status.cameras[name];
+        return camera ? snapshotProblem(camera) : null;
+      }),
+      Effect.orElseSucceed(() => null),
+    );
   }
-  return {
-    /** Names of the cameras streaming now. */
-    async cameraNames(): Promise<string[]> {
-      return (await api.listCameras())
-        .filter(({ available }) => available)
-        .map(({ name }) => name);
-    },
-    /** The newest JPEG frame from a camera. */
-    async cameraJpeg(name: string): Promise<CameraJpeg> {
-      const response = await api.getCamera(name).catch(async (error) => {
-        if (error instanceof StationHttpError && error.status === 404)
-          throw new CameraUnavailableError(
-            name,
-            await api.listCameras().catch(() => []),
-            await cameraProblem(name),
-          );
-        throw error;
-      });
+
+  function cameraJpeg(name: string) {
+    return Effect.gen(function* () {
+      const response = yield* api.getCamera(name).pipe(
+        Effect.catch((error) => {
+          if (!(error instanceof StationHttpError && error.status === 404))
+            return Effect.fail(error);
+          return Effect.gen(function* () {
+            const listed = yield* api
+              .listCameras()
+              .pipe(Effect.orElseSucceed(() => []));
+            const problem = yield* cameraProblem(name);
+            return yield* Effect.fail(
+              new CameraUnavailableError(name, listed, problem),
+            );
+          });
+        }),
+      );
       const capturedAt =
         response.headers[CAPTURED_AT_HEADER.toLowerCase()] ?? null;
       return {
@@ -94,15 +103,36 @@ export function createStationHttpClient(
             ? BigInt(capturedAt)
             : null,
       };
+    });
+  }
+  return {
+    /** Names of the cameras streaming now. */
+    cameraNames(): Promise<string[]> {
+      return runStationEffect(
+        api
+          .listCameras()
+          .pipe(
+            Effect.map((cameras) =>
+              cameras
+                .filter(({ available }) => available)
+                .map(({ name }) => name),
+            ),
+          ),
+      );
     },
+    /** The newest JPEG frame from a camera. */
+    cameraJpeg: (name: string): Promise<CameraJpeg> =>
+      runStationEffect(cameraJpeg(name)),
     /** An invite to stream a phone as camera `phone_<label>`. */
     phoneInvite: (label: string): Promise<PhoneInvite> =>
-      api.phoneInvite({ label }),
+      runStationEffect(api.phoneInvite({ label })),
     /** The station's trace files, newest first. */
-    listTraces: (): Promise<TraceFile[]> => api.listTraces(),
+    listTraces: (): Promise<TraceFile[]> => runStationEffect(api.listTraces()),
     /** A trace file's bytes exactly as served: gzip-compressed. */
-    async downloadTrace(name: string): Promise<Uint8Array> {
-      return (await api.getTraceFile(name)).bytes;
+    downloadTrace(name: string): Promise<Uint8Array> {
+      return runStationEffect(
+        api.getTraceFile(name).pipe(Effect.map(({ bytes }) => bytes)),
+      );
     },
   };
 }

@@ -3,8 +3,8 @@ use hebbian_contracts::{
     ActionSequenceRecord, ActionSequenceRequest, ActionSequenceStartRequest, CameraListing,
     CommandAnswer, CommandCancellationRequest, CommandSubmissionRequest, CompilationArtifact,
     CompilationOutcome, GroupCommandSubmissionRequest, LeaseAcquireRequest, LeaseCameraReport,
-    LeaseGrant, LeaseToken, ObservationAnswer, ObservationRequest, OperationCompletion,
-    OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
+    LeaseGrant, LeaseRevokeRequest, LeaseToken, ObservationAnswer, ObservationRequest,
+    OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
     PosePreviewBatchResponse, RecordingStatus, RunCompiledProgramRequest, RunEvent,
     RunSpansRequest, SequenceCameraHistory, StationInstance, StationState, StreamGoalUpdateRequest,
     TraceFile,
@@ -310,6 +310,21 @@ impl Station {
     pub(crate) async fn renew_lease_http(&self, body: &LeaseToken) -> Result<()> {
         self.request(Method::POST, &self.server, &["leases", "renew"], Some(body))
             .await?;
+        Ok(())
+    }
+
+    /// Stop the current lease holder and revoke the station lease.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn revoke_lease_http(&self, body: &LeaseRevokeRequest) -> Result<()> {
+        self.request(
+            Method::POST,
+            &self.server,
+            &["leases", "revoke"],
+            Some(body),
+        )
+        .await?;
         Ok(())
     }
 

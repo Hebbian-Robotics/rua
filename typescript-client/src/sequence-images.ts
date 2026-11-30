@@ -1,34 +1,66 @@
+import { Effect, type Fiber } from "effect";
 import type { ApiSchemas } from "./generated/api-schemas.js";
 import type { SequenceImageHistory } from "./robot-tool-types.js";
+import { withUnrefTimers } from "./sdk-effect.js";
+
+export type SequenceImageSelection = { readonly executionId: string };
+
+type LatestSequence =
+  | { kind: "empty" }
+  | { kind: "submitting"; submission: symbol; callId: string }
+  | {
+      kind: "selected";
+      selection: SequenceImageSelection;
+      callId: string;
+      cached?: {
+        history: SequenceImageHistory;
+        expiresAt: number;
+        expiry: Fiber.Fiber<void>;
+      };
+    };
 
 export class SequenceImages {
-  private latest?: {
-    id: string;
-    callId: string;
-    cached?: {
-      history: SequenceImageHistory;
-      expiresAt: number;
-      expiry: ReturnType<typeof setTimeout>;
-    };
-  };
+  private latest: LatestSequence = { kind: "empty" };
 
   clear(): void {
-    clearTimeout(this.latest?.cached?.expiry);
-    delete this.latest;
+    if (this.latest.kind === "selected")
+      this.latest.cached?.expiry.interruptUnsafe();
+    this.latest = { kind: "empty" };
   }
 
-  select(id: string, callId: string): void {
+  beginSubmission(callId: string): symbol {
     this.clear();
-    this.latest = { id, callId };
+    const submission = Symbol();
+    this.latest = { kind: "submitting", submission, callId };
+    return submission;
   }
 
-  execution(): string | undefined {
-    return this.latest?.id;
-  }
-
-  cache(id: string, history: ApiSchemas["SequenceCameraHistory"]): void {
+  finishSubmission(
+    submission: symbol,
+    executionId?: string,
+  ): SequenceImageSelection | undefined {
     const latest = this.latest;
-    if (latest?.id !== id) return;
+    if (latest.kind !== "submitting" || latest.submission !== submission)
+      return undefined;
+    if (executionId === undefined) {
+      this.latest = { kind: "empty" };
+      return undefined;
+    }
+    const selection = { executionId };
+    this.latest = { kind: "selected", selection, callId: latest.callId };
+    return selection;
+  }
+
+  selection(): SequenceImageSelection | undefined {
+    return this.latest.kind === "selected" ? this.latest.selection : undefined;
+  }
+
+  cache(
+    selection: SequenceImageSelection,
+    history: ApiSchemas["SequenceCameraHistory"],
+  ): void {
+    const latest = this.latest;
+    if (latest.kind !== "selected" || latest.selection !== selection) return;
     const decoded: SequenceImageHistory = {
       callId: latest.callId,
       missedSamples: history.missed_samples,
@@ -50,11 +82,21 @@ export class SequenceImages {
     };
     const remaining =
       Math.min(300, Math.max(0, history.expires_in_seconds)) * 1000;
-    clearTimeout(latest.cached?.expiry);
-    const expiry = setTimeout(() => {
+    latest.cached?.expiry.interruptUnsafe();
+    if (remaining === 0) {
       delete latest.cached;
-    }, remaining);
-    if (typeof expiry === "object" && "unref" in expiry) expiry.unref();
+      return;
+    }
+    const expiry = Effect.runFork(
+      Effect.sleep(remaining).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (latest.cached?.expiry === expiry) delete latest.cached;
+          }),
+        ),
+        withUnrefTimers,
+      ),
+    );
     latest.cached = {
       expiresAt: performance.now() + remaining,
       expiry,
@@ -63,13 +105,12 @@ export class SequenceImages {
   }
 
   snapshot(): SequenceImageHistory | undefined {
-    if (
-      this.latest?.cached &&
-      this.latest.cached.expiresAt <= performance.now()
-    ) {
-      clearTimeout(this.latest.cached.expiry);
-      delete this.latest.cached;
+    const latest = this.latest;
+    if (latest.kind !== "selected") return undefined;
+    if (latest.cached && latest.cached.expiresAt <= performance.now()) {
+      latest.cached.expiry.interruptUnsafe();
+      delete latest.cached;
     }
-    return structuredClone(this.latest?.cached?.history);
+    return structuredClone(latest.cached?.history);
   }
 }

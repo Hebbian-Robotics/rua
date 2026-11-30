@@ -136,7 +136,10 @@ class ScriptedHttpStation:
                 await reader.readexactly(content_length)
             if path == "/events":
                 writer.write(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n"
+                    (
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                        f"X-RUA-Run-Cursor: {STATION_ID}\r\nCache-Control: no-cache\r\n\r\n"
+                    ).encode()
                 )
                 await writer.drain()
                 async with self.stream_arrived:
@@ -154,12 +157,22 @@ class ScriptedHttpStation:
                         },
                         writer,
                     )
+                run_cursor = headers.get("x-rua-run-cursor", "latest")
+                if run_cursor != "latest":
+                    after = int(run_cursor.rsplit(":", 1)[-1])
+                    for record in self.retained_run_records:
+                        sequence = record.get("seq")
+                        if isinstance(sequence, int) and sequence > after:
+                            writer.write(
+                                f"event: run\ndata: {json.dumps(record)}\n\n".encode()
+                            )
+                    await writer.drain()
                 await reader.read()
                 return
             if path == "/instance":
                 result: object = {"id": STATION_ID}
             elif path == "/state":
-                result = state_message(holder="agent")["state"]
+                result = state_message()["state"]
             elif method == "POST" and path == "/observations":
                 if self.capture_observation is not None:
                     result = await self.capture_observation()
@@ -170,13 +183,22 @@ class ScriptedHttpStation:
                         "cameras": {},
                         "missing_optional_cameras": [],
                     }
-            elif path.startswith("/run/records?"):
-                result = self.retained_run_records
             elif method == "POST" and path == "/leases":
                 if self.refuse_lease:
-                    body = b"The lease is held by 'x'."
+                    body = json.dumps(
+                        {
+                            "kind": "held",
+                            "status": {
+                                "holder": "agent",
+                                "label": "x",
+                                "required_cameras": [],
+                                "on_interruption": "wait_for_approval",
+                                "expires_in_seconds": 15,
+                            },
+                        }
+                    ).encode()
                     writer.write(
-                        b"HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: "
+                        b"HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
                         + str(len(body)).encode()
                         + b"\r\n\r\n"
                         + body

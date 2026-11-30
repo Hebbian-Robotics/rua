@@ -17,7 +17,6 @@ const snapshotEnvelope = z.object({
   run_sequence: z.int().nonnegative(),
   items: z.array(z.unknown()),
 });
-const replayEnvelope = z.array(z.unknown());
 const stationMessagesByKind = new Map<
   string,
   (typeof serverMessageSchema.options)[number]
@@ -63,10 +62,6 @@ export function parseStationEvent(event: StationEvent) {
     default:
       return { kind: "ignored_event", wireKind: event.kind } as const;
   }
-}
-
-export function parseRunReplay(payload: unknown): IncomingStationMessage[] {
-  return replayEnvelope.parse(payload).map(parseStationMessage);
 }
 
 /** Read events in order, awaiting application handling before reading more bytes. */

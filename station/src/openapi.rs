@@ -2,12 +2,12 @@ use hebbian_contracts::{
     ActionSequenceRecord, ActionSequenceRequest, ActionSequenceStartRequest, CameraListing,
     ClientMessage, CommandAnswer, CommandCancellationRequest, CommandSubmissionRequest,
     CompilationArtifact, CompilationOutcome, ControllerStatus, GroupCommandSubmissionRequest,
-    LeaseAcquireRequest, LeaseCameraReport, LeaseGrant, LeaseToken, MediaStatusReport,
-    ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus, PhoneInvite,
-    PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse, ReconnectRequest,
-    RecordingStatus, RoomAccess, RunCompiledProgramRequest, RunEvent, RunSpansRequest,
-    SequenceCameraHistory, ServerMessage, StationInstance, StationState, StreamGoalUpdateRequest,
-    TraceFile,
+    LeaseAcquireRequest, LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest,
+    LeaseToken, MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion,
+    OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
+    PosePreviewBatchResponse, ReconnectRequest, RecordingStatus, RoomAccess,
+    RunCompiledProgramRequest, RunEvent, RunSpansRequest, SequenceCameraHistory, ServerMessage,
+    StationInstance, StationState, StreamGoalUpdateRequest, TraceFile,
 };
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, SchemaGenerator};
@@ -33,6 +33,7 @@ pub struct Route {
     summary: &'static str,
     request: Option<SchemaOf>,
     reply: Reply,
+    lease_refusals: bool,
     sdk: bool,
 }
 
@@ -53,8 +54,14 @@ const fn route(
         summary,
         request,
         reply,
+        lease_refusals: false,
         sdk,
     }
+}
+
+const fn with_lease_refusals(mut route: Route) -> Route {
+    route.lease_refusals = true;
+    route
 }
 
 #[must_use]
@@ -97,7 +104,7 @@ pub fn routes() -> Vec<Route> {
             Reply::NoContent,
             true,
         ),
-        route(
+        with_lease_refusals(route(
             "acquire_lease_http",
             "post",
             "/leases",
@@ -105,7 +112,16 @@ pub fn routes() -> Vec<Route> {
             Some(schema_of::<LeaseAcquireRequest>),
             Reply::Json(schema_of::<LeaseGrant>),
             true,
-        ),
+        )),
+        with_lease_refusals(route(
+            "revoke_lease_http",
+            "post",
+            "/leases/revoke",
+            "Stop the current lease holder and revoke the station lease.",
+            Some(schema_of::<LeaseRevokeRequest>),
+            Reply::NoContent,
+            true,
+        )),
         route(
             "preview_poses",
             "post",
@@ -339,15 +355,6 @@ pub fn routes() -> Vec<Route> {
             Some(schema_of::<RunEvent>),
             Reply::NoContent,
             true,
-        ),
-        route(
-            "replay_run_records",
-            "get",
-            "/run/records",
-            "Replay retained run records after the `after` query cursor.",
-            None,
-            Reply::Json(schema_of::<Vec<ServerMessage>>),
-            false,
         ),
         route(
             "record_run_spans_http",
@@ -617,6 +624,18 @@ pub fn openapi_json() -> String {
                 "required": ["detail"],
             }}},
         });
+        if route.lease_refusals {
+            let schema = schema_of::<LeaseRefusal>(&mut generator);
+            for (status, description) in [
+                ("409", "Lease refused"),
+                ("503", "Lease service unavailable"),
+            ] {
+                responses[status] = json!({
+                    "description": description,
+                    "content": { "application/json": { "schema": schema } },
+                });
+            }
+        }
         operation["responses"] = responses;
         paths
             .entry(route.path.to_owned())

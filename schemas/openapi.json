@@ -3242,6 +3242,64 @@
           }
         ]
       },
+      "LeaseRefusal": {
+        "description": "Why the station could not acquire or revoke a lease.",
+        "oneOf": [
+          {
+            "description": "The holder observed when the station refused the request.",
+            "properties": {
+              "kind": {
+                "const": "held",
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/LeaseStatus"
+              }
+            },
+            "required": [
+              "kind",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "denied",
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/RejectionReason"
+              }
+            },
+            "required": [
+              "kind",
+              "reason",
+              "detail"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "unavailable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "detail"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "LeaseRequest": {
         "additionalProperties": false,
         "description": "The requested holder and interruption policy for a station lease.",
@@ -3269,6 +3327,23 @@
         "required": [
           "holder",
           "label"
+        ],
+        "type": "object"
+      },
+      "LeaseRevokeRequest": {
+        "additionalProperties": false,
+        "description": "Revoke the station lease using an identity stable across retries.",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "station_instance_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "station_instance_id"
         ],
         "type": "object"
       },
@@ -7153,6 +7228,26 @@
             },
             "description": "OK"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseRefusal"
+                }
+              }
+            },
+            "description": "Lease refused"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseRefusal"
+                }
+              }
+            },
+            "description": "Lease service unavailable"
+          },
           "default": {
             "content": {
               "application/json": {
@@ -7296,6 +7391,67 @@
           }
         },
         "summary": "Renew a current station lease.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/leases/revoke": {
+      "post": {
+        "operationId": "revoke_lease_http",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LeaseRevokeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseRefusal"
+                }
+              }
+            },
+            "description": "Lease refused"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseRefusal"
+                }
+              }
+            },
+            "description": "Lease service unavailable"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Stop the current lease holder and revoke the station lease.",
         "x-sdk": true,
         "x-server": "station"
       }
@@ -8288,47 +8444,6 @@
         },
         "summary": "Record a model-loop event.",
         "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/run/records": {
-      "get": {
-        "operationId": "replay_run_records",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/ServerMessage"
-                  },
-                  "type": "array"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Replay retained run records after the `after` query cursor.",
-        "x-sdk": false,
         "x-server": "station"
       }
     },

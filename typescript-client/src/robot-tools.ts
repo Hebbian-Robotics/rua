@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { match } from "ts-pattern";
 import { apiSchemas } from "./generated/api-schemas.js";
 import { modelOutcomes, robotToolContext } from "./generated/robot-tools.js";
@@ -17,7 +18,11 @@ import type {
   SequenceImageHistory,
   ToolCallWrapper,
 } from "./robot-tool-types.js";
-import { SequenceImages } from "./sequence-images.js";
+import { fromPromise, runSdkEffect } from "./sdk-effect.js";
+import {
+  type SequenceImageSelection,
+  SequenceImages,
+} from "./sequence-images.js";
 import {
   type Lease,
   newOperationId,
@@ -303,21 +308,7 @@ function createRobotToolsCore(
   formatter: OutputFormatter,
 ) {
   const { connection, lease, arm } = options;
-  function delay(milliseconds: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      signal?.throwIfAborted();
-      const timer = setTimeout(() => {
-        signal?.removeEventListener("abort", abort);
-        resolve();
-      }, milliseconds);
-      function abort(): void {
-        clearTimeout(timer);
-        reject(signal?.reason);
-      }
-      signal?.addEventListener("abort", abort, { once: true });
-    });
-  }
-
+  const signal = options.signal;
   const availableToolNames = new Map(
     catalog.tools.map(({ name }) => [name, name]),
   );
@@ -329,31 +320,31 @@ function createRobotToolsCore(
   )
     throw new Error("Camera names must be unique");
   const captureCameras = [...cameras, ...optionalCameras];
-  async function refreshSequenceImages(id: string): Promise<void> {
-    try {
-      const deadline = AbortSignal.timeout(2000);
-      const requestSignal = signal
-        ? AbortSignal.any([signal, deadline])
-        : deadline;
-      const history = await connection.getSequenceCameraHistory?.(
-        id,
+  function refreshSequenceImages(selection: SequenceImageSelection) {
+    return fromPromise(async (requestSignal) =>
+      connection.getSequenceCameraHistory?.(
+        selection.executionId,
         requestSignal,
-      );
-      if (history) tracking.sequenceImages.cache(id, history);
-    } catch {
+      ),
+    ).pipe(
+      Effect.tap((history) =>
+        Effect.sync(() => {
+          if (history) tracking.sequenceImages.cache(selection, history);
+        }),
+      ),
+      Effect.timeout(2000),
       // WHY: Optional camera evidence cannot change the operation's outcome.
-    }
+      Effect.ignore,
+    );
   }
 
-  const signal = options.signal;
-  const waitOptions = signal === undefined ? {} : { signal };
-
-  function stationState(fresh = false): Promise<StationState> {
-    return connection.waitForState(() => true, {
-      ...waitOptions,
-      fresh,
-      timeoutMilliseconds: 10_000,
-    });
+  function stationState() {
+    return fromPromise((signal) =>
+      connection.waitForState(() => true, {
+        signal,
+        timeoutMilliseconds: 10_000,
+      }),
+    );
   }
 
   function armOf(state: StationState): ArmState {
@@ -376,73 +367,76 @@ function createRobotToolsCore(
       );
   }
 
-  async function captureObservation(
+  function captureObservation(
     text: ObservationText,
     mode: "immediate" | "allow_camera_interlock" | "ready",
-  ): Promise<RobotObservation> {
-    const selection = {
-      arms: [],
-      required_cameras: [...cameras],
-      optional_cameras: [...optionalCameras],
-    };
-    const capture =
-      mode === "ready"
-        ? await lease.waitForObservation(selection, arm, 5000, signal)
-        : await connection.captureObservation(selection, signal);
-    switch (capture.status) {
-      case "observation_required_camera_unavailable":
-        throw new RequiredCameraUnavailable(capture.camera);
-      case "observation_arm_disconnected":
-        throw new Error(`Arm ${capture.arm} is disconnected`);
-      case "observation_revision_changed":
-        throw new ObservationChanged(capture.arm);
-      case "observation_wait_timed_out":
-        throw new ObservationWaitTimedOut();
-      case "observation_recovery_ended":
-        throw new ArmRecoveryEndedError(
-          `Arm ${capture.arm} is ${capture.mode}`,
-        );
-      case "observation_captured": {
-        const state = apiSchemas.shape.StationState.parse(capture.state);
-        requireNoInterlock(armOf(state), mode === "allow_camera_interlock");
-        const output: Extract<RobotOutput, { kind: "observation" }> = {
-          kind: "observation",
-          data: state,
-          selectedArm: arm,
-          notes: [
-            ...(text.extraLines ?? []),
-            ...(text.note ? [text.note] : []),
-          ],
-          cameras: Object.fromEntries(
-            Object.entries(capture.cameras).map(([name, frame]) => [
-              name,
-              Uint8Array.from(atob(frame.jpeg_base64), (character) =>
-                character.charCodeAt(0),
-              ),
-            ]),
-          ),
-          missingOptionalCameras: capture.missing_optional_cameras,
-        };
-        const content = formatter(structuredClone(output));
-        return {
-          data: state,
-          text: content.text,
-          cameras: content.cameras ?? {},
-          revisions: Object.fromEntries(
-            state.arms.map((candidate) => [candidate.arm, candidate.revision]),
-          ),
-        };
+  ) {
+    return Effect.gen(function* () {
+      const selection = {
+        arms: [],
+        required_cameras: [...cameras],
+        optional_cameras: [...optionalCameras],
+      };
+      const capture = yield* fromPromise((signal) =>
+        mode === "ready"
+          ? lease.waitForObservation(selection, arm, 5000, signal)
+          : connection.captureObservation(selection, signal),
+      );
+      switch (capture.status) {
+        case "observation_required_camera_unavailable":
+          throw new RequiredCameraUnavailable(capture.camera);
+        case "observation_arm_disconnected":
+          throw new Error(`Arm ${capture.arm} is disconnected`);
+        case "observation_revision_changed":
+          throw new ObservationChanged(capture.arm);
+        case "observation_wait_timed_out":
+          return yield* Effect.fail(new ObservationWaitTimedOut());
+        case "observation_recovery_ended":
+          throw new ArmRecoveryEndedError(
+            `Arm ${capture.arm} is ${capture.mode}`,
+          );
+        case "observation_captured": {
+          const state = apiSchemas.shape.StationState.parse(capture.state);
+          requireNoInterlock(armOf(state), mode === "allow_camera_interlock");
+          const output: Extract<RobotOutput, { kind: "observation" }> = {
+            kind: "observation",
+            data: state,
+            selectedArm: arm,
+            notes: [
+              ...(text.extraLines ?? []),
+              ...(text.note ? [text.note] : []),
+            ],
+            cameras: Object.fromEntries(
+              Object.entries(capture.cameras).map(([name, frame]) => [
+                name,
+                Uint8Array.from(atob(frame.jpeg_base64), (character) =>
+                  character.charCodeAt(0),
+                ),
+              ]),
+            ),
+            missingOptionalCameras: capture.missing_optional_cameras,
+          };
+          const content = formatter(structuredClone(output));
+          return {
+            data: state,
+            text: content.text,
+            cameras: content.cameras ?? {},
+            revisions: Object.fromEntries(
+              state.arms.map((candidate) => [
+                candidate.arm,
+                candidate.revision,
+              ]),
+            ),
+          };
+        }
       }
-    }
-    throw new Error(
-      `Unknown capture result ${JSON.stringify(capture satisfies never)}`,
-    );
+      throw new Error(
+        `Unknown capture result ${JSON.stringify(capture satisfies never)}`,
+      );
+    });
   }
 
-  function observe(
-    allowCameraInterlock = false,
-    text: ObservationText = {},
-  ): Promise<RobotObservation> {
+  function observe(allowCameraInterlock = false, text: ObservationText = {}) {
     return captureObservation(
       text,
       allowCameraInterlock ? "allow_camera_interlock" : "immediate",
@@ -454,28 +448,32 @@ function createRobotToolsCore(
    * again. Needs the lease; throws `LeaseLostError` once it is lost, and
    * `ArmRecoveryEndedError` when the arm is disabled or faulted.
    */
-  async function observeWhenReady(
-    text: ObservationText = {},
-  ): Promise<RobotObservation> {
-    while (true) {
-      if (tracking.isLost() || !lease.isHeld()) throw new LeaseLostError();
-      try {
-        const observation = await captureObservation(text, "ready");
-        const latest = armOf(await stationState());
-        if (tracking.isLost() || !lease.isHeld()) throw new LeaseLostError();
+  function observeWhenReady(text: ObservationText = {}) {
+    return Effect.gen(function* () {
+      while (true) {
+        if (tracking.isLost() || !lease.isHeld())
+          return yield* Effect.fail(new LeaseLostError());
+        const observation = yield* captureObservation(text, "ready").pipe(
+          Effect.catch((error) =>
+            error instanceof ObservationWaitTimedOut
+              ? Effect.succeed(null)
+              : Effect.fail(error),
+          ),
+        );
+        if (observation === null) continue;
+        const latest = armOf(yield* stationState());
+        if (tracking.isLost() || !lease.isHeld())
+          return yield* Effect.fail(new LeaseLostError());
         const revision = observation.revisions[arm];
         if (revision !== undefined && latest.revision <= revision)
           return observation;
-      } catch (error) {
-        if (!(error instanceof ObservationWaitTimedOut)) throw error;
       }
-    }
+    });
   }
 
   /** Factual conventions and the current station's robot description. */
-  async function context() {
-    const state = await stationState();
-    return {
+  const context = stationState().pipe(
+    Effect.map((state) => ({
       conventions: { ...robotToolContext },
       profile: state.robot,
       description: state.description,
@@ -493,226 +491,254 @@ function createRobotToolsCore(
       surfaceGuard: modelResponse(state.surface_guard),
       modelResultUnits:
         "Fields ending in _mm use millimeters and fields ending in _degrees use degrees; speeds use degrees per second in both inputs and outputs.",
-    };
+    })),
+  );
+
+  function executeCall(
+    item: ReturnType<typeof parseRobotToolCall>,
+    revisions: Readonly<Record<string, number>> | undefined,
+    traceContext: Parameters<Parameters<ToolCallWrapper>[1]>[0],
+  ) {
+    return match(item)
+      .with({ kind: "invalid" }, ({ call, error }) =>
+        Effect.sync(() => result(call, error, "incomplete")),
+      )
+      .with({ kind: "preview" }, (item) =>
+        Effect.gen(function* () {
+          const previewBatch = {
+            arm: item.arm,
+            poses: item.poses.map((pose) => ({
+              ...pose,
+              pose: {
+                ...pose.pose,
+                ...capMotion(pose.pose, options.motionLimits ?? {}),
+              },
+              id: newOperationId(),
+            })),
+          };
+          const response = yield* fromPromise((signal) =>
+            connection.previewPoses(previewBatch, signal),
+          );
+          const answersById = new Map(
+            response.results.map((candidate) => [
+              candidate.id,
+              candidate.answer,
+            ]),
+          );
+          return result(item.call, {
+            results: previewBatch.poses.map((candidate) => {
+              const answer = answersById.get(candidate.id);
+              if (answer === undefined)
+                throw new Error("Missing preview candidate result");
+              return { answer };
+            }),
+          });
+        }),
+      )
+      .with({ kind: "observe" }, (item) =>
+        Effect.gen(function* () {
+          yield* Effect.sleep(item.wait * 1000);
+          if (item.source === "last_sequence") {
+            const selection = tracking.sequenceImages.selection();
+            if (selection && !tracking.sequenceImages.snapshot())
+              yield* refreshSequenceImages(selection);
+            const history = tracking.sequenceImages.snapshot();
+            if (!history)
+              return result(
+                item.call,
+                "No sequence image history is available; none was captured or it expired.",
+                "incomplete",
+              );
+            return result(
+              item.call,
+              {
+                source: "last_sequence",
+                sequence_call_id: history.callId,
+                missed_samples: history.missedSamples,
+                truncated: history.truncated,
+                images: history.images.map((image) => ({
+                  camera: image.camera,
+                  elapsed_seconds: image.elapsedSeconds,
+                  retrieved_between_unix_seconds:
+                    image.retrievedBetweenUnixSeconds,
+                  boundary: image.boundary,
+                })),
+              },
+              "returned",
+              { sequenceImages: history },
+            );
+          }
+          const observation = yield* observe();
+          return result(item.call, observation.data, "returned", {
+            cameras: observation.cameras,
+          });
+        }),
+      )
+      .with({ kind: "rehome" }, (item) =>
+        fromPromise(() =>
+          lease.arm(arm, { traceContext, signal }).rehome(revisions?.[arm]),
+        ).pipe(Effect.map((answer) => toolCommandResult(item.call, answer))),
+      )
+      .with(
+        { kind: "message", message: { kind: "move_arms" } },
+        ({ call, message }) =>
+          fromPromise(() =>
+            lease.runGroup(
+              message.command,
+              message.expected_revisions,
+              signal,
+              traceContext,
+            ),
+          ).pipe(Effect.map((answer) => toolCommandResult(call, answer))),
+      )
+      .with(
+        { kind: "message", message: { kind: "command" } },
+        ({ call, message }) =>
+          fromPromise(() =>
+            lease.runCommand(
+              message.arm,
+              message.command,
+              message.expected_revision ?? undefined,
+              signal,
+              traceContext,
+            ),
+          ).pipe(Effect.map((answer) => toolCommandResult(call, answer))),
+      )
+      .with(
+        {
+          kind: "message",
+          message: { kind: "start_action_sequence" },
+        },
+        ({ call, message }) =>
+          Effect.gen(function* () {
+            const submission = tracking.sequenceImages.beginSubmission(call.id);
+            const { execution, selection } = yield* fromPromise(() =>
+              lease.startSequenceExecution(
+                capActionSequence(
+                  message.action_sequence,
+                  options.motionLimits,
+                ),
+                captureCameras,
+              ),
+            ).pipe(
+              Effect.map((execution) => ({
+                execution,
+                selection: tracking.sequenceImages.finishSubmission(
+                  submission,
+                  captureCameras.length ? execution.id : undefined,
+                ),
+              })),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  tracking.sequenceImages.finishSubmission(submission);
+                }),
+              ),
+            );
+            const sequence = yield* fromPromise((signal) =>
+              execution.wait({ signal }),
+            );
+            if (selection) yield* refreshSequenceImages(selection);
+            const outcomes = sequence.steps
+              .flat()
+              .map(({ record }) => modelRecordRule(record).class);
+            const modes = (yield* stationState()).arms
+              .filter((candidate) => sequence.arms.includes(candidate.arm))
+              .map((candidate) => candidate.mode);
+            return result(
+              call,
+              sequence,
+              sequence.phase.state === "completed" ? "returned" : "incomplete",
+              {
+                interruption: toolInterruption(
+                  outcomes.includes("faulted") || modes.includes("faulted"),
+                  outcomes.includes("interrupted") ||
+                    modes.includes("disconnected") ||
+                    modes.includes("reconnected"),
+                ),
+              },
+            );
+          }),
+      )
+      .exhaustive();
   }
 
-  async function execute(
+  function execute(
     calls: readonly RobotToolCall[],
     revisions?: Readonly<Record<string, number>>,
     wrap: ToolCallWrapper = (_call, run) => run(),
-  ): Promise<RobotToolResult[]> {
-    const parsed = calls.map((call) =>
-      parseRobotToolCall(call, {
-        arm,
-        sequenceScope: catalog.sequenceScope,
-        sequenceActions: catalog.sequenceActions,
-        availableToolNames,
-        revisions,
-      }),
-    );
-    signal?.throwIfAborted();
-    const outcomes = await Promise.allSettled(
-      parsed.map(async (item) => {
-        let started = false;
-        const outcome = await wrap(item.call, async (traceContext) => {
-          if (started)
-            throw new Error("A tool wrapper may run its call only once");
-          started = true;
-          try {
-            return await match(item)
-              .with({ kind: "invalid" }, ({ call, error }) =>
-                result(call, error, "incomplete"),
-              )
-              .with({ kind: "preview" }, async (item) => {
-                const previewBatch = {
-                  arm: item.arm,
-                  poses: item.poses.map((pose) => ({
-                    ...pose,
-                    pose: {
-                      ...pose.pose,
-                      ...capMotion(pose.pose, options.motionLimits ?? {}),
-                    },
-                    id: newOperationId(),
-                  })),
-                };
-                const response = await connection.previewPoses(previewBatch);
-                const answersById = new Map(
-                  response.results.map((candidate) => [
-                    candidate.id,
-                    candidate.answer,
-                  ]),
-                );
-                return result(item.call, {
-                  results: previewBatch.poses.map((candidate) => {
-                    const answer = answersById.get(candidate.id);
-                    if (answer === undefined)
-                      throw new Error("Missing preview candidate result");
-                    return { answer };
-                  }),
-                });
-              })
-              .with({ kind: "observe" }, async (item) => {
-                await delay(item.wait * 1000);
-                if (item.source === "last_sequence") {
-                  const execution = tracking.sequenceImages.execution();
-                  if (execution && !tracking.sequenceImages.snapshot())
-                    await refreshSequenceImages(execution);
-                  const history = tracking.sequenceImages.snapshot();
-                  if (!history)
-                    return result(
-                      item.call,
-                      "No sequence image history is available; none was captured or it expired.",
-                      "incomplete",
-                    );
-                  return result(
-                    item.call,
-                    {
-                      source: "last_sequence",
-                      sequence_call_id: history.callId,
-                      missed_samples: history.missedSamples,
-                      truncated: history.truncated,
-                      images: history.images.map((image) => ({
-                        camera: image.camera,
-                        elapsed_seconds: image.elapsedSeconds,
-                        retrieved_between_unix_seconds:
-                          image.retrievedBetweenUnixSeconds,
-                        boundary: image.boundary,
-                      })),
-                    },
-                    "returned",
-                    { sequenceImages: history },
-                  );
-                }
-                const observation = await observe();
-                return result(item.call, observation.data, "returned", {
-                  cameras: observation.cameras,
-                });
-              })
-              .with({ kind: "rehome" }, async (item) => {
-                return toolCommandResult(
-                  item.call,
-                  await lease
-                    .arm(arm, { traceContext })
-                    .rehome(revisions?.[arm]),
-                );
-              })
-              .with(
-                { kind: "message", message: { kind: "move_arms" } },
-                async ({ call, message }) =>
-                  toolCommandResult(
-                    call,
-                    await lease.runGroup(
-                      message.command,
-                      message.expected_revisions,
-                      undefined,
-                      traceContext,
-                    ),
-                  ),
-              )
-              .with(
-                { kind: "message", message: { kind: "command" } },
-                async ({ call, message }) =>
-                  toolCommandResult(
-                    call,
-                    await lease.runCommand(
-                      message.arm,
-                      message.command,
-                      message.expected_revision ?? undefined,
-                      undefined,
-                      traceContext,
-                    ),
-                  ),
-              )
-              .with(
-                { kind: "message", message: { kind: "start_action_sequence" } },
-                async ({ call, message }) => {
-                  tracking.sequenceImages.clear();
-                  const execution = await lease.startSequenceExecution(
-                    capActionSequence(
-                      message.action_sequence,
-                      options.motionLimits,
-                    ),
-                    captureCameras,
-                  );
-                  const sequenceId = execution.id;
-                  if (captureCameras.length)
-                    tracking.sequenceImages.select(sequenceId, call.id);
-                  const sequence = await execution.wait(waitOptions);
-                  if (captureCameras.length)
-                    await refreshSequenceImages(sequenceId);
-                  const outcomes = sequence.steps
-                    .flat()
-                    .map(({ record }) => modelRecordRule(record).class);
-                  const modes = (await stationState()).arms
-                    .filter((candidate) =>
-                      sequence.arms.includes(candidate.arm),
-                    )
-                    .map((candidate) => candidate.mode);
-                  return result(
-                    call,
-                    sequence,
-                    sequence.phase.state === "completed"
-                      ? "returned"
-                      : "incomplete",
-                    {
-                      interruption: toolInterruption(
-                        outcomes.includes("faulted") ||
-                          modes.includes("faulted"),
-                        outcomes.includes("interrupted") ||
-                          modes.includes("disconnected") ||
-                          modes.includes("reconnected"),
-                      ),
-                    },
-                  );
-                },
-              )
-              .exhaustive();
-          } catch (error) {
-            if (error instanceof StationRefusedError)
-              return result(item.call, error.detail, "incomplete");
-            if (error instanceof LeaseLostError)
-              return result(item.call, error.message, "incomplete", {
-                interruption: "interrupted",
-              });
-            throw error;
-          }
-        });
-        return outcome;
-      }),
-    );
-    signal?.throwIfAborted();
-    const results = outcomes.map((outcome, index) => {
-      if (outcome.status === "fulfilled") return outcome.value;
-      const call = calls[index];
-      if (!call) throw new Error("Missing tool call for batch result");
-      return result(
-        call,
-        `Tool call failed; its outcome may be unknown: ${String(outcome.reason)}`,
-        "incomplete",
-        { interruption: "interrupted" },
-      );
-    });
-    if (formatter === defaultFormatter) return results;
-    // WHY: Format after execution and error classification. A callback failure must
-    // propagate without retrying a command or being treated as a robot failure.
-    return results.map((result) => {
-      const content = formatter(
-        structuredClone({
-          kind: "result",
-          data: result.data,
-          call: result.call,
-          cameras: result.sequenceImages ? {} : result.cameras,
-          sequenceImages: result.sequenceImages,
+  ) {
+    return Effect.gen(function* () {
+      const parsed = calls.map((call) =>
+        parseRobotToolCall(call, {
+          arm,
+          sequenceScope: catalog.sequenceScope,
+          sequenceActions: catalog.sequenceActions,
+          availableToolNames,
+          revisions,
         }),
       );
-      return {
-        ...result,
-        text: content.text,
-        cameras: content.cameras,
-        get modelData() {
-          return parseModelData(this.text);
+      const results = yield* Effect.forEach(
+        parsed,
+        (item) => {
+          let started = false;
+          return fromPromise((wrapperSignal) =>
+            wrap(item.call, async (traceContext) => {
+              wrapperSignal.throwIfAborted();
+              if (started)
+                throw new Error("A tool wrapper may run its call only once");
+              started = true;
+              try {
+                return await runSdkEffect(
+                  executeCall(item, revisions, traceContext),
+                  wrapperSignal,
+                );
+              } catch (error) {
+                if (error instanceof StationRefusedError)
+                  return result(item.call, error.detail, "incomplete");
+                if (error instanceof LeaseLostError)
+                  return result(item.call, error.message, "incomplete", {
+                    interruption: "interrupted",
+                  });
+                throw error;
+              }
+            }),
+          ).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                result(
+                  item.call,
+                  `Tool call failed; its outcome may be unknown: ${String(error)}`,
+                  "incomplete",
+                  { interruption: "interrupted" },
+                ),
+              ),
+            ),
+          );
         },
-      };
+        { concurrency: "unbounded" },
+      );
+      if (formatter === defaultFormatter) return results;
+      // WHY: Format after execution and error classification. A callback failure must
+      // propagate without retrying a command or being treated as a robot failure.
+      return results.map((result): RobotToolResult => {
+        const content = formatter(
+          structuredClone({
+            kind: "result",
+            data: result.data,
+            call: result.call,
+            cameras: result.sequenceImages ? {} : result.cameras,
+            sequenceImages: result.sequenceImages,
+          }),
+        );
+        return {
+          ...result,
+          text: content.text,
+          cameras: content.cameras,
+          get modelData() {
+            return parseModelData(this.text);
+          },
+        };
+      });
     });
   }
 
@@ -721,41 +747,49 @@ function createRobotToolsCore(
    * disconnect or a recovery approval. False when the arm faulted first;
    * throws `LeaseLostError` when the lease is lost.
    */
-  async function waitForArmRecovery(): Promise<boolean> {
+  const waitForArmRecovery = Effect.gen(function* () {
     while (true) {
-      if (tracking.isLost()) throw new LeaseLostError();
-      const selected = armOf(await stationState());
+      if (tracking.isLost()) return yield* Effect.fail(new LeaseLostError());
+      const selected = armOf(yield* stationState());
       if (selected.mode === "faulted") return false;
       if (selected.mode === "holding" && armInterlocks(selected).length === 0)
         return true;
-      await nextStateOrBackstop();
+      // WHY: A fresh frame wakes recovery immediately. The timeout is a liveness backstop.
+      yield* fromPromise((signal) =>
+        connection.waitForState(() => true, {
+          signal,
+          fresh: true,
+          timeoutMilliseconds: 1000,
+        }),
+      ).pipe(
+        Effect.catch((error) =>
+          error instanceof StationTimeoutError
+            ? Effect.void
+            : Effect.fail(error),
+        ),
+      );
     }
-  }
-
-  /** Wake on the next state frame; the 1 s timer is only a liveness backstop. */
-  async function nextStateOrBackstop(): Promise<void> {
-    try {
-      await connection.waitForState(() => true, {
-        ...waitOptions,
-        fresh: true,
-        timeoutMilliseconds: 1000,
-      });
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (!(error instanceof StationTimeoutError)) throw error;
-    }
-  }
+  });
 
   return {
     tools: catalog.tools.map((tool) => ({
       ...structuredClone(tool),
       description: options.descriptions?.[tool.name] ?? tool.description,
     })),
-    observe,
-    observeWhenReady,
-    context,
-    execute,
-    waitForArmRecovery,
+    observe: (
+      allowCameraInterlock?: boolean,
+      text?: ObservationText,
+    ): Promise<RobotObservation> =>
+      runSdkEffect(observe(allowCameraInterlock, text), signal),
+    observeWhenReady: (text?: ObservationText): Promise<RobotObservation> =>
+      runSdkEffect(observeWhenReady(text), signal),
+    context: () => runSdkEffect(context, signal),
+    execute: (
+      calls: readonly RobotToolCall[],
+      revisions?: Readonly<Record<string, number>>,
+      wrap?: ToolCallWrapper,
+    ) => runSdkEffect(execute(calls, revisions, wrap), signal),
+    waitForArmRecovery: () => runSdkEffect(waitForArmRecovery, signal),
     /** Selected images from the latest sequence, retained for at most five minutes. */
     sequenceImages: () => tracking.sequenceImages.snapshot(),
     close: tracking.close,

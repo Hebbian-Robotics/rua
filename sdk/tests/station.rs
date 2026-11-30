@@ -245,6 +245,47 @@ async fn the_lease_is_exclusive_revoked_and_returned() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn retrying_revocation_does_not_revoke_a_replacement_lease() -> TestResult {
+    let station = TestStation::start().await?;
+    let holder = station.connect().await?;
+    let original = within(holder.acquire_lease(agent("original"))).await??;
+    let http = reqwest::Client::new();
+    let instance: serde_json::Value = http
+        .get(format!("{}/instance", station.url))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let revocation = json!({
+        "request_id": uuid::Uuid::new_v4().to_string(),
+        "station_instance_id": instance["id"],
+    });
+    let revoke_url = format!("{}/leases/revoke", station.url);
+    http.post(&revoke_url)
+        .json(&revocation)
+        .send()
+        .await?
+        .error_for_status()?;
+    within(original.lost()).await?;
+
+    let replacement = station.connect().await?;
+    let replacement_guard = within(replacement.acquire_lease(agent("replacement"))).await??;
+    http.post(&revoke_url)
+        .json(&revocation)
+        .send()
+        .await?
+        .error_for_status()?;
+    let attempted = station.connect().await?;
+    assert!(matches!(
+        within(attempted.acquire_lease(agent("later"))).await?,
+        Err(Error::LeaseHeldElsewhere(Some(status))) if status.label == "replacement"
+    ));
+    within(replacement_guard.return_lease()).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_joint_move_completes_and_the_arm_rests_at_the_target() -> TestResult {
     let station = TestStation::start().await?;
     let client = station.connect().await?;

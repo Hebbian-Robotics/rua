@@ -11981,6 +11981,80 @@ export const apiSchemas = z.object({
         ),
     ])
     .describe("The kind of controller holding the lease."),
+  LeaseRefusal: z
+    .union([
+      z
+        .object({
+          kind: z.literal("held"),
+          status: z
+            .object({
+              expires_in_seconds: z
+                .number()
+                .describe(
+                  "The lease lapses this long after its grant or last explicit renewal.",
+                ),
+              holder: z
+                .union([
+                  z
+                    .literal("agent")
+                    .describe(
+                      "A model loop, started from the terminal or the agent server.",
+                    ),
+                  z
+                    .literal("manual")
+                    .describe(
+                      "A person driving the arms from the viewer's manual controls.",
+                    ),
+                ])
+                .describe("The kind of controller holding the lease."),
+              label: z.string(),
+              on_interruption: z
+                .union([
+                  z
+                    .literal("wait_for_approval")
+                    .describe(
+                      "Keep the lease and wait for an operator's `approve_recovery`.",
+                    ),
+                  z.literal("return_lease").describe("Give the lease up."),
+                ])
+                .describe(
+                  "What happens to the lease when an arm is interrupted and needs an\noperator's approval to recover.",
+                ),
+              required_cameras: z
+                .array(
+                  z
+                    .string()
+                    .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
+                    .describe(
+                      "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                    ),
+                )
+                .describe("Cameras the holder cannot work without."),
+            })
+            .describe("The current lease, as everyone may see it."),
+        })
+        .describe("The holder observed when the station refused the request."),
+      z.object({
+        detail: z.string(),
+        kind: z.literal("denied"),
+        reason: z
+          .enum([
+            "arm_busy",
+            "not_enabled",
+            "stale_revision",
+            "interlocked",
+            "faulted",
+            "invalid_target",
+            "stream_ended",
+            "unreachable",
+            "lease_held_elsewhere",
+            "malformed",
+          ])
+          .describe("Why a command was not accepted."),
+      }),
+      z.object({ detail: z.string(), kind: z.literal("unavailable") }),
+    ])
+    .describe("Why the station could not acquire or revoke a lease."),
   LeaseRequest: z
     .object({
       holder: z
@@ -12025,6 +12099,12 @@ export const apiSchemas = z.object({
     .strict()
     .describe(
       "The requested holder and interruption policy for a station lease.",
+    ),
+  LeaseRevokeRequest: z
+    .object({ request_id: z.string(), station_instance_id: z.string() })
+    .strict()
+    .describe(
+      "Revoke the station lease using an identity stable across retries.",
     ),
   LeaseStatus: z
     .object({

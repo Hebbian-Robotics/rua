@@ -27,11 +27,10 @@ def read_event(lines: Iterator[str], name: str) -> tuple[str, dict[str, object]]
 @pytest.mark.server
 def test_expired_run_cursor_can_resume_live_state(server_binary: Path) -> None:
     with running_station(server_binary, enabled=False) as station:
-        with httpx2.stream(
-            "GET", f"{station.server}/events", headers={"X-RUA-Run-Cursor": "latest"}
-        ) as stream:
+        with httpx2.stream("GET", f"{station.server}/events") as stream:
             state_cursor, snapshot = read_event(stream.iter_lines(), "snapshot")
             instance = snapshot["station_instance_id"]
+            assert stream.headers["X-RUA-Run-Cursor"] == instance
             run_cursor = snapshot["run_sequence"]
 
         span = {
@@ -63,7 +62,7 @@ def test_expired_run_cursor_can_resume_live_state(server_binary: Path) -> None:
 
 
 @pytest.mark.server
-def test_station_restart_rejects_old_run_epoch_even_at_the_same_sequence(
+def test_station_restart_sends_a_snapshot_and_resyncs_the_old_run_epoch(
     server_binary: Path,
 ) -> None:
     with running_station(server_binary, enabled=False) as first:
@@ -73,7 +72,10 @@ def test_station_restart_rejects_old_run_epoch_even_at_the_same_sequence(
         httpx2.stream(
             "GET",
             f"{replacement.server}/events",
-            headers={"X-RUA-Run-Cursor": f"{old_instance}:0"},
+            headers={
+                "Last-Event-ID": f"{old_instance}:0",
+                "X-RUA-Run-Cursor": f"{old_instance}:0",
+            },
         ) as stream,
     ):
         stream.raise_for_status()

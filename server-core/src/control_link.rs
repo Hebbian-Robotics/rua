@@ -535,6 +535,20 @@ impl LinkHandle {
         self.shared.lease.acquire_stopping_arms(request, mode)
     }
 
+    pub(crate) fn begin_lease_revocation(
+        &self,
+        cancel_executions: impl FnOnce(&str),
+    ) -> Result<Option<crate::lease::PendingLeaseRevocation>, AcquireError> {
+        self.shared.lease.begin_revocation(cancel_executions)
+    }
+
+    pub(crate) fn finish_lease_revocation(
+        &self,
+        pending: crate::lease::PendingLeaseRevocation,
+    ) -> Result<(), AcquireError> {
+        self.shared.lease.finish_revocation(pending)
+    }
+
     #[must_use]
     pub fn retain_lease(&self, token: &str) -> bool {
         self.shared.lease.retain(Some(token), Instant::now())

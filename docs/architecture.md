@@ -82,7 +82,14 @@ path. The [simulator contract](simulators.md) describes how to attach an engine.
 
 ## Client SDKs
 
-The [Python SDK](../hebbian_rua/client/README.md) uses [PyO3 bindings](../python-bindings/src/lib.rs) to the [Rust client](../sdk/README.md). Both share station transport, leases, command execution and telemetry. The [TypeScript SDK](../typescript-client/README.md) uses the same contracts and implements its transport for browsers and Node.js.
+The [Python SDK](../hebbian_rua/client/README.md) uses [PyO3 bindings](../python-bindings/src/lib.rs) to the [Rust client](../sdk/README.md). Both share station transport, leases, command execution and telemetry. The [TypeScript SDK](../typescript-client/README.md) uses the same contracts and runs on browsers and Node.js, with Promises and `AbortSignal` at the public boundary.
+
+The TypeScript [station lifecycle](../typescript-client/src/station-lifecycle.ts)
+decides connection and lease transitions. The [connection adapter](../typescript-client/src/station-connection.ts)
+runs the reader and renewal in Effect scopes and publishes the resulting state.
+Rust uses [connection and lease variants](../sdk/src/connection.rs) and ties lease
+cleanup to its [acquisition and lease guards](../sdk/src/station.rs).
+
 Provider adapters handle model-specific messages. See the
 [Python adapters](../hebbian_rua/client/llm/) and
 [TypeScript agent](../examples/typescript/agent/README.md). Rust applications

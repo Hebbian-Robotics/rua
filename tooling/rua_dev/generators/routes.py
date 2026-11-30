@@ -300,12 +300,10 @@ def typescript_parser(schema: RouteSchema) -> str:
 def generate_typescript(operations: list[Operation]) -> str:
     lines = [
         f"// {HEADER}",
-        'import { Effect } from "effect";',
-        'import type { HttpClient } from "effect/http";',
         'import { z } from "zod";',
         "",
         'import { type ApiSchemas, apiSchemas } from "./api-schemas.js";',
-        'import { runStationEffect, stationBinaryEffect, stationParsedJsonEffect, stationVoidEffect } from "../station-request.js";',
+        'import { stationBinaryEffect, stationParsedJsonEffect, stationVoidEffect } from "../station-request.js";',
         "",
         "/** Effect-native station routes; the caller supplies the HTTP client service. */",
         "export function createStationEffectApi(stationUrl: string | URL, mediaUrl: string | URL) {",
@@ -324,7 +322,7 @@ def generate_typescript(operations: list[Operation]) -> str:
             for segment in operation.segments
         )
         base = "mediaUrl" if operation.direct_media else "stationUrl"
-        url = f"new URL(`/{path}`, {base})"
+        url = f"() => new URL(`/{path}`, {base})"
         body = ", body" if operation.body else ""
         lines += [
             f"    /** {operation.summary} */",
@@ -349,20 +347,6 @@ def generate_typescript(operations: list[Operation]) -> str:
         lines += ["    },"]
     lines += [
         "  };",
-        "}",
-        "",
-        "type PromiseRoutes<Routes> = {",
-        "  [Key in keyof Routes]: Routes[Key] extends (...args: infer Arguments) => Effect.Effect<infer Result, unknown, HttpClient.HttpClient>",
-        "    ? (...args: Arguments) => Promise<Result> : never;",
-        "};",
-        "",
-        "/** Promise adapter for the generated station routes. */",
-        "export function createStationApi(stationUrl: string | URL, mediaUrl: string | URL, signal?: AbortSignal) {",
-        "  const routes = createStationEffectApi(stationUrl, mediaUrl);",
-        "  return Object.fromEntries(Object.entries(routes).map(([name, route]) => [",
-        "    name,",
-        "    async (...args: unknown[]) => runStationEffect((route as (...args: unknown[]) => Effect.Effect<unknown, unknown, HttpClient.HttpClient>)(...args), signal),",
-        "  ])) as PromiseRoutes<typeof routes>;",
         "}",
     ]
     return "\n".join(lines) + "\n"

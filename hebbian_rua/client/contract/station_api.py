@@ -792,6 +792,24 @@ class LeaseHolder(StrEnum):
     manual = "manual"
 
 
+class LeaseRefusal3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    detail: str
+    kind: Literal["unavailable"] = "unavailable"
+
+
+class LeaseRevokeRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    request_id: str
+    station_instance_id: str
+
+
 class LeaseToken(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1744,6 +1762,16 @@ class UsageUpdateEvent(BaseModel):
     usage: RunUsage
 
 
+class LeaseRefusal2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    detail: str
+    kind: Literal["denied"] = "denied"
+    reason: RejectionReason
+
+
 class LeaseRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2401,6 +2429,25 @@ class LeaseGrant(BaseModel):
     lease_seconds: StrictFloat
     lease_token: str
     status: LeaseStatus
+
+
+class LeaseRefusal1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["held"] = "held"
+    status: LeaseStatus
+
+
+class LeaseRefusal(RootModel[LeaseRefusal1 | LeaseRefusal2 | LeaseRefusal3]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        LeaseRefusal1 | LeaseRefusal2 | LeaseRefusal3,
+        Field(description="Why the station could not acquire or revoke a lease."),
+    ]
 
 
 class LiveRun(BaseModel):

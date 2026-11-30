@@ -13,14 +13,14 @@ use hebbian_contracts::{
     ActionSequenceRecord, ActionSequenceRequest, ActionSequenceStartRequest, ArmRecord,
     CommandAnswer, CommandCancellationRequest, CommandOutcome, CommandRecord,
     CommandSubmissionRequest, GroupCommandSubmissionRequest, LeaseCameraReport, LeaseHolder,
-    LeaseStatus, LeaseToken, MoveArmsCommand, OnInterruption, PoseOrientation,
-    PosePreviewBatchRequest, PosePreviewCandidate, PoseProjection, PreviewAnswer, PreviewPose,
-    RejectionReason, RunCompiledProgramRequest, RunEvent, StationCommand, StationInstance,
-    StationState, TraceContext, TraceSpan,
+    LeaseRefusal, LeaseRevokeRequest, LeaseStatus, LeaseToken, MoveArmsCommand, OnInterruption,
+    PoseOrientation, PosePreviewBatchRequest, PosePreviewCandidate, PoseProjection, PreviewAnswer,
+    PreviewPose, RejectionReason, RunCompiledProgramRequest, RunEvent, StationCommand,
+    StationInstance, StationState, TraceContext, TraceSpan,
 };
 use tokio::sync::{broadcast, watch};
 
-use crate::connection::{RunUpdate, Shared};
+use crate::connection::{EVENT_STREAM_CLOSED, HandshakeError, RunUpdate, Shared};
 use crate::error::{Error, Result};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8792";
@@ -94,11 +94,14 @@ impl LeaseRequest {
     }
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+struct EventReader {
+    task: tokio::task::JoinHandle<()>,
+    runtime: tokio::runtime::Handle,
+}
 
-impl Drop for AbortOnDrop {
+impl Drop for EventReader {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
@@ -107,7 +110,7 @@ impl Drop for AbortOnDrop {
 #[derive(Clone)]
 pub struct Station {
     pub(crate) shared: Arc<Shared>,
-    reader: Arc<AbortOnDrop>,
+    reader: Arc<EventReader>,
     http: reqwest::Client,
     server: String,
     media_server: String,
@@ -207,10 +210,14 @@ impl Station {
         let shared = Arc::new(Shared::new(server.clone(), options.run_after));
         let run_updates = shared.subscribe_run();
         let task = Arc::clone(&shared);
-        let reader = tokio::spawn(async move { task.keep_connected().await });
+        let runtime = tokio::runtime::Handle::current();
+        let reader = runtime.spawn(async move { task.keep_connected().await });
         let station = Self {
             shared,
-            reader: Arc::new(AbortOnDrop(reader)),
+            reader: Arc::new(EventReader {
+                task: reader,
+                runtime,
+            }),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .build()?,
@@ -220,15 +227,25 @@ impl Station {
         Ok((station, run_updates))
     }
 
-    /// Stop the event reader for this station and its clones.
+    /// Stop the event reader and lease renewal for this station and its clones.
+    /// A held lease is marked lost locally and expires on the station unless
+    /// explicitly returned. Direct HTTP operations remain available.
     pub fn close_event_stream(&self) {
-        self.reader.0.abort();
+        let lease_lost = self.shared.close_event_stream();
+        self.reader.task.abort();
+        if lease_lost {
+            // WHY: The caller may hold a read borrow on the lease-loss watch.
+            let shared = Arc::clone(&self.shared);
+            self.reader.runtime.spawn(async move {
+                shared.publish_lease_loss_status();
+            });
+        }
     }
 
     /// Wait for the first usable stream handshake.
     ///
     /// # Errors
-    /// The initial connection failed or the connection deadline elapsed.
+    /// The event stream was closed, the initial connection failed, or the deadline elapsed.
     pub async fn wait_until_connected(&self) -> Result<()> {
         // INVARIANT: A refused connection fails at once; a slow one gets CONNECT_TIMEOUT.
         let connected = tokio::time::timeout(
@@ -238,26 +255,23 @@ impl Station {
         )
         .await
         .map_err(|_| Error::Connection(format!("no connection to {}", self.shared.url)))?;
-        connected.map_err(|error| {
-            Error::Connection(format!(
+        connected.map_err(|error| match error {
+            HandshakeError::Closed => Error::Connection(EVENT_STREAM_CLOSED.into()),
+            HandshakeError::Refused(error) => Error::Connection(format!(
                 "no station answered at {}: {error}. Check that `serve` is running and the station URL and port are right",
                 self.shared.url
-            ))
-        })?;
-        Ok(())
+            )),
+        })
     }
 
     /// The station's latest state: pushed ten times a second, so this is cached.
     ///
     /// # Errors
-    /// [`Error::Timeout`] when no state arrives.
+    /// [`Error::Timeout`] when no state arrives or [`Error::Connection`] when the event stream is closed.
     pub async fn state(&self) -> Result<StationState> {
-        tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            self.shared.wait_for(|inner| inner.state.clone()),
-        )
-        .await
-        .map_err(|_| Error::Timeout("the station state"))
+        tokio::time::timeout(CONNECT_TIMEOUT, self.wait_for_live_state(|_| true))
+            .await
+            .map_err(|_| Error::Timeout("the station state"))?
     }
 
     /// Waits for a state frame that satisfies `predicate`, for example every arm
@@ -265,18 +279,35 @@ impl Station {
     /// latest frame first.
     ///
     /// # Errors
-    /// [`Error::Timeout`] when no frame satisfies it in time.
+    /// [`Error::Timeout`] when no frame satisfies it in time or [`Error::Connection`] when the event stream is closed.
     pub async fn wait_for_state(
+        &self,
+        predicate: impl FnMut(&StationState) -> bool,
+    ) -> Result<StationState> {
+        tokio::time::timeout(REPLY_TIMEOUT, self.wait_for_live_state(predicate))
+            .await
+            .map_err(|_| Error::Timeout("the awaited station state"))?
+    }
+
+    async fn wait_for_live_state(
         &self,
         mut predicate: impl FnMut(&StationState) -> bool,
     ) -> Result<StationState> {
-        tokio::time::timeout(
-            REPLY_TIMEOUT,
-            self.shared
-                .wait_for(|inner| inner.state.clone().filter(&mut predicate)),
-        )
-        .await
-        .map_err(|_| Error::Timeout("the awaited station state"))
+        loop {
+            let (cursor, state) = self
+                .shared
+                .wait_for(|inner| {
+                    if inner.stream_closed() {
+                        return Some(Err(Error::Connection(EVENT_STREAM_CLOSED.into())));
+                    }
+                    Some(Ok((inner.observation_cursor(), inner.state.clone()?)))
+                })
+                .await?;
+            if predicate(&state) {
+                return Ok(state);
+            }
+            self.shared.wait_for_observation(cursor).await;
+        }
     }
 
     /// Current state frame and reconnect generation, captured under one lock.
@@ -291,14 +322,23 @@ impl Station {
     }
 
     /// Wait for the next sequence snapshot after a caller's last revision.
-    pub async fn next_sequence(&self, revision: u64) -> (u64, Option<ActionSequenceRecord>) {
+    ///
+    /// # Errors
+    /// [`Error::Connection`] when the event stream is closed.
+    pub async fn next_sequence(
+        &self,
+        revision: u64,
+    ) -> Result<(u64, Option<ActionSequenceRecord>)> {
         self.shared
             .wait_for(|inner| {
+                if inner.stream_closed() {
+                    return Some(Err(Error::Connection(EVENT_STREAM_CLOSED.into())));
+                }
                 (inner.action_sequence_revision > revision).then(|| {
-                    (
+                    Ok((
                         inner.action_sequence_revision,
                         inner.action_sequence.clone(),
-                    )
+                    ))
                 })
             })
             .await
@@ -320,13 +360,15 @@ impl Station {
     }
 
     /// The current or most recent action sequence, as the station pushes it. A slow reader
-    /// sees the newest value, not every intermediate one.
+    /// sees the newest value, not every intermediate one. The channel closes
+    /// when the event reader closes.
     #[must_use]
     pub fn action_sequence_updates(&self) -> watch::Receiver<Option<ActionSequenceRecord>> {
         self.shared.subscribe_action_sequence()
     }
 
     /// Live run telemetry from now on; use [`Station::connect_with`] to resume.
+    /// The channel closes when the event reader closes.
     #[must_use]
     pub fn run_updates(&self) -> broadcast::Receiver<RunUpdate> {
         self.shared.subscribe_run()
@@ -358,7 +400,8 @@ impl Station {
             ));
         };
         let mut acquisition = LeaseAcquisition {
-            pending: Some(&self.shared),
+            station: self,
+            phase: LeaseAcquisitionPhase::Reserved,
         };
         let submission = hebbian_contracts::LeaseAcquireRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
@@ -379,11 +422,11 @@ impl Station {
         let grant = loop {
             match self.acquire_lease_http(&submission).await {
                 Ok(grant) => break grant,
-                Err(Error::Http { status: 409, body })
-                    if body.starts_with("The lease is held by ") =>
-                {
-                    let status = self.get_state().await.ok().and_then(|state| state.lease);
-                    return Err(Error::LeaseHeldElsewhere(status.map(Box::new)));
+                Err(Error::Http { status: 409, body }) => {
+                    if let Ok(LeaseRefusal::Held { status }) = serde_json::from_str(&body) {
+                        return Err(Error::LeaseHeldElsewhere(Some(Box::new(status))));
+                    }
+                    return Err(Error::Http { status: 409, body });
                 }
                 Err(Error::Connection(_)) if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -394,17 +437,26 @@ impl Station {
         let token = LeaseToken {
             lease_token: grant.lease_token.clone(),
         };
-        self.renew_lease_http(&token).await?;
-        if !self
-            .shared
-            .install_lease(acquisition_generation, grant.lease_token.clone())
-        {
-            let _ = self.release_lease_http(&token).await;
-            return Err(Error::Connection(
-                "the station connection was lost while acquiring the lease".into(),
-            ));
+        acquisition.phase = LeaseAcquisitionPhase::Granted(grant.lease_token.clone());
+        let installation = self.renew_lease_http(&token).await.and_then(|()| {
+            if self
+                .shared
+                .install_lease(acquisition_generation, grant.lease_token.clone())
+            {
+                Ok(())
+            } else {
+                Err(Error::Connection(
+                    "the station connection was lost while acquiring the lease".into(),
+                ))
+            }
+        });
+        if let Err(error) = installation {
+            if self.release_lease_http(&token).await.is_ok() {
+                acquisition.phase = LeaseAcquisitionPhase::Reserved;
+            }
+            return Err(error);
         }
-        acquisition.pending = None;
+        acquisition.phase = LeaseAcquisitionPhase::Installed;
         let renewal = self.start_lease_renewal(grant.lease_token.clone(), grant.lease_seconds);
         Ok(LeaseGuard {
             station: self.clone(),
@@ -415,6 +467,17 @@ impl Station {
         })
     }
 
+    fn release_lease_in_background(&self, lease_token: String) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let station = self.clone();
+            runtime.spawn(async move {
+                let _ = station
+                    .release_lease_http(&LeaseToken { lease_token })
+                    .await;
+            });
+        }
+    }
+
     fn start_lease_renewal(
         &self,
         token: String,
@@ -423,59 +486,54 @@ impl Station {
         let station = self.clone();
         tokio::spawn(async move {
             let interval = Duration::from_secs_f64((lease_seconds / 3.0).max(0.1));
-            loop {
-                tokio::time::sleep(interval).await;
-                let Some(observable) = station.shared.observes_lease(&token) else {
-                    break;
-                };
-                let renewed = if observable {
-                    matches!(
-                        tokio::time::timeout(
-                            interval,
-                            station.renew_lease_http(&LeaseToken {
-                                lease_token: token.clone()
-                            })
+            let renew = async {
+                loop {
+                    tokio::time::sleep(interval).await;
+                    let Some(observable) = station.shared.observes_lease(&token) else {
+                        break;
+                    };
+                    let renewed = if observable {
+                        matches!(
+                            tokio::time::timeout(
+                                interval,
+                                station.renew_lease_http(&LeaseToken {
+                                    lease_token: token.clone()
+                                })
+                            )
+                            .await,
+                            Ok(Ok(()))
                         )
-                        .await,
-                        Ok(Ok(()))
-                    )
-                } else {
-                    false
-                };
-                if !renewed {
-                    station.shared.lose_lease_if_held_by(&token);
-                    break;
+                    } else {
+                        false
+                    };
+                    if !renewed {
+                        station.shared.lose_lease_if_held_by(&token);
+                        break;
+                    }
                 }
+            };
+            tokio::select! {
+                () = station.shared.wait_for_lease_loss(&token) => {}
+                () = renew => {}
             }
         })
     }
 
-    /// The operator's override: end whoever holds the lease. Returns once the
-    /// station reports that no one holds it, so an acquire right after succeeds.
+    /// Revoke the current holder and wait for the station to confirm the stop.
     ///
     /// # Errors
-    /// Connection failures, or [`Error::Timeout`] when the return is not seen.
+    /// The station could not be reached or refused to revoke the lease.
     pub async fn revoke_lease(&self) -> Result<()> {
-        let guard = self
-            .take_lease(LeaseRequest::new(LeaseHolder::Agent, "operator override"))
-            .await?;
-        // CONSTRAINT: The cached frame can predate the take and show no holder, so only a frame
-        // received after the take's reply counts.
-        let (after_take, _) = self.shared.observation_cursor();
-        drop(guard);
-        tokio::time::timeout(
-            REPLY_TIMEOUT,
-            self.shared.wait_for(|inner| {
-                (inner.state_count > after_take
-                    && inner
-                        .state
-                        .as_ref()
-                        .is_some_and(|state| state.lease.is_none()))
-                .then_some(())
-            }),
-        )
-        .await
-        .map_err(|_| Error::Timeout("the lease return"))
+        let held_token = self.shared.lease_token();
+        let request = LeaseRevokeRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            station_instance_id: self.get_station_instance().await?.id,
+        };
+        retry_operation_request(|| self.revoke_lease_http(&request)).await?;
+        if let Some(token) = held_token {
+            self.shared.lose_lease_if_held_by(&token);
+        }
+        Ok(())
     }
 
     async fn run_single_submission(
@@ -512,7 +570,7 @@ impl Station {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            station_instance_id: self.command_completion_station().await?.id,
+            station_instance_id: self.get_station_instance().await?.id,
             arm: arm.to_owned(),
             command,
             lease_token,
@@ -535,17 +593,6 @@ impl Station {
             || self.submit_command_http(&submission),
         )
         .await
-    }
-
-    async fn command_completion_station(&self) -> Result<StationInstance> {
-        let instance = self.get_station_instance().await?;
-        if instance.supports_operation_completion == Some(true) {
-            Ok(instance)
-        } else {
-            Err(Error::Connection(
-                "Update the station to use command completion".to_owned(),
-            ))
-        }
     }
 
     async fn submit_and_finish_command<
@@ -666,19 +713,26 @@ impl Station {
     /// Wait for a command's record to finish, across reconnects.
     ///
     /// # Errors
-    /// [`Error::Connection`] when the station stays unreachable for 30 s.
+    /// [`Error::Connection`] when the event stream closes before the record arrives
+    /// or the station stays unreachable for 30 s.
     pub async fn wait_for_outcome(&self, command_id: &str) -> Result<CommandRecord> {
         let finished = self.shared.wait_for(|inner| {
-            inner
+            if let Some(record) = inner
                 .record(command_id)
-                .filter(|arm_record| !arm_record.record.is_pending())
-                .cloned()
+                .filter(|record| !record.record.is_pending())
+            {
+                Some(Ok(record.clone()))
+            } else {
+                inner
+                    .stream_closed()
+                    .then(|| Err(Error::Connection(EVENT_STREAM_CLOSED.into())))
+            }
         });
         let ArmRecord {
             arm: command_arm,
             record,
         } = tokio::select! {
-            record = finished => record,
+            record = finished => record?,
             () = self.unreachable_too_long() => {
                 return Err(Error::Connection(format!(
                     "{} has been unreachable for too long",
@@ -916,7 +970,7 @@ impl LeaseGuard {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            station_instance_id: self.station.command_completion_station().await?.id,
+            station_instance_id: self.station.get_station_instance().await?.id,
             command,
             lease_token: Some(self.lease_token.clone()),
             trace_context: options.trace_context,
@@ -1326,15 +1380,8 @@ impl LeaseGuard {
     }
 
     fn release_in_background(&self) {
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let station = self.station.clone();
-            let token = LeaseToken {
-                lease_token: self.lease_token.clone(),
-            };
-            runtime.spawn(async move {
-                let _ = station.release_lease_http(&token).await;
-            });
-        }
+        self.station
+            .release_lease_in_background(self.lease_token.clone());
     }
 
     fn clear_local_lease(&self) -> bool {
@@ -1414,15 +1461,27 @@ impl Drop for PendingHttpCommand {
     }
 }
 
-/// Release the local acquisition reservation when its future ends.
+enum LeaseAcquisitionPhase {
+    Reserved,
+    Granted(String),
+    Installed,
+}
+
+/// A grant stays owned by its acquisition until the connection installs it.
 struct LeaseAcquisition<'a> {
-    pending: Option<&'a Shared>,
+    station: &'a Station,
+    phase: LeaseAcquisitionPhase,
 }
 
 impl Drop for LeaseAcquisition<'_> {
     fn drop(&mut self) {
-        if let Some(shared) = self.pending {
-            shared.finish_lease_acquisition();
+        match std::mem::replace(&mut self.phase, LeaseAcquisitionPhase::Installed) {
+            LeaseAcquisitionPhase::Reserved => self.station.shared.finish_lease_acquisition(),
+            LeaseAcquisitionPhase::Granted(token) => {
+                self.station.shared.finish_lease_acquisition();
+                self.station.release_lease_in_background(token);
+            }
+            LeaseAcquisitionPhase::Installed => {}
         }
     }
 }

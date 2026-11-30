@@ -11,7 +11,7 @@ use async_compression::tokio::bufread::GzipEncoder;
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path as UrlPath, Query, Request, State};
+use axum::extract::{Path as UrlPath, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -27,8 +27,8 @@ use super::admission::{AdmissionClosed, AdmissionState};
 use super::http_state::{SHUTTING_DOWN, SnapshotSubscription, StationHttpState};
 use super::parse_operation_id;
 use super::submissions::{
-    Admission, CommandOutcomeUnknown, OperationId, PendingAdmission, SubmissionCompletion,
-    TerminalMotion, wait_for_outcome,
+    Admission, CommandOutcomeUnknown, OperationId, PendingAdmission, RequestReservation,
+    SubmissionCompletion, TerminalMotion, wait_for_outcome,
 };
 
 const WORKER_THREADS: usize = 2;
@@ -164,6 +164,7 @@ fn router(station_state: Arc<StationHttpState>) -> Router {
         .route("/pose_previews", post(preview_poses))
         .route("/leases", post(acquire_lease))
         .route("/leases/renew", post(renew_lease))
+        .route("/leases/revoke", post(revoke_lease))
         .route(
             "/compilations/compile",
             post(super::program_http::compile_action_sequence),
@@ -186,7 +187,6 @@ fn router(station_state: Arc<StationHttpState>) -> Router {
         .route("/instance", get(station_instance))
         .route("/events", get(stream_events))
         .route("/run/events", post(record_run_event))
-        .route("/run/records", get(replay_run_records))
         .route("/run/spans", post(record_run_spans))
         .route("/operations/{id}/cancel", post(cancel_operation))
         .route("/traces", get(list_traces))
@@ -1078,18 +1078,6 @@ async fn record_run_event(
     axum::http::StatusCode::NO_CONTENT
 }
 
-#[derive(serde::Deserialize)]
-struct RunReplayQuery {
-    after: u64,
-}
-
-async fn replay_run_records(
-    State(station_state): State<Arc<StationHttpState>>,
-    Query(query): Query<RunReplayQuery>,
-) -> Json<Vec<ServerMessage>> {
-    Json(station_state.replay_run_records(query.after))
-}
-
 async fn record_run_spans(
     State(station_state): State<Arc<StationHttpState>>,
     Json(request): Json<hebbian_contracts::RunSpansRequest>,
@@ -1200,7 +1188,6 @@ async fn forward_run_events(
     mut changes: tokio::sync::watch::Receiver<()>,
     start: RunReplayStart,
     window: super::RunReplayWindow,
-    event_kind: &'static str,
 ) {
     use axum::response::sse::Event;
     let mut sequence = match start {
@@ -1211,7 +1198,7 @@ async fn forward_run_events(
         && sender
             .send(
                 Event::default()
-                    .event(event_kind)
+                    .event("run")
                     .json_data(ServerMessage::RunResync {
                         oldest_retained: window.oldest_retained,
                         newest: window.newest,
@@ -1233,7 +1220,7 @@ async fn forward_run_events(
         );
         for message in messages {
             if sender
-                .send(Event::default().event(event_kind).json_data(message))
+                .send(Event::default().event("run").json_data(message))
                 .await
                 .is_err()
             {
@@ -1254,68 +1241,47 @@ async fn stream_events(
     use axum::response::IntoResponse;
     use axum::response::sse::Event;
     let cursor = parse_event_cursor(&headers)?;
-    let run_cursor = headers.get(RUN_CURSOR_HEADER);
+    let run_start = parse_run_cursor(headers.get(RUN_CURSOR_HEADER), &station_state.instance_id)?;
     let run_changes = station_state.subscribe_run();
     let run_window = station_state.run_replay_window();
-    let run_start = if run_cursor.is_none() && cursor.is_some() {
-        // WHY: Legacy SDKs resume with only a state cursor and deduplicate run records themselves.
-        RunReplayStart::Resume(run_window.oldest_retained.saturating_sub(1))
+    let replay = cursor.and_then(|(instance, sequence)| {
+        if instance != station_state.instance_id {
+            return None;
+        }
+        match station_state.subscribe_after(sequence) {
+            EventSubscription::Replay { events, updates } => Some((events, updates)),
+            EventSubscription::ResyncRequired => None,
+        }
+    });
+    let (initial, updates) = if let Some((events, updates)) = replay {
+        let initial = events
+            .iter()
+            .map(|event| encode_station_event(&station_state.instance_id, event))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        (initial, updates)
     } else {
-        parse_run_cursor(run_cursor, &station_state.instance_id)?
-    };
-    let run_event_kind = if run_cursor.is_some() {
-        "run"
-    } else {
-        "station"
-    };
-    let (initial, updates) = match cursor {
-        None => {
-            let SnapshotSubscription {
+        let SnapshotSubscription {
+            sequence,
+            items,
+            updates,
+        } = station_state.subscribe_with_snapshot().ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Station snapshot is not ready".to_owned(),
+            )
+        })?;
+        let event = Event::default()
+            .event("snapshot")
+            .id(format!("{}:{sequence}", station_state.instance_id))
+            .json_data(hebbian_contracts::StationEventSnapshot {
+                station_instance_id: station_state.instance_id.clone(),
                 sequence,
-                items,
-                updates,
-            } = station_state.subscribe_with_snapshot().ok_or_else(|| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Station snapshot is not ready".to_owned(),
-                )
-            })?;
-            let event = Event::default()
-                .event("snapshot")
-                .id(format!("{}:{sequence}", station_state.instance_id))
-                .json_data(hebbian_contracts::StationEventSnapshot {
-                    station_instance_id: station_state.instance_id.clone(),
-                    sequence,
-                    run_sequence: run_window.newest,
-                    items: items.iter().map(AsRef::as_ref).collect(),
-                })
-                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-            (vec![event], updates)
-        }
-        Some((instance, sequence)) if instance == station_state.instance_id => {
-            match station_state.subscribe_after(sequence) {
-                EventSubscription::Replay { events, updates } => (
-                    events
-                        .iter()
-                        .map(|event| encode_station_event(&station_state.instance_id, event))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
-                    updates,
-                ),
-                EventSubscription::ResyncRequired => {
-                    return Err((
-                        axum::http::StatusCode::CONFLICT,
-                        "Event cursor is no longer retained; request a new snapshot".to_owned(),
-                    ));
-                }
-            }
-        }
-        Some(_) => {
-            return Err((
-                axum::http::StatusCode::CONFLICT,
-                "Station instance changed; request a new snapshot".to_owned(),
-            ));
-        }
+                run_sequence: run_window.newest,
+                items: items.iter().map(AsRef::as_ref).collect(),
+            })
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        (vec![event], updates)
     };
     let (sender, receiver) = tokio::sync::mpsc::channel(64);
     let station_instance = axum::http::HeaderValue::from_str(&station_state.instance_id)
@@ -1329,18 +1295,16 @@ async fn stream_events(
         tokio::select! {
             () = sender.closed() => {}
             () = forward_state_events(&sender, &station_state.instance_id, updates) => {}
-            () = forward_run_events(&sender, &station_state, run_changes, run_start, run_window, run_event_kind) => {}
+            () = forward_run_events(&sender, &station_state, run_changes, run_start, run_window) => {}
         }
     });
     let mut response =
         axum::response::sse::Sse::new(tokio_stream::wrappers::ReceiverStream::new(receiver))
             .keep_alive(axum::response::sse::KeepAlive::default())
             .into_response();
-    if run_cursor.is_some() {
-        response
-            .headers_mut()
-            .insert(RUN_CURSOR_HEADER, station_instance);
-    }
+    response
+        .headers_mut()
+        .insert(RUN_CURSOR_HEADER, station_instance);
     Ok(response)
 }
 
@@ -1356,9 +1320,7 @@ async fn station_instance(
 async fn acquire_lease(
     State(station_state): State<Arc<StationHttpState>>,
     Json(input): Json<hebbian_contracts::LeaseAcquireRequest>,
-) -> Result<Json<hebbian_contracts::LeaseGrant>, (StatusCode, String)> {
-    use crate::station_api::submissions::LeaseReservation;
-
+) -> Result<Response, (StatusCode, String)> {
     let id = station_state.validate_submission_id(&input.station_instance_id, &input.request_id)?;
     let links = station_state
         .arms()
@@ -1373,58 +1335,140 @@ async fn acquire_lease(
         StatusCode::SERVICE_UNAVAILABLE,
         "Station arms are not ready".to_owned(),
     ))?;
-    let response = match station_state.lease_submissions.reserve(id, input.clone()) {
-        LeaseReservation::Conflict => {
-            return Err((
-                StatusCode::CONFLICT,
-                "Request ID already used for a different lease request".to_owned(),
-            ));
+    let reservation = station_state.lease_submissions.reserve(id, input.clone());
+    let outcome = run_lease_request(reservation, move |completion| {
+        tokio::task::spawn_blocking(move || {
+            let result = (|| {
+                if input.request.holder == hebbian_contracts::LeaseHolder::Manual {
+                    super::interlocks::manual_control_ready_without_waiting(&links).map_err(
+                        |detail| hebbian_contracts::LeaseRefusal::Denied {
+                            reason: hebbian_contracts::RejectionReason::ArmBusy,
+                            detail,
+                        },
+                    )?;
+                }
+                let mode = if input.take {
+                    crate::lease::AcquireMode::Takeover
+                } else {
+                    crate::lease::AcquireMode::WaitOrFail
+                };
+                link.acquire_lease(input.request, mode)
+                    .map_err(lease_refusal)
+            })();
+            completion.publish(result);
+        });
+    })
+    .await?;
+    Ok(match outcome {
+        Ok(grant) => Json(grant).into_response(),
+        Err(refusal) => lease_refusal_response(refusal),
+    })
+}
+
+async fn revoke_lease(
+    State(station_state): State<Arc<StationHttpState>>,
+    Json(input): Json<hebbian_contracts::LeaseRevokeRequest>,
+) -> Result<Response, (StatusCode, String)> {
+    let id = station_state.validate_submission_id(&input.station_instance_id, &input.request_id)?;
+    let link = station_state.lease_link()?.clone();
+    let reservation = station_state.lease_revocations.reserve(id, input);
+    let outcome = run_lease_request(reservation, move |completion| {
+        tokio::spawn(async move {
+            let result = revoke_current_lease(&station_state, link).await;
+            completion.publish(result);
+        });
+    })
+    .await?;
+    Ok(match outcome {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(refusal) => lease_refusal_response(refusal),
+    })
+}
+
+async fn revoke_current_lease(
+    station: &StationHttpState,
+    link: LinkHandle,
+) -> Result<(), hebbian_contracts::LeaseRefusal> {
+    let admission_link = link.clone();
+    let pending = station
+        .admission
+        .decide(move |state| {
+            admission_link.begin_lease_revocation(|token| {
+                state.executions.cancel_owner(token);
+            })
+        })
+        .await
+        .map_err(|error| lease_unavailable(admission_unavailable(error).1))?
+        .map_err(lease_refusal)?;
+    if let Some(pending) = pending {
+        tokio::task::spawn_blocking(move || link.finish_lease_revocation(pending))
+            .await
+            .map_err(|_| lease_unavailable("Lease revocation outcome is unknown".to_owned()))?
+            .map_err(lease_refusal)?;
+    }
+    Ok(())
+}
+
+async fn run_lease_request<Reply: Clone>(
+    reservation: RequestReservation<Reply, hebbian_contracts::LeaseRefusal>,
+    start: impl FnOnce(SubmissionCompletion<Reply, hebbian_contracts::LeaseRefusal>),
+) -> Result<Result<Reply, hebbian_contracts::LeaseRefusal>, (StatusCode, String)> {
+    let response = match reservation {
+        RequestReservation::Conflict => {
+            return Ok(Err(hebbian_contracts::LeaseRefusal::Denied {
+                reason: hebbian_contracts::RejectionReason::Malformed,
+                detail: "Request ID already used for a different lease request".to_owned(),
+            }));
         }
-        LeaseReservation::Expired => {
+        RequestReservation::Expired => {
             return Err((
                 StatusCode::GONE,
                 "Lease request outcome is no longer retained".to_owned(),
             ));
         }
-        LeaseReservation::Full => {
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Too many lease acquisitions are still in flight".to_owned(),
-            ));
+        RequestReservation::Full => {
+            return Ok(Err(lease_unavailable(
+                "Too many lease requests are still in flight".to_owned(),
+            )));
         }
-        LeaseReservation::Existing(response) => response,
-        LeaseReservation::New(sender) => SubmissionCompletion::start(
+        RequestReservation::Existing(response) => response,
+        RequestReservation::New(sender) => SubmissionCompletion::start(
             sender,
-            "Lease worker failed; outcome is unknown".to_owned(),
-            |completion| {
-                tokio::task::spawn_blocking(move || {
-                    let result = (|| {
-                        if input.request.holder == hebbian_contracts::LeaseHolder::Manual {
-                            super::interlocks::manual_control_ready_without_waiting(&links)?;
-                        }
-                        let mode = if input.take {
-                            crate::lease::AcquireMode::Takeover
-                        } else {
-                            crate::lease::AcquireMode::WaitOrFail
-                        };
-                        link.acquire_lease(input.request, mode)
-                            .map_err(|error| error.to_string())
-                    })();
-                    completion.publish(result);
-                });
-            },
+            lease_unavailable("Lease worker failed; outcome is unknown".to_owned()),
+            start,
         ),
     };
-    wait_for_outcome(response)
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Lease outcome is unknown".to_owned(),
-            )
-        })?
-        .map(Json)
-        .map_err(|detail| (StatusCode::CONFLICT, detail))
+    wait_for_outcome(response).await.map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Lease outcome is unknown".to_owned(),
+        )
+    })
+}
+
+fn lease_refusal(error: crate::lease::AcquireError) -> hebbian_contracts::LeaseRefusal {
+    match error {
+        crate::lease::AcquireError::Held(status) => {
+            hebbian_contracts::LeaseRefusal::Held { status }
+        }
+        crate::lease::AcquireError::StopFailed { reason, detail } => {
+            hebbian_contracts::LeaseRefusal::Denied { reason, detail }
+        }
+        crate::lease::AcquireError::Unavailable(_) => lease_unavailable(error.to_string()),
+    }
+}
+
+fn lease_unavailable(detail: String) -> hebbian_contracts::LeaseRefusal {
+    hebbian_contracts::LeaseRefusal::Unavailable { detail }
+}
+
+fn lease_refusal_response(refusal: hebbian_contracts::LeaseRefusal) -> Response {
+    let status = match refusal {
+        hebbian_contracts::LeaseRefusal::Held { .. }
+        | hebbian_contracts::LeaseRefusal::Denied { .. } => StatusCode::CONFLICT,
+        hebbian_contracts::LeaseRefusal::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    (status, Json(refusal)).into_response()
 }
 
 pub(crate) async fn execute_pose_previews(
@@ -1677,7 +1721,7 @@ mod event_stream_tests {
     }
 
     #[tokio::test]
-    async fn initial_stream_requires_state_and_old_instances_require_resync() {
+    async fn snapshot_recovery_requires_a_ready_station_state() {
         let station_state = station();
         let error = stream_events(State(Arc::clone(&station_state)), HeaderMap::new())
             .await
@@ -1690,18 +1734,23 @@ mod event_stream_tests {
                 .await
                 .is_ok()
         );
+        let mut headers = HeaderMap::new();
+        headers.insert("last-event-id", HeaderValue::from_static("old-instance:1"));
+        assert!(
+            stream_events(State(Arc::clone(&station_state)), headers.clone())
+                .await
+                .is_ok()
+        );
         station_state.invalidate_station_state();
         let error = stream_events(State(Arc::clone(&station_state)), HeaderMap::new())
             .await
             .err()
             .unwrap();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
-        let mut headers = HeaderMap::new();
-        headers.insert("last-event-id", HeaderValue::from_static("old-instance:1"));
         let error = stream_events(State(station_state), headers)
             .await
             .err()
             .unwrap();
-        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 }

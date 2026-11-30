@@ -9,6 +9,7 @@ import {
 } from "effect/http";
 import { z } from "zod";
 
+import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import { StationHttpError, StationTimeoutError } from "./station-errors.js";
 
 const errorBodySchema = z.object({ detail: z.string() });
@@ -64,8 +65,25 @@ function stationHttpError(
   );
 }
 
+function requireSuccessfulResponse(
+  status: number,
+  contentType: string | undefined,
+  readBody: Effect.Effect<string, unknown>,
+) {
+  return status >= 200 && status < 300
+    ? Effect.void
+    : readBody.pipe(
+        Effect.orElseSucceed(() => ""),
+        Effect.flatMap((body) =>
+          Effect.fail(stationHttpError(status, body, contentType)),
+        ),
+      );
+}
+
+type StationUrl = URL | (() => URL);
+
 function stationResponseEffect<Result>(
-  url: URL,
+  url: StationUrl,
   method: HttpMethod.HttpMethod,
   body: unknown,
   consume: (
@@ -74,40 +92,28 @@ function stationResponseEffect<Result>(
 ): Effect.Effect<Result, unknown, HttpClient.HttpClient> {
   return Effect.gen(function* () {
     const client = HttpClient.withScope(yield* HttpClient.HttpClient);
-    const request = yield* Effect.try({
-      try: () => {
-        const initial = HttpClientRequest.make(method)(url);
-        return body === undefined
-          ? initial
-          : HttpClientRequest.bodyText(
-              initial,
-              JSON.stringify(body),
-              "application/json",
-            );
-      },
-      catch: (error) => error,
+    const request = yield* attempt(() => {
+      const initial = HttpClientRequest.make(method)(
+        typeof url === "function" ? url() : url,
+      );
+      return body === undefined
+        ? initial
+        : HttpClientRequest.bodyText(
+            initial,
+            JSON.stringify(body),
+            "application/json",
+          );
     });
     const response = yield* client.execute(request);
-    if (response.status < 200 || response.status >= 300) {
-      const errorBody = yield* response.text.pipe(
-        Effect.orElseSucceed(() => ""),
-      );
-      return yield* Effect.fail(
-        stationHttpError(
-          response.status,
-          errorBody,
-          response.headers["content-type"],
-        ),
-      );
-    }
+    yield* requireSuccessfulResponse(
+      response.status,
+      response.headers["content-type"],
+      response.text,
+    );
     return yield* consume(response);
   }).pipe(
     Effect.scoped,
-    Effect.timeoutOrElse({
-      duration: HTTP_TIMEOUT_MILLISECONDS,
-      orElse: () =>
-        Effect.fail(new StationTimeoutError("Station request timed out")),
-    }),
+    withHttpTimeout,
     Effect.provideService(HttpClient.TracerPropagationEnabled, false),
     Effect.mapError((error) =>
       HttpClientError.isHttpClientError(error) &&
@@ -120,35 +126,24 @@ function stationResponseEffect<Result>(
   );
 }
 
-/** Fetch and decode a JSON response within the current Effect HTTP scope. */
-export function stationJsonEffect(
-  url: URL,
-  method: HttpMethod.HttpMethod = "GET",
-  body?: unknown,
-): Effect.Effect<unknown, unknown, HttpClient.HttpClient> {
-  return stationResponseEffect(url, method, body, (response) => response.json);
-}
-
 /** Decode a JSON route response at the HTTP boundary. */
 export function stationParsedJsonEffect<Result>(
-  url: URL,
+  url: StationUrl,
   method: HttpMethod.HttpMethod,
   parse: (payload: unknown) => Result,
   body?: unknown,
 ): Effect.Effect<Result, unknown, HttpClient.HttpClient> {
-  return stationJsonEffect(url, method, body).pipe(
-    Effect.flatMap((payload) =>
-      Effect.try({
-        try: () => parse(payload),
-        catch: (error) => error,
-      }),
-    ),
-  );
+  return stationResponseEffect(
+    url,
+    method,
+    body,
+    (response) => response.json,
+  ).pipe(Effect.flatMap((payload) => attempt(() => parse(payload))));
 }
 
 /** Read a binary response before releasing its HTTP scope. */
 export function stationBinaryEffect(
-  url: URL,
+  url: StationUrl,
   method: HttpMethod.HttpMethod,
   body?: unknown,
 ) {
@@ -164,82 +159,49 @@ export function stationBinaryEffect(
 
 /** Send a request whose successful response has no body. */
 export function stationVoidEffect(
-  url: URL,
+  url: StationUrl,
   method: HttpMethod.HttpMethod,
   body?: unknown,
 ) {
   return stationResponseEffect(url, method, body, () => Effect.void);
 }
 
-/** Execute a generated route using the ordinary Promise interface. */
-export async function runStationEffect<Result>(
-  operation: Effect.Effect<Result, unknown, HttpClient.HttpClient>,
+function withHttpTimeout<Value, Failure, Requirements>(
+  operation: Effect.Effect<Value, Failure, Requirements>,
+) {
+  return operation.pipe(
+    Effect.timeoutOrElse({
+      duration: HTTP_TIMEOUT_MILLISECONDS,
+      orElse: () =>
+        Effect.fail(new StationTimeoutError("Station request timed out")),
+    }),
+  );
+}
+
+export function runStationEffect<Value>(
+  operation: Effect.Effect<Value, unknown, HttpClient.HttpClient>,
   signal?: AbortSignal,
-): Promise<Result> {
-  signal?.throwIfAborted();
-  try {
-    const result = await Effect.runPromise(
-      operation.pipe(
-        provideStationHttpClient,
-        Effect.match({
-          onFailure: (error) => ({ kind: "failure" as const, error }),
-          onSuccess: (value) => ({ kind: "success" as const, value }),
-        }),
-      ),
-      { signal },
-    );
-    if (result.kind === "failure") throw result.error;
-    return result.value;
-  } catch (error) {
-    signal?.throwIfAborted();
-    throw error;
-  }
+): Promise<Value> {
+  return runSdkEffect(operation.pipe(provideStationHttpClient), signal);
 }
 
-/** Fetch from the station, throwing `StationHttpError` for an error status. */
-export async function stationFetch(
-  url: string | URL,
-  init?: RequestInit,
-): Promise<Response> {
-  const deadline = AbortSignal.timeout(HTTP_TIMEOUT_MILLISECONDS);
-  const response = await fetch(url, {
-    ...init,
-    signal: init?.signal ? AbortSignal.any([deadline, init.signal]) : deadline,
-  });
-  if (!response.ok) {
-    const body = await response.text().catch(() => "");
-    throw stationHttpError(
-      response.status,
-      body,
-      response.headers.get("content-type") ?? undefined,
-    );
-  }
-  return response;
-}
-
-/**
- * Fetch JSON from the station; a failed request throws a `StationHttpError`
- * with the station's JSON detail or plain-text explanation when supplied.
- */
-export async function stationRequest(
+/** Fetch JSON using browser-relative URLs and standard Fetch options. */
+export function stationRequest(
   url: string | URL,
   init?: RequestInit,
 ): Promise<unknown> {
-  return (await stationFetch(url, init)).json();
-}
-
-/** RequestInit for a JSON body, or none when there is no body. */
-export function jsonRequestInit(
-  method: string,
-  body?: unknown,
-  signal?: AbortSignal,
-): RequestInit {
-  return body === undefined
-    ? { method, signal }
-    : {
-        method,
-        signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      };
+  const request = Effect.gen(function* () {
+    const signal = yield* Effect.abortSignal;
+    const response = yield* fromPromise(() => fetch(url, { ...init, signal }));
+    yield* requireSuccessfulResponse(
+      response.status,
+      response.headers.get("content-type") ?? undefined,
+      fromPromise(() => response.text()),
+    );
+    return yield* fromPromise(() => response.json());
+  });
+  return runSdkEffect(
+    withHttpTimeout(Effect.scoped(request)),
+    init?.signal ?? undefined,
+  );
 }

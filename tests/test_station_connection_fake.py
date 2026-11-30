@@ -115,7 +115,7 @@ def test_lease_granted_after_stream_disconnect_is_released() -> None:
     run(exercise)
 
 
-def test_refused_lease_reports_the_current_holder_even_if_stream_is_stale() -> None:
+def test_refused_lease_reports_the_holder_at_refusal() -> None:
     async def exercise() -> None:
         async with (
             scripted_http_station() as station,

@@ -16,7 +16,9 @@ Commands return outcomes; check them before proceeding to another action.
 A control lease expires if the holding client stops renewing it. The station
 stops the arms and releases the expired lease after they confirm the stop.
 If the stop cannot be confirmed, control stays fenced for explicit recovery.
-Changing the holder of an active lease requires an explicit handoff.
+Changing the holder of an active lease requires an explicit handoff. Revoking
+a lease stops the current holder’s work and leaves control available once the
+station confirms the arms have stopped.
 
 After losing a lease, inspect the command outcome and reacquire control before
 sending motion. If the connection drops before the station confirms

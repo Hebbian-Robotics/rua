@@ -79,8 +79,13 @@ impl<Request, Reply, Failure> Default for RequestRegistry<Request, Reply, Failur
     }
 }
 
-pub type LeaseSubmissions =
-    RequestRegistry<hebbian_contracts::LeaseAcquireRequest, hebbian_contracts::LeaseGrant>;
+pub type LeaseSubmissions = RequestRegistry<
+    hebbian_contracts::LeaseAcquireRequest,
+    hebbian_contracts::LeaseGrant,
+    hebbian_contracts::LeaseRefusal,
+>;
+pub type LeaseRevocations =
+    RequestRegistry<hebbian_contracts::LeaseRevokeRequest, (), hebbian_contracts::LeaseRefusal>;
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum ProgramSubmissionRequest {
@@ -204,7 +209,9 @@ pub enum RequestReservation<Reply, Failure = String> {
     Full,
 }
 
-pub type LeaseReservation = RequestReservation<hebbian_contracts::LeaseGrant>;
+#[cfg(test)]
+type LeaseReservation =
+    RequestReservation<hebbian_contracts::LeaseGrant, hebbian_contracts::LeaseRefusal>;
 
 impl<Request: PartialEq, Reply, Failure> RequestRegistry<Request, Reply, Failure> {
     pub fn reserve(&self, id: Uuid, request: Request) -> RequestReservation<Reply, Failure> {
@@ -881,11 +888,13 @@ mod tests {
         let LeaseReservation::Existing(receiver) = submissions.reserve(id, request.clone()) else {
             panic!("retry must follow the first request");
         };
-        sender.send_replace(Some(Err("refused".into())));
-        assert_eq!(
-            receiver.borrow().as_ref().unwrap().as_ref().unwrap_err(),
-            "refused"
-        );
+        sender.send_replace(Some(Err(hebbian_contracts::LeaseRefusal::Unavailable {
+            detail: "refused".into(),
+        })));
+        assert!(matches!(
+            receiver.borrow().as_ref(),
+            Some(Err(hebbian_contracts::LeaseRefusal::Unavailable { detail })) if detail == "refused"
+        ));
         let mut different = request;
         different.take = false;
         assert!(matches!(
@@ -1121,7 +1130,9 @@ mod tests {
             let LeaseReservation::New(sender) = submissions.reserve(id, request.clone()) else {
                 panic!("new leases must remain available after completed outcomes fill the cache");
             };
-            sender.send_replace(Some(Err("completed".into())));
+            sender.send_replace(Some(Err(hebbian_contracts::LeaseRefusal::Unavailable {
+                detail: "completed".into(),
+            })));
             requests.push((id, request));
         }
         assert!(requests.into_iter().any(|(id, request)| matches!(
