@@ -109,10 +109,10 @@ Startup requires LiveKit credentials and a successful `ffmpeg -version` check
 by default. The station reports a startup error when a required dependency is
 missing.
 
-The recorder starts with a station snapshot and follows one ordered event stream
-for arm and agent telemetry. It resumes from the last archived event after a
-disconnect. If the station can no longer replay from that event, the recorder
-writes a gap marker and starts from a fresh snapshot.
+The recorder starts with a station snapshot and receives arm and agent telemetry
+on the same event stream. After a disconnect it resumes each from its own
+recorded position. If the station can no longer replay a position, the recorder
+writes a gap marker and continues from the new baseline.
 
 See the [recording format](../recordings/README.md#recording-format) for
 topics, timestamps and gaps.

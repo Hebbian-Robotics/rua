@@ -1,5 +1,5 @@
 use super::{RecorderError, archive::RecordingArchive};
-use hebbian_contracts::server_sent_events::ServerSentEvent;
+use hebbian_contracts::server_sent_events::ServerSentEventDecoder;
 use hebbian_contracts::{
     Backoff, Event, Frame, ServerMessage, StationEventSnapshot, unix_nanoseconds,
 };
@@ -23,29 +23,12 @@ enum SourceGap {
     },
 }
 
-enum RecorderDelivery {
-    Reconnect,
-    Apply {
-        delivery: Option<Delivery>,
-        data: String,
-        identifier: Option<String>,
-    },
-}
+const RUN_CURSOR_HEADER: &str = "x-rua-run-cursor";
 
-impl From<ServerSentEvent> for RecorderDelivery {
-    fn from(event: ServerSentEvent) -> Self {
-        let delivery = match event.kind.as_str() {
-            "snapshot" => Some(Delivery::Snapshot),
-            "station" => Some(Delivery::Event),
-            "resync_required" => return Self::Reconnect,
-            _ => None,
-        };
-        Self::Apply {
-            delivery,
-            data: event.data,
-            identifier: event.identifier,
-        }
-    }
+#[derive(Default)]
+struct ReplayCursors {
+    station: Option<String>,
+    run: Option<String>,
 }
 
 pub(super) async fn subscribe(
@@ -73,14 +56,14 @@ async fn subscribe_to_events(
     archive: Option<&RecordingArchive>,
     stopped: CancellationToken,
 ) -> Result<(), RecorderError> {
-    let mut event_cursor = None;
+    let mut cursors = ReplayCursors::default();
     let mut backoff = Backoff::new(Duration::from_secs(1));
     loop {
         let result = connection(
             client,
             events_url,
             archive,
-            &mut event_cursor,
+            &mut cursors,
             &mut backoff,
             &stopped,
         )
@@ -108,39 +91,31 @@ async fn connection(
     client: &reqwest::Client,
     events_url: &reqwest::Url,
     archive: Option<&RecordingArchive>,
-    event_cursor: &mut Option<String>,
+    cursors: &mut ReplayCursors,
     backoff: &mut Backoff,
     stopped: &CancellationToken,
 ) -> Result<(), RecorderError> {
-    let mut response = loop {
-        let mut request = client.get(events_url.clone());
-        if let Some(cursor) = event_cursor.as_deref() {
-            request = request.header("Last-Event-ID", cursor);
+    let mut request = client.get(events_url.clone()).header(
+        RUN_CURSOR_HEADER,
+        cursors.run.as_deref().unwrap_or("latest"),
+    );
+    let mut requested_station_cursor = cursors.station.clone();
+    if let Some(cursor) = &requested_station_cursor {
+        request = request.header("Last-Event-ID", cursor);
+    }
+    let mut response = tokio::select! {
+        () = stopped.cancelled() => return Ok(()),
+        result = tokio::time::timeout(Duration::from_secs(5), request.send()) => {
+            result.map_err(|_| RecorderError::Timeout("station event stream handshake"))??
         }
-        let response = tokio::select! {
-            () = stopped.cancelled() => return Ok(()),
-            result = tokio::time::timeout(Duration::from_secs(5), request.send()) => {
-                result.map_err(|_| RecorderError::Timeout("station event stream handshake"))??
-            }
-        };
-        if response.status() == reqwest::StatusCode::CONFLICT
-            && let Some(after) = event_cursor.as_deref()
-        {
-            if let Some(archive) = archive {
-                record_gap(
-                    archive,
-                    "Station event history has a gap",
-                    Some(after),
-                    None,
-                )?;
-            }
-            *event_cursor = None;
-        } else {
-            break response.error_for_status()?;
-        }
-    };
-
-    let mut decoder = hebbian_contracts::server_sent_events::ServerSentEventDecoder::default();
+    }
+    .error_for_status()?;
+    let run_instance = response
+        .headers()
+        .get(RUN_CURSOR_HEADER)
+        .and_then(|header| header.to_str().ok())
+        .map(str::to_owned);
+    let mut decoder = ServerSentEventDecoder::default();
     loop {
         let chunk = tokio::select! { () = stopped.cancelled() => return Ok(()), result = response.chunk() => result? };
         let Some(chunk) = chunk else {
@@ -151,26 +126,63 @@ async fn connection(
             .next_event()
             .map_err(|error| RecorderError::InvalidData(error.to_string()))?
         {
-            let RecorderDelivery::Apply {
-                delivery,
-                data,
-                identifier,
-            } = RecorderDelivery::from(event)
-            else {
-                return Ok(());
-            };
-            if let Some(delivery) = delivery {
-                if let Some(archive) = archive {
-                    delivery.record(&data, archive)?;
+            let delivery = match event.kind.as_str() {
+                "snapshot" => Delivery::Snapshot,
+                "station" => Delivery::Event,
+                "run" => {
+                    if let Some(sequence) = record_run(&event.data, archive)? {
+                        cursors.run = Some(match &run_instance {
+                            Some(instance) => format!("{instance}:{sequence}"),
+                            None => sequence.to_string(),
+                        });
+                    }
+                    backoff.reset();
+                    continue;
                 }
-                backoff.reset();
+                "resync_required" => return Ok(()),
+                _ => continue,
+            };
+            let after = requested_station_cursor.take();
+            if delivery == Delivery::Snapshot
+                && let (Some(archive), Some(after)) = (archive, after.as_deref())
+            {
+                record_gap(
+                    archive,
+                    "Station event history has a gap",
+                    Some(after),
+                    None,
+                )?;
+            }
+            if let Some(run_baseline) = delivery.record(&event.data, archive)? {
+                // WHY: The initial snapshot supplies the run position before any live records arrive.
+                cursors.run.get_or_insert(run_baseline);
             }
             // INVARIANT: Only a successfully applied delivery can change the replay position.
-            if let Some(identifier) = identifier {
-                *event_cursor = (!identifier.is_empty()).then_some(identifier);
+            if let Some(identifier) = event.identifier {
+                cursors.station = (!identifier.is_empty()).then_some(identifier);
             }
+            backoff.reset();
         }
     }
+}
+
+fn record_run(
+    data: &str,
+    archive: Option<&RecordingArchive>,
+) -> Result<Option<u64>, RecorderError> {
+    let incoming = serde_json::from_str(data)?;
+    let sequence = match &incoming {
+        IncomingMessage::Known(message) => match message.as_ref() {
+            ServerMessage::RunEvent { seq, .. } | ServerMessage::RunSpan { seq, .. } => Some(*seq),
+            ServerMessage::RunResync { newest, .. } => Some(*newest),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(archive) = archive {
+        record_message(incoming, archive, Delivery::Event)?;
+    }
+    Ok(sequence)
 }
 
 fn record_gap(
@@ -193,16 +205,30 @@ enum Delivery {
 }
 
 impl Delivery {
-    fn record(self, data: &str, archive: &RecordingArchive) -> Result<(), RecorderError> {
+    fn record(
+        self,
+        data: &str,
+        archive: Option<&RecordingArchive>,
+    ) -> Result<Option<String>, RecorderError> {
         match self {
             Self::Snapshot => {
                 let snapshot: StationEventSnapshot<IncomingMessage> = serde_json::from_str(data)?;
-                for message in snapshot.items {
-                    record_message(message, archive, self)?;
+                if let Some(archive) = archive {
+                    for message in snapshot.items {
+                        record_message(message, archive, self)?;
+                    }
                 }
-                Ok(())
+                Ok(Some(format!(
+                    "{}:{}",
+                    snapshot.station_instance_id, snapshot.run_sequence
+                )))
             }
-            Self::Event => record_message(serde_json::from_str(data)?, archive, self),
+            Self::Event => {
+                if let Some(archive) = archive {
+                    record_message(serde_json::from_str(data)?, archive, self)?;
+                }
+                Ok(None)
+            }
         }
     }
 }
@@ -490,7 +516,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_silent_event_stream_reconnects_with_its_last_cursor()
+    async fn a_silent_event_stream_reconnects_with_both_replay_cursors()
     -> Result<(), Box<dyn std::error::Error>> {
         use axum::{
             Router,
@@ -505,23 +531,32 @@ mod tests {
             get(move |headers: HeaderMap| {
                 let cursors = cursors.clone();
                 async move {
-                    let cursor = headers
-                        .get("last-event-id")
-                        .and_then(|header| header.to_str().ok())
-                        .map(str::to_owned);
-                    let _ = cursors.send(cursor);
-                    let mut event = Some(
+                    let read_cursor = |name| {
+                        headers
+                            .get(name)
+                            .and_then(|header| header.to_str().ok())
+                            .map(str::to_owned)
+                    };
+                    let _ = cursors
+                        .send((read_cursor("last-event-id"), read_cursor(RUN_CURSOR_HEADER)));
+                    let events = [
                         SseEvent::default()
                             .id("event-42")
                             .event("station")
                             .data("{}"),
-                    );
-                    Sse::new(futures_util::stream::poll_fn(move |_| match event.take() {
-                        Some(event) => {
-                            std::task::Poll::Ready(Some(Ok::<_, std::convert::Infallible>(event)))
-                        }
-                        None => std::task::Poll::Pending,
-                    }))
+                        SseEvent::default()
+                            .event("run")
+                            .data(r#"{"kind":"run_resync","oldest_retained":4,"newest":7}"#),
+                    ];
+                    (
+                        [(RUN_CURSOR_HEADER, "station-instance")],
+                        Sse::new(futures_util::StreamExt::chain(
+                            futures_util::stream::iter(
+                                events.into_iter().map(Ok::<_, std::convert::Infallible>),
+                            ),
+                            futures_util::stream::pending(),
+                        )),
+                    )
                 }
             }),
         );
@@ -543,7 +578,16 @@ mod tests {
         stopped.cancel();
         subscriber.await??;
         server.abort();
-        assert_eq!(observed?, (Some(None), Some(Some("event-42".to_owned()))));
+        assert_eq!(
+            observed?,
+            (
+                Some((None, Some("latest".to_owned()))),
+                Some((
+                    Some("event-42".to_owned()),
+                    Some("station-instance:7".to_owned()),
+                )),
+            )
+        );
         Ok(())
     }
 
@@ -576,21 +620,22 @@ mod tests {
             let server = tokio::spawn(async move { axum::serve(listener, router).await });
             let directory = tempfile::tempdir()?;
             let archive = RecordingArchive::create(directory.path())?;
-            let mut cursor = None;
+            let mut cursors = ReplayCursors::default();
             let result = connection(
                 &reqwest::Client::new(),
                 &url,
                 Some(&archive),
-                &mut cursor,
+                &mut cursors,
                 &mut Backoff::new(Duration::from_secs(1)),
                 &CancellationToken::new(),
             )
             .await;
             server.abort();
             assert_eq!(
-                (cursor.as_deref(), result.is_ok()),
+                (cursors.station.as_deref(), result.is_ok()),
                 (expected_cursor, success)
             );
+            assert_eq!(cursors.run.as_deref(), Some("station:0"));
         }
         Ok(())
     }

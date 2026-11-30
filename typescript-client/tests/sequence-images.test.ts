@@ -2,11 +2,12 @@ import { createServer } from "node:http";
 import { expect, test, vi } from "vitest";
 import { renderOutput } from "../src/output-format.js";
 
-test("observe exposes retained images only when history is requested", async () => {
+test("retained sequence images are optional and only exposed on request", async () => {
   const { createRobotTools, createStationConnection, apiSchemas } =
     await import("../src/index.js");
   const { fakeLease, stateMessage } = await import("./station-fakes.js");
   const state = apiSchemas.shape.StationState.parse(stateMessage([{}]).state);
+  let retainedImageBase64 = "AQID";
   const server = createServer((request, response) => {
     if (request.url === "/observations") {
       response.writeHead(200, { "Content-Type": "application/json" }).end(
@@ -32,7 +33,7 @@ test("observe exposes retained images only when history is requested", async () 
             {
               camera: "front",
               frame: {
-                jpeg_base64: "AQID",
+                jpeg_base64: retainedImageBase64,
                 captured_at_unix_ns: null,
                 retrieved_between_unix_seconds: [0, 0],
               },
@@ -158,6 +159,28 @@ test("observe exposes retained images only when history is requested", async () 
       { id: "invalid", name: "observe", arguments: { source: "everything" } },
     ]);
     expect(invalid?.isError).toBe(true);
+    retainedImageBase64 = "!invalid base64!";
+    const [completed] = await robot.execute([
+      {
+        id: "move-with-malformed-history",
+        name: "action_sequence",
+        arguments: { steps: [{ gripper_opening: 0.5 }] },
+      },
+    ]);
+    expect(completed?.isError).toBe(false);
+    expect(completed?.data).toMatchObject({ phase: { state: "completed" } });
+    expect(robot.sequenceImages()).toBeUndefined();
+    const [unavailable] = await robot.execute([
+      {
+        id: "review-malformed-history",
+        name: "observe",
+        arguments: { source: "last_sequence" },
+      },
+    ]);
+    expect(unavailable?.isError).toBe(true);
+    expect(unavailable?.text).toContain(
+      "No sequence image history is available",
+    );
   } finally {
     robot.close();
     stateSpy.mockRestore();

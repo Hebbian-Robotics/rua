@@ -18,7 +18,7 @@ import type {
   SequenceImageHistory,
   ToolCallWrapper,
 } from "./robot-tool-types.js";
-import { fromPromise, runSdkEffect } from "./sdk-effect.js";
+import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import {
   type SequenceImageSelection,
   SequenceImages,
@@ -328,7 +328,7 @@ function createRobotToolsCore(
       ),
     ).pipe(
       Effect.tap((history) =>
-        Effect.sync(() => {
+        attempt(() => {
           if (history) tracking.sequenceImages.cache(selection, history);
         }),
       ),
