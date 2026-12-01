@@ -51,6 +51,7 @@ response = await client.responses.create(
     instructions=instructions,
     tools=robot_tools.tools,
     input=[{"role": "user", "content": "Wave hello"}, observation.message],
+    context_management=[{"type": "compaction"}],
     store=True,
 )
 turn = await robot_tools.execute(
@@ -59,7 +60,8 @@ turn = await robot_tools.execute(
 ```
 
 The next turn sends `turn.messages` and a fresh observation with
-`previous_response_id=response.id`. The
+`previous_response_id=response.id` and the same compaction setting. OpenAI
+automatically compacts the conversation as it grows. The
 [Python examples](examples/python/README.md) cover setup and continuous loops
 for OpenAI, Claude and Gemini.
 Choose what reaches the model with [output formatters](docs/model-output.md).

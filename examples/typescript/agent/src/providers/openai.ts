@@ -142,6 +142,7 @@ export class OpenAIConversation implements ModelConversation {
           : { previous_response_id: this.previousResponseId }),
         // CONSTRAINT: The server keeps the history and its reasoning items for previous_response_id.
         store: true,
+        context_management: [{ type: "compaction" }],
         prompt_cache_key: this.promptCacheKey,
         reasoning: { effort: this.settings.reasoningEffort, summary: "auto" },
         // CONSTRAINT: Standard omits the field, leaving the project's default tier.

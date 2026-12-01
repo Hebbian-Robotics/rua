@@ -525,6 +525,7 @@ async def run_openai(
                     tools=tools,
                     input=pending_input,
                     previous_response_id=previous_response_id,
+                    context_management=[{"type": "compaction"}],
                     store=True,
                     prompt_cache_key=prompt_cache_key,
                 )

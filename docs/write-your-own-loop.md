@@ -168,6 +168,8 @@ For server-managed history, use `OpenAIRobotTools.execute(..., include_model_out
 with Responses, `AnthropicThreadRobotTools` with Claude Message Threads, or
 `GeminiInteractionRobotTools` with Gemini Interactions. Pass `turn.messages`
 directly to the provider's next request with the continuation ID or SDK thread.
+For OpenAI, set `context_management=[{"type": "compaction"}]` on each Responses
+request to enable automatic compaction for long runs.
 The [three-provider example](../examples/python/agent_quickstart.py) shows each
 loop. For a client-managed transcript, append `turn.messages` to your history.
 Stop on `turn.should_stop` or empty `turn.results`.

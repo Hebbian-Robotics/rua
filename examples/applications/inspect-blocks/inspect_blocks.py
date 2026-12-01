@@ -68,6 +68,7 @@ async def inspect_and_decide(
         await robot.context()
     )
     messages: list = [{"role": "user", "content": question}]
+    previous_response_id: str | None = None
     run = RUNS / time.strftime("%Y%m%d-%H%M%S")
     run.mkdir(parents=True)
     (run / "question.txt").write_text(question + "\n")
@@ -80,6 +81,9 @@ async def inspect_and_decide(
             instructions=instructions,
             tools=robot_tools.tools,
             input=messages,
+            previous_response_id=previous_response_id,
+            context_management=[{"type": "compaction"}],
+            store=True,
         )
         with (run / "log.txt").open("a") as log:
             for output in response.output:
@@ -87,9 +91,12 @@ async def inspect_and_decide(
                     log.write(f"turn{number:02d} {output.name} {output.arguments}\n")
             log.write(f"turn{number:02d} text: {response.output_text}\n")
         turn = await robot_tools.execute(
-            response, expected_revisions=observation.revisions
+            response,
+            expected_revisions=observation.revisions,
+            include_model_output=False,
         )
-        messages.extend(turn.messages)
+        previous_response_id = response.id
+        messages = turn.messages
         if turn.should_stop:
             return None, "Robot execution stopped after a fault or uncertain outcome."
         if not turn.results:
