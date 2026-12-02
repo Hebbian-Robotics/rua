@@ -1,4 +1,4 @@
-# hebbian-rua
+# RUA Rust SDK (`hebbian-rua`)
 
 Use this SDK when writing a Rust program that controls a running station.
 Install a released version with `cargo add hebbian-rua`. To use a local source

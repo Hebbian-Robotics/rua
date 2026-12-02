@@ -1,6 +1,8 @@
-# Python SDK
+# RUA Python SDK
 
-Robot observations, context, tools and execution for your own agents.
+Use the RUA Python SDK to read robot state and camera observations, send
+commands and execute action sequences on a running station. Install it with
+`uv add hebbian-rua`.
 Import `RobotTools` and `StationClient` from `hebbian_rua`; use
 `OpenAIRobotTools`, `AnthropicRobotTools` or `GeminiRobotTools` from the matching
 `hebbian_rua.client.llm.openai`, `.anthropic` or `.gemini` module with your model SDK.

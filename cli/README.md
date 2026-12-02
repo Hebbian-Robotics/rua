@@ -1,6 +1,7 @@
-# hebbian-rua-cli
+# RUA command-line client (`hebbian-rua`)
 
-The `hebbian-rua` command line for a station, built on the `hebbian-rua` Rust SDK.
+Use `hebbian-rua` to read robot state, fetch camera images and send commands
+to a running RUA station. The command is built on the RUA Rust SDK.
 Coding agents can chain these commands in the shell. Each invocation opens a
 connection and runs one command. Commands print JSON to stdout, with plain-text
 output for the phone invite URL.

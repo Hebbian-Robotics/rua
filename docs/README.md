@@ -1,13 +1,15 @@
-# Documentation
+# Hebbian Robot-Use Agents (RUA) documentation
 
-Build robot-use agents that let an LLM observe a robot, act through tools and
-adapt to the results. Start with a physical arm, then use the SDK to build
-your own agent loop.
+RUA lets an LLM observe and control SO-101 robot arms through a station and
+client SDKs. Start with a physical arm or run the MuJoCo simulator, then use an
+example or SDK to build your own agent loop.
 
 ## Get started
 
 - [Get started with a physical arm](getting-started.md) and run your first agent
   in the browser viewer.
+- [Simulate an SO-101 with MuJoCo](simulation.md) and run the Python example
+  without a physical robot.
 - [Install from source](install-from-source.md): prerequisites and supported
   platforms for the current checkout.
 - [Windows with WSL2](windows-wsl.md): RUA requirements and USB setup considerations.
@@ -37,9 +39,9 @@ reports what happened for the model’s next turn.
 
 - [Connect cameras](cameras.md): use USB or phone cameras
   with LiveKit and run multiple stations.
-- [Record](recording.md): install FFmpeg, start a recording and play
-  back saved recordings.
-- [Simulation](simulation.md) and [simulator integration](simulators.md).
+- [Record telemetry and camera video](recording.md) to MCAP and play it back in
+  the browser viewer.
+- [Connect a different simulator](simulators.md) to the RUA station.
 
 ## Understand and maintain RUA
 

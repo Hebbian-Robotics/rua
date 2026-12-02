@@ -1,7 +1,8 @@
 # Simulate the SO-101 with MuJoCo
 
-The MuJoCo fixture models the SO-101 and its table. See the
-[MuJoCo fixture](../examples/mujoco_sim/README.md) for physics and model details
+Run a RUA station with one or two simulated SO-101 arms and try the Python
+client without physical hardware. See the
+[MuJoCo fixture](../examples/mujoco_sim/README.md) for arm and table model details
 or the [simulator interface](simulators.md) for other engines.
 
 ## Prepare the checkout

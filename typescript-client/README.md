@@ -1,6 +1,7 @@
-# TypeScript client
+# RUA TypeScript SDK
 
-Use the TypeScript client to control a running station from a browser or Node.js.
+Use the RUA TypeScript SDK to read robot state and control a running station
+from a browser or Node.js.
 Install a released version with `pnpm add hebbian-rua`.
 Use ordinary Promises, callbacks, and `AbortSignal` with the public API.
 The SDK manages its Effect runtime internally.

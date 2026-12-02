@@ -1,7 +1,8 @@
-# Recording
+# Record and replay RUA sessions
 
 The station makes recording available by default. Capture starts when a client
-requests a recording and saves station telemetry and LiveKit video for playback.
+requests a recording and saves station telemetry and LiveKit video to an
+MCAP file for playback in the browser viewer.
 Use `rua serve --no-recording` to keep LiveKit streaming without FFmpeg.
 
 RUA owns recording sessions, station telemetry and interruption status.

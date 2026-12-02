@@ -6,8 +6,8 @@
 
 <h1 align="center">Hebbian Robot-Use Agents (RUA)</h1>
 
-<p align="center">Build your own robot-use agents.
-Prompt an LLM and let it observe and act in the real world.</p>
+<p align="center">An open-source toolkit for building LLM agents that observe
+and control SO-101 robot arms.</p>
 
 <p align="center">
   <a href="https://www.ycombinator.com/companies/hebbian-robotics">
@@ -27,17 +27,34 @@ Prompt an LLM and let it observe and act in the real world.</p>
   </a>
 </p>
 
+RUA provides a robot station and Python, TypeScript and Rust SDKs. Your agent
+can read arm state and camera images, then send commands or run action
+sequences through the station. Bring your own model and agent loop, or start
+with the examples for OpenAI, Claude and Gemini.
+
+See the [RUA documentation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/README.md)
+for setup, SDK guides and the station reference.
+
 ## Get started
 
-Start with the [browser viewer example](docs/getting-started.md). Set up your
-arm, see its live state and camera feeds, and run your first agent.
+| I want to | Start here |
+| --- | --- |
+| Set up and control a physical SO-101 | [SO-101 quickstart](docs/getting-started.md) for calibration, manual control and running your first agent in the browser viewer |
+| Try RUA without a robot | [SO-101 MuJoCo quickstart](docs/simulation.md) for running a simulated station with one or two arms |
+| Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
+| Record and replay a session | [MCAP recording guide](docs/recording.md) for saving station telemetry and camera video |
+
+Use the examples from the [RUA release](https://github.com/Hebbian-Robotics/rua/releases)
+that matches your installed station. For development on the current checkout,
+see [Install from source](docs/install-from-source.md).
 
 ## Build an agent
 
-Build your own agent with the [Python](hebbian_rua/client/README.md),
-[Rust](sdk/README.md), or [TypeScript](typescript-client/README.md) SDK.
-RUA supplies robot tools, camera observations and execution. You bring the model
-and the loop.
+| SDK | Install | Guide |
+| --- | --- | --- |
+| Python | `uv add hebbian-rua` | [Python SDK](hebbian_rua/client/README.md) for station access and model adapters |
+| TypeScript | `pnpm add hebbian-rua` | [TypeScript SDK](typescript-client/README.md) for browsers and Node.js |
+| Rust | `cargo add hebbian-rua` | [Rust SDK](sdk/README.md) for async station access |
 
 The [Python agent example](examples/python/agent_quickstart.py) runs this model turn.
 
@@ -78,25 +95,24 @@ observations and execution.
 ## In this checkout
 
 - Rust server and media companion
-- [Python](hebbian_rua/client/README.md), [TypeScript](typescript-client/README.md) and [Rust](sdk/README.md) SDKs
 - [Reference agents](examples/typescript/agent/README.md) and [examples](examples/README.md)
 - [CLIs](cli/README.md) for coding agents and shell workflows
 - [Browser viewer](examples/typescript/viewer/README.md), manual controls and recording playback
-- [LiveKit cameras](docs/cameras.md) and [recordings](docs/recording.md)
-- [SO-101 setup](docs/so101-manual-control.md) and [calibration tools](docs/so101-calibration.md)
+- [SO-101 manual control](docs/so101-manual-control.md) and [calibration tools](docs/so101-calibration.md)
 
-See the [documentation index](docs/README.md) for the guides, or
-[architecture](docs/architecture.md) for component boundaries.
+See [architecture](docs/architecture.md) for component boundaries.
 
 ## Python package
 
-The `hebbian-rua` wheel includes the Python SDK, model adapters, station, media
-companion, [`hebbian-rua` CLI](cli/README.md), and SO-101 profiles and geometry.
+The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) includes
+the Python SDK, model adapters, RUA station, media companion,
+[`hebbian-rua` CLI](cli/README.md), and SO-101 profiles and geometry.
 The release includes the SO-101 setup CLI. Install only the model SDK extras you need.
 Prebuilt wheels support Linux x86-64
 (glibc 2.39+) and macOS 14+ on Apple Silicon; Windows uses
-[WSL2](docs/windows-wsl.md). Add RUA to your agent project
-with `uv add hebbian-rua`, or choose an extra such as `uv add 'hebbian-rua[openai]'`.
+[WSL2](docs/windows-wsl.md). The Python package requires CPython 3.12 or later.
+Add RUA to your agent project with `uv add hebbian-rua`, or choose an extra
+such as `uv add 'hebbian-rua[openai]'`.
 Run `uv run rua serve --help` for station options. The [hardware profile guide](docs/hardware.md)
 shows how to configure a station with an existing calibration.
 

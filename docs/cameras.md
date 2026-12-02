@@ -1,4 +1,4 @@
-# Cameras
+# Connect cameras to a RUA station with LiveKit
 
 Set up cameras with LiveKit to watch live video, add a phone camera, or use
 frames from the room in the CLI and SDK examples. The station publishes
