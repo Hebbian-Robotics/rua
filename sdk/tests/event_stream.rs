@@ -61,6 +61,7 @@ async fn a_silent_stream_reconnects_with_the_last_event_id() -> TestResult {
     let run_updates = station.run_updates();
     let first = requests.recv().await.ok_or("missing initial request")?;
     assert!(!first.contains_key("last-event-id"));
+    tokio::task::yield_now().await;
     tokio::time::pause();
 
     let resumed = tokio::time::timeout(Duration::from_secs(35), requests.recv())
