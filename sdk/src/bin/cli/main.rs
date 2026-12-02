@@ -19,8 +19,7 @@ use serde_json::{Value, json};
 
 use commands::{
     ActionSequenceCommand, CameraCommand, Cli, Command, CompilationCommand, LeaseCommand,
-    MotionFileArgs, RecordCommand, TracesCommand, TrajectoryArgs,
-    duplicate_expected_revision,
+    duplicate_expected_revision, MotionFileArgs, RecordCommand, TracesCommand, TrajectoryArgs,
 };
 use output::{Failure, json_value, print_compactable};
 

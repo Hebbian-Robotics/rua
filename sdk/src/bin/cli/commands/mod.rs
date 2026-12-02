@@ -5,8 +5,8 @@
     reason = "CLI help text is prose for agents, not item documentation."
 )]
 
-use std::path::PathBuf;
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use hebbian_rua::contracts::{Approach, NamedApproach, PoseOrientation, PreviewPose};
@@ -80,7 +80,9 @@ pub struct Cli {
 
 pub(crate) fn duplicate_expected_revision(values: &[(String, u64)]) -> Option<&str> {
     let mut seen = HashSet::new();
-    values.iter().find_map(|(arm, _)| (!seen.insert(arm.as_str())).then_some(arm.as_str()))
+    values
+        .iter()
+        .find_map(|(arm, _)| (!seen.insert(arm.as_str())).then_some(arm.as_str()))
 }
 
 #[derive(Debug, Subcommand)]
