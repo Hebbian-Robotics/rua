@@ -32,6 +32,16 @@ Prompt an LLM and let it observe and act in the real world.</p>
 Start with the [browser viewer example](docs/getting-started.md). Set up your
 arm, see its live state and camera feeds, and run your first agent.
 
+To have a coding agent guide setup of a physical SO-101, install the
+[`rua-setup` skill](cli/skills/rua-setup/SKILL.md):
+
+```sh
+npx skills add Hebbian-Robotics/rua --skill rua-setup
+```
+
+Then ask the agent to set up your arm with RUA. It checks the shared arm
+registry and helps with local calibration when needed.
+
 ## Build an agent
 
 Build your own agent with the [Python](hebbian_rua/client/README.md),
