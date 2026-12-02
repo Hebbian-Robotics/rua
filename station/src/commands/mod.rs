@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 use crate::so101::SelectionArguments;
 
 #[derive(Parser)]
-#[command(about = "Run an SO-101 station for robot-use clients")]
+#[command(about = "Run an SO-101 station for robot-use clients", version)]
 pub(crate) struct Arguments {
     #[command(subcommand)]
     pub(crate) command: Command,

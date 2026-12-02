@@ -156,6 +156,7 @@ def main() -> None:
         raise RuntimeError("The installed wheel is missing its commands")
     for executable in (command, media, station_cli):
         subprocess.run([executable, "--help"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([command, "--version"], check=True)
     subprocess.run([command, "so101", "--version"], check=True)
     subprocess.run(
         [command, "so101", "setup", "--help"], check=True, stdout=subprocess.DEVNULL
