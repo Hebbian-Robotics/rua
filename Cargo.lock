@@ -1342,14 +1342,11 @@ dependencies = [
 name = "hebbian-rua"
 version = "0.1.11"
 dependencies = [
- "anyhow",
  "axum",
  "base64 0.22.1",
  "clap",
  "futures-util",
  "hebbian-rua-contracts",
- "hebbian-rua-core",
- "hebbian-rua-server",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -1416,6 +1413,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hebbian-rua-schema"
+version = "0.1.0"
+dependencies = [
+ "hebbian-rua-contracts",
+ "schemars",
+ "serde_json",
+]
+
+[[package]]
 name = "hebbian-rua-server"
 version = "0.1.11"
 dependencies = [
@@ -1425,12 +1431,13 @@ dependencies = [
  "clap",
  "dotenvy",
  "hdrhistogram",
+ "hebbian-rua",
  "hebbian-rua-contracts",
  "hebbian-rua-core",
+ "hebbian-rua-schema",
  "nix 0.31.4",
  "recordings",
  "reqwest 0.12.28",
- "schemars",
  "serde",
  "serde_json",
  "signal-hook 0.4.6",

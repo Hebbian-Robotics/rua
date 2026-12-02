@@ -24,18 +24,21 @@ hdrhistogram = { version = "7.6.0", default-features = false }
 dotenvy = "0.15"
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts" }
 hebbian-rua-core = { path = "../server-core" }
+hebbian-rua-schema = { path = "../station-schema" }
 recordings = { path = "../recordings" }
 nix = { version = "0.31", features = ["signal", "process"] }
 which = "8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 uuid = { version = "1", features = ["v4"] }
-schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = { version = "0.4.6", default-features = false }
 station-access = { path = "../station-access" }
 tempfile = "3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+
+[dev-dependencies]
+hebbian-rua = { path = "../sdk", default-features = false }
 
 [lints]
 workspace = true

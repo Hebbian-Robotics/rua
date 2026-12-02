@@ -1,0 +1,33 @@
+name: Set up Rust and Python for checks
+description: Load the pinned toolchains, mount the caches, and sync Python
+inputs:
+  install-python-sdk:
+    description: Build and install the Python SDK from the checkout
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: "0.13.6"
+        python-version: "3.14"
+        enable-cache: false
+    - name: Load the pinned Rust toolchain
+      shell: bash
+      run: cargo --version
+    - name: Attach the Rust and uv cache volume
+      uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+      with:
+        cache: |
+          rust
+          uv
+    - name: Sync the Python environment
+      shell: bash
+      env:
+        INSTALL_PYTHON_SDK: ${{ inputs.install-python-sdk }}
+      run: |
+        sync_arguments=(--locked)
+        if [[ "$INSTALL_PYTHON_SDK" == false ]]; then
+          sync_arguments+=(--no-install-package hebbian-rua)
+        fi
+        uv sync "${sync_arguments[@]}"

@@ -5,6 +5,7 @@
     reason = "CLI help text is prose for agents, not item documentation."
 )]
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand};
@@ -75,6 +76,13 @@ pub struct Cli {
     pub take_lease: bool,
     #[command(subcommand)]
     pub command: Command,
+}
+
+pub(crate) fn duplicate_expected_revision(values: &[(String, u64)]) -> Option<&str> {
+    let mut seen = HashSet::new();
+    values
+        .iter()
+        .find_map(|(arm, _)| (!seen.insert(arm.as_str())).then_some(arm.as_str()))
 }
 
 #[derive(Debug, Subcommand)]
@@ -692,6 +700,11 @@ mod tests {
         assert_eq!(
             cli.expected_revision,
             [("follower".to_owned(), 3), ("left".to_owned(), 0)]
+        );
+        assert_eq!(duplicate_expected_revision(&cli.expected_revision), None);
+        assert_eq!(
+            duplicate_expected_revision(&[("arm".to_owned(), 3), ("arm".to_owned(), 4)]),
+            Some("arm")
         );
         assert!(parse(&["--expected-revision", "follower", "state"]).is_err());
         assert!(parse(&["--expected-revision", "follower=-1", "state"]).is_err());

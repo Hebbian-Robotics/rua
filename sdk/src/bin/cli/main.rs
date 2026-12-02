@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use commands::{
     ActionSequenceCommand, CameraCommand, Cli, Command, CompilationCommand, LeaseCommand,
-    MotionFileArgs, RecordCommand, TracesCommand, TrajectoryArgs,
+    MotionFileArgs, RecordCommand, TracesCommand, TrajectoryArgs, duplicate_expected_revision,
 };
 use output::{Failure, json_value, print_compactable};
 
@@ -42,6 +42,10 @@ macro_rules! with_motion_lease {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some(arm) = duplicate_expected_revision(&cli.expected_revision) {
+        eprintln!("error: duplicate --expected-revision for arm {arm:?}");
+        return ExitCode::from(2);
+    }
     let raw = cli.raw
         || matches!(
             cli.command,

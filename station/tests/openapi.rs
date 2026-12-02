@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hebbian_rua_core::station_api::HttpServer;
-use hebbian_rua_server::openapi::routes;
+use hebbian_rua_schema::routes;
 use hebbian_rua_server::web::{self, CameraForwarding, WebSettings};
 
 fn probe(address: SocketAddr, path: &str) -> (u16, Option<String>) {

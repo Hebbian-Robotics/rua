@@ -7,18 +7,28 @@ restart instructions.
 ## Validation details
 
 The [Check workflow](../.github/workflows/check.yml) runs on Namespace. Pull
-requests select checks by changed path. Pushes to `main` and manual runs execute
-the full suite. Pull requests can reuse
+requests and pushes to `main` select checks by changed path. Scheduled and
+manual runs execute the full suite, as do runs with an unavailable change
+range. Pull requests can reuse
 [Cache Volumes](https://namespace.so/docs/solutions/github-actions/caching), and
 only `main` can persist cache updates. The required `integration` check waits for
-station tests, generated-contract checks and a clean-wheel installation check,
-which run in parallel. The wheel and station jobs share a cache, with the wheel
-job as its writer. The wheel
-check builds the assembled distribution and verifies its installed commands,
-assets, SDK and simulator socket. Station tests also exercise the packed
-TypeScript SDK against a deterministic station and camera. The CI wheel build
-disables link-time optimization to shorten PR feedback; publishing uses the
-production profiles.
+the selected station, generated-contract, and installed-wheel jobs. A
+viewer-only change runs the live viewer tests against a simulated station.
+The station and wheel jobs maintain separate cache volumes so either can
+persist updates when it runs alone.
+
+Station tests exercise the packed TypeScript SDK against a deterministic
+station and camera. The wheel check verifies the assembled distribution's
+installed commands, assets, SDK, and simulator socket. The check workflow uses
+the fast Python extension settings and disables release link-time optimization
+for the CI wheel. Publishing uses the production profiles.
+
+Run `cargo test --locked -p hebbian-rua` for SDK unit, HTTP, and event-stream
+tests. The tests that exercise the SDK and CLI against a real simulated
+station live in the station's `sdk` test target. Run
+`cargo test --locked -p hebbian-rua-server --test sdk` after asset setup. Changes
+limited to the Rust SDK or Python bindings run these focused Rust checks on
+both CI platforms.
 
 For a control-loop or station HTTP edit inside `server-core`, use
 `cargo check --locked -p hebbian-rua-core` for compiler feedback. To measure
@@ -45,8 +55,9 @@ cargo test --locked -p hebbian-rua-core --test preview -- --include-ignored
 
 ## Generated contracts and SDKs
 
-Edit the owning Rust types or the [station route table](../station/src/openapi.rs),
-then regenerate the schemas and SDKs from the repository root:
+Edit the owning Rust types or the [station route table](../station-schema/src/lib.rs),
+then regenerate the schemas and SDKs from the repository root. The generator
+builds the schema emitter without launching a station:
 
 ```sh
 uv run rua-dev contracts

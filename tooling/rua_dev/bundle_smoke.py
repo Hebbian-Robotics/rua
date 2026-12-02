@@ -167,6 +167,7 @@ def main() -> None:
         raise RuntimeError("The installed wheel is missing its commands")
     for executable in (command, media, station_cli):
         subprocess.run([executable, "--help"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([command, "--version"], check=True)
     shared_data = Path(sysconfig.get_path("data")) / "share"
     check_so101_setup(command, shared_data)
     shared_assets = shared_data / "hebbian-rua"

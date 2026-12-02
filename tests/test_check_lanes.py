@@ -1,0 +1,89 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+CLASSIFIER = Path(__file__).resolve().parents[1] / ".github/scripts/check_lanes.py"
+
+
+def git(repository: Path, *arguments: str) -> str:
+    return subprocess.check_output(
+        [
+            "git",
+            "-c",
+            "user.name=CI test",
+            "-c",
+            "user.email=ci@example.invalid",
+            *arguments,
+        ],
+        cwd=repository,
+        text=True,
+    ).strip()
+
+
+def commit_file(repository: Path, filename: str) -> str:
+    file = repository / filename
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("fixture\n")
+    git(repository, "add", filename)
+    git(repository, "commit", "--quiet", "--message", filename)
+    return git(repository, "rev-parse", "HEAD")
+
+
+def classify_push(repository: Path, base: str, head: str) -> dict[str, str]:
+    event_path = repository / "push.json"
+    event_path.write_text(json.dumps({"before": base, "after": head}))
+    output_path = repository / "check-outputs"
+    subprocess.run(
+        [sys.executable, str(CLASSIFIER)],
+        cwd=repository,
+        env=os.environ
+        | {
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_EVENT_PATH": str(event_path),
+            "GITHUB_OUTPUT": str(output_path),
+        },
+        check=True,
+    )
+    return dict(line.split("=", 1) for line in output_path.read_text().splitlines())
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
+    git(tmp_path, "init", "--quiet")
+    return tmp_path
+
+
+def test_push_selects_the_live_viewer_across_the_whole_commit_range(
+    checkout: Path,
+) -> None:
+    before = commit_file(checkout, "README.md")
+    commit_file(checkout, "examples/typescript/viewer/server/src/main.ts")
+    after = commit_file(checkout, "docs/viewer.md")
+
+    checks = classify_push(checkout, before, after)
+
+    assert checks["viewer"] == checks["typescript"] == checks["documentation"] == "true"
+    assert checks["station"] == checks["wheel"] == checks["contracts"] == "false"
+
+
+def test_unavailable_push_base_preserves_all_validation(checkout: Path) -> None:
+    after = commit_file(checkout, "README.md")
+
+    checks = classify_push(checkout, "0" * 40, after)
+
+    assert checks
+    assert all(selected == "true" for selected in checks.values())
+
+
+def test_sdk_source_changes_use_the_narrow_rust_check(checkout: Path) -> None:
+    before = commit_file(checkout, "README.md")
+    after = commit_file(checkout, "sdk/src/http.rs")
+
+    checks = classify_push(checkout, before, after)
+
+    assert checks["rust_sdk"] == checks["station"] == checks["wheel"] == "true"
+    assert checks["rust"] == checks["contracts"] == "false"

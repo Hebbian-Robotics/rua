@@ -22,10 +22,6 @@ path = "src/bin/cli/main.rs"
 required-features = ["cli"]
 doc = false
 
-[[test]]
-name = "cli"
-required-features = ["cli"]
-
 [dependencies]
 clap = { version = "4.6.9", features = ["derive", "env"], optional = true }
 base64 = "0.22"
@@ -40,11 +36,7 @@ tracing.workspace = true
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
-anyhow = "1.0.105"
 axum = "0.8.9"
-hebbian-rua-core = { path = "../server-core" }
-# The run telemetry buffer lives in the station; the telemetry test needs a real one.
-hebbian-rua-server = { path = "../station" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
 
 [lints]

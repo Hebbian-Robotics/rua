@@ -1,13 +1,11 @@
 import json
-import os
 import subprocess
+import tomllib
 from pathlib import Path
 
 from rua_dev.generated import check_generated_files
 from rua_dev.generators import catalog, commands, routes
 from rua_dev.models import SdkTarget
-from rua_dev.native_build import build_server
-from rua_dev.robot_assets import prepare_robot_assets
 
 SIM_SCHEMA_PATH = Path("schemas/sim-plant.schema.json")
 OPENAPI_PATH = Path("schemas/openapi.json")
@@ -68,16 +66,23 @@ def generate_contracts(targets: frozenset[SdkTarget], *, check: bool = False) ->
             "Select SDK components present in this checkout; unavailable: "
             + ", ".join(sorted(unavailable_targets))
         )
-    prepare_robot_assets(Path.cwd())
-    server_binary = os.environ.get("HEBBIAN_RUA_SERVER")
-    if server_binary is None:
-        server_binary = str(build_server())
-    for schema_argument, destination in (
-        ("--sim-plant", SIM_SCHEMA_PATH),
-        ("--openapi", OPENAPI_PATH),
+    station_manifest = tomllib.loads(Path("station/Cargo.toml").read_text())
+    station_version = station_manifest["package"]["version"]
+    for schema_arguments, destination in (
+        (["--sim-plant"], SIM_SCHEMA_PATH),
+        (["--openapi", station_version], OPENAPI_PATH),
     ):
         result = subprocess.run(
-            [server_binary, "schema", schema_argument],
+            [
+                "cargo",
+                "run",
+                "--locked",
+                "--quiet",
+                "--package",
+                "hebbian-rua-schema",
+                "--",
+                *schema_arguments,
+            ],
             capture_output=True,
             text=True,
             check=True,
@@ -95,6 +100,7 @@ def generate_contracts(targets: frozenset[SdkTarget], *, check: bool = False) ->
             [
                 "cargo",
                 "run",
+                "--locked",
                 "--quiet",
                 "--package",
                 "hebbian-rua-contracts",

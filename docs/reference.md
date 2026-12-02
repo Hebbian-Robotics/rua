@@ -46,7 +46,7 @@ run. A failed check returns a nonzero exit status.
 ### HTTP and event access
 
 Use the [OpenAPI contract](../schemas/openapi.json) for routes and payloads.
-The [station route table](../station/src/openapi.rs) owns those descriptions.
+The [station route table](../station-schema/src/lib.rs) owns those descriptions.
 
 - To retry a submission after a lost reply, reuse the operation ID and the
   original request body. A different body with that ID conflicts. An expired
@@ -61,7 +61,7 @@ The [station route table](../station/src/openapi.rs) owns those descriptions.
   and reuse the request ID on retry. A successful response confirms that the
   stop settled and the lease cleared. When acquisition is refused because
   another client holds the lease, the JSON reply includes the holder observed
-  at refusal. [Station routes](../station/src/openapi.rs).
+  at refusal. [Station routes](../station-schema/src/lib.rs).
 - Run telemetry travels on the same HTTP stream as SSE events named `run`.
   Omit `X-RUA-Run-Cursor` or use `latest` to begin with the current run
   snapshot. Use `<station-instance>:<sequence>` to resume after a delivered
@@ -69,7 +69,7 @@ The [station route table](../station/src/openapi.rs) owns those descriptions.
   header. An expired run cursor or a station restart
   produces `run_resync` and a fresh run snapshot while state replay uses
   its own cursor.
-- Request [observations](../station/src/openapi.rs) to read arm state and camera
+- Request [observations](../station-schema/src/lib.rs) to read arm state and camera
   snapshots together. Required cameras must return an image. The returned arm
   revisions let you reject motion based on a stale observation. A lease holder
   can add a `wait` with the selected arm, lease token and a deadline of up to

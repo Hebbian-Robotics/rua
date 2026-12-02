@@ -1,4 +1,3 @@
-//! In-process SO-101 station fixture shared by CLI and SDK outcome tests.
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,7 +20,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 pub const ARM: &str = "arm";
 pub const REST: [f64; 5] = [0.0, -0.5, 0.5, 0.0, 0.0];
 
-/// A `LeRobot` calibration with every motor at the middle of its range.
+// CONSTRAINT: The profile loader requires a LeRobot calibration for every configured motor.
 fn write_calibration(root: &Path) -> TestResult {
     let directory = root.join("robots").join("so_follower");
     std::fs::create_dir_all(&directory)?;
@@ -170,8 +169,7 @@ impl SimulatedStation {
         .map_err(|_| Error::Timeout("the simulated station's first snapshot"))?
     }
 
-    /// A connection to a station whose arms have reported their first sample; a
-    /// command sent earlier is refused with "No feedback from the arm yet".
+    // CONSTRAINT: The station refuses commands until every arm has reported feedback.
     pub async fn connect(&self) -> Result<Station, Error> {
         let station = Station::connect(&self.url).await?;
         station
@@ -182,7 +180,7 @@ impl SimulatedStation {
 }
 
 impl Drop for SimulatedStation {
-    /// The server owns a runtime, which cannot be dropped inside an async test.
+    // CONSTRAINT: The server owns a runtime, which cannot be dropped inside an async test.
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         let server = self.server.take();

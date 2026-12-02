@@ -1,13 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    reason = "This integration-test target may abort on failed setup or unexpected outcomes."
-)]
-
-//! The SDK against a real in-process controller server driving the simulated plant.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -28,12 +18,8 @@ use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-mod support {
-    pub mod simulated_station;
-}
-use support::simulated_station::{ARM, REST, SimulatedStation};
+use super::simulated_station::{ARM, REST, SimulatedStation};
 
-/// The simulated plant with something between the jaws: closing stops at `blocked_at`.
 struct ObstructedJawPlant {
     inner: NoPhysicsStandIn,
     blocked_at: Arc<Mutex<Option<f64>>>,
@@ -80,10 +66,8 @@ impl Plant for ObstructedJawPlant {
     }
 }
 
-/// The bundled SO-101 on the simulated plant, served over HTTP.
 struct TestStation {
     runtime: SimulatedStation,
-    /// The HTTP requests the stub lease and recording routes received.
     requests: StubRequests,
     jaw_obstruction: Arc<Mutex<Option<f64>>>,
 }
@@ -93,7 +77,6 @@ impl TestStation {
         Self::start_with_jaw_blocked_at(None).await
     }
 
-    /// As `start`, with the jaw unable to close past `blocked_at` radians.
     async fn start_with_jaw_blocked_at(
         blocked_at: Option<f64>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -1078,8 +1061,7 @@ async fn run_telemetry_resumes_after_the_last_action_sequence_number() -> TestRe
 
 type StubRequests = Arc<std::sync::Mutex<Vec<(String, String, serde_json::Value)>>>;
 
-/// Stands in for the station's media and recording routes: logs each
-/// request and answers with the shapes the real ones return.
+// WHY: Record outgoing requests while keeping media availability deterministic.
 fn stub_station_routes(requests: StubRequests) -> axum::Router {
     async fn answer(
         axum::extract::State(requests): axum::extract::State<StubRequests>,
@@ -1373,7 +1355,7 @@ async fn assert_constrained_tool_move(
     client: &Station,
 ) -> TestResult {
     let examples: serde_json::Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/model-tool-simulation.json"
+        "../../../tests/fixtures/model-tool-simulation.json"
     ))?;
     let tool_pose = client.state().await?.arms[0]
         .tool
