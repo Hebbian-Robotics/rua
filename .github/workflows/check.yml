@@ -166,6 +166,8 @@ jobs:
         if: needs.changes.outputs.rust_full == 'true'
       - run: cargo clippy --locked --all-targets --all-features -p hebbian-rua -p hebbian-rua-python -- -D warnings
         if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
+      - run: cargo clippy --locked -p hebbian-rua-server --test sdk --all-features -- -D warnings
+        if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
       - run: cargo test --locked --all-features -p hebbian-rua -p hebbian-rua-python
         if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
       - run: cargo test --locked -p hebbian-rua-server --test sdk
