@@ -121,8 +121,12 @@ topics, timestamps and gaps.
 ## Export and playback
 
 The station writes recordings to `recordings/` by default. Use
-`--recordings-directory` to choose another location. If you run the example
-viewer, open **Recordings** and select the saved recording.
+`--recordings-directory` (or `HEBBIAN_RECORDINGS_DIRECTORY`) with `rua serve`
+to choose another location. Each recording is a directory named after the
+recording, and its MCAP file is `recordings/<recording-name>/recording.mcap`.
+A relative directory is resolved from the station process's working directory,
+not from the folder where you run the viewer. If you run the example viewer,
+open **Recordings** and select the saved recording.
 
 Use [MCAP Tools' video exporter](https://github.com/Hebbian-Robotics/mcap-tools#export-mcap-camera-video-to-mp4)
 with a RUA camera topic of the form `/cameras/<camera>/video`, using the camera's
