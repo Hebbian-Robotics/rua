@@ -1,7 +1,11 @@
 # Release RUA
 
 A release ties the Python distribution and both SDKs to one version and one
-source commit. The Python wheels include the station, media companion, `hebbian-rua` CLI and the pinned SO-101 setup CLI. The SO-101 release version and archive checksums are recorded in [the CLI manifest](../robots/so101-cli.toml). Update those pins when adopting a new SO-101 release, and verify the installed command on both wheel platforms.
+source commit. The Python wheels include the station, media companion,
+`hebbian-rua` CLI and the pinned SO-101 setup CLI. Linux ARM64 builds the setup
+CLI from its pinned source revision using Node.js, pnpm and Cargo. Update the
+version, revision and archive checksums in [the CLI manifest](../robots/so101-cli.toml)
+when adopting a new SO-101 release.
 
 | Registry | Package | Purpose |
 | --- | --- | --- |
@@ -23,7 +27,8 @@ verify affected contracts with `uv run --locked rua-dev contracts --check` after
 committing the generated files.
 
 The release-triggered [Publish](../.github/workflows/publish.yml) workflow builds
-the Linux and macOS wheels and checks clean installations, packs and smoke-tests
+Linux x86-64 and ARM64 wheels (glibc 2.39+) and a macOS Apple Silicon wheel. It
+checks clean installations, packs and smoke-tests
 the npm tarball, and builds and verifies both crates together against a temporary
 local registry before publishing. A manual run can verify a candidate before
 the GitHub release is visible, but is not required.
