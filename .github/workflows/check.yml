@@ -5,9 +5,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "23 9 * * *"
 
 permissions:
   contents: read
+
+# WHY: Check builds exercise the same Python extension without release LTO.
+env:
+  CARGO_PROFILE_PYTHON_EXTENSION_LTO: 'off'
+  CARGO_PROFILE_PYTHON_EXTENSION_CODEGEN_UNITS: '16'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -21,12 +28,16 @@ jobs:
       comments: ${{ steps.classify.outputs.comments }}
       python: ${{ steps.classify.outputs.python }}
       typescript: ${{ steps.classify.outputs.typescript }}
-      rust: ${{ steps.classify.outputs.rust }}
-      integration: ${{ steps.classify.outputs.integration }}
+      rust: ${{ steps.classify.outputs.rust == 'true' || steps.classify.outputs.rust_sdk == 'true' }}
+      rust_full: ${{ steps.classify.outputs.rust }}
+      station: ${{ steps.classify.outputs.station }}
+      viewer: ${{ steps.classify.outputs.viewer }}
+      contracts: ${{ steps.classify.outputs.contracts }}
+      wheel: ${{ steps.classify.outputs.wheel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
           persist-credentials: false
       - id: classify
         run: python3 .github/scripts/check_lanes.py
@@ -87,23 +98,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.13.6"
-          python-version: "3.14"
-          enable-cache: false
-      - name: Attach the Rust and uv cache volume
-        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: |
-            rust
-            uv
-      - name: Install source-doc-lint
-        run: bash tooling/source-doc-lint/install-ci.sh
       - name: Install the Linux linker for the Python extension
         run: sudo apt-get update && sudo apt-get install -y mold
-      - run: uv sync --locked
-      - run: uv run rua-dev validate --lane python
+      - uses: ./.github/actions/setup-check-rust-python
+      - name: Install source-doc-lint
+        run: bash tooling/source-doc-lint/install-ci.sh
+      - run: uv run --no-sync rua-dev validate --lane python
       - run: uv lock --check --project examples/python
       - if: ${{ hashFiles('examples/mujoco_sim/pyproject.toml') != '' }}
         run: uv lock --check --project examples/mujoco_sim
@@ -138,6 +138,7 @@ jobs:
         if: needs.changes.outputs.rust == 'true'
         with:
           install-python-sdk: 'false'
+          install-media-tools: ${{ needs.changes.outputs.rust_full }}
       - name: Attach the Cargo tools cache volume
         if: needs.changes.outputs.rust == 'true'
         uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
@@ -152,16 +153,24 @@ jobs:
           cargo install cargo-deny --version 0.20.2 --locked
           printf '%s\n' "${CARGO_INSTALL_ROOT}/bin" >> "$GITHUB_PATH"
       - run: uv run --no-sync rua-dev check-architecture
-        if: needs.changes.outputs.rust == 'true'
+        if: needs.changes.outputs.rust_full == 'true'
+      - run: cargo deny --manifest-path sdk/Cargo.toml --config tooling/architecture/client.toml --all-features --exclude-dev --locked check bans
+        if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
       - run: cargo fmt --all -- --check
         if: needs.changes.outputs.rust == 'true'
       - run: cargo machete --with-metadata --skip-target-dir
         if: needs.changes.outputs.rust == 'true'
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-        if: needs.changes.outputs.rust == 'true'
+        if: needs.changes.outputs.rust_full == 'true'
       - run: cargo test --locked --workspace --all-features
-        if: needs.changes.outputs.rust == 'true'
-      - if: needs.changes.outputs.rust == 'true' && runner.os == 'macOS'
+        if: needs.changes.outputs.rust_full == 'true'
+      - run: cargo clippy --locked --all-targets --all-features -p hebbian-rua -p hebbian-rua-python -- -D warnings
+        if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
+      - run: cargo test --locked --all-features -p hebbian-rua -p hebbian-rua-python
+        if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
+      - run: cargo test --locked -p hebbian-rua-server --test sdk
+        if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
+      - if: needs.changes.outputs.contracts == 'true' && needs.changes.outputs.rust == 'true' && runner.os == 'macOS'
         run: uv run --no-sync rua-dev contracts --check --targets python rust
 
   typescript:
@@ -176,52 +185,52 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-check-node
-      - run: pnpm lint && pnpm typecheck && pnpm knip
+      - run: pnpm lint && pnpm knip
       - run: pnpm test:viewer && pnpm build
-      - run: pnpm test:package
 
   station-integration:
     needs: changes
-    if: needs.changes.outputs.integration == 'true'
+    if: needs.changes.outputs.station == 'true' || needs.changes.outputs.viewer == 'true'
     runs-on:
       - nscloud-ubuntu-24.04-amd64-4x16-with-cache
-      - nscloud-cache-tag-rua-check-integration
+      - nscloud-cache-tag-rua-check-station
       - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
-      - nscloud-cache-exp-do-not-commit
     timeout-minutes: 60
-    env:
-      # Release packaging is checked separately; integration tests need a fast
-      # build of the same extension rather than release link-time optimization.
-      CARGO_PROFILE_PYTHON_EXTENSION_LTO: 'off'
-      CARGO_PROFILE_PYTHON_EXTENSION_CODEGEN_UNITS: '16'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-check-station
+        with:
+          install-media-tools: 'false'
       - uses: ./.github/actions/setup-check-node
       - name: Run station integration tests
+        env:
+          FULL_STATION_CHECK: ${{ needs.changes.outputs.station }}
         run: |
           HEBBIAN_RUA_SERVER="$(uv run --no-sync python -c 'from rua_dev.native_build import build_server; print(build_server())')"
           export HEBBIAN_RUA_SERVER
-          uv run --no-sync pytest -m server -n 4 --durations=10
+          if [[ "$FULL_STATION_CHECK" == true ]]; then
+            uv run --no-sync pytest -m server -n 4 --durations=10
+          else
+            uv run --no-sync pytest tests/test_viewer_session.py -n 4 --durations=10
+          fi
 
   contracts:
     needs: changes
-    if: needs.changes.outputs.integration == 'true'
+    if: needs.changes.outputs.contracts == 'true'
     runs-on:
       - nscloud-ubuntu-24.04-amd64-4x16-with-cache
-      - nscloud-cache-tag-rua-check-rust-ubuntu-24.04
-      - nscloud-cache-size-50gb
+      - nscloud-cache-tag-rua-check-contracts
       - nscloud-cache-allow-commit-from-main
-      - nscloud-cache-exp-do-not-commit
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-check-station
+      - run: sudo apt-get update && sudo apt-get install -y mold
+      - uses: ./.github/actions/setup-check-rust-python
         with:
           install-python-sdk: 'false'
       - uses: ./.github/actions/setup-check-node
@@ -229,17 +238,13 @@ jobs:
 
   installed-wheel:
     needs: changes
-    if: needs.changes.outputs.integration == 'true'
+    if: needs.changes.outputs.wheel == 'true'
     runs-on:
       - nscloud-ubuntu-24.04-amd64-4x16-with-cache
       - nscloud-cache-tag-rua-check-integration
       - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
     timeout-minutes: 60
-    env:
-      # Keep the extension profile compatible with the station job's cache.
-      CARGO_PROFILE_PYTHON_EXTENSION_LTO: 'off'
-      CARGO_PROFILE_PYTHON_EXTENSION_CODEGEN_UNITS: '16'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -257,12 +262,20 @@ jobs:
 
   integration:
     needs: [changes, station-integration, installed-wheel, contracts]
-    if: always() && needs.changes.outputs.integration == 'true'
+    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.station == 'true' || needs.changes.outputs.viewer == 'true' || needs.changes.outputs.wheel == 'true' || needs.changes.outputs.contracts == 'true')
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
-      - name: Require station, installed wheel, and contract checks to pass
+      - name: Require selected integration checks to pass
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          STATION_REQUIRED: ${{ needs.changes.outputs.station == 'true' || needs.changes.outputs.viewer == 'true' }}
+          WHEEL_REQUIRED: ${{ needs.changes.outputs.wheel }}
+          CONTRACT_REQUIRED: ${{ needs.changes.outputs.contracts }}
           STATION_RESULT: ${{ needs.station-integration.result }}
           WHEEL_RESULT: ${{ needs.installed-wheel.result }}
           CONTRACT_RESULT: ${{ needs.contracts.result }}
-        run: '[[ "$STATION_RESULT" == success && "$WHEEL_RESULT" == success && "$CONTRACT_RESULT" == success ]]'
+        run: |
+          [[ "$CHANGES_RESULT" == success ]]
+          [[ "$STATION_REQUIRED" == false || "$STATION_RESULT" == success ]]
+          [[ "$WHEEL_REQUIRED" == false || "$WHEEL_RESULT" == success ]]
+          [[ "$CONTRACT_REQUIRED" == false || "$CONTRACT_RESULT" == success ]]

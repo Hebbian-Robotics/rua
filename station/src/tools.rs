@@ -234,8 +234,8 @@ pub(crate) enum SchemaKind {
 
 pub(crate) fn print_schema(kind: SchemaKind) {
     let schema = match kind {
-        SchemaKind::SimPlant => hebbian_rua_core::sim_plant::schema_json(),
-        SchemaKind::OpenApi => hebbian_rua_server::openapi::openapi_json(),
+        SchemaKind::SimPlant => hebbian_rua_schema::sim_plant_json(),
+        SchemaKind::OpenApi => hebbian_rua_schema::openapi_json(env!("CARGO_PKG_VERSION")),
     };
     print!("{schema}");
 }

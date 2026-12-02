@@ -5,25 +5,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
-use hebbian_contracts::{SimHello, SimPlantContract, SimState, SimStep};
+use hebbian_contracts::{SimHello, SimState, SimStep};
 use serde::Deserialize;
 
 pub use crate::config::SimTimeouts;
 use crate::plant::{Feedback, Pacing, Plant, PlantWritePermit};
 
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
-
-#[must_use]
-#[expect(
-    clippy::expect_used,
-    reason = "Schemars schemas contain only JSON-compatible data and cannot fail JSON serialization."
-)]
-pub fn schema_json() -> String {
-    let schema = schemars::schema_for!(SimPlantContract);
-    let mut text = serde_json::to_string_pretty(&schema).expect("a schema serializes");
-    text.push('\n');
-    text
-}
 
 pub struct SocketPlant {
     reader: BufReader<UnixStream>,

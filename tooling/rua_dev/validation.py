@@ -129,13 +129,14 @@ def validate(lane: ValidationLane) -> None:
         ["source-doc-lint", "--config", "source-doc-lint.toml"],
         check=True,
     )
-    prepare_robot_assets(Path.cwd())
+    if lane is not ValidationLane.CONTRACTS:
+        prepare_robot_assets(Path.cwd())
     if lane in {ValidationLane.PYTHON, ValidationLane.FAST, ValidationLane.FULL}:
         check_python_static()
     if lane in {ValidationLane.VIEWER, ValidationLane.FAST, ValidationLane.FULL}:
         subprocess.run(["pnpm", "check"], check=True)
         subprocess.run(["pnpm", "test:viewer"], check=True)
-    if lane in {ValidationLane.SERVER, ValidationLane.CONTRACTS, ValidationLane.FULL}:
+    if lane in {ValidationLane.SERVER, ValidationLane.FULL}:
         prepare_server()
     if lane in {ValidationLane.SERVER, ValidationLane.FULL}:
         check_rust()

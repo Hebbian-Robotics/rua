@@ -1,13 +1,6 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    reason = "This integration-test target may abort on failed setup or unexpected outcomes."
-)]
-
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use hebbian_rua::LeaseRequest;
@@ -17,9 +10,7 @@ use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-#[path = "support/simulated_station.rs"]
-mod simulated_station;
-use simulated_station::{ARM, REST, SimulatedStation};
+use super::simulated_station::{ARM, REST, SimulatedStation};
 
 struct TestStation(SimulatedStation);
 impl std::ops::Deref for TestStation {
@@ -30,24 +21,24 @@ impl std::ops::Deref for TestStation {
 }
 impl TestStation {
     async fn start() -> Result<Self, Box<dyn std::error::Error>> {
-        SimulatedStation::start(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../profiles"),
-            &[ARM],
-            || NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(0.0),
-            axum::Router::new(),
-            None,
-        )
-        .await
-        .map(Self)
+        Self::start_with_media(None).await
     }
 
     async fn with_media(address: std::net::SocketAddr) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start_with_media(Some(address)).await
+    }
+
+    async fn start_with_media(
+        media_address: Option<std::net::SocketAddr>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        // WHY: Build the client before the simulated station's clock starts.
+        let _ = cli_binary();
         SimulatedStation::start(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../profiles"),
             &[ARM],
             || NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(0.0),
             axum::Router::new(),
-            Some(address),
+            media_address,
         )
         .await
         .map(Self)
@@ -72,10 +63,42 @@ impl Run {
     }
 }
 
+fn cli_binary() -> &'static Path {
+    static CLI_BINARY: OnceLock<PathBuf> = OnceLock::new();
+    CLI_BINARY.get_or_init(|| {
+        let build = std::process::Command::new(env!("CARGO"))
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+            .args([
+                "build",
+                "--locked",
+                "--package",
+                "hebbian-rua",
+                "--bin",
+                "hebbian-rua",
+                "--message-format=json-render-diagnostics",
+            ])
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .expect("Cargo builds the shipped CLI");
+        assert!(build.status.success(), "CLI build failed");
+        String::from_utf8(build.stdout)
+            .expect("Cargo emits UTF-8 build messages")
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find_map(|message| {
+                (message["reason"] == "compiler-artifact"
+                    && message["target"]["name"] == "hebbian-rua")
+                    .then(|| message["executable"].as_str().map(PathBuf::from))
+                    .flatten()
+            })
+            .expect("Cargo reports the CLI executable")
+    })
+}
+
 async fn cli(server: &str, arguments: &[&str]) -> Run {
     let output = tokio::time::timeout(
         Duration::from_secs(60),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua"))
+        tokio::process::Command::new(cli_binary())
             .args(["--server", server])
             .args(arguments)
             .stdin(std::process::Stdio::null())

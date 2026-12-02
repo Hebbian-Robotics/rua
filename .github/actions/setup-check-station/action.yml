@@ -4,56 +4,48 @@ inputs:
   install-python-sdk:
     description: Build and install the Python SDK from the checkout
     default: 'true'
+  install-media-tools:
+    description: Install the native tools needed to build the media companion
+    default: 'true'
 runs:
   using: composite
   steps:
     - name: Install Linux build tools
       if: runner.os == 'Linux'
       shell: bash
+      env:
+        INSTALL_MEDIA_TOOLS: ${{ inputs.install-media-tools }}
       run: |
-        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-        echo 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' | sudo tee /etc/apt/sources.list.d/llvm.list
+        packages=(mold ffmpeg)
+        if [[ "$INSTALL_MEDIA_TOOLS" == true ]]; then
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' | sudo tee /etc/apt/sources.list.d/llvm.list
+          packages+=(pkg-config libudev-dev libglib2.0-dev clang-21 libclang-21-dev)
+          {
+            echo 'CC=clang-21'
+            echo 'CXX=clang++-21'
+          } >> "$GITHUB_ENV"
+        fi
         sudo apt-get update
-        sudo apt-get install -y pkg-config mold libudev-dev libglib2.0-dev clang-21 libclang-21-dev ffmpeg
-        {
-          echo 'CC=clang-21'
-          echo 'CXX=clang++-21'
-        } >> "$GITHUB_ENV"
+        sudo apt-get install -y "${packages[@]}"
     - name: Install macOS build tools
       if: runner.os == 'macOS'
       shell: bash
+      env:
+        INSTALL_MEDIA_TOOLS: ${{ inputs.install-media-tools }}
       run: |
-        brew install ffmpeg pkg-config
+        if [[ "$INSTALL_MEDIA_TOOLS" == true ]]; then
+          brew install ffmpeg pkg-config
+        fi
         {
           echo 'CC=clang'
           echo 'CXX=clang++'
           echo 'MACOSX_DEPLOYMENT_TARGET=14.0'
           echo 'TMPDIR=/tmp'
         } >> "$GITHUB_ENV"
-    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+    - uses: ./.github/actions/setup-check-rust-python
       with:
-        version: "0.13.6"
-        python-version: "3.14"
-        enable-cache: false
-    - name: Load the pinned Rust toolchain
-      shell: bash
-      run: cargo --version
-    - name: Attach the Rust and uv cache volume
-      uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-      with:
-        cache: |
-          rust
-          uv
-    - name: Sync the Python environment
-      shell: bash
-      env:
-        INSTALL_PYTHON_SDK: ${{ inputs.install-python-sdk }}
-      run: |
-        sync_arguments=(--locked)
-        if [[ "$INSTALL_PYTHON_SDK" == 'false' ]]; then
-          sync_arguments+=(--no-install-package hebbian-rua)
-        fi
-        uv sync "${sync_arguments[@]}"
+        install-python-sdk: ${{ inputs.install-python-sdk }}
     - name: Prepare pinned robot assets
       shell: bash
       run: uv run --no-sync rua-dev setup
