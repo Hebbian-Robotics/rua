@@ -249,7 +249,9 @@ def test_calls_run_concurrently_and_results_keep_input_order(robot: RobotTools) 
         async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
             batch = tasks.create_task(robot.execute(calls, wrap))
             await asyncio.gather(*(event.wait() for event in started.values()))
-            for call in reversed(calls):
+            submitted_calls = calls.copy()
+            calls.clear()
+            for call in reversed(submitted_calls):
                 release[call.call_id].set()
                 await completed[call.call_id].wait()
 

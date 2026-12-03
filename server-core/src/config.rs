@@ -135,6 +135,16 @@ impl TryFrom<ControllerConfigInput> for ControllerConfig {
 
 impl ControllerConfig {
     #[must_use]
+    pub fn arm_trace_directory(&self, arm: &str, arm_count: usize) -> std::path::PathBuf {
+        let directory = std::path::PathBuf::from(&self.trace_directory);
+        if arm_count > 1 {
+            directory.join(arm)
+        } else {
+            directory
+        }
+    }
+
+    #[must_use]
     pub fn recovery_limits(&self) -> &JointRecoveryLimits {
         &self.recovery_limits
     }

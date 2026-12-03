@@ -924,43 +924,51 @@ test("aborting an accepted command cancels it after a completion request fails",
   }
 });
 
-test("a lease grant is released when its initial renewal fails", async () => {
-  const releaseRequests: unknown[] = [];
-  const { connection, close } = await startLeaseStation(
-    15,
-    (request, response) => {
-      if (request.method === "POST" && request.url === "/leases/renew") {
-        response.writeHead(503).end("renewal failed");
-      } else if (
-        request.method === "POST" &&
-        request.url === "/leases/release"
-      ) {
-        request.setEncoding("utf8");
-        let body = "";
-        request.on("data", (chunk: string) => {
-          body += chunk;
-        });
-        request.on("end", () => {
-          releaseRequests.push(JSON.parse(body) as unknown);
-          response.writeHead(204).end();
-        });
-      } else {
-        response.writeHead(404).end();
-      }
-    },
-  );
-  try {
-    connection.start();
-    await connection.waitUntilConnected();
-    await expect(connection.acquireLease("test")).rejects.toMatchObject({
-      status: 503,
-      body: "renewal failed",
-    });
-    expect(releaseRequests).toEqual([{ lease_token: "token" }]);
-  } finally {
-    await close();
-  }
-});
+test.each([
+  { leaseSeconds: 15, expectedError: { status: 503, body: "renewal failed" } },
+  {
+    leaseSeconds: 0,
+    expectedError: { message: "Invalid granted lease duration: 0" },
+  },
+])(
+  "an unusable grant is released ($leaseSeconds seconds)",
+  async ({ leaseSeconds, expectedError }) => {
+    const releaseRequests: unknown[] = [];
+    const { connection, close } = await startLeaseStation(
+      leaseSeconds,
+      (request, response) => {
+        if (request.method === "POST" && request.url === "/leases/renew") {
+          response.writeHead(503).end("renewal failed");
+        } else if (
+          request.method === "POST" &&
+          request.url === "/leases/release"
+        ) {
+          request.setEncoding("utf8");
+          let body = "";
+          request.on("data", (chunk: string) => {
+            body += chunk;
+          });
+          request.on("end", () => {
+            releaseRequests.push(JSON.parse(body) as unknown);
+            response.writeHead(204).end();
+          });
+        } else {
+          response.writeHead(404).end();
+        }
+      },
+    );
+    try {
+      connection.start();
+      await connection.waitUntilConnected();
+      await expect(connection.acquireLease("test")).rejects.toMatchObject(
+        expectedError,
+      );
+      expect(releaseRequests).toEqual([{ lease_token: "token" }]);
+    } finally {
+      await close();
+    }
+  },
+);
 
 test.each(["rejected", "stalled"] as const)(
   "a %s lease renewal invalidates the lease",

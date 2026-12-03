@@ -5,13 +5,15 @@ from base64 import b64decode
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
-from typing import Self
+from typing import Self, assert_never
 
 from pydantic import TypeAdapter
 
 from hebbian_rua.bindings import _native
 from hebbian_rua.client.contract.station_api import (
     ObservationAnswer1,
+    ObservationAnswer2,
+    ObservationAnswer3,
     ObservationRequest,
     StationState,
 )
@@ -204,9 +206,11 @@ class RobotTools:
                 raise ObservationWaitTimedOut
             if capture.status == "observation_recovery_ended":
                 raise ArmRecoveryEnded
-            raise ArmCommunicationInterrupted(
-                f"Arm {capture.arm} changed or disconnected during observation"
-            )
+            if isinstance(capture, (ObservationAnswer2, ObservationAnswer3)):
+                raise ArmCommunicationInterrupted(
+                    f"Arm {capture.arm} changed or disconnected during observation"
+                )
+            assert_never(capture)
         state = capture.state
         if not any(arm.arm == self.arm for arm in state.arms):
             raise ValueError(f"The station has no arm {self.arm}")
@@ -288,11 +292,12 @@ class RobotTools:
 
             return await wrap(call, run) if wrap is not None else await run()
 
+        submitted_calls = tuple(calls)
         outcomes = await asyncio.gather(
-            *(execute_call(call) for call in calls), return_exceptions=True
+            *(execute_call(call) for call in submitted_calls), return_exceptions=True
         )
         results: list[RobotToolResult] = []
-        for call, outcome in zip(calls, outcomes, strict=True):
+        for call, outcome in zip(submitted_calls, outcomes, strict=True):
             if isinstance(outcome, asyncio.CancelledError):
                 results.append(
                     result_from_data(

@@ -191,15 +191,10 @@ pub fn run_arms<P: Plant>(
     {
         return failed("The arms of one controller must share a control frequency".into());
     }
-    let several = arms.len() > 1;
+    let arm_count = arms.len();
     let mut runners = Vec::new();
     for arm in arms.iter_mut() {
-        let base_directory = Path::new(&arm.config.trace_directory);
-        let trace_directory = if several {
-            base_directory.join(&arm.name)
-        } else {
-            base_directory.to_path_buf()
-        };
+        let trace_directory = arm.config.arm_trace_directory(&arm.name, arm_count);
         match runner_for(
             &arm.name,
             &mut arm.plant,

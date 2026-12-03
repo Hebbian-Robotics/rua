@@ -39,6 +39,20 @@ fn write_calibration(root: &Path) -> TestResult {
     Ok(())
 }
 
+fn simulated_web_settings(media_address: Option<std::net::SocketAddr>) -> WebSettings {
+    WebSettings {
+        local_cameras_only: true,
+        recordings_directory: std::env::temp_dir(),
+        enable_recording: false,
+        media_address,
+        camera_forwarding: CameraForwarding::DirectOnly,
+        media_executable: "unused".into(),
+        room: None,
+        phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
+        media_status: MediaStatus::default(),
+    }
+}
+
 pub struct SimulatedStation {
     server: Option<HttpServer>,
     shutdown: Arc<AtomicBool>,
@@ -86,28 +100,23 @@ impl SimulatedStation {
                 Ok(((*name).to_owned(), config, link, endpoint))
             })
             .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+        let trace_directories = hebbian_rua_core::station_api::controller_trace_directories(
+            links
+                .iter()
+                .map(|(name, config, _, _)| (name.as_str(), config)),
+        );
         let (server, mounted) = tokio::task::spawn_blocking(move || {
             let mut mounted = None;
             HttpServer::start(
                 "127.0.0.1:0",
-                vec![],
+                trace_directories,
                 Arc::new(LiveRunStore::default()),
                 Arc::default(),
                 |runtime, address| {
                     let (web_routes, web) = web::mount(
                         runtime,
                         address,
-                        WebSettings {
-                            local_cameras_only: true,
-                            recordings_directory: std::env::temp_dir(),
-                            enable_recording: false,
-                            media_address,
-                            camera_forwarding: CameraForwarding::DirectOnly,
-                            media_executable: "unused".into(),
-                            room: None,
-                            phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
-                            media_status: MediaStatus::default(),
-                        },
+                        simulated_web_settings(media_address),
                         web::MediaCapabilities::LocalOnly,
                         || true,
                     );

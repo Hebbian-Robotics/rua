@@ -39,11 +39,11 @@ async def _wait_for_change_or_lease_loss(
         raise error
 
 
-async def _arm_state(client: StationClient, arm: str) -> ArmState | None:
-    return next(
-        (snapshot for snapshot in (await client.state()).arms if snapshot.arm == arm),
-        None,
-    )
+async def _arm_state(client: StationClient, arm: str) -> ArmState:
+    for snapshot in (await client.state()).arms:
+        if snapshot.arm == arm:
+            return snapshot
+    raise ValueError(f"The station has no arm {arm}")
 
 
 def _arm_interlocked(arm_state: ArmState) -> bool:
@@ -60,16 +60,12 @@ async def wait_for_arm_recovery(client: StationClient, arm: str) -> bool:
         arm_state = await _arm_state(client, arm)
         if client.lease_lost.is_set():
             raise LeaseLost
-        if arm_state is not None and arm_state.mode in {
+        if arm_state.mode in {
             ArmMode.faulted,
             ArmMode.disabled,
         }:
             return False
-        if (
-            arm_state is not None
-            and arm_state.mode is ArmMode.holding
-            and not _arm_interlocked(arm_state)
-        ):
+        if arm_state.mode is ArmMode.holding and not _arm_interlocked(arm_state):
             return True
         await _wait_for_change_or_lease_loss(client, observed)
 
@@ -93,5 +89,5 @@ async def capture_when_ready(
         if robot.station.lease_lost.is_set():
             raise LeaseLost
         # INVARIANT: Ignore captures already superseded by the live state feed.
-        if latest is None or latest.revision <= captured_revision:
+        if latest.revision <= captured_revision:
             return captured, captured_revision

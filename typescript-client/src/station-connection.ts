@@ -1185,6 +1185,14 @@ export function createStationConnection(
         if (answer.kind !== "granted") return answer;
         const token = { lease_token: answer.lease_token };
         yield* Effect.gen(function* () {
+          if (
+            !(answer.lease_seconds > 0 && Number.isFinite(answer.lease_seconds))
+          )
+            return yield* Effect.fail(
+              new StationConnectionError(
+                `Invalid granted lease duration: ${answer.lease_seconds}`,
+              ),
+            );
           if (canInstallLease(lifecycle, reservation, acquisitionGeneration)) {
             yield* api.renewLeaseHttp(token);
             if (
@@ -1227,7 +1235,11 @@ export function createStationConnection(
   }
 
   function scheduleLeaseRenewal(token: string, leaseSeconds: number): void {
-    const interval = Math.max(100, (leaseSeconds * 1000) / 3);
+    // CONSTRAINT: JavaScript timers accept at most a signed 32-bit delay in milliseconds.
+    const interval = Math.min(
+      2_147_483_647,
+      Math.max(100, (leaseSeconds / 3) * 1000),
+    );
     const renewLease = Effect.gen(function* () {
       while (true) {
         yield* Effect.sleep(interval);

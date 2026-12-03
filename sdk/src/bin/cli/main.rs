@@ -511,7 +511,7 @@ async fn traces(station: &Station, command: TracesCommand) -> Result<Value, Fail
                 let file_name = Path::new(&name)
                     .file_name()
                     .ok_or_else(|| Failure::Usage(format!("{name} is not a file name")))?;
-                let destination = output.join(file_name);
+                let destination = output.join(file_name).with_added_extension("gz");
                 write_file(&destination, &bytes)?;
                 written.push(destination);
             }
