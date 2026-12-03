@@ -68,9 +68,11 @@ merging a shared wire change, regenerate all affected SDKs and review hand-writt
 adapters and callers, including lease requirements and retry behavior.
 
 After committing the generated files, run `uv run rua-dev contracts --check`.
-It regenerates files and compares the result with Git HEAD, including staged
-changes and untracked generated outputs. The
-[contracts generator](../tooling/rua_dev/contracts.py) owns the output paths.
+It regenerates the files in a scratch copy of the tree and compares the result
+with the committed versions in Git HEAD. The working tree and the index are not
+changed, so local or staged generated edits are left as they are and are not
+checked. The [contracts generator](../tooling/rua_dev/contracts.py) owns the
+output paths.
 
 ## Dependency refreshes
 
