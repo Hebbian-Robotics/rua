@@ -3,7 +3,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from rua_dev.generated import check_generated_files_preserving_checkout
+from rua_dev.generated import check_generated_files
 from rua_dev.generators import catalog, commands, routes
 from rua_dev.models import SdkTarget
 
@@ -66,30 +66,6 @@ def generate_contracts(targets: frozenset[SdkTarget], *, check: bool = False) ->
             "Select SDK components present in this checkout; unavailable: "
             + ", ".join(sorted(unavailable_targets))
         )
-    if check:
-        check_generated_files_preserving_checkout(
-            generated_paths(targets), lambda: write_contracts(targets)
-        )
-        return
-    write_contracts(targets)
-
-
-def generated_paths(targets: frozenset[SdkTarget]) -> list[Path]:
-    paths = [
-        *SCHEMA_PATHS,
-        *[
-            path
-            for target in SdkTarget
-            if target in targets
-            for path in SDK_PATHS[target]
-        ],
-    ]
-    if SdkTarget.PYTHON in targets:
-        paths.extend(output for _, _, output in python_model_schemas())
-    return paths
-
-
-def write_contracts(targets: frozenset[SdkTarget]) -> None:
     station_manifest = tomllib.loads(Path("station/Cargo.toml").read_text())
     station_version = station_manifest["package"]["version"]
     for schema_arguments, destination in (
@@ -166,6 +142,20 @@ def write_contracts(targets: frozenset[SdkTarget]) -> None:
         )
     if SdkTarget.TYPESCRIPT in targets:
         generate_typescript_models()
+
+    generated_paths = [
+        *SCHEMA_PATHS,
+        *[
+            path
+            for target in SdkTarget
+            if target in targets
+            for path in SDK_PATHS[target]
+        ],
+    ]
+    if SdkTarget.PYTHON in targets:
+        generated_paths.extend(output for _, _, output in python_model_schemas())
+    if check:
+        check_generated_files(generated_paths)
 
 
 def python_model_schemas() -> list[tuple[Path, str, Path]]:
