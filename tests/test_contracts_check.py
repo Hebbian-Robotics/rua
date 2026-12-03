@@ -14,6 +14,23 @@ def git(*arguments: str) -> str:
     ).stdout
 
 
+def index_state(root: Path) -> tuple[str, str]:
+    return (
+        subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout,
+        subprocess.run(
+            ["git", "-C", str(root), "diff", "--cached"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout,
+    )
+
+
 @pytest.fixture
 def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.chdir(tmp_path)
@@ -34,50 +51,43 @@ def regenerate_to(content: str) -> Callable[[], None]:
     return regenerate
 
 
-def test_matching_regeneration_passes_and_leaves_checkout_clean(checkout: Path) -> None:
+def test_matching_regeneration_passes_and_leaves_checkout_unchanged(
+    checkout: Path,
+) -> None:
+    before = index_state(checkout)
+
     check_generated_files_preserving_checkout([GENERATED], regenerate_to("committed\n"))
 
     assert GENERATED.read_text() == "committed\n"
-    assert git("status", "--porcelain") == ""
+    assert index_state(checkout) == before
 
 
-def test_unstaged_local_edit_is_refused_and_preserved(checkout: Path) -> None:
-    GENERATED.write_text("local edit\n")
-    called = []
+def test_generation_never_writes_into_checkout(checkout: Path) -> None:
+    def regenerate_and_inspect_checkout() -> None:
+        GENERATED.write_text("drifted\n")
+        assert index_state(checkout)[0] == ""
 
-    with pytest.raises(RuntimeError, match="local changes"):
+    with pytest.raises(RuntimeError, match="differ"):
         check_generated_files_preserving_checkout(
-            [GENERATED], lambda: called.append(True)
+            [GENERATED], regenerate_and_inspect_checkout
         )
 
-    assert called == []
-    assert GENERATED.read_text() == "local edit\n"
 
+def test_drift_fails_and_leaves_checkout_unchanged(checkout: Path) -> None:
+    before = index_state(checkout)
 
-def test_untracked_generated_output_is_refused_and_preserved(checkout: Path) -> None:
-    stray = Path("schemas/stray.json")
-    stray.write_text("not committed\n")
-
-    with pytest.raises(RuntimeError, match="local changes"):
-        check_generated_files_preserving_checkout([GENERATED, stray], lambda: None)
-
-    assert stray.read_text() == "not committed\n"
-
-
-def test_drift_fails_and_restores_committed_content(checkout: Path) -> None:
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(RuntimeError, match="differ"):
         check_generated_files_preserving_checkout(
             [GENERATED], regenerate_to("drifted\n")
         )
 
     assert GENERATED.read_text() == "committed\n"
-    assert git("status", "--porcelain") == ""
+    assert index_state(checkout) == before
 
 
-def test_generator_failure_restores_checkout_and_removes_partial_output(
-    checkout: Path,
-) -> None:
+def test_generator_failure_leaves_checkout_unchanged(checkout: Path) -> None:
     stray = Path("schemas/partial.json")
+    before = index_state(checkout)
 
     def failing_generator() -> None:
         GENERATED.write_text("half written\n")
@@ -89,4 +99,16 @@ def test_generator_failure_restores_checkout_and_removes_partial_output(
 
     assert GENERATED.read_text() == "committed\n"
     assert not stray.exists()
-    assert git("status", "--porcelain") == ""
+    assert index_state(checkout) == before
+
+
+def test_local_staged_and_unstaged_edits_are_preserved(checkout: Path) -> None:
+    GENERATED.write_text("staged edit\n")
+    git("add", str(GENERATED))
+    GENERATED.write_text("unstaged edit\n")
+    before = index_state(checkout)
+
+    check_generated_files_preserving_checkout([GENERATED], regenerate_to("committed\n"))
+
+    assert GENERATED.read_text() == "unstaged edit\n"
+    assert index_state(checkout) == before
