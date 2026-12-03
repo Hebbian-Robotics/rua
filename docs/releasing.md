@@ -18,9 +18,8 @@ when adopting a new SO-101 release.
 
 Choose a new version across all three registries. Update the release package
 manifests, the contracts dependency version in `sdk/Cargo.toml`, and the
-lockfiles. In the same change, update documentation that names the previous
-version or describes changed behaviour; `rg` for the previous version number
-finds the pins. Run the version check with the planned tag, substituting the
+lockfiles. Update documentation for changed behaviour in the same change.
+Run the version check with the planned tag, substituting the
 version you are preparing, for example
 `uv run --locked rua-dev check-release-versions --tag v0.1.8`. Regenerate and
 verify affected contracts with `uv run --locked rua-dev contracts --check` after
@@ -90,3 +89,6 @@ their lockfiles. Pull requests opened by the workflow token do not start
 checks, so close and reopen it to run them, then merge it after they pass. Keep release-age exemptions
 limited to the RUA SDK so the usual delay still applies to third-party
 dependencies.
+
+After merging the pin update, point the [example checkout instructions](getting-started.md#check-out-the-examples)
+to that commit and update the quickstarts to use the same published version.

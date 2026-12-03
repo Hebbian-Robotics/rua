@@ -1,19 +1,31 @@
 # Get started with an SO-101
 
 Use the browser viewer to verify manual control and run your first agent.
-Use the examples from the [RUA 0.1.11 release](https://github.com/Hebbian-Robotics/rua/tree/v0.1.11)
-with the published station. The examples pin the published SDK of that
-release, so use the checkout matching the station release. For development,
-follow [Install from source](install-from-source.md).
+This guide uses the published RUA 0.1.11 station and matching examples.
+For development, follow [Install from source](install-from-source.md).
 
 If you need to calibrate your arm, follow the [SO-101 calibration guide](so101-calibration.md).
 
 ## 1. Install RUA
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
-[build the viewer](install-from-source.md#optional-viewer) from a checkout of
-the matching release tag (`v0.1.11`). See
-[Windows with WSL2](windows-wsl.md) for Windows setup considerations.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), check out
+the examples below, and [build the viewer](install-from-source.md#optional-viewer).
+See [Windows with WSL2](windows-wsl.md) for Windows setup considerations.
+
+### Check out the examples
+
+Use [commit `84f219a`](https://github.com/Hebbian-Robotics/rua/tree/84f219aa6cd8033a4a15bf177cb12044171fc0b6)
+of the RUA repository with station version `0.1.11`. This commit pins the
+viewer, agent, Python examples and MuJoCo fixture to the published `0.1.11`
+packages. The release tag `v0.1.11` predates the example pin update.
+
+For a fresh checkout, run:
+
+```sh
+git clone https://github.com/Hebbian-Robotics/rua.git
+cd rua
+git switch --detach 84f219a
+```
 
 ## 2. Verify manual control
 

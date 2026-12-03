@@ -44,8 +44,8 @@ for setup, SDK guides and the station reference.
 | Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving station telemetry and camera video |
 
-Use the examples from the [RUA release](https://github.com/Hebbian-Robotics/rua/releases)
-that matches your installed station. For development on the current checkout,
+Use the [example checkout that matches your installed station](docs/getting-started.md#check-out-the-examples).
+For development on the current checkout,
 see [Install from source](docs/install-from-source.md).
 
 To have a coding agent guide setup of a physical SO-101, install the

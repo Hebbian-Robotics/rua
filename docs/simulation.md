@@ -8,10 +8,9 @@ or the [simulator interface](simulators.md) for other engines.
 ## Prepare the checkout
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and use a
-checkout of the matching release tag (`v0.1.11`). The station, the simulator
-fixture and the Python example all use the published `hebbian-rua` package, so
-nothing is built from source. From the repository root, install the example
-dependencies:
+[checkout that pins the examples to RUA 0.1.11](getting-started.md#check-out-the-examples).
+The station, simulator fixture and Python example use the published
+`hebbian-rua` wheel. From the repository root, install the example dependencies:
 
 ```sh
 uv sync --project examples/mujoco_sim --locked

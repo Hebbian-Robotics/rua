@@ -3,8 +3,10 @@
 Run an example robot-use agent built with the
 [TypeScript SDK](../../../typescript-client/README.md). Give it a task and
 the LLM uses robot observations and tools to decide what to do.
-The example uses the SDK from this checkout and supports Anthropic, OpenAI,
-and Gemini. Run it against a station built from the same checkout.
+The example supports Anthropic, OpenAI and Gemini. It uses the published
+TypeScript SDK pinned in [`package.json`](package.json). Use a station that
+implements the pinned SDK's API. To try SDK changes from source, see
+[Package builds](../../../typescript-client/README.md#package-builds).
 
 ## Example scope
 

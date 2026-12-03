@@ -9,8 +9,9 @@ The example Node server hosts the React viewer and agent loop. Run `pnpm build` 
 and start a station with [a real arm connected](../../../docs/getting-started.md)
 whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware.
-The viewer and reference agent share the TypeScript SDK from this checkout.
-Use a station that implements the same schema.
+The viewer and reference agent use the published TypeScript SDK pinned in their
+package manifests. Use a station that implements the pinned SDK's API. To try
+SDK changes from source, see [Package builds](../../../typescript-client/README.md#package-builds).
 Each browser tab opens a session on the viewer backend. The backend connects
 to the station through the TypeScript SDK, streams state to the tab, and
 releases its manual lease when the session ends. The browser renders the robot
