@@ -66,6 +66,13 @@ registry and helps with local calibration when needed.
 | TypeScript | `pnpm add hebbian-rua` | [TypeScript SDK](typescript-client/README.md) for browsers and Node.js |
 | Rust | `cargo add hebbian-rua` | [Rust SDK](sdk/README.md) for async station access |
 
+For coding-agent help using these APIs in your application, install the
+[`rua-sdk` skill](sdk/skills/rua-sdk/SKILL.md).
+
+```sh
+npx skills add Hebbian-Robotics/rua --skill rua-sdk
+```
+
 The [Python agent example](examples/python/agent_quickstart.py) runs this model turn.
 
 ```python
