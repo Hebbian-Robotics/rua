@@ -1,5 +1,6 @@
 mod admission;
 mod artifact_workspace;
+mod command_service;
 mod commands;
 mod events;
 mod executions;

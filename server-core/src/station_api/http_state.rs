@@ -249,11 +249,8 @@ impl StationHttpState {
     }
 
     // INVARIANT: Every arm shares the station lease; any ready arm can handle lease operations.
-    pub(super) fn lease_link(&self) -> Result<&LinkHandle, (StatusCode, String)> {
-        self.arms().and_then(|arms| arms.values().next()).ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Station arms are not ready".to_owned(),
-        ))
+    pub(super) fn lease_link(&self) -> Option<&LinkHandle> {
+        self.arms().and_then(|arms| arms.values().next())
     }
 
     pub(super) fn require_station_instance(

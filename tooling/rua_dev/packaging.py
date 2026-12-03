@@ -14,6 +14,12 @@ from rua_dev.so101_cli import stage_so101_cli
 from rua_dev.versions import check_release_versions
 
 
+def maturin_build_command(requirement: str) -> list[str]:
+    if executable := os.environ.get("RUA_MATURIN"):
+        return [executable, "build"]
+    return ["uvx", "--from", requirement, "maturin", "build"]
+
+
 def tracked_assets(repository: Path) -> list[Path]:
     result = subprocess.run(
         ["git", "ls-files", "-z", "--", "profiles", "robots"],
@@ -121,11 +127,7 @@ def build_component_wheels(repository: Path, output_directory: Path) -> None:
         )
 
         build_arguments = [
-            "uvx",
-            "--from",
-            "maturin>=1.7,<2",
-            "maturin",
-            "build",
+            *maturin_build_command("maturin>=1.7,<2"),
             "--locked",
             "--release",
             "--compatibility",
