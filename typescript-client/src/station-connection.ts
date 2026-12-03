@@ -1186,6 +1186,14 @@ export function createStationConnection(
         if (answer.kind !== "granted") return answer;
         const token = { lease_token: answer.lease_token };
         yield* Effect.gen(function* () {
+          if (
+            !(answer.lease_seconds > 0 && Number.isFinite(answer.lease_seconds))
+          )
+            return yield* Effect.fail(
+              new StationConnectionError(
+                `Invalid granted lease duration: ${answer.lease_seconds}`,
+              ),
+            );
           if (canInstallLease(lifecycle, reservation, acquisitionGeneration)) {
             yield* api.renewLeaseHttp(token);
             if (
@@ -1228,7 +1236,8 @@ export function createStationConnection(
   }
 
   function scheduleLeaseRenewal(token: string, leaseSeconds: number): void {
-    const interval = Math.max(100, (leaseSeconds * 1000) / 3);
+    // WHY: Effect splits long sleeps across JavaScript timers, preserving the renewal interval.
+    const interval = Math.max(100, (leaseSeconds / 3) * 1000);
     const renewLease = Effect.gen(function* () {
       while (true) {
         yield* Effect.sleep(interval);

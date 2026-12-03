@@ -95,6 +95,7 @@ cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces list
 cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces pull --output ./traces
 ```
 
+Each downloaded file has the station trace name followed by `.gz`.
 The [release wheel](../cli/README.md) provides the same commands through
 `hebbian-rua`.
 

@@ -1619,6 +1619,22 @@ async fn download_trace(
     }
 }
 
+pub fn controller_trace_directories<'a>(
+    arms: impl ExactSizeIterator<Item = (&'a str, &'a crate::config::ControllerConfig)>,
+) -> Vec<PathBuf> {
+    let arm_count = arms.len();
+    // WHY: Include traces from earlier single-arm runs in the base directory.
+    let directories: Vec<_> = arms
+        .flat_map(|(name, config)| {
+            [
+                PathBuf::from(&config.trace_directory),
+                config.arm_trace_directory(name, arm_count),
+            ]
+        })
+        .collect();
+    trace_directories(directories.iter().map(PathBuf::as_path))
+}
+
 #[must_use]
 pub fn trace_directories<'a>(directories: impl IntoIterator<Item = &'a Path>) -> Vec<PathBuf> {
     let mut distinct: Vec<PathBuf> = Vec::new();

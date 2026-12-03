@@ -1814,6 +1814,20 @@ async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_fail
     Ok(())
 }
 
+#[tokio::test]
+async fn both_arm_traces_are_listed_and_downloadable() -> TestResult {
+    let station = TestStation::start_with_arms(&["left", "right"], None).await?;
+    let client = station.connect().await?;
+    let traces = within(client.list_traces()).await??;
+    assert_eq!(traces.len(), 2);
+    assert_ne!(traces[0].name, traces[1].name);
+    for trace in traces {
+        let compressed = within(client.download_trace(&trace.name)).await??;
+        assert!(compressed.starts_with(&[0x1f, 0x8b]));
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn multi_arm_sequences_admit_whole_steps_and_report_each_arms_motion_and_gripper()
 -> TestResult {

@@ -15,7 +15,7 @@ mod state;
 mod submissions;
 mod telemetry;
 
-pub use http::{HttpServer, trace_directories};
+pub use http::{HttpServer, controller_trace_directories, trace_directories};
 pub use sequence_images::SequenceCameraSource;
 pub use state::station_state;
 pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};
