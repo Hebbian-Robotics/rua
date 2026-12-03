@@ -12,11 +12,11 @@ use hebbian_rua_core::guard::serial_bus_may_be_busy;
 use hebbian_rua_core::kinematics::pose_from_xyzw;
 use hebbian_rua_core::profile;
 use hebbian_rua_core::robot::Robot;
-use hebbian_rua_core::so101::driver::Servos;
+use hebbian_rua_core::so101::driver::{open_servos, run_hardware_guard};
 use hebbian_rua_core::so101::policy::{self, Policy};
 use serde::Deserialize;
 
-use crate::controller_setup::{feetech_servos, load_config};
+use crate::controller_setup::load_config;
 use crate::timing::bus_timing_json;
 
 pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {
@@ -74,7 +74,7 @@ fn print_register_table(ids: &[u8], registers: &[(String, Result<Vec<i64>, Strin
 
 pub(crate) fn check_arm(config_path: &Path) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
-    let mut servos = feetech_servos(&config).map_err(|error| {
+    let mut servos = open_servos(&config).map_err(|error| {
         if serial_bus_may_be_busy(&error) {
             error.context(
                 "A running station (rua serve) or another process may be holding the serial port",
@@ -174,7 +174,7 @@ pub(crate) fn replay_policy(trace_path: &Path) -> anyhow::Result<()> {
 }
 
 pub(crate) fn disable_arm(config_path: &Path) -> anyhow::Result<()> {
-    feetech_servos(&load_config(config_path)?)?.release()
+    open_servos(&load_config(config_path)?)?.release()
 }
 
 pub(crate) fn check_config(config_path: &Path) -> anyhow::Result<()> {
@@ -210,14 +210,7 @@ pub(crate) fn print_profile_config(
 
 pub(crate) fn run_guard(config_path: &Path, controller_pid: u32) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
-    let feetech = config
-        .feetech
-        .clone()
-        .context("The guard needs a config with a feetech section")?;
-    let outcome =
-        hebbian_rua_core::guard::guard(&config, controller_pid, std::io::stdin(), || {
-            Servos::open(feetech.clone())
-        })?;
+    let outcome = run_hardware_guard(&config, controller_pid, std::io::stdin())?;
     let _ = writeln!(
         std::io::stderr().lock(),
         "{}",

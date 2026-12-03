@@ -95,6 +95,7 @@ pub fn run(
         endpoint,
         config,
         Path::new(&config.trace_directory),
+        TrajectoryTracking::default(),
     ) {
         Ok(runner) => run_runners(vec![runner], run_for, shutdown_requested)
             .pop()
@@ -103,10 +104,18 @@ pub fn run(
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrajectoryTracking {
+    #[default]
+    Unadjusted,
+    SlowOnLag,
+}
+
 pub struct ArmSetup<P: Plant> {
     pub name: String,
     pub config: ControllerConfig,
     plant: P,
+    trajectory_tracking: TrajectoryTracking,
     endpoint: Option<ControllerEndpoint>,
 }
 
@@ -121,8 +130,15 @@ impl<P: Plant> ArmSetup<P> {
             name,
             config,
             plant,
+            trajectory_tracking: TrajectoryTracking::default(),
             endpoint: Some(endpoint),
         }
+    }
+
+    #[must_use]
+    pub fn with_trajectory_tracking(mut self, tracking: TrajectoryTracking) -> Self {
+        self.trajectory_tracking = tracking;
+        self
     }
 
     pub fn plant(&self) -> &P {
@@ -201,6 +217,7 @@ pub fn run_arms<P: Plant>(
             &mut arm.endpoint,
             &arm.config,
             &trace_directory,
+            arm.trajectory_tracking,
         ) {
             Ok(runner) => runners.push(runner),
             Err(report) => {

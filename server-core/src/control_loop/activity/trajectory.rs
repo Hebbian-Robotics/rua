@@ -1,3 +1,4 @@
+use super::super::TrajectoryTracking;
 use super::{Activity, GroupWriteAttempt, Loop, MotionCompletion, MotionEffects, MotionOutput};
 use crate::arm::{AdmittedPlan, GroupMembership};
 use crate::corner_path::{MIN_TRACKING_SPEED_FRACTION, MotionEnd, MotionSupervisor};
@@ -202,7 +203,7 @@ impl Loop<'_> {
             self.reference.set_at_rest(&feedback.positions, None);
             return Ok(MotionEffects::default());
         }
-        let speed_fraction = if self.config.feetech.is_some() {
+        let speed_fraction = if self.trajectory_tracking == TrajectoryTracking::SlowOnLag {
             tracking_speed_fraction(
                 feedback,
                 &self.previous_command,

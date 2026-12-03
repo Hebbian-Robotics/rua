@@ -4,6 +4,13 @@
     reason = "This adapter translates control-loop operations to the standalone hardware driver."
 )]
 
+use std::io::Read;
+use std::path::Path;
+
+use anyhow::Context;
+
+use crate::config::ControllerConfig;
+use crate::guard::{self, GuardOutcome, GuardedArm, GuardedPlant};
 use crate::plant::{
     CommunicationFailure, Feedback, Plant, PlantWritePermit, Reconnection, RecoveryObservation,
 };
@@ -122,6 +129,64 @@ impl<B: ServoBus> Plant for Servos<B> {
             hardware::Reconnection::Restored => Reconnection::Restored,
             hardware::Reconnection::Failed(error) => Reconnection::Failed(station_error(error)),
         }
+    }
+}
+
+pub type HardwarePlant = GuardedPlant<Servos<SerialBus>>;
+
+pub fn validate_hardware_config(config: &ControllerConfig) -> anyhow::Result<()> {
+    config
+        .feetech
+        .as_ref()
+        .context("Hardware needs a feetech section")?;
+    Ok(())
+}
+
+pub fn open_servos(config: &ControllerConfig) -> anyhow::Result<Servos<SerialBus>> {
+    let bus = config
+        .feetech
+        .clone()
+        .context("This command needs a config with a feetech section")?;
+    Servos::open(bus)
+}
+
+pub fn open_hardware_plant(
+    config: &ControllerConfig,
+    config_path: &Path,
+) -> anyhow::Result<HardwarePlant> {
+    let servos = open_servos(config)?;
+    let guard_config_path = config.guard.as_ref().map(|_| config_path);
+    Ok(GuardedPlant::new(servos, guard_config_path))
+}
+
+#[must_use]
+pub fn hardware_bus_timing(plant: &HardwarePlant) -> &BusTiming {
+    plant.inner().bus().timing()
+}
+
+pub fn run_hardware_guard(
+    config: &ControllerConfig,
+    controller_pid: u32,
+    heartbeats: impl Read + Send + 'static,
+) -> anyhow::Result<GuardOutcome> {
+    let bus = config
+        .feetech
+        .clone()
+        .context("The guard needs a config with a feetech section")?;
+    guard::guard(config, controller_pid, heartbeats, || {
+        Servos::open(bus.clone())
+    })
+}
+
+impl GuardedArm for Servos<SerialBus> {
+    fn read(&mut self) -> anyhow::Result<(Feedback, Vec<bool>)> {
+        let feedback = Plant::read_feedback(self)?;
+        let torque = self.torque_enabled()?;
+        Ok((feedback, torque))
+    }
+
+    fn release(&mut self) -> anyhow::Result<()> {
+        Servos::release(self).map_err(crate::so101::driver::station_error)
     }
 }
 

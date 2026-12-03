@@ -7,7 +7,7 @@ use super::activity::{
 };
 use super::cycle::{CycleOutputs, GripperEffect};
 use super::recovery::{RecoveryHold, assess_recovery_hold, recovery_positions};
-use super::{LONGEST_RECORDED_CYCLE_MICROSECONDS, Report};
+use super::{LONGEST_RECORDED_CYCLE_MICROSECONDS, Report, TrajectoryTracking};
 use crate::arm::{ArmCore, Job, Now};
 use crate::config::ControllerConfig;
 use crate::controller_endpoint::{ControllerEndpoint, SampleRecycler};
@@ -113,6 +113,7 @@ pub(super) fn runner_for<'a, P: Plant>(
     endpoint: &mut Option<ControllerEndpoint>,
     config: &'a ControllerConfig,
     trace_directory: &Path,
+    trajectory_tracking: TrajectoryTracking,
 ) -> Result<Runner<'a, P>, Box<Report>> {
     let mut report = Report::empty();
     let trace = match TraceWriter::open(trace_directory) {
@@ -136,7 +137,7 @@ pub(super) fn runner_for<'a, P: Plant>(
     });
     let initialized = plant.read_feedback().and_then(|feedback| {
         feedback.validate_for_cycle(config)?;
-        let state = initialize_loop(config, core, &feedback)?;
+        let state = initialize_loop(config, core, &feedback, trajectory_tracking)?;
         Ok((state, feedback))
     });
     let (state, feedback) = match initialized {
