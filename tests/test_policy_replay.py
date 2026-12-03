@@ -81,9 +81,10 @@ def test_replay_matches_the_reference_controller(
     action_error = np.abs(actions - golden["action_unclamped"]).max()
     assert action_error < ACTION_TOLERANCE, action_error
     # CONSTRAINT: The reference also clips to the training model's joint range; the controller's
-    # own limits apply to the command later, so compare where it did not clip.
-    station_unclipped = golden["measured_joints"] + recorded["action_step"] * np.clip(
-        golden["action_unclamped"], -1, 1
+    # own limits apply to the command later, so compare where neither clipped.
+    station_unclipped = (
+        np.asarray(recorded["action_offset_radians"])
+        + np.asarray(recorded["action_scale_radians"]) * golden["action_unclamped"]
     )
     # CONSTRAINT: The reference computes its targets in single precision.
     not_clipped = np.abs(golden["joint_target"] - station_unclipped) < 1e-6

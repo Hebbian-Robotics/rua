@@ -56,8 +56,8 @@ fn policy_config(
         settle_dwell_seconds: policy.settle_dwell_seconds,
         settled_velocity_radians_per_second: policy.settled_velocity_radians_per_second,
         preview_lag_seconds: policy.preview_lag_seconds,
+        stall_seconds: policy.stall_seconds,
         onnx: std::fs::canonicalize(onnx)?.display().to_string(),
-        max_target_lead_radians: policy.max_target_lead_radians,
         tool_link: profile.arm_tool_frame(arm),
         position_tolerance_meters: policy.position_tolerance_meters,
         orientation_tolerance_radians: policy.orientation_tolerance_radians,
@@ -174,6 +174,10 @@ pub fn controller_config_input(
         lower_limits: limits.iter().map(|(lower, _)| *lower).collect(),
         upper_limits: limits.iter().map(|(_, upper)| *upper).collect(),
         joint_effort_limits: profile.effort.joint_effort_limits.clone(),
+        reported_load_percent_per_radian_of_lead: profile
+            .effort
+            .reported_load_percent_per_radian_of_lead
+            .clone(),
         tracking_following_lag_seconds: profile.tracking.following_lag_seconds,
         tracking_static_margin_radians: profile.tracking.static_margin_radians,
         max_joint_speed: profile.motion.max_joint_speed,

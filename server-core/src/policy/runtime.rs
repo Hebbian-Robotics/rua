@@ -8,7 +8,7 @@ use nalgebra::Isometry3;
 use crate::config::ControllerConfig;
 use crate::plant::Feedback;
 use crate::robot::Robot;
-use crate::so101::policy::{JOINT_COUNT, Policy};
+use crate::so101::policy::{JOINT_COUNT, Policy, PolicyStep, TargetLeadLaw};
 
 pub(crate) struct PolicyRuntime {
     policy: Policy,
@@ -26,7 +26,7 @@ impl PolicyRuntime {
         };
         crate::so101::policy::validate_control_rate(config.frequency_hertz)?;
         let policy = Policy::load(Path::new(&settings.onnx), Path::new(&config.urdf))?;
-        policy.validate_target_lead(settings.max_target_lead_radians)?;
+        policy.require_lead_law(&TargetLeadLaw::of(config))?;
         Ok(Some(Self {
             policy,
             robot: Arc::clone(robot.context("A policy needs the robot model")?),
@@ -52,7 +52,7 @@ impl PolicyRuntime {
         config: &ControllerConfig,
         feedback: &Feedback,
         target: &Isometry3<f64>,
-    ) -> anyhow::Result<[f64; JOINT_COUNT]> {
+    ) -> anyhow::Result<PolicyStep> {
         let positions: [f64; JOINT_COUNT] = feedback
             .positions
             .as_slice()
@@ -64,17 +64,17 @@ impl PolicyRuntime {
             .try_into()
             .context("The policy needs five measured velocities")?;
         let tool_pose = self.tool_pose(feedback)?;
-        let mut joint_target = self
+        let mut step = self
             .policy
-            .step(&positions, &velocities, &tool_pose, target)?
-            .joint_target;
-        for ((target, lower), upper) in joint_target
+            .step(&positions, &velocities, &tool_pose, target)?;
+        for ((target, lower), upper) in step
+            .joint_target
             .iter_mut()
             .zip(&config.lower_limits)
             .zip(&config.upper_limits)
         {
             *target = target.clamp(*lower, *upper);
         }
-        Ok(joint_target)
+        Ok(step)
     }
 }

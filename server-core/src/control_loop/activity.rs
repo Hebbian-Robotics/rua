@@ -99,6 +99,13 @@ pub(super) struct Loop<'a> {
     pub(super) activity: Activity,
     pub(super) previous_command: Vec<f64>,
     pub(super) commanded_velocities: Vec<f64>,
+    // INVARIANT: Whether the command just sent came from the policy, and the joint speeds its
+    // target leads were allowed for (TargetLeadLaw); the tracking guard checks it accordingly.
+    pub(super) policy_command_issued: bool,
+    pub(super) policy_issued_speeds: Vec<f64>,
+    // INVARIANT: How long each joint has had its policy target at the full lead while barely
+    // moving; reset by any other command.
+    pub(super) policy_stalled_seconds: Vec<f64>,
     pub(super) next_command: Vec<f64>,
     pub(super) reference: Reference,
     pub(super) hold_at: Option<Vec<f64>>,
@@ -135,6 +142,8 @@ impl Loop<'_> {
         self.previous_command.clear();
         self.previous_command.extend_from_slice(positions);
         self.commanded_velocities.fill(0.0);
+        self.policy_command_issued = false;
+        self.policy_stalled_seconds.fill(0.0);
         self.hold_at = None;
         self.tripped = None;
         self.activity = Activity::Idle;
@@ -144,6 +153,8 @@ impl Loop<'_> {
     // the command that was running.
     pub(super) fn power_down(&mut self) {
         self.activity = Activity::Idle;
+        self.policy_command_issued = false;
+        self.policy_stalled_seconds.fill(0.0);
         self.gripper = None;
         self.gripper_command = None;
         self.hold_at = None;
@@ -163,6 +174,8 @@ impl Loop<'_> {
                 validated.positions,
                 &self.previous_command,
                 &self.commanded_velocities,
+                self.policy_command_issued
+                    .then_some(self.policy_issued_speeds.as_slice()),
                 interval,
             )
             .err()
@@ -191,6 +204,8 @@ impl Loop<'_> {
 
     pub(super) fn prepare_trip(&mut self, trip: Trip, feedback: &Feedback) -> String {
         self.filter.reset(&feedback.positions);
+        self.policy_command_issued = false;
+        self.policy_stalled_seconds.fill(0.0);
         self.hold_at = Some(feedback.positions.clone());
         self.activity = Activity::Idle;
         let reason = trip.detail().to_owned();
@@ -390,6 +405,7 @@ impl Loop<'_> {
         group: Option<Result<&GroupReference, &Trip>>,
         now: Now,
     ) -> Result<MotionPlan, Trip> {
+        self.policy_command_issued = false;
         let stop = self.core.stop_requested();
         let effects = match self.activity {
             Activity::Motion(_) => {
@@ -415,6 +431,9 @@ impl Loop<'_> {
         interval: f64,
         feedback: &Feedback,
     ) -> Result<(), Trip> {
+        if !self.policy_command_issued {
+            self.policy_stalled_seconds.fill(0.0);
+        }
         let policy_command = matches!(self.activity, Activity::Reach(_))
             || (matches!(&self.activity, Activity::Stream(stream) if matches!(stream.policy_session, PolicySession::Continue))
                 && !effects.ends_motion());
@@ -470,6 +489,9 @@ pub(super) fn initialize_loop<'a>(
         activity: Activity::Idle,
         next_command: first.positions.clone(),
         commanded_velocities: vec![0.0; first.positions.len()],
+        policy_command_issued: false,
+        policy_issued_speeds: vec![0.0; first.positions.len()],
+        policy_stalled_seconds: vec![0.0; first.positions.len()],
         previous_command: first.positions.clone(),
         reference,
         hold_at: None,
