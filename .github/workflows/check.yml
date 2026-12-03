@@ -288,7 +288,10 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: |
           wheel="$(uv run --no-sync rua-dev package rua | tail -n 1)"
-          uv run --no-sync rua-dev package check "$wheel"
+          dependency_lock="$RUNNER_TEMP/pylock.rua-wheel.toml"
+          uv export --locked --package hebbian-rua --no-dev --no-emit-workspace \
+            --format pylock.toml -o "$dependency_lock"
+          UV_OFFLINE=1 uv run --no-sync rua-dev package check "$wheel" --dependency-lock "$dependency_lock"
 
   integration:
     needs: [changes, station-integration, installed-wheel, contracts]
