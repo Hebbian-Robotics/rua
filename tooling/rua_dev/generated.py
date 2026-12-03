@@ -1,5 +1,4 @@
 import contextlib
-import os
 import shutil
 import subprocess
 import tempfile
@@ -59,21 +58,45 @@ def check_generated_files_preserving_checkout(
 
 
 def _copy_tree(source: Path, destination: Path) -> None:
-    shutil.copytree(
-        source,
-        destination,
-        symlinks=True,
-        ignore=shutil.ignore_patterns(".git", *SHARED_CACHES),
-    )
+    # WHY: Copy only what git tracks or would track. Ignored runtime data such as
+    # virtualenvs, recordings and downloads is neither needed by the generators nor
+    # worth the time and disk a copy would take.
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=source,
+        capture_output=True,
+        check=True,
+    ).stdout
+    for name in filter(None, listed.decode().split("\0")):
+        target = destination / name
+        if not (source / name).exists() and not (source / name).is_symlink():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if (source / name).is_symlink():
+            target.symlink_to((source / name).readlink())
+        else:
+            shutil.copy2(source / name, target)
     # WHY: Build and package caches are large and only read by the generators, so the
     # scratch tree links to them rather than copying them.
-    for directory, subdirectories, _ in os.walk(source):
-        for name in list(subdirectories):
-            if name == ".git" or name in SHARED_CACHES:
-                subdirectories.remove(name)
-            if name in SHARED_CACHES:
-                relative = Path(directory).relative_to(source)
-                (destination / relative / name).symlink_to(Path(directory) / name)
+    ignored = subprocess.run(
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+        cwd=source,
+        capture_output=True,
+        check=True,
+    ).stdout
+    for name in filter(None, ignored.decode().split("\0")):
+        if name.rstrip("/").rsplit("/", 1)[-1] in SHARED_CACHES:
+            target = destination / name.rstrip("/")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(source / name.rstrip("/"))
 
 
 def _committed_content(path: Path) -> bytes | None:

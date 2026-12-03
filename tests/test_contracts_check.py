@@ -102,6 +102,21 @@ def test_generator_failure_leaves_checkout_unchanged(checkout: Path) -> None:
     assert index_state(checkout) == before
 
 
+@pytest.mark.usefixtures("checkout")
+def test_ignored_runtime_data_is_not_copied_into_scratch() -> None:
+    Path(".gitignore").write_text("recordings/\n")
+    Path("recordings").mkdir()
+    Path("recordings/session.bin").write_text("large\n")
+
+    def regenerate_and_inspect_scratch() -> None:
+        assert not Path("recordings").exists()
+        GENERATED.write_text("committed\n")
+
+    check_generated_files_preserving_checkout(
+        [GENERATED], regenerate_and_inspect_scratch
+    )
+
+
 def test_local_staged_and_unstaged_edits_are_preserved(checkout: Path) -> None:
     GENERATED.write_text("staged edit\n")
     git("add", str(GENERATED))
