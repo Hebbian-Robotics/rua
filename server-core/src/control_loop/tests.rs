@@ -194,6 +194,7 @@ fn complete_combined_motion_and_opening() -> (std::time::Duration, std::time::Du
         &mut endpoint,
         &config,
         std::path::Path::new(&config.trace_directory),
+        super::TrajectoryTracking::default(),
     )
     .ok()
     .unwrap();
@@ -301,6 +302,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
             &mut left_endpoint,
             &config,
             std::path::Path::new(&config.trace_directory),
+            super::TrajectoryTracking::default(),
         )
         .ok()
         .unwrap(),
@@ -310,6 +312,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
             &mut right_endpoint,
             &config,
             std::path::Path::new(&config.trace_directory),
+            super::TrajectoryTracking::default(),
         )
         .ok()
         .unwrap(),

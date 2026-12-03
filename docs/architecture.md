@@ -53,7 +53,14 @@ The SDKs wait on the station's retained outcomes.
 
 The station owns the HTTP API, control leases, compilation artifacts and
 recording sessions. Its supervised controller owns the motor buses and
-coordinated control loop. An independent guard watches the powered controller.
+coordinated control loop. Controller setup selects whether measured tracking lag
+slows an active trajectory and includes that pacing in its fault diagnostics.
+SO-101 hardware uses slowdown. Simulator and stand-in trajectories advance
+at their planned rate. All three retain tracking fault limits.
+
+The [SO-101 driver adapter](../server-core/src/so101/driver.rs) opens the
+hardware plant, supplies bus timing, and connects the independent guard to the
+servo bus. The shared guard manages readiness, takeover, and torque release.
 The media companion owns snapshots and live video publishing. See the
 [station reference](reference.md) for operation and recovery.
 

@@ -1,6 +1,7 @@
 mod learned;
 mod trajectory;
 
+use super::TrajectoryTracking;
 use super::tool_pose::ToolPose;
 use crate::arm::{ArmCore, Now, StreamGoal};
 use crate::config::ControllerConfig;
@@ -87,6 +88,7 @@ pub(super) enum Activity {
 }
 
 pub(super) struct Loop<'a> {
+    trajectory_tracking: TrajectoryTracking,
     pub(super) config: &'a ControllerConfig,
     pub(super) core: ArmCore,
     pub(super) filter: ReferenceFilter,
@@ -166,10 +168,14 @@ impl Loop<'_> {
             .err()
             .map(|failure| {
                 let motion_speed = match &self.activity {
-                    Activity::Motion(active) if self.config.feetech.is_some() => Some((
-                        active.supervisor.planned_peak_joint_speed(),
-                        active.speed_fraction,
-                    )),
+                    Activity::Motion(active)
+                        if self.trajectory_tracking == TrajectoryTracking::SlowOnLag =>
+                    {
+                        Some((
+                            active.supervisor.planned_peak_joint_speed(),
+                            active.speed_fraction,
+                        ))
+                    }
                     Activity::Idle
                     | Activity::Motion(_)
                     | Activity::Group(_)
@@ -440,6 +446,7 @@ pub(super) fn initialize_loop<'a>(
     config: &'a ControllerConfig,
     mut core: ArmCore,
     first: &Feedback,
+    trajectory_tracking: TrajectoryTracking,
 ) -> anyhow::Result<Loop<'a>> {
     let robot = load_shared_robot(config)?;
     let reference = Reference::at_rest(&first.positions, None);
@@ -452,6 +459,7 @@ pub(super) fn initialize_loop<'a>(
         });
     }
     Ok(Loop {
+        trajectory_tracking,
         config,
         core,
         filter: ReferenceFilter::new(config, &first.positions)?,

@@ -1,9 +1,3 @@
-#![allow(
-    clippy::disallowed_types,
-    clippy::disallowed_methods,
-    reason = "The independent guard must read and release hardware after controller failure."
-)]
-
 // ROBOT-SAFETY: Start the separate guard before torque goes on. If heartbeats stop it takes over the bus and supervises the hold; faults, effort, drift or the hold deadline release the arm.
 
 use std::io::{self, Read, Write};
@@ -24,7 +18,6 @@ use nix::{
 use crate::config::{ControllerConfig, GuardTiming};
 use crate::limits::{check_effort, max_joint_deviation};
 use crate::plant::{Feedback, Plant, PlantWritePermit, Reconnection};
-use crate::so101::driver::{SerialBus, Servos};
 
 const CONTROLLER_EXIT: Duration = Duration::from_secs(2);
 const BUS_TAKEOVER_GRACE: Duration = Duration::from_millis(100);
@@ -92,18 +85,6 @@ impl<'a> HoldSupervisor<'a> {
 pub trait GuardedArm {
     fn read(&mut self) -> anyhow::Result<(Feedback, Vec<bool>)>;
     fn release(&mut self) -> anyhow::Result<()>;
-}
-
-impl GuardedArm for Servos<SerialBus> {
-    fn read(&mut self) -> anyhow::Result<(Feedback, Vec<bool>)> {
-        let feedback = Plant::read_feedback(self)?;
-        let torque = self.torque_enabled()?;
-        Ok((feedback, torque))
-    }
-
-    fn release(&mut self) -> anyhow::Result<()> {
-        Servos::release(self).map_err(crate::so101::driver::station_error)
-    }
 }
 
 struct GuardReading {
