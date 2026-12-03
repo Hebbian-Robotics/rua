@@ -40,6 +40,7 @@ import {
 import {
   provideStationHttpClient,
   runStationEffect,
+  stationRouteUrl,
 } from "./station-request.js";
 import {
   type ActionSequenceRecord,
@@ -726,7 +727,7 @@ export function createStationConnection(
 
   function connect(): void {
     if (lifecycle.connection.kind !== "idle" && !isClosed()) return;
-    const url = new URL("/events", baseUrl());
+    const url = stationRouteUrl(baseUrl(), "/events");
     if (isClosed()) operationLifetime = new AbortController();
     const reader = Scope.makeUnsafe();
     eventReader = reader;

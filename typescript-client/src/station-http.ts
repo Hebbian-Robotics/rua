@@ -6,6 +6,7 @@ import { CameraUnavailableError, StationHttpError } from "./station-errors.js";
 import {
   runStationEffect,
   stationParsedJsonEffect,
+  stationRouteUrl,
 } from "./station-request.js";
 
 export const DEFAULT_STATION_URL = "http://127.0.0.1:8792";
@@ -65,7 +66,7 @@ export function createStationHttpClient(
   );
   function cameraProblem(name: string) {
     return stationParsedJsonEffect(
-      () => new URL("/media/status", stationUrl),
+      () => stationRouteUrl(stationUrl, "/media/status"),
       "GET",
       apiSchemas.shape.MediaStatusReport.parse,
     ).pipe(

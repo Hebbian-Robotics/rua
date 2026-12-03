@@ -207,3 +207,79 @@ test("aborting a JSON request releases an unfinished response body", async () =>
     );
   }
 });
+
+test.each([
+  ["https://station.example/rua", "https://station.example/rua"],
+  ["https://station.example/rua/", "https://station.example/rua"],
+  ["https://station.example/", "https://station.example"],
+  ["https://station.example", "https://station.example"],
+])(
+  "station URL %s keeps its path prefix for routes and encodes segments",
+  async (stationUrl, expectedBase) => {
+    const requested = stubFetch(() => Response.json([]));
+    const client = createStationHttpClient({ stationUrl });
+    await client.cameraNames();
+    await client.downloadTrace("a b/c.gz").catch(() => undefined);
+    expect(requested.map(({ url }) => url)).toEqual([
+      `${expectedBase}/cameras`,
+      `${expectedBase}/traces/a%20b%2Fc.gz`,
+    ]);
+  },
+);
+
+test.each([
+  ["https://station.example//rua/", "https://station.example//rua"],
+  [
+    "https://station.example//media.example",
+    "https://station.example//media.example",
+  ],
+])(
+  "station URL %s with a leading double slash keeps its host",
+  async (stationUrl, expectedBase) => {
+    const requested = stubFetch(() => Response.json([]));
+    await createStationHttpClient({ stationUrl }).cameraNames();
+    expect(requested.map(({ url }) => url)).toEqual([
+      `${expectedBase}/cameras`,
+    ]);
+    expect(new URL(requested[0]?.url ?? "").host).toBe("station.example");
+  },
+);
+
+test("station and media prefixes are kept independently, including for camera diagnostics", async () => {
+  const requested = stubFetch((url) =>
+    url.pathname === "/rua-station/media/status"
+      ? Response.json({
+          service: { state: "running" },
+          cameras: { wrist: { state: "ambiguous" } },
+        })
+      : url.pathname === "/rua-media/cameras"
+        ? Response.json([{ name: "wrist", available: false }])
+        : new Response("", { status: 404 }),
+  );
+  const failure = await createStationHttpClient({
+    stationUrl: "https://station.example/rua-station/",
+    mediaUrl: "https://media.example/rua-media",
+  })
+    .cameraJpeg("wrist")
+    .catch((error: unknown) => error);
+  expect(failure).toMatchObject({
+    name: "CameraUnavailableError",
+    lastError: expect.stringContaining("multiple matching devices"),
+  });
+  expect(requested.map(({ url }) => url)).toEqual([
+    "https://media.example/rua-media/cameras/wrist",
+    "https://media.example/rua-media/cameras",
+    "https://station.example/rua-station/media/status",
+  ]);
+});
+
+test("a media URL with a prefix and a station URL without one stay separate", async () => {
+  const requested = stubFetch(() => Response.json([]));
+  await createStationHttpClient({
+    stationUrl: "http://station:8792",
+    mediaUrl: "https://media.example/rua-media",
+  }).cameraNames();
+  expect(requested.map(({ url }) => url)).toEqual([
+    "https://media.example/rua-media/cameras",
+  ]);
+});

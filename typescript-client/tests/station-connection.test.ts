@@ -113,6 +113,34 @@ test("a silent event stream applies the snapshot on the reconnect request", asyn
   }
 });
 
+test("the event stream keeps the station URL path prefix", async () => {
+  const requestedPaths: Array<string | undefined> = [];
+  const server = createServer((request, response) => {
+    requestedPaths.push(request.url);
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.write(
+      `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const connection = createStationConnection(
+    `http://127.0.0.1:${address.port}/rua/`,
+    "agent",
+  );
+  try {
+    connection.start();
+    await connection.waitUntilConnected();
+    expect(requestedPaths).toEqual(["/rua/events"]);
+  } finally {
+    connection.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 test("lease refusal reports the holder from the rejection payload", async () => {
   const instance = "11111111-1111-4111-8111-111111111111";
   const server = createServer((request, response) => {

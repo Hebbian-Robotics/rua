@@ -188,6 +188,8 @@ telemetry, and attempts to release its lease. Call `start()` to reopen it.
 - `createStationHttpClient({ stationUrl, mediaUrl })` lists cameras, fetches
   snapshots, creates phone invites and lists or downloads traces (gzip bytes as served).
   Direct camera requests use the station URL unless `mediaUrl` is set.
+  Both URLs may carry a path prefix (`https://host/rua`), which the SDK keeps
+  on every route, including the event stream.
   `createRobotTools` uses the station’s observation route and retrieves
   sequence image history from the station by execution ID. See
   [sequence image history](../docs/model-output.md#images-during-action-sequences).
