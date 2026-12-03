@@ -77,6 +77,9 @@ On a gripper close, `completion.gripper.kind` tells you how the jaw stopped.
 `stopped_short` indicates contact or a blockage, and `reached` indicates the
 requested opening. Neither confirms a grasp by itself.
 
+After motion, check the achieved pose and completion status. If the next action
+depends on a visible outcome, use `observation` with the relevant camera first.
+
 Motion acquires and releases its own lease per invocation; power is separate.
 The station refuses motion on a disabled arm. `enable` applies torque and
 holds the current pose. `rehome` returns to the pose saved at enable time.
