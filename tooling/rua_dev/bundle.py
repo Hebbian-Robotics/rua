@@ -145,7 +145,11 @@ def include_bundle_asset(
 
 
 def build_rua_bundle(repository: Path, *, source_directory: Path | None = None) -> Path:
-    from rua_dev.packaging import build_component_wheels, built_wheel
+    from rua_dev.packaging import (
+        build_component_wheels,
+        built_wheel,
+        maturin_build_command,
+    )
 
     with tempfile.TemporaryDirectory(prefix="rua-native-wheels-") as temporary:
         directory = Path(temporary)
@@ -155,11 +159,7 @@ def build_rua_bundle(repository: Path, *, source_directory: Path | None = None) 
         ]
         subprocess.run(
             [
-                "uvx",
-                "--from",
-                "maturin>=1.12,<2",
-                "maturin",
-                "build",
+                *maturin_build_command("maturin>=1.12,<2"),
                 "--locked",
                 "--profile",
                 "python-extension",
