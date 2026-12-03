@@ -70,7 +70,7 @@ For coding-agent help using these APIs in your application, install the
 [`rua-sdk` skill](sdk/skills/rua-sdk/SKILL.md).
 
 ```sh
-pnpm dlx skills add Hebbian-Robotics/rua --skill rua-sdk
+npx skills add Hebbian-Robotics/rua --skill rua-sdk
 ```
 
 The [Python agent example](examples/python/agent_quickstart.py) runs this model turn.
