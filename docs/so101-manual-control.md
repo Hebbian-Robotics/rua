@@ -245,7 +245,7 @@ the station as described in [station operation](reference.md#station-server).
 If the ghost reaches a target but the physical arm does not, record the arm move's
 outcome, detail, target joints and achieved joints. Compare measured joints with
 the ghost and check model signs and offsets. For jerky motion or a hot motor,
-stop and power down, support the arm and let it cool. Check for collision,
+stop motion, support the arm, then cut power and let it cool. Check for collision,
 binding, mechanical damage and wiring or supply problems before further motion.
 
 Check the affected servo’s actual P/I/D registers against the gains the pinned

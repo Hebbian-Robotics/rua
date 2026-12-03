@@ -97,9 +97,10 @@ See [compilation and artifact semantics](../docs/control-model.md#compile-before
   `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and
   `download_trace` (gzip bytes as served) are thin HTTP helpers.
 
-```sh
-cargo test -p hebbian-rua   # against an in-process controller on the simulated SO-101
-```
+Run `cargo test --locked -p hebbian-rua` for SDK unit and event-stream tests.
+After [source setup](../docs/install-from-source.md#prepare-the-checkout), run
+`cargo test --locked -p hebbian-rua-server --test sdk` for SDK and CLI tests
+against the simulated SO-101.
 
 ## Model-facing tools
 

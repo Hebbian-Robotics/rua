@@ -138,6 +138,17 @@ def check_station_cli(station_cli: str, address: str) -> None:
     print("Installed CLI read station state")
 
 
+def check_so101_setup(command: str, shared_data: Path) -> None:
+    subprocess.run([command, "so101", "--version"], check=True)
+    subprocess.run(
+        [command, "so101", "setup", "--help"], check=True, stdout=subprocess.DEVNULL
+    )
+    for filename in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"):
+        notice = shared_data / "hebbian-rua-so101" / filename
+        if not notice.read_text().strip():
+            raise RuntimeError(f"The installed SO-101 notice is empty: {filename}")
+
+
 def main() -> None:
     own_distributions = sorted(
         distribution.metadata["Name"]
@@ -157,11 +168,9 @@ def main() -> None:
     for executable in (command, media, station_cli):
         subprocess.run([executable, "--help"], check=True, stdout=subprocess.DEVNULL)
     subprocess.run([command, "--version"], check=True)
-    subprocess.run([command, "so101", "--version"], check=True)
-    subprocess.run(
-        [command, "so101", "setup", "--help"], check=True, stdout=subprocess.DEVNULL
-    )
-    shared_assets = Path(sysconfig.get_path("data")) / "share/hebbian-rua"
+    shared_data = Path(sysconfig.get_path("data")) / "share"
+    check_so101_setup(command, shared_data)
+    shared_assets = shared_data / "hebbian-rua"
     asset_pin = tomllib.loads((shared_assets / "robots/so101-assets.toml").read_text())
     model_directory = shared_assets / "robots/so101"
     installed_files = {

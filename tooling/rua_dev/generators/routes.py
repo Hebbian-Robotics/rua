@@ -303,7 +303,7 @@ def generate_typescript(operations: list[Operation]) -> str:
         'import { z } from "zod";',
         "",
         'import { type ApiSchemas, apiSchemas } from "./api-schemas.js";',
-        'import { stationBinaryEffect, stationParsedJsonEffect, stationVoidEffect } from "../station-request.js";',
+        'import { stationBinaryEffect, stationParsedJsonEffect, stationRouteUrl, stationVoidEffect } from "../station-request.js";',
         "",
         "/** Effect-native station routes; the caller supplies the HTTP client service. */",
         "export function createStationEffectApi(stationUrl: string | URL, mediaUrl: string | URL) {",
@@ -322,7 +322,7 @@ def generate_typescript(operations: list[Operation]) -> str:
             for segment in operation.segments
         )
         base = "mediaUrl" if operation.direct_media else "stationUrl"
-        url = f"() => new URL(`/{path}`, {base})"
+        url = f"() => stationRouteUrl({base}, `/{path}`)"
         body = ", body" if operation.body else ""
         lines += [
             f"    /** {operation.summary} */",

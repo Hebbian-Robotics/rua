@@ -17,6 +17,15 @@ Run `cargo test --locked -p livekit-cameras` to exercise synthetic video and tel
 against a simulated station. Verify device access, encoding, reconnects, and live
 playback with the intended camera and host.
 
+## Choose a USB camera capture mode
+
+Set `LIVEKIT_CAMERA_WIDTH`, `LIVEKIT_CAMERA_HEIGHT`, and
+`LIVEKIT_CAMERA_FPS` in the station environment before starting it. For example,
+set them to `640`, `480`, and `15` to request 640×480 at up to 15 fps. The media
+companion logs the camera mode it actually opened. The capture worker skips
+surplus frames before decoding when the camera delivers frames faster than the
+configured rate. These settings apply to the station's native USB cameras.
+
 ## Compare native publishing codecs
 
 Set `LIVEKIT_CAMERA_CODEC=h264` before starting the station to request H.264

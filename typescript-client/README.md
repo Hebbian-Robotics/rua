@@ -12,8 +12,9 @@ to prepare direct SDK requests in your preferred units.
 
 Use Node.js 24 and the pnpm version pinned in the root `package.json`.
 From the checkout root, install dependencies with `pnpm install --frozen-lockfile`.
-The snippet and runnable TypeScript examples use the SDK from this checkout.
-See [Package builds](#package-builds) to try SDK changes outside the workspace.
+The snippet and runnable TypeScript examples use the published SDK pinned in
+their package manifests. See [Package builds](#package-builds) to try SDK changes
+from this checkout.
 
 To read state without moving the robot, start a station
 ([MuJoCo quickstart](../docs/simulation.md) or [hardware setup](../docs/getting-started.md)).
@@ -187,6 +188,8 @@ telemetry, and attempts to release its lease. Call `start()` to reopen it.
 - `createStationHttpClient({ stationUrl, mediaUrl })` lists cameras, fetches
   snapshots, creates phone invites and lists or downloads traces (gzip bytes as served).
   Direct camera requests use the station URL unless `mediaUrl` is set.
+  Both URLs may carry a path prefix (`https://host/rua`), which the SDK keeps
+  on every route, including the event stream.
   `createRobotTools` uses the station’s observation route and retrieves
   sequence image history from the station by execution ID. See
   [sequence image history](../docs/model-output.md#images-during-action-sequences).

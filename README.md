@@ -44,8 +44,8 @@ for setup, SDK guides and the station reference.
 | Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving station telemetry and camera video |
 
-Use the examples from the [RUA release](https://github.com/Hebbian-Robotics/rua/releases)
-that matches your installed station. For development on the current checkout,
+Use the [example checkout that matches your installed station](docs/getting-started.md#check-out-the-examples).
+For development on the current checkout,
 see [Install from source](docs/install-from-source.md).
 
 To have a coding agent guide setup of a physical SO-101, install the
@@ -65,6 +65,13 @@ registry and helps with local calibration when needed.
 | Python | `uv add hebbian-rua` | [Python SDK](hebbian_rua/client/README.md) for station access and model adapters |
 | TypeScript | `pnpm add hebbian-rua` | [TypeScript SDK](typescript-client/README.md) for browsers and Node.js |
 | Rust | `cargo add hebbian-rua` | [Rust SDK](sdk/README.md) for async station access |
+
+For coding-agent help using these APIs in your application, install the
+[`rua-sdk` skill](sdk/skills/rua-sdk/SKILL.md).
+
+```sh
+npx skills add Hebbian-Robotics/rua --skill rua-sdk
+```
 
 The [Python agent example](examples/python/agent_quickstart.py) runs this model turn.
 

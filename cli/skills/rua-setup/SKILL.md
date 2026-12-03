@@ -27,12 +27,13 @@ and examples. If there is already a checkout, verify its remote and preserve its
 changes; use a separate checkout if switching versions would affect work. If
 not, clone `https://github.com/Hebbian-Robotics/rua.git`.
 
-Use a published release tag and its matching `hebbian-rua` wheel. The checkout's
-getting-started guide identifies its supported release; check out that tag in a
-clean checkout and set `rua_version` to its version without the `v`. Verify the
-wheel with `uvx --from "hebbian-rua==$rua_version" rua serve --help`. If a tag
-or wheel is unavailable, select an available matching release rather than
-mixing versions. Use the same wheel version for station and CLI commands.
+Use the example commit and published station version listed under **Check out
+the examples** in `docs/getting-started.md` on the default branch. Check out
+that commit in a clean checkout and set `rua_version` to the documented package
+version. Verify the wheel with `uvx --from "hebbian-rua==$rua_version" rua serve --help`. If the
+commit or wheel is unavailable, use a published wheel and a checkout whose
+example manifests and lockfiles pin that version. Use the same wheel version
+for station and CLI commands.
 
 ## Find the arm configuration
 

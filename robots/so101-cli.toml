@@ -1,4 +1,5 @@
 version = "0.1.8"
+source_revision = "919ffe41c0bb59558a7a63614fd2eb349597f4f1"
 
 [archives]
 "so101-linux-x64.tar.gz" = "4a92c9796c66ee449c4f0221b267b8ee13685219e4829dcf7ebfc43c2ee8d7d3"

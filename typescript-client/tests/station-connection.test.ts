@@ -113,6 +113,34 @@ test("a silent event stream applies the snapshot on the reconnect request", asyn
   }
 });
 
+test("the event stream keeps the station URL path prefix", async () => {
+  const requestedPaths: Array<string | undefined> = [];
+  const server = createServer((request, response) => {
+    requestedPaths.push(request.url);
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.write(
+      `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const connection = createStationConnection(
+    `http://127.0.0.1:${address.port}/rua/`,
+    "agent",
+  );
+  try {
+    connection.start();
+    await connection.waitUntilConnected();
+    expect(requestedPaths).toEqual(["/rua/events"]);
+  } finally {
+    connection.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 test("lease refusal reports the holder from the rejection payload", async () => {
   const instance = "11111111-1111-4111-8111-111111111111";
   const server = createServer((request, response) => {
@@ -924,43 +952,51 @@ test("aborting an accepted command cancels it after a completion request fails",
   }
 });
 
-test("a lease grant is released when its initial renewal fails", async () => {
-  const releaseRequests: unknown[] = [];
-  const { connection, close } = await startLeaseStation(
-    15,
-    (request, response) => {
-      if (request.method === "POST" && request.url === "/leases/renew") {
-        response.writeHead(503).end("renewal failed");
-      } else if (
-        request.method === "POST" &&
-        request.url === "/leases/release"
-      ) {
-        request.setEncoding("utf8");
-        let body = "";
-        request.on("data", (chunk: string) => {
-          body += chunk;
-        });
-        request.on("end", () => {
-          releaseRequests.push(JSON.parse(body) as unknown);
-          response.writeHead(204).end();
-        });
-      } else {
-        response.writeHead(404).end();
-      }
-    },
-  );
-  try {
-    connection.start();
-    await connection.waitUntilConnected();
-    await expect(connection.acquireLease("test")).rejects.toMatchObject({
-      status: 503,
-      body: "renewal failed",
-    });
-    expect(releaseRequests).toEqual([{ lease_token: "token" }]);
-  } finally {
-    await close();
-  }
-});
+test.each([
+  { leaseSeconds: 15, expectedError: { status: 503, body: "renewal failed" } },
+  {
+    leaseSeconds: 0,
+    expectedError: { message: "Invalid granted lease duration: 0" },
+  },
+])(
+  "an unusable grant is released ($leaseSeconds seconds)",
+  async ({ leaseSeconds, expectedError }) => {
+    const releaseRequests: unknown[] = [];
+    const { connection, close } = await startLeaseStation(
+      leaseSeconds,
+      (request, response) => {
+        if (request.method === "POST" && request.url === "/leases/renew") {
+          response.writeHead(503).end("renewal failed");
+        } else if (
+          request.method === "POST" &&
+          request.url === "/leases/release"
+        ) {
+          request.setEncoding("utf8");
+          let body = "";
+          request.on("data", (chunk: string) => {
+            body += chunk;
+          });
+          request.on("end", () => {
+            releaseRequests.push(JSON.parse(body) as unknown);
+            response.writeHead(204).end();
+          });
+        } else {
+          response.writeHead(404).end();
+        }
+      },
+    );
+    try {
+      connection.start();
+      await connection.waitUntilConnected();
+      await expect(connection.acquireLease("test")).rejects.toMatchObject(
+        expectedError,
+      );
+      expect(releaseRequests).toEqual([{ lease_token: "token" }]);
+    } finally {
+      await close();
+    }
+  },
+);
 
 test.each(["rejected", "stalled"] as const)(
   "a %s lease renewal invalidates the lease",

@@ -75,6 +75,34 @@ def test_recovery_discards_a_capture_from_an_old_arm_revision(
     asyncio.run(exercise())
 
 
+def test_recovery_rejects_capture_for_arm_missing_from_live_state() -> None:
+    async def exercise() -> None:
+        async def capture_observation() -> object:
+            return {
+                "status": "observation_captured",
+                "state": state_message(arm="former_arm")["state"],
+                "cameras": {},
+                "missing_optional_cameras": [],
+            }
+
+        async with scripted_http_station(
+            capture_observation=capture_observation
+        ) as station:
+            station.grant_lease.set()
+            async with (
+                StationClient(station.url) as client,
+                client.holding_lease("recovery test") as lease,
+                asyncio.timeout(5),
+            ):
+                robot = RobotTools(client, lease, "former_arm")
+                with pytest.raises(
+                    ValueError, match="The station has no arm former_arm"
+                ):
+                    await capture_when_ready(robot)
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.server
 def test_waiting_for_observation_times_out_and_detects_lease_takeover(
     server_binary: Path,

@@ -45,10 +45,10 @@ def validate(
     run_validation(lane)
 
 
-def package_check(wheel: Path) -> None:
+def package_check(wheel: Path, *, dependency_lock: Path | None = None) -> None:
     from rua_dev.wheel_check import check_wheel
 
-    check_wheel(wheel.resolve())
+    check_wheel(wheel.resolve(), dependency_lock=dependency_lock)
 
 
 def check_release_versions(*, tag: str | None = None) -> None:

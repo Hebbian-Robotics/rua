@@ -197,9 +197,8 @@ pub(crate) fn run_supervised(
         Arc::clone(&lease),
         Arc::clone(&shutdown_requested),
     );
-    let directories = station_api::trace_directories(
-        arms.iter()
-            .map(|arm| Path::new(arm.config.trace_directory.as_str())),
+    let directories = station_api::controller_trace_directories(
+        arms.iter().map(|arm| (arm.name.as_str(), &arm.config)),
     );
     let mut mounted = None;
     let media_status = web.media_status.clone();

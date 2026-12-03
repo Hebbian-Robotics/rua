@@ -439,6 +439,17 @@ impl Station {
             lease_token: grant.lease_token.clone(),
         };
         acquisition.phase = LeaseAcquisitionPhase::Granted(grant.lease_token.clone());
+        let lease_duration = Duration::try_from_secs_f64(grant.lease_seconds)
+            .ok()
+            .filter(|duration| {
+                !duration.is_zero() && std::time::Instant::now().checked_add(*duration).is_some()
+            })
+            .ok_or_else(|| {
+                Error::Connection(format!(
+                    "invalid granted lease duration: {}",
+                    grant.lease_seconds
+                ))
+            })?;
         let installation = self.renew_lease_http(&token).await.and_then(|()| {
             if self
                 .shared
@@ -458,7 +469,7 @@ impl Station {
             return Err(error);
         }
         acquisition.phase = LeaseAcquisitionPhase::Installed;
-        let renewal = self.start_lease_renewal(grant.lease_token.clone(), grant.lease_seconds);
+        let renewal = self.start_lease_renewal(grant.lease_token.clone(), lease_duration);
         Ok(LeaseGuard {
             station: self.clone(),
             lease_token: grant.lease_token,
@@ -482,11 +493,11 @@ impl Station {
     fn start_lease_renewal(
         &self,
         token: String,
-        lease_seconds: f64,
+        lease_duration: Duration,
     ) -> tokio::task::JoinHandle<()> {
         let station = self.clone();
         tokio::spawn(async move {
-            let interval = Duration::from_secs_f64((lease_seconds / 3.0).max(0.1));
+            let interval = (lease_duration / 3).max(Duration::from_millis(100));
             let renew = async {
                 loop {
                     tokio::time::sleep(interval).await;

@@ -61,6 +61,7 @@ async fn a_silent_stream_reconnects_with_the_last_event_id() -> TestResult {
     let run_updates = station.run_updates();
     let first = requests.recv().await.ok_or("missing initial request")?;
     assert!(!first.contains_key("last-event-id"));
+    tokio::task::yield_now().await;
     tokio::time::pause();
 
     let resumed = tokio::time::timeout(Duration::from_secs(35), requests.recv())
@@ -127,7 +128,14 @@ async fn closing_the_reader_ends_existing_and_future_subscriptions() -> TestResu
     Ok(())
 }
 
-async fn assert_uninstalled_grant_is_released(interrupt_acquisition: bool) -> TestResult {
+#[derive(Clone, Copy)]
+enum GrantFailure {
+    RenewalRefused,
+    AcquisitionCancelled,
+    InvalidDuration,
+}
+
+async fn assert_uninstalled_grant_is_released(failure: GrantFailure) -> TestResult {
     let (report_renewal, mut renewal_requested) = mpsc::unbounded_channel();
     let (report_release, mut release_requested) = mpsc::unbounded_channel();
     let app = Router::new()
@@ -148,10 +156,10 @@ async fn assert_uninstalled_grant_is_released(interrupt_acquisition: bool) -> Te
         )
         .route(
             "/leases",
-            post(|| async {
+            post(move || async move {
                 Json(json!({
                     "lease_token": "uninstalled-token",
-                    "lease_seconds": 15.0,
+                    "lease_seconds": if matches!(failure, GrantFailure::InvalidDuration) { 1e300 } else { 15.0 },
                     "status": {
                         "holder": "agent",
                         "label": "test",
@@ -168,7 +176,7 @@ async fn assert_uninstalled_grant_is_released(interrupt_acquisition: bool) -> Te
                 let report_renewal = report_renewal.clone();
                 async move {
                     let _ = report_renewal.send(());
-                    if interrupt_acquisition {
+                    if matches!(failure, GrantFailure::AcquisitionCancelled) {
                         std::future::pending().await
                     } else {
                         (StatusCode::SERVICE_UNAVAILABLE, "renewal failed")
@@ -185,12 +193,16 @@ async fn assert_uninstalled_grant_is_released(interrupt_acquisition: bool) -> Te
         );
     let station = connect_to_router(app).await?;
     let acquire = station.acquire_lease(LeaseRequest::new(LeaseHolder::Agent, "test"));
-    if interrupt_acquisition {
+    if matches!(failure, GrantFailure::AcquisitionCancelled) {
         tokio::select! {
             biased;
             _ = acquire => return Err("acquisition finished before interruption".into()),
             started = renewal_requested.recv() => assert_eq!(started, Some(())),
         }
+    } else if matches!(failure, GrantFailure::InvalidDuration) {
+        assert!(
+            matches!(acquire.await, Err(Error::Connection(message)) if message.contains("lease duration"))
+        );
     } else {
         assert!(matches!(
             acquire.await,
@@ -206,12 +218,17 @@ async fn assert_uninstalled_grant_is_released(interrupt_acquisition: bool) -> Te
 
 #[tokio::test]
 async fn a_grant_is_released_when_its_initial_renewal_fails() -> TestResult {
-    assert_uninstalled_grant_is_released(false).await
+    assert_uninstalled_grant_is_released(GrantFailure::RenewalRefused).await
 }
 
 #[tokio::test]
 async fn a_grant_is_released_when_acquisition_is_cancelled_during_renewal() -> TestResult {
-    assert_uninstalled_grant_is_released(true).await
+    assert_uninstalled_grant_is_released(GrantFailure::AcquisitionCancelled).await
+}
+
+#[tokio::test]
+async fn a_grant_with_an_unusable_duration_is_released() -> TestResult {
+    assert_uninstalled_grant_is_released(GrantFailure::InvalidDuration).await
 }
 
 #[tokio::test]

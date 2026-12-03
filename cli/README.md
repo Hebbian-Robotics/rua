@@ -179,6 +179,11 @@ another client holds control exit with code 4. Use `state` to see interlocks
 and `stop` to request a stop without claiming control. See
 [control leases and command outcomes](../docs/control-model.md#control-leases).
 
+## Run the CLI integration tests
+
+After [source setup](../docs/install-from-source.md#prepare-the-checkout), run
+the CLI integration tests against the simulated SO-101:
+
 ```sh
-cargo test -p hebbian-rua --test cli   # the real binary against an in-process controller on the simulated SO-101
+cargo test --locked -p hebbian-rua-server --test sdk cli::
 ```

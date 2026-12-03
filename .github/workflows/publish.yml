@@ -25,6 +25,8 @@ jobs:
         include:
           - os: ubuntu-24.04
             namespace-runner: nscloud-ubuntu-24.04-amd64-4x16
+          - os: ubuntu-24.04-arm64
+            namespace-runner: nscloud-ubuntu-24.04-arm64-4x8
           - os: macos-15
             namespace-runner: nscloud-macos-sequoia-arm64-6x14
     runs-on:
@@ -87,12 +89,19 @@ jobs:
           uv run --locked rua-dev setup
           uv run --locked rua-dev validate --lane python
           uv run --locked rua-dev contracts --check --targets python
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
       - name: Build the release wheel
         run: uv run --locked rua-dev package rua
       - name: Repair Linux libraries
         if: runner.os == 'Linux'
         run: |
-          uvx --with patchelf auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir dist/repaired dist/hebbian_rua-*.whl
+          uvx --with patchelf auditwheel repair --plat "manylinux_2_39_$(uname -m)" --wheel-dir dist/repaired dist/hebbian_rua-*.whl
       - name: Bundle macOS libraries
         if: runner.os == 'macOS'
         run: |
@@ -112,6 +121,8 @@ jobs:
         include:
           - os: ubuntu-24.04
             namespace-runner: nscloud-ubuntu-24.04-amd64-4x16
+          - os: ubuntu-24.04-arm64
+            namespace-runner: nscloud-ubuntu-24.04-arm64-4x8
           - os: macos-15
             namespace-runner: nscloud-macos-sequoia-arm64-6x14
     runs-on:

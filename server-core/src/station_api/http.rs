@@ -21,14 +21,16 @@ use tokio::io::BufReader;
 use tokio::sync::oneshot;
 use tokio_util::io::ReaderStream;
 
-use crate::control_link::{LinkHandle, SubmissionAuthority};
+use crate::control_link::LinkHandle;
 
-use super::admission::{AdmissionClosed, AdmissionState};
+use super::admission::AdmissionClosed;
+use super::command_service::{
+    self, CancellationFailure, SubmissionFailure, lease_refusal, lease_unavailable,
+};
 use super::http_state::{SHUTTING_DOWN, SnapshotSubscription, StationHttpState};
 use super::parse_operation_id;
 use super::submissions::{
-    Admission, CommandOutcomeUnknown, OperationId, PendingAdmission, RequestReservation,
-    SubmissionCompletion, TerminalMotion, wait_for_outcome,
+    OperationId, RequestReservation, SubmissionCompletion, TerminalMotion, wait_for_outcome,
 };
 
 const WORKER_THREADS: usize = 2;
@@ -448,7 +450,7 @@ async fn report_lease_camera(
 ) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
     use crate::lease::CameraReportRefusal;
 
-    let link = station_state.lease_link()?.clone();
+    let link = lease_link(&station_state)?.clone();
     let camera = input.camera.clone();
     match station_state
         .admission
@@ -518,18 +520,19 @@ fn leased_stop_response(
     }
 }
 
+fn lease_link(station: &StationHttpState) -> Result<&LinkHandle, (StatusCode, String)> {
+    station.lease_link().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Station arms are not ready".to_owned(),
+    ))
+}
+
 async fn release_lease(
     State(station_state): State<Arc<StationHttpState>>,
     Json(input): Json<hebbian_contracts::LeaseToken>,
 ) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
-    let link = station_state.lease_link()?.clone();
-    if station_state
-        .admission
-        .decide(move |state| {
-            link.release_lease_with(&input.lease_token, || {
-                state.executions.cancel_owner(&input.lease_token)
-            })
-        })
+    let link = lease_link(&station_state)?.clone();
+    if command_service::release_lease(&station_state, link, input.lease_token)
         .await
         .map_err(admission_unavailable)?
     {
@@ -546,7 +549,7 @@ async fn renew_lease(
     State(station_state): State<Arc<StationHttpState>>,
     Json(input): Json<hebbian_contracts::LeaseToken>,
 ) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
-    let link = station_state.lease_link()?.clone();
+    let link = lease_link(&station_state)?.clone();
     station_state
         .admission
         .decide(move |_| {
@@ -564,178 +567,50 @@ async fn renew_lease(
 }
 
 async fn cancel_operation(
-    State(station_state): State<Arc<StationHttpState>>,
+    State(station): State<Arc<StationHttpState>>,
     UrlPath(id): UrlPath<String>,
     Json(input): Json<hebbian_contracts::CommandCancellationRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    use super::submissions::{CancellationResult, CancellationTarget};
-
     let id = parse_operation_id(&id)?;
-    station_state.require_station_instance(&input.station_instance_id)?;
-    let lease_link = station_state.lease_link()?.clone();
-    // INVARIANT: A cancellation handed to the station survives its HTTP caller.
-    tokio::spawn(async move {
-        let token = input.lease_token.clone();
-        let cancellation = match station_state
-            .admission
-            .decide(move |state| {
-                if lease_link.with_lease(&token, || {}).is_some() {
-                    Ok(state.operations.cancel(id, &token))
-                } else {
-                    Err((StatusCode::CONFLICT, "Lease lost".to_owned()))
-                }
-            })
-            .await
-            .map_err(admission_unavailable)??
-        {
-            CancellationResult::AlreadyStopped | CancellationResult::ProgramSignalled => {
-                return Ok(StatusCode::NO_CONTENT);
-            }
-            CancellationResult::Expired => {
-                return Err((
-                    StatusCode::GONE,
-                    "Operation outcome is no longer retained".to_owned(),
-                ));
-            }
-            CancellationResult::Conflict => {
-                return Err((
-                    StatusCode::CONFLICT,
-                    "Operation belongs to another lease".to_owned(),
-                ));
-            }
-            CancellationResult::Requested(target) => target,
-        };
-
-        let records = match cancellation {
-            CancellationTarget::Commands(records) => records,
-            CancellationTarget::AwaitAdmission(response) => {
-                match wait_for_outcome(response).await {
-                    Ok(Ok(hebbian_contracts::CommandAnswer::Accepted { records })) => records,
-                    Ok(Ok(hebbian_contracts::CommandAnswer::Refused { .. })) => {
-                        return Ok(StatusCode::NO_CONTENT);
-                    }
-                    Ok(Err(failure)) => {
-                        return Err((StatusCode::SERVICE_UNAVAILABLE, failure.to_string()));
-                    }
-                    Err(_) => {
-                        return Err((
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "Command outcome is unknown".to_owned(),
-                        ));
-                    }
-                }
-            }
-        };
-        let arms = station_state.arms().cloned().ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Station arms are not ready".to_owned(),
-        ))?;
-        station_state
-            .admission
-            .decide(move |_| {
-                let mut failure = None;
-                for entry in records
-                    .into_iter()
-                    .filter(|entry| entry.record.is_pending())
-                {
-                    if let Some(link) = arms.get(&entry.arm)
-                        && let Err(error) = leased_stop_response(
-                            link.cancel_leased_command(&input.lease_token, entry.record.command_id),
-                            StatusCode::CONFLICT,
-                        )
-                    {
-                        failure.get_or_insert(error);
-                    }
-                }
-                failure.map_or(Ok(StatusCode::NO_CONTENT), Err)
-            })
-            .await
-            .map_err(admission_unavailable)?
-    })
-    .await
-    .map_err(|_| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Cancellation outcome is unknown".to_owned(),
-        )
-    })?
+    station.require_station_instance(&input.station_instance_id)?;
+    command_service::cancel_operation(station, id, input.lease_token)
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(cancellation_failure_response)
 }
 
-type CommandSubmissionOutcome = Option<Admission>;
-
-fn follow_or_start_submission(
-    reservation: crate::station_api::submissions::SubmissionReservation,
-    start: impl FnOnce(PendingAdmission, tokio::sync::watch::Receiver<bool>),
-) -> Result<tokio::sync::watch::Receiver<CommandSubmissionOutcome>, (StatusCode, String)> {
-    use crate::station_api::submissions::SubmissionReservation;
-    match reservation {
-        SubmissionReservation::Conflict => Err((
-            axum::http::StatusCode::CONFLICT,
-            "Request ID already used for a different command".to_owned(),
-        )),
-        SubmissionReservation::Expired => Err((
-            axum::http::StatusCode::GONE,
-            "Request outcome is no longer retained".to_owned(),
-        )),
-        SubmissionReservation::Full => Err((
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "Too many command submissions are still in flight".to_owned(),
-        )),
-        SubmissionReservation::Existing(response) => Ok(response),
-        SubmissionReservation::Cancelled => {
-            let (_, response) =
-                tokio::sync::watch::channel(Some(Ok(hebbian_contracts::CommandAnswer::Refused {
-                    reason: hebbian_contracts::RejectionReason::ArmBusy,
-                    detail: "Command submission was cancelled".to_owned(),
-                })));
-            Ok(response)
+fn cancellation_failure_response(failure: CancellationFailure) -> (StatusCode, String) {
+    let (status, detail) = match failure {
+        CancellationFailure::ArmsUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Station arms are not ready",
+        ),
+        CancellationFailure::AdmissionUnavailable(error) => return admission_unavailable(error),
+        CancellationFailure::LeaseLost => (StatusCode::CONFLICT, "Lease lost"),
+        CancellationFailure::Expired => {
+            (StatusCode::GONE, "Operation outcome is no longer retained")
         }
-        SubmissionReservation::New {
-            pending,
-            response,
-            cancellation,
-        } => {
-            start(pending, cancellation);
-            Ok(response)
+        CancellationFailure::WrongLease => {
+            (StatusCode::CONFLICT, "Operation belongs to another lease")
         }
-    }
-}
-
-type CommandAdmission<ReplyContext, ReplyRecords> = Result<
-    (
-        ReplyContext,
-        oneshot::Receiver<Result<ReplyRecords, crate::arm::Rejection>>,
-    ),
-    Rejection,
->;
-
-async fn command_submission_outcome<ReplyContext, ReplyRecords>(
-    admitted: Result<CommandAdmission<ReplyContext, ReplyRecords>, AdmissionClosed>,
-    into_arm_records: impl FnOnce(
-        ReplyContext,
-        ReplyRecords,
-    )
-        -> Result<Vec<hebbian_contracts::ArmRecord>, CommandOutcomeUnknown>,
-) -> Admission {
-    let (context, reply) = match admitted {
-        Err(_) => return Err(CommandOutcomeUnknown::AdmissionWorker),
-        Ok(Err(Rejection { reason, detail })) => {
-            return Ok(hebbian_contracts::CommandAnswer::Refused { reason, detail });
+        CancellationFailure::AdmissionOutcomeLost => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Command outcome is unknown",
+        ),
+        CancellationFailure::CommandOutcome(error) => {
+            return (StatusCode::SERVICE_UNAVAILABLE, error.to_string());
         }
-        Ok(Ok(pending)) => pending,
+        CancellationFailure::StopUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Stop could not be submitted",
+        ),
+        CancellationFailure::WorkerOutcomeLost => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Cancellation outcome is unknown",
+        ),
     };
-    match reply.await {
-        Ok(Ok(records)) => into_arm_records(context, records)
-            .map(|records| hebbian_contracts::CommandAnswer::Accepted { records }),
-        Ok(Err(error)) => Ok(hebbian_contracts::CommandAnswer::Refused {
-            reason: error.reason,
-            detail: error.detail,
-        }),
-        Err(_) => Err(CommandOutcomeUnknown::ControllerReplyLost),
-    }
+    (status, detail.to_owned())
 }
-
-use crate::arm::{Rejection, rejection};
 
 fn admission_unavailable(_: AdmissionClosed) -> (StatusCode, String) {
     (
@@ -744,278 +619,55 @@ fn admission_unavailable(_: AdmissionClosed) -> (StatusCode, String) {
     )
 }
 
-async fn submit_station_command<
-    ReplyContext: Send + 'static,
-    ReplyRecords: Send + 'static,
-    Commit: FnOnce(&mut AdmissionState) -> CommandAdmission<ReplyContext, ReplyRecords> + Send + 'static,
->(
-    station: Arc<StationHttpState>,
-    request: super::submissions::SubmissionRequest,
-    prepare: impl FnOnce(
-        &BTreeMap<String, LinkHandle>,
-        Vec<crate::lease::GenerationTicket>,
-        tokio::sync::watch::Receiver<bool>,
-    ) -> Result<Commit, Rejection>
-    + Send
-    + 'static,
-    into_arm_records: impl FnOnce(
-        ReplyContext,
-        ReplyRecords,
-    )
-        -> Result<Vec<hebbian_contracts::ArmRecord>, CommandOutcomeUnknown>
-    + Send
-    + 'static,
-) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
-    use super::submissions::SubmissionRequest;
-    let (station_instance_id, operation_id) = match &request {
-        SubmissionRequest::Single(input) => (&input.station_instance_id, &input.operation_id),
-        SubmissionRequest::Group(input) => (&input.station_instance_id, &input.operation_id),
-    };
-    station.require_station_instance(station_instance_id)?;
-    let id = parse_operation_id(operation_id)?;
-    let links = station
-        .arms()
-        .ok_or((
+fn submission_failure_response(failure: SubmissionFailure) -> (StatusCode, String) {
+    let (status, detail) = match failure {
+        SubmissionFailure::ArmsUnavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
-            "Station arms are not ready".to_owned(),
-        ))?
-        .clone();
-    let targets = match &request {
-        SubmissionRequest::Single(input) => vec![&input.arm],
-        SubmissionRequest::Group(input) => input.command.goals.keys().collect(),
+            "Station arms are not ready",
+        ),
+        SubmissionFailure::AdmissionUnavailable(error) => return admission_unavailable(error),
+        SubmissionFailure::Conflict => (
+            StatusCode::CONFLICT,
+            "Request ID already used for a different command",
+        ),
+        SubmissionFailure::Expired => (StatusCode::GONE, "Request outcome is no longer retained"),
+        SubmissionFailure::Full => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Too many command submissions are still in flight",
+        ),
+        SubmissionFailure::OutcomeLost => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Command outcome is unknown",
+        ),
+        SubmissionFailure::CommandOutcome(error) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+        }
     };
-    let generation = targets
-        .into_iter()
-        .filter_map(|arm| links.get(arm))
-        .map(LinkHandle::submission_generation)
-        .collect();
-    let response = station
-        .admission
-        .clone()
-        .decide(move |state| {
-            let reservation = state.operations.reserve(id, request);
-            follow_or_start_submission(reservation, |pending, cancellation| {
-                tokio::spawn(async move {
-                    let prepared = tokio::task::spawn_blocking(move || {
-                        prepare(&links, generation, cancellation)
-                    })
-                    .await;
-                    let admitted = match prepared {
-                        Ok(Ok(commit)) => station.admission.decide(commit).await,
-                        Ok(Err(refusal)) => Ok(Err(refusal)),
-                        Err(_) => Err(AdmissionClosed),
-                    };
-                    let outcome = command_submission_outcome(admitted, into_arm_records).await;
-                    let Ok(unfinished) = station
-                        .admission
-                        .decide(move |_| pending.complete(outcome))
-                        .await
-                    else {
-                        return;
-                    };
-                    if !unfinished.is_empty()
-                        && let Some(links) = station.arms()
-                    {
-                        let result = await_motion_completion(links, unfinished).await;
-                        let _ = station
-                            .admission
-                            .decide(move |state| state.operations.motion_finished(id, result))
-                            .await;
-                    }
-                });
-            })
-        })
-        .await
-        .map_err(admission_unavailable)??;
-    wait_for_outcome(response)
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Command outcome is unknown".to_owned(),
-            )
-        })?
-        .map(Json)
-        .map_err(|failure| (StatusCode::INTERNAL_SERVER_ERROR, failure.to_string()))
-}
-
-async fn await_motion_completion(
-    links: &BTreeMap<String, LinkHandle>,
-    mut records: Vec<hebbian_contracts::ArmRecord>,
-) -> Result<Vec<hebbian_contracts::ArmRecord>, CommandOutcomeUnknown> {
-    // WHY: Each wait registers with the link that owns terminal controller records.
-    // Register every member concurrently so a short move's outcome survives a
-    // longer move on another arm.
-    let mut completions = tokio::task::JoinSet::new();
-    for (index, entry) in records
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| entry.record.is_pending())
-    {
-        let link = links
-            .get(&entry.arm)
-            .cloned()
-            .ok_or_else(|| CommandOutcomeUnknown::MissingArm(entry.arm.clone()))?;
-        let arm = entry.arm.clone();
-        let command_id = entry.record.command_id.clone();
-        completions.spawn(async move {
-            let record = link
-                .await_completion(command_id)
-                .await
-                .ok_or(CommandOutcomeUnknown::MissingCompletion(arm))?;
-            Ok::<_, CommandOutcomeUnknown>((index, record))
-        });
-    }
-    while let Some(completion) = completions.join_next().await {
-        let (index, record) = completion
-            .map_err(|error| CommandOutcomeUnknown::CompletionWorker(error.to_string()))??;
-        records[index].record = record;
-    }
-    Ok(records)
-}
-
-// INVARIANT: Hold the watch read lock through enqueue, so cancel either
-// prevents admission or waits for the exact command IDs from the controller.
-fn fence_cancelled_submission(
-    cancellation: &tokio::sync::watch::Receiver<bool>,
-) -> Result<tokio::sync::watch::Ref<'_, bool>, Rejection> {
-    let cancelled = cancellation.borrow();
-    if *cancelled {
-        return Err(rejection(
-            hebbian_contracts::RejectionReason::ArmBusy,
-            "Command submission was cancelled".to_owned(),
-        ));
-    }
-    Ok(cancelled)
-}
-
-fn arm_busy(detail: &str) -> Rejection {
-    rejection(
-        hebbian_contracts::RejectionReason::ArmBusy,
-        detail.to_owned(),
-    )
-}
-
-async fn submit_group_command(
-    State(station_state): State<Arc<StationHttpState>>,
-    Json(input): Json<hebbian_contracts::GroupCommandSubmissionRequest>,
-) -> Result<Json<hebbian_contracts::CommandAnswer>, (axum::http::StatusCode, String)> {
-    submit_station_command(
-        station_state,
-        super::submissions::SubmissionRequest::Group(input.clone()),
-        move |links, generation, cancellation| {
-            let (link, actions, gates) =
-                super::commands::plan_group_move(links, &input.command, &input.expected_revisions)?;
-            let link = link.clone();
-            let arms: Vec<_> = actions
-                .iter()
-                .map(|action| action.arm().to_owned())
-                .collect();
-            Ok(move |state: &mut AdmissionState| {
-                let token = input.lease_token.as_deref();
-                let targets: Vec<_> = arms.iter().map(String::as_str).collect();
-                state
-                    .executions
-                    .check_command_conflict(token, &targets)
-                    .map_err(arm_busy)?;
-                let reply = link.action_step_async(
-                    actions,
-                    SubmissionAuthority {
-                        claim: token.into(),
-                        generation: &generation,
-                        clock: state.clock,
-                    },
-                    &gates,
-                    input.trace_context,
-                    &cancellation,
-                )?;
-                Ok((arms, reply))
-            })
-        },
-        |arms, records| {
-            if arms.len() != records.len()
-                || arms
-                    .iter()
-                    .zip(&records)
-                    .any(|(arm, record)| *arm != record.arm)
-            {
-                return Err(CommandOutcomeUnknown::UnexpectedArmRecords);
-            }
-            Ok(records)
-        },
-    )
-    .await
+    (status, detail.to_owned())
 }
 
 async fn submit_command(
-    State(station_state): State<Arc<StationHttpState>>,
+    State(station): State<Arc<StationHttpState>>,
     Json(input): Json<hebbian_contracts::CommandSubmissionRequest>,
-) -> Result<Json<hebbian_contracts::CommandAnswer>, (axum::http::StatusCode, String)> {
-    submit_station_command(
-        station_state,
-        super::submissions::SubmissionRequest::Single(input.clone()),
-        move |links, mut generation, cancellation| {
-            let link = links
-                .get(&input.arm)
-                .ok_or(rejection(
-                    hebbian_contracts::RejectionReason::InvalidTarget,
-                    "Unknown arm".to_owned(),
-                ))?
-                .clone();
-            let command = super::commands::arm_command(&link, &input.arm, input.command)?;
-            Ok(move |state: &mut AdmissionState| {
-                let _admission = fence_cancelled_submission(&cancellation)?;
-                let token = input.lease_token.as_deref();
-                let reply = match command {
-                    hebbian_contracts::Command::Stop => link.interrupt_async(input.trace_context),
-                    hebbian_contracts::Command::Disable => {
-                        if let Some(token) = token {
-                            link.stop_leased_motion_for_submission(token, &mut generation, || {
-                                state.executions.cancel_owner(token)
-                            })?;
-                        }
-                        link.submit_command_async(
-                            command,
-                            SubmissionAuthority {
-                                claim: token.into(),
-                                generation: &generation,
-                                clock: state.clock,
-                            },
-                            input.trace_context,
-                            input.expected_revision,
-                        )
-                    }
-                    command @ (hebbian_contracts::Command::Enable
-                    | hebbian_contracts::Command::ApproveRecovery
-                    | hebbian_contracts::Command::ClearFault
-                    | hebbian_contracts::Command::Shutdown
-                    | hebbian_contracts::Command::Move { .. }
-                    | hebbian_contracts::Command::StreamJoints { .. }
-                    | hebbian_contracts::Command::StreamPose { .. }
-                    | hebbian_contracts::Command::ReachPose { .. }
-                    | hebbian_contracts::Command::SetGripper { .. }) => {
-                        state
-                            .executions
-                            .check_command_conflict(token, &[&input.arm])
-                            .map_err(arm_busy)?;
-                        link.submit_command_async(
-                            command,
-                            SubmissionAuthority {
-                                claim: token.into(),
-                                generation: &generation,
-                                clock: state.clock,
-                            },
-                            input.trace_context,
-                            input.expected_revision,
-                        )
-                    }
-                }?;
-                Ok((input.arm, reply))
-            })
-        },
-        |arm, record| Ok(vec![hebbian_contracts::ArmRecord { arm, record }]),
-    )
-    .await
+) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
+    station.require_station_instance(&input.station_instance_id)?;
+    let id = parse_operation_id(&input.operation_id)?;
+    command_service::submit_command(station, id, input)
+        .await
+        .map(Json)
+        .map_err(submission_failure_response)
+}
+
+async fn submit_group_command(
+    State(station): State<Arc<StationHttpState>>,
+    Json(input): Json<hebbian_contracts::GroupCommandSubmissionRequest>,
+) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
+    station.require_station_instance(&input.station_instance_id)?;
+    let id = parse_operation_id(&input.operation_id)?;
+    command_service::submit_group_command(station, id, input)
+        .await
+        .map(Json)
+        .map_err(submission_failure_response)
 }
 
 async fn update_stream_goal(
@@ -1023,53 +675,10 @@ async fn update_stream_goal(
     UrlPath(id): UrlPath<String>,
     Json(input): Json<hebbian_contracts::StreamGoalUpdateRequest>,
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
-    use hebbian_contracts::{ArmRecord, RejectionReason};
     station.require_station_instance(&input.station_instance_id)?;
     let id = parse_operation_id(&id)?;
-    let links = station.arms().cloned().unwrap_or_default();
-    let admitted = station
-        .admission
-        .decide(move |state| {
-            state.operations.update_stream(
-                id,
-                &input.lease_token,
-                input.sequence,
-                |arm, controller_stream| {
-                    state
-                        .executions
-                        .check_command_conflict(Some(&input.lease_token), &[arm])
-                        .map_err(arm_busy)?;
-                    let link = links.get(arm).ok_or(rejection(
-                        RejectionReason::InvalidTarget,
-                        "Unknown arm".to_owned(),
-                    ))?;
-                    let generation = [link.submission_generation()];
-                    let command = super::commands::joint_stream(
-                        link,
-                        arm,
-                        input.joints,
-                        input.gripper_opening,
-                        super::commands::StreamAdmission::Update(controller_stream),
-                    )?;
-                    let reply = link.submit_command_async(
-                        command,
-                        SubmissionAuthority {
-                            claim: crate::lease::MotionClaim::Token(&input.lease_token),
-                            generation: &generation,
-                            clock: state.clock,
-                        },
-                        None,
-                        input.expected_revision,
-                    )?;
-                    Ok((arm.to_owned(), reply))
-                },
-            )
-        })
-        .await;
-    let outcome =
-        command_submission_outcome(admitted, |arm, record| Ok(vec![ArmRecord { arm, record }]))
-            .await;
-    outcome
+    command_service::update_stream_goal(&station, id, input)
+        .await
         .map(Json)
         .map_err(|failure| (StatusCode::SERVICE_UNAVAILABLE, failure.to_string()))
 }
@@ -1374,11 +983,11 @@ async fn revoke_lease(
     Json(input): Json<hebbian_contracts::LeaseRevokeRequest>,
 ) -> Result<Response, (StatusCode, String)> {
     let id = station_state.validate_submission_id(&input.station_instance_id, &input.request_id)?;
-    let link = station_state.lease_link()?.clone();
+    let link = lease_link(&station_state)?.clone();
     let reservation = station_state.lease_revocations.reserve(id, input);
     let outcome = run_lease_request(reservation, move |completion| {
         tokio::spawn(async move {
-            let result = revoke_current_lease(&station_state, link).await;
+            let result = command_service::revoke_current_lease(&station_state, link).await;
             completion.publish(result);
         });
     })
@@ -1387,30 +996,6 @@ async fn revoke_lease(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(refusal) => lease_refusal_response(refusal),
     })
-}
-
-async fn revoke_current_lease(
-    station: &StationHttpState,
-    link: LinkHandle,
-) -> Result<(), hebbian_contracts::LeaseRefusal> {
-    let admission_link = link.clone();
-    let pending = station
-        .admission
-        .decide(move |state| {
-            admission_link.begin_lease_revocation(|token| {
-                state.executions.cancel_owner(token);
-            })
-        })
-        .await
-        .map_err(|error| lease_unavailable(admission_unavailable(error).1))?
-        .map_err(lease_refusal)?;
-    if let Some(pending) = pending {
-        tokio::task::spawn_blocking(move || link.finish_lease_revocation(pending))
-            .await
-            .map_err(|_| lease_unavailable("Lease revocation outcome is unknown".to_owned()))?
-            .map_err(lease_refusal)?;
-    }
-    Ok(())
 }
 
 async fn run_lease_request<Reply: Clone>(
@@ -1448,22 +1033,6 @@ async fn run_lease_request<Reply: Clone>(
             "Lease outcome is unknown".to_owned(),
         )
     })
-}
-
-fn lease_refusal(error: crate::lease::AcquireError) -> hebbian_contracts::LeaseRefusal {
-    match error {
-        crate::lease::AcquireError::Held(status) => {
-            hebbian_contracts::LeaseRefusal::Held { status }
-        }
-        crate::lease::AcquireError::StopFailed { reason, detail } => {
-            hebbian_contracts::LeaseRefusal::Denied { reason, detail }
-        }
-        crate::lease::AcquireError::Unavailable(_) => lease_unavailable(error.to_string()),
-    }
-}
-
-fn lease_unavailable(detail: String) -> hebbian_contracts::LeaseRefusal {
-    hebbian_contracts::LeaseRefusal::Unavailable { detail }
 }
 
 fn lease_refusal_response(refusal: hebbian_contracts::LeaseRefusal) -> Response {
@@ -1617,6 +1186,22 @@ async fn download_trace(
         }
         Err(error) => (StatusCode::NOT_FOUND, error.to_string()).into_response(),
     }
+}
+
+pub fn controller_trace_directories<'a>(
+    arms: impl ExactSizeIterator<Item = (&'a str, &'a crate::config::ControllerConfig)>,
+) -> Vec<PathBuf> {
+    let arm_count = arms.len();
+    // WHY: Include traces from earlier single-arm runs in the base directory.
+    let directories: Vec<_> = arms
+        .flat_map(|(name, config)| {
+            [
+                PathBuf::from(&config.trace_directory),
+                config.arm_trace_directory(name, arm_count),
+            ]
+        })
+        .collect();
+    trace_directories(directories.iter().map(PathBuf::as_path))
 }
 
 #[must_use]
