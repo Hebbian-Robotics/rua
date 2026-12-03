@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TraceFile {
+    /// Opaque identifier for downloading this trace from the station.
+    pub id: String,
     pub name: String,
     pub size_bytes: u64,
     pub modified_unix_seconds: f64,

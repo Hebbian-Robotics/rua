@@ -6194,6 +6194,10 @@
       "TraceFile": {
         "description": "One trace file, as `GET /traces` lists it.",
         "properties": {
+          "id": {
+            "description": "Opaque identifier for downloading this trace from the station.",
+            "type": "string"
+          },
           "modifiedUnixSeconds": {
             "format": "double",
             "type": "number"
@@ -6208,6 +6212,7 @@
           }
         },
         "required": [
+          "id",
           "name",
           "sizeBytes",
           "modifiedUnixSeconds"
@@ -8667,13 +8672,13 @@
         "x-server": "station"
       }
     },
-    "/traces/{name}": {
+    "/traces/{id}": {
       "get": {
         "operationId": "get_trace_file",
         "parameters": [
           {
             "in": "path",
-            "name": "name",
+            "name": "id",
             "required": true,
             "schema": {
               "type": "string"
@@ -8711,7 +8716,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "A trace file's bytes exactly as served: gzip-compressed.",
+        "summary": "Download a trace by its listed ID as gzip-compressed bytes.",
         "x-sdk": true,
         "x-server": "station"
       }

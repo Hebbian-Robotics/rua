@@ -135,7 +135,7 @@ impl Station {
     ///
     /// # Errors
     /// [`Error::Http`] with 404 for an unknown name.
-    pub async fn download_trace(&self, name: &str) -> Result<Vec<u8>> {
-        Ok(self.get_trace_file(name).await?.bytes().await?.to_vec())
+    pub async fn download_trace(&self, trace_id: &str) -> Result<Vec<u8>> {
+        Ok(self.get_trace_file(trace_id).await?.bytes().await?.to_vec())
     }
 }

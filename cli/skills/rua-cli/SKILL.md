@@ -44,7 +44,7 @@ and a nonzero exit code. Motion waits for its outcome.
 - Sequence images: run `action-sequence run steps.json --camera wrist` (repeat `--camera`), then `action-sequence images ID --output DIR`. Capture is best effort; metadata reports timing, missed samples and truncation. `null` means pending or unavailable; completed history expires after five minutes or earlier if evicted. Compiled runs do not capture images.
 - Images: `camera snapshot <name> --out <path>` saves a JPEG to inspect; a `camera_unavailable` error lists the cameras the media service knows and the station's `last_error` for that camera (why it failed to open), and `camera list` shows each one's availability; `phone-invite <label>` creates a phone-stream invite.
 - Recording: `record start|status|stop`. It continues until stopped, independently of the motion lease.
-- Diagnostics: `traces pull [names...] --output <directory>` saves gzip-compressed traces.
+- Diagnostics: `traces pull [trace_ids...] --output <directory>` saves gzip-compressed traces. Get IDs from `traces list` or omit them to pull all traces.
 
 ## Units and outcomes
 

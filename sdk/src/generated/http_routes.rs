@@ -594,12 +594,12 @@ impl Station {
             .await?)
     }
 
-    /// A trace file's bytes exactly as served: gzip-compressed.
+    /// Download a trace by its listed ID as gzip-compressed bytes.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn get_trace_file(&self, name: &str) -> Result<Response> {
-        self.request(Method::GET, &self.server, &["traces", name], None::<&()>)
+    pub async fn get_trace_file(&self, id: &str) -> Result<Response> {
+        self.request(Method::GET, &self.server, &["traces", id], None::<&()>)
             .await
     }
 }
