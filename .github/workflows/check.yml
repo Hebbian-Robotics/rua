@@ -270,9 +270,11 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - name: Build and check the installed wheel
+        shell: bash
         env:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          UV_HTTP_CONNECT_TIMEOUT: '30'
         run: |
           wheel="$(uv run --no-sync rua-dev package rua | tail -n 1)"
           uv run --no-sync rua-dev package check "$wheel"
