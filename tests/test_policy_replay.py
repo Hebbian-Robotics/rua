@@ -110,7 +110,6 @@ def test_replay_matches_the_reference_controller(
     )
     not_joint_limited = ~at_joint_limit
     assert not_joint_limited.mean() > 0.9
-    # Verify TargetLeadLaw clipping is actually exercised in the golden trace.
     assert np.any(
         (np.abs(unclamped_target - golden["joint_target"]) > 1e-5) & not_joint_limited
     )

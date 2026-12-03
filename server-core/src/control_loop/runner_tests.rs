@@ -1361,8 +1361,6 @@ fn policy_tracking_config(test_name: &str) -> ControllerConfig {
     ControllerConfig::try_from(input).unwrap()
 }
 
-/// Simulates a 4-cycle delayed coasting joint moving at 2.0 rad/s that continues coasting
-/// for 4 cycles (80 ms) behind in-flight commands before smoothly decelerating to rest.
 fn delayed_braking_feedback(cycles: usize) -> Vec<Feedback> {
     let dt = 0.02;
     let mut pos = 0.0;
@@ -1398,7 +1396,6 @@ fn stopping_a_moving_policy_reach_brakes_smoothly_under_servo_delay() {
     let command_id = start_short_move(&mut runner, None);
     run_motion_cycle(&mut runner);
 
-    // Simulate a policy reach in flight at 2.0 rad/s with a 0.25 rad lead.
     let policy_cfg = test_policy_config();
     runner.state.activity = Activity::Reach(Box::new(ActiveReach::new(
         ReachGoal {
@@ -1420,7 +1417,6 @@ fn stopping_a_moving_policy_reach_brakes_smoothly_under_servo_delay() {
         .unwrap();
     assert!(runner.state.core.stop_requested());
 
-    // Stop cycle + 24 delayed coasting/braking Idle cycles must stay completely trip-free.
     for cycle in 0..25 {
         run_motion_cycle(&mut runner);
         assert!(
@@ -1434,7 +1430,6 @@ fn stopping_a_moving_policy_reach_brakes_smoothly_under_servo_delay() {
         runner.state.core.record(&command_id).unwrap().outcome(),
         Some(CommandOutcome::Stopped)
     );
-    // The smooth braking hold settles ahead of 0.0 along momentum, not snapping backward.
     assert!(runner.state.previous_command[0] > 0.25);
 }
 
@@ -1498,9 +1493,6 @@ fn stopping_a_policy_stream_brakes_smoothly_under_servo_delay() {
 fn measured_hold_after_policy_commits_zero_commanded_velocity() {
     let calls = Calls::default();
     let config = policy_tracking_config("policy-measured-hold-zero-velocity");
-    // Cycle 1 sits at 0.0 (within policy lead allowance 0.32 >= 0.25).
-    // Cycle 2 jumps to 0.15 (past 0.10 static margin), which must trip ExcessLag instead of
-    // passing under a bogus (0.0 - 0.25)/0.02 = -12.5 rad/s commanded velocity!
     let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0]), at([0.15, 0.0])], &calls);
     let link = test_link(&config);
     let mut runner = runner(&mut plant, &config, &link);
@@ -1513,14 +1505,12 @@ fn measured_hold_after_policy_commits_zero_commanded_velocity() {
     runner.state.filter.reset(&[0.0, 0.0]);
     runner.state.hold_at = Some(vec![0.0, 0.0]);
 
-    // Cycle 1: Idle writes measured hold at [0.0, 0.0]; commanded velocity must be 0.0, not -12.5.
     run_motion_cycle(&mut runner);
     assert!(runner.state.tripped.is_none());
     assert_eq!(runner.state.previous_command, vec![0.0, 0.0]);
     assert_eq!(runner.state.commanded_velocities, vec![0.0, 0.0]);
     assert!(!runner.state.policy_command_issued);
 
-    // Cycle 2: Feedback moves 0.15 rad away from the rest hold (> 0.10 static margin) -> must trip.
     run_motion_cycle(&mut runner);
     assert!(
         matches!(
@@ -1557,7 +1547,6 @@ fn policy_stall_charges_committed_command_elapsed_time_across_slow_and_failed_cy
     runner.state.power_up(&[0.0, 0.0], None);
     runner.state.core.enabled(&[0.0, 0.0], None, Now::current());
 
-    // Pre-policy slow idle cycle (180 ms): no policy command committed, so 0.0 s charged.
     let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(180), None) else {
         panic!("expected pending cycle");
     };
@@ -1565,14 +1554,11 @@ fn policy_stall_charges_committed_command_elapsed_time_across_slow_and_failed_cy
     assert_eq!(runner.state.policy_stalled_seconds, vec![0.0, 0.0]);
     assert!(runner.state.tripped.is_none());
 
-    // Simulate a committed full-lead policy command sitting on the servos while blocked.
     runner.state.previous_command = vec![0.1, 0.0];
     runner.state.policy_command_issued = true;
     runner.state.policy_issued_speeds = vec![0.0, 0.0];
     runner.state.policy_at_full_lead = vec![true, false];
 
-    // Next cycle arrives 80 ms later and its write fails: must charge 0.08 s (not 0.18 + 0.08)
-    // and retain both the committed full-lead target and accumulated 0.08 s!
     runner.plant.position_write_fails = true;
     let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(80), None) else {
         panic!("expected pending cycle");
@@ -1582,7 +1568,6 @@ fn policy_stall_charges_committed_command_elapsed_time_across_slow_and_failed_cy
     assert!(runner.state.policy_command_issued);
     assert!(runner.state.tripped.is_none());
 
-    // Another 100 ms slow cycle with failed write: 0.18 s <= 0.25 s, still retained.
     let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(100), None) else {
         panic!("expected pending cycle");
     };
@@ -1590,7 +1575,6 @@ fn policy_stall_charges_committed_command_elapsed_time_across_slow_and_failed_cy
     assert!((runner.state.policy_stalled_seconds[0] - 0.18).abs() < 1e-9);
     assert!(runner.state.tripped.is_none());
 
-    // Third slow cycle (100 ms): 0.28 s > 0.25 s -> trips with Trip::Policy stall!
     let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(100), None) else {
         panic!("expected pending cycle");
     };
@@ -1604,8 +1588,6 @@ fn policy_stall_charges_committed_command_elapsed_time_across_slow_and_failed_cy
         runner.state.tripped
     );
 
-    // Hold write failed on the trip cycle, so the old full-lead target is still committed.
-    // A newly submitted move must NOT dispatch while the stall persists.
     let _queued = start_short_move(&mut runner, None);
     let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(20), None) else {
         panic!("expected pending cycle");
@@ -1616,7 +1598,6 @@ fn policy_stall_charges_committed_command_elapsed_time_across_slow_and_failed_cy
         crate::control_loop::activity::Activity::Idle
     ));
 
-    // Once the joint reaches its committed target (zero remaining lead), stall resets cleanly.
     let mut reached = at([0.1, 0.0]);
     reached.velocities = vec![0.0, 0.0];
     runner.plant.readings.push_back(reached);
@@ -1641,27 +1622,22 @@ fn failed_write_keeps_committed_policy_tracking_allowance() {
     runner.state.power_up(&[0.0, 0.0], None);
     runner.state.core.enabled(&[0.0, 0.0], None, Now::current());
 
-    // Committed state from previous successful policy write: 0.25 rad lead allowed at 2.0 rad/s
-    // (exceeds the 0.1 rad static margin, so clearing policy_command_issued early would trip).
     runner.state.previous_command = vec![0.25, 0.0];
     runner.state.policy_command_issued = true;
     runner.state.policy_issued_speeds = vec![2.0, 0.0];
     runner.state.policy_at_full_lead = vec![false, false];
     runner.state.policy_stalled_seconds = vec![0.06, 0.0];
 
-    // Cycle 1: idle cycle attempts a non-policy hold write, which fails on the bus.
     let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(20), None) else {
         panic!("expected pending cycle");
     };
     runner.finish_cycle(pending, None);
 
-    // Because the write failed, previous_command and policy allowance stay atomically unchanged.
     assert_eq!(runner.state.previous_command, vec![0.25, 0.0]);
     assert!(runner.state.policy_command_issued);
     assert_eq!(runner.state.policy_issued_speeds, vec![2.0, 0.0]);
     assert!(runner.state.tripped.is_none());
 
-    // Cycle 2: recovery write succeeds; tracking check still honors the committed policy lead.
     runner.plant.position_write_fails = false;
     let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(20), None) else {
         panic!("expected pending cycle");
