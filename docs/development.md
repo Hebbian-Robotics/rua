@@ -94,3 +94,16 @@ Update the [hardware runtime pin](../server-core/Cargo.toml), refresh `Cargo.loc
 and run the affected station tests. To update robot models, change the revision
 and checksums in [the asset manifest](../robots/so101-assets.toml), run
 `uv run rua-dev setup`, and check the affected profiles and geometry.
+
+## SO-101 reachability sweep
+
+With the pinned robot assets installed, run the planner benchmark:
+
+```sh
+RUA_REACH_SWEEP_OUTPUT=/tmp/rua-reach.jsonl \
+  cargo test -p hebbian-rua-core --lib reachability_sweep -- --ignored
+```
+
+Use the same fixtures and seeds when comparing revisions. The
+[benchmark source](../server-core/src/planning/tests/reach_sweep.rs) defines the
+replay controls and contains the companion `impossible_pose_latency` benchmark.

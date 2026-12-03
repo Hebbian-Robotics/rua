@@ -797,6 +797,8 @@ fn pose_move_refines_a_target_near_the_self_collision_boundary() {
     assert!(motion.path_limited.is_none(), "{:?}", motion.path_limited);
 }
 
+mod reach_sweep;
+
 #[test]
 fn pose_move_finds_a_clear_posture_after_early_starts_stall() {
     let planner = so101_self_collision();
