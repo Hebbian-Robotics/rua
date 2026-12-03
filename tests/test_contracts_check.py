@@ -1,11 +1,17 @@
+import json
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from rua_dev.generated import check_generated_files_preserving_checkout
+from rua_dev import contracts
+from rua_dev.generators import catalog, commands, routes
+from rua_dev.models import SdkTarget
 
-GENERATED = Path("schemas/generated.json")
+TARGETS = frozenset({SdkTarget.PYTHON})
+GENERATED = Path("schemas/openapi.json")
+REAL_RUN = subprocess.run
+GENERATOR: dict[str, object] = {"suffix": "", "fail_on_call": None, "calls": 0}
 
 
 def git(*arguments: str) -> str:
@@ -16,39 +22,51 @@ def git(*arguments: str) -> str:
 
 def index_state(root: Path) -> tuple[str, str]:
     return (
-        subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout,
-        subprocess.run(
-            ["git", "-C", str(root), "diff", "--cached"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout,
+        git("-C", str(root), "status", "--porcelain", "--untracked-files=all"),
+        git("-C", str(root), "diff", "--cached"),
+    )
+
+
+def fake_run(
+    arguments: list[str], *args: object, **kwargs: object
+) -> subprocess.CompletedProcess[str]:
+    if arguments[0] != "cargo":
+        return REAL_RUN(arguments, *args, **kwargs)
+    GENERATOR["calls"] = int(GENERATOR["calls"]) + 1
+    if GENERATOR["fail_on_call"] == GENERATOR["calls"]:
+        raise subprocess.CalledProcessError(1, arguments)
+    output = {"call": arguments[-1], "suffix": GENERATOR["suffix"]}
+    return subprocess.CompletedProcess(
+        arguments, 0, stdout=json.dumps(output) + "\n", stderr=""
     )
 
 
 @pytest.fixture
 def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(contracts, "generate_python_models", lambda: None)
+    monkeypatch.setattr(catalog, "generate", lambda *arguments: None)
+    monkeypatch.setattr(commands, "generate", lambda *arguments: None)
+    monkeypatch.setattr(routes, "generate", lambda *arguments: None)
     git("init", "-q")
     git("config", "user.email", "test@example.invalid")
     git("config", "user.name", "test")
-    (tmp_path / "schemas").mkdir()
-    GENERATED.write_text("committed\n")
-    git("add", "schemas")
+    Path("station").mkdir()
+    Path("station/Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
+    Path("hebbian_rua/client").mkdir(parents=True)
+    Path("schemas").mkdir()
+    contracts.generate_contracts(TARGETS)
+    git("add", "-A")
     git("commit", "-q", "-m", "generated output")
+    GENERATOR.update(calls=0)
     yield tmp_path
 
 
-def regenerate_to(content: str) -> Callable[[], None]:
-    def regenerate() -> None:
-        GENERATED.write_text(content)
-
-    return regenerate
+@pytest.fixture(autouse=True)
+def reset_generator() -> Iterator[None]:
+    GENERATOR.update(suffix="", fail_on_call=None, calls=0)
+    yield
 
 
 def test_matching_regeneration_passes_and_leaves_checkout_unchanged(
@@ -56,74 +74,78 @@ def test_matching_regeneration_passes_and_leaves_checkout_unchanged(
 ) -> None:
     before = index_state(checkout)
 
-    check_generated_files_preserving_checkout([GENERATED], regenerate_to("committed\n"))
+    contracts.generate_contracts(TARGETS, check=True)
 
-    assert GENERATED.read_text() == "committed\n"
     assert index_state(checkout) == before
 
 
 def test_generation_never_writes_into_checkout(checkout: Path) -> None:
-    def regenerate_and_inspect_checkout() -> None:
-        GENERATED.write_text("drifted\n")
-        assert index_state(checkout)[0] == ""
+    GENERATOR["suffix"] = "drifted"
+    before = GENERATED.read_text()
 
     with pytest.raises(RuntimeError, match="differ"):
-        check_generated_files_preserving_checkout(
-            [GENERATED], regenerate_and_inspect_checkout
-        )
+        contracts.generate_contracts(TARGETS, check=True)
+
+    assert GENERATED.read_text() == before
 
 
 def test_drift_fails_and_leaves_checkout_unchanged(checkout: Path) -> None:
+    GENERATOR["suffix"] = "drifted"
     before = index_state(checkout)
 
     with pytest.raises(RuntimeError, match="differ"):
-        check_generated_files_preserving_checkout(
-            [GENERATED], regenerate_to("drifted\n")
-        )
+        contracts.generate_contracts(TARGETS, check=True)
 
-    assert GENERATED.read_text() == "committed\n"
     assert index_state(checkout) == before
 
 
 def test_generator_failure_leaves_checkout_unchanged(checkout: Path) -> None:
-    stray = Path("schemas/partial.json")
+    GENERATOR["suffix"] = "partial"
+    GENERATOR["fail_on_call"] = 3
     before = index_state(checkout)
 
-    def failing_generator() -> None:
-        GENERATED.write_text("half written\n")
-        stray.write_text("partial\n")
-        raise RuntimeError("generator failed")
+    with pytest.raises(subprocess.CalledProcessError):
+        contracts.generate_contracts(TARGETS, check=True)
 
-    with pytest.raises(RuntimeError, match="generator failed"):
-        check_generated_files_preserving_checkout([GENERATED, stray], failing_generator)
-
-    assert GENERATED.read_text() == "committed\n"
-    assert not stray.exists()
     assert index_state(checkout) == before
 
 
-@pytest.mark.usefixtures("checkout")
-def test_ignored_runtime_data_is_not_copied_into_scratch() -> None:
+def test_ignored_runtime_data_is_not_visible_to_generators(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     Path(".gitignore").write_text("recordings/\n")
     Path("recordings").mkdir()
     Path("recordings/session.bin").write_text("large\n")
 
-    def regenerate_and_inspect_scratch() -> None:
-        assert not Path("recordings").exists()
-        GENERATED.write_text("committed\n")
+    def run_and_check_no_recordings(
+        arguments: list[str], *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if arguments[0] == "cargo":
+            assert not Path("recordings").exists()
+        return fake_run(arguments, *args, **kwargs)
 
-    check_generated_files_preserving_checkout(
-        [GENERATED], regenerate_and_inspect_scratch
-    )
+    monkeypatch.setattr(subprocess, "run", run_and_check_no_recordings)
+
+    contracts.generate_contracts(TARGETS, check=True)
 
 
-def test_local_staged_and_unstaged_edits_are_preserved(checkout: Path) -> None:
+def test_local_unstaged_edit_is_preserved(checkout: Path) -> None:
+    GENERATED.write_text("unstaged edit\n")
+    before = index_state(checkout)
+
+    contracts.generate_contracts(TARGETS, check=True)
+
+    assert GENERATED.read_text() == "unstaged edit\n"
+    assert index_state(checkout) == before
+
+
+def test_local_staged_edit_is_preserved(checkout: Path) -> None:
     GENERATED.write_text("staged edit\n")
     git("add", str(GENERATED))
     GENERATED.write_text("unstaged edit\n")
     before = index_state(checkout)
 
-    check_generated_files_preserving_checkout([GENERATED], regenerate_to("committed\n"))
+    contracts.generate_contracts(TARGETS, check=True)
 
     assert GENERATED.read_text() == "unstaged edit\n"
     assert index_state(checkout) == before
