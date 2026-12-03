@@ -1235,11 +1235,8 @@ export function createStationConnection(
   }
 
   function scheduleLeaseRenewal(token: string, leaseSeconds: number): void {
-    // CONSTRAINT: JavaScript timers accept at most a signed 32-bit delay in milliseconds.
-    const interval = Math.min(
-      2_147_483_647,
-      Math.max(100, (leaseSeconds / 3) * 1000),
-    );
+    // WHY: Effect splits long sleeps across JavaScript timers, preserving the renewal interval.
+    const interval = Math.max(100, (leaseSeconds / 3) * 1000);
     const renewLease = Effect.gen(function* () {
       while (true) {
         yield* Effect.sleep(interval);
