@@ -105,7 +105,8 @@ arm's revision has moved on; `--take-lease` takes the lease from its holder (ope
 invite URL, or the full response with `--raw`); `camera list` (name and availability) / `camera snapshot <name> --out <path>` (an unavailable
 camera fails with `camera_unavailable`, naming the cameras known and the station's `last_error`);
 `traces list` / `traces pull [trace_ids...] --output <dir>` (select by the IDs
-from the listing, or omit IDs to download all gzip-compressed traces).
+from the listing, or omit IDs to download all gzip-compressed traces. Each completed
+download atomically replaces its destination).
 
 ## Timed action sequences
 
