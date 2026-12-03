@@ -40,9 +40,13 @@ authority and applies protective checks before driving the arms. See
 and run a compiled artifact and the [controller guide](controller.md) for how
 commands reach the motor loop.
 
-The station admission task reserves command and action-sequence operation IDs
-in one registry. Retries reuse the original reservation. Command results come
-from controller records, and action-sequence results come from runtime progress.
+The [station command service](../server-core/src/station_api/command_service.rs)
+coordinates command preparation, submission, cancellation, and stream updates.
+The admission task serializes reservations, controller handoff, and outcome
+publication. Preparation and controller waits run outside that task.
+Commands and action sequences use one operation registry, so retries reuse the
+original reservation. Command results come from controller records, and
+action-sequence results come from runtime progress.
 The SDKs wait on the station's retained outcomes.
 
 ## Station and companion processes
