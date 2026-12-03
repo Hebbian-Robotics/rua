@@ -139,8 +139,30 @@ impl ReferenceFilter {
         &self.positions
     }
 
+    #[must_use]
+    pub fn velocities(&self) -> &[f64] {
+        &self.velocities
+    }
+
     pub fn reset(&mut self, positions: &[f64]) {
         self.follow(&Reference::at_rest(positions, None));
+    }
+
+    pub fn seed_measured(&mut self, positions: &[f64], velocities: &[f64]) {
+        self.positions.clone_from_slice(positions);
+        for (slot, &velocity) in self.velocities.iter_mut().zip(velocities) {
+            *slot = if velocity.is_finite() {
+                velocity.clamp(-self.velocity_limit, self.velocity_limit)
+            } else {
+                0.0
+            };
+        }
+        self.accelerations.fill(0.0);
+        self.recovering_inward.fill(InwardRecovery::Inactive);
+        for joint in 0..self.joint_count {
+            self.recovery_lower[joint] = self.lower_limits[joint].min(self.positions[joint]);
+            self.recovery_upper[joint] = self.upper_limits[joint].max(self.positions[joint]);
+        }
     }
 
     pub fn follow(&mut self, reference: &Reference) {

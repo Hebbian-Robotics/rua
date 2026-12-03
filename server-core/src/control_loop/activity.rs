@@ -87,6 +87,12 @@ pub(super) enum Activity {
     Reach(Box<ActiveReach>),
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PolicyStallLimit {
+    pub(super) stall_seconds: f64,
+    pub(super) settled_speed: f64,
+}
+
 pub(super) struct Loop<'a> {
     trajectory_tracking: TrajectoryTracking,
     pub(super) config: &'a ControllerConfig,
@@ -95,16 +101,23 @@ pub(super) struct Loop<'a> {
     pub(super) guard: Option<SurfaceGuard>,
     pub(super) self_collision: Option<std::sync::Arc<SelfCollisionGuard>>,
     pub(super) policy: Option<PolicyRuntime>,
+    pub(super) policy_stall_limit: Option<PolicyStallLimit>,
     pub(super) tool: Option<ToolPose>,
     pub(super) activity: Activity,
     pub(super) previous_command: Vec<f64>,
     pub(super) commanded_velocities: Vec<f64>,
-    // INVARIANT: Whether the command just sent came from the policy, and the joint speeds its
-    // target leads were allowed for (TargetLeadLaw); the tracking guard checks it accordingly.
+    // INVARIANT: Whether the command last written to the plant came from the policy, the joint
+    // speeds its target leads were allowed for (TargetLeadLaw), and whether each joint sat at the
+    // full lead; committed only after a write succeeds so guards always match `previous_command`.
     pub(super) policy_command_issued: bool,
     pub(super) policy_issued_speeds: Vec<f64>,
-    // INVARIANT: How long each joint has had its policy target at the full lead while barely
-    // moving; reset by any other command.
+    pub(super) policy_at_full_lead: Vec<bool>,
+    pub(super) pending_policy_command_issued: bool,
+    pub(super) pending_policy_issued_speeds: Vec<f64>,
+    pub(super) pending_policy_at_full_lead: Vec<bool>,
+    // INVARIANT: How long each joint has had its committed policy target at the full lead while
+    // barely moving; accumulated on feedback against the active command and reset when a
+    // non-policy command succeeds.
     pub(super) policy_stalled_seconds: Vec<f64>,
     pub(super) next_command: Vec<f64>,
     pub(super) reference: Reference,
@@ -143,6 +156,9 @@ impl Loop<'_> {
         self.previous_command.extend_from_slice(positions);
         self.commanded_velocities.fill(0.0);
         self.policy_command_issued = false;
+        self.policy_at_full_lead.fill(false);
+        self.pending_policy_command_issued = false;
+        self.pending_policy_at_full_lead.fill(false);
         self.policy_stalled_seconds.fill(0.0);
         self.hold_at = None;
         self.tripped = None;
@@ -154,6 +170,9 @@ impl Loop<'_> {
     pub(super) fn power_down(&mut self) {
         self.activity = Activity::Idle;
         self.policy_command_issued = false;
+        self.policy_at_full_lead.fill(false);
+        self.pending_policy_command_issued = false;
+        self.pending_policy_at_full_lead.fill(false);
         self.policy_stalled_seconds.fill(0.0);
         self.gripper = None;
         self.gripper_command = None;
@@ -204,8 +223,8 @@ impl Loop<'_> {
 
     pub(super) fn prepare_trip(&mut self, trip: Trip, feedback: &Feedback) -> String {
         self.filter.reset(&feedback.positions);
-        self.policy_command_issued = false;
-        self.policy_stalled_seconds.fill(0.0);
+        self.pending_policy_command_issued = false;
+        self.pending_policy_at_full_lead.fill(false);
         self.hold_at = Some(feedback.positions.clone());
         self.activity = Activity::Idle;
         let reason = trip.detail().to_owned();
@@ -334,6 +353,32 @@ impl Loop<'_> {
         }
     }
 
+    // ROBOT-SAFETY: When stopping or timing out a moving policy command, seed the braking filter
+    // from measured position and velocity rather than the policy's target-lead setpoint (which
+    // would sit past the static tracking margin) or a zero-velocity snap (which would trip
+    // ExcessLag as the arm coasts through servo delay).
+    pub(super) fn prepare_policy_braking_hold(
+        &mut self,
+        outcome: CommandOutcome,
+        detail: Option<String>,
+        feedback: &Feedback,
+    ) -> MotionEffects {
+        self.filter
+            .seed_measured(&feedback.positions, &feedback.velocities);
+        let hold = self.filter.stopping_position();
+        self.hold_at = Some(hold.clone());
+        self.reference.set_at_rest(&hold, None);
+        MotionEffects {
+            waypoint_gripper: None,
+            checkpoints: Vec::new(),
+            completion: Some(MotionCompletion {
+                outcome,
+                detail,
+                hold,
+            }),
+        }
+    }
+
     pub(super) fn commit_motion_effects(&mut self, effects: MotionEffects, now: Now) {
         if let Activity::Motion(active) = &mut self.activity {
             if let Some(target) = effects.waypoint_gripper {
@@ -355,12 +400,26 @@ impl Loop<'_> {
         }
     }
 
-    fn stream_reference(&mut self, stop: bool, now: Now) -> Result<MotionPlan, Trip> {
+    fn stream_reference(
+        &mut self,
+        feedback: &Feedback,
+        stop: bool,
+        now: Now,
+    ) -> Result<MotionPlan, Trip> {
         let Activity::Stream(stream) = &mut self.activity else {
             return Err(Trip::Trajectory("No stream is running".into()));
         };
+        let policy_active = matches!(stream.policy_session, PolicySession::Continue);
         if stop {
-            let effects = self.prepare_stop_write(Vec::new(), "Stopped".into());
+            let effects = if policy_active {
+                self.prepare_policy_braking_hold(
+                    CommandOutcome::Stopped,
+                    Some("Stopped".into()),
+                    feedback,
+                )
+            } else {
+                self.prepare_stop_write(Vec::new(), "Stopped".into())
+            };
             return Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)));
         }
         let command_id = stream.command_id.as_str();
@@ -369,10 +428,16 @@ impl Loop<'_> {
         match self.core.stream_goal(command_id) {
             None => Err(Trip::Trajectory("The stream has no goal".into())),
             Some(_) if timed_out => {
-                let effects = self.prepare_stop_write(
-                    Vec::new(),
-                    format!("No goal for {} s", self.config.stream_goal_timeout_seconds),
-                );
+                let detail = format!("No goal for {} s", self.config.stream_goal_timeout_seconds);
+                let effects = if policy_active {
+                    self.prepare_policy_braking_hold(
+                        CommandOutcome::Stopped,
+                        Some(detail),
+                        feedback,
+                    )
+                } else {
+                    self.prepare_stop_write(Vec::new(), detail)
+                };
                 Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)))
             }
             Some((
@@ -405,14 +470,15 @@ impl Loop<'_> {
         group: Option<Result<&GroupReference, &Trip>>,
         now: Now,
     ) -> Result<MotionPlan, Trip> {
-        self.policy_command_issued = false;
+        self.pending_policy_command_issued = false;
+        self.pending_policy_at_full_lead.fill(false);
         let stop = self.core.stop_requested();
         let effects = match self.activity {
             Activity::Motion(_) => {
                 MotionOutput::Arm(self.motion_reference(interval, feedback, stop)?)
             }
             Activity::Group(_) => self.group_reference(feedback, stop, group)?,
-            Activity::Stream(_) => return self.stream_reference(stop, now),
+            Activity::Stream(_) => return self.stream_reference(feedback, stop, now),
             Activity::Reach(_) => return self.reach_reference(interval, feedback, stop),
             Activity::Idle => {
                 let hold = self
@@ -431,12 +497,12 @@ impl Loop<'_> {
         interval: f64,
         feedback: &Feedback,
     ) -> Result<(), Trip> {
-        if !self.policy_command_issued {
-            self.policy_stalled_seconds.fill(0.0);
-        }
-        let policy_command = matches!(self.activity, Activity::Reach(_))
-            || (matches!(&self.activity, Activity::Stream(stream) if matches!(stream.policy_session, PolicySession::Continue))
-                && !effects.ends_motion());
+        let policy_command = !effects.ends_motion()
+            && (matches!(self.activity, Activity::Reach(_))
+                || matches!(
+                    &self.activity,
+                    Activity::Stream(stream) if matches!(stream.policy_session, PolicySession::Continue)
+                ));
         // WHY: Smooth the terminal hold from the commanded velocity so a stop brakes
         // instead of freezing, including when completion still awaits the write.
         let smooth_destination =
@@ -485,12 +551,20 @@ pub(super) fn initialize_loop<'a>(
         guard: build_guard(config, robot.as_ref())?,
         self_collision,
         policy: PolicyRuntime::new(config, robot.as_ref())?,
+        policy_stall_limit: config.policy.as_ref().map(|settings| PolicyStallLimit {
+            stall_seconds: settings.stall_seconds,
+            settled_speed: settings.settled_velocity_radians_per_second,
+        }),
         tool: ToolPose::new(config, robot.as_ref())?,
         activity: Activity::Idle,
         next_command: first.positions.clone(),
         commanded_velocities: vec![0.0; first.positions.len()],
         policy_command_issued: false,
         policy_issued_speeds: vec![0.0; first.positions.len()],
+        policy_at_full_lead: vec![false; first.positions.len()],
+        pending_policy_command_issued: false,
+        pending_policy_issued_speeds: vec![0.0; first.positions.len()],
+        pending_policy_at_full_lead: vec![false; first.positions.len()],
         policy_stalled_seconds: vec![0.0; first.positions.len()],
         previous_command: first.positions.clone(),
         reference,

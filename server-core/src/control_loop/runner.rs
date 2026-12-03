@@ -643,14 +643,20 @@ impl<P: Plant> Runner<'_, P> {
         let read_time = self.started.elapsed().as_secs_f64();
         self.observe_feedback(feedback, now);
 
+        let stall = self
+            .state
+            .advance_policy_stall(feedback, cycle.as_secs_f64());
         let failure = self
             .state
-            .cycle_failure(&validated, interval, deadline_missed);
+            .cycle_failure(&validated, interval, deadline_missed)
+            .or(stall);
         if failure.is_none() {
             self.state.tripped = None;
         }
         let start_next_began = Instant::now();
-        let restart_timer = if matches!(self.state.activity, Activity::Idle) {
+        // ROBOT-SAFETY: Never dispatch a newly queued motion while a feedback or stall failure is
+        // active (including when a previous trip's hold write failed and the stale target remains).
+        let restart_timer = if failure.is_none() && matches!(self.state.activity, Activity::Idle) {
             self.dispatch_next_command(now)
         } else {
             false
@@ -844,30 +850,58 @@ impl<P: Plant> Runner<'_, P> {
     }
 
     fn accept_joint_setpoint(&mut self, interval: f64, repeated_group_setpoint: bool) {
+        let leaving_policy =
+            self.state.policy_command_issued && !self.state.pending_policy_command_issued;
         // INVARIANT: What was sent is what the next cycle's checks compare against; the
         // old previous command's buffer is the next cycle's to fill.
-        for ((velocity, next), previous) in self
-            .state
-            .commanded_velocities
-            .iter_mut()
-            .zip(&self.state.next_command)
-            .zip(&self.state.previous_command)
-        {
-            // WHY: A repeated setpoint can still be ahead of the moving joint.
-            // Keep its tracking allowance until the group can advance again.
-            if repeated_group_setpoint && next.to_bits() == previous.to_bits() {
-                continue;
+        if leaving_policy {
+            // ROBOT-SAFETY: Jumping from a policy's target-lead setpoint back to a measured or
+            // braking hold must not turn the dropped lead into a huge commanded velocity that
+            // inflates the next cycle's tracking allowance. Use the filter's actual velocity
+            // (0 for a measured hold or trip; smooth deceleration for a braking hold).
+            self.state
+                .commanded_velocities
+                .copy_from_slice(self.state.filter.velocities());
+        } else {
+            for ((velocity, next), previous) in self
+                .state
+                .commanded_velocities
+                .iter_mut()
+                .zip(&self.state.next_command)
+                .zip(&self.state.previous_command)
+            {
+                // WHY: A repeated setpoint can still be ahead of the moving joint.
+                // Keep its tracking allowance until the group can advance again.
+                if repeated_group_setpoint && next.to_bits() == previous.to_bits() {
+                    continue;
+                }
+                *velocity = if interval > 0.0 {
+                    (next - previous) / interval
+                } else {
+                    0.0
+                };
             }
-            *velocity = if interval > 0.0 {
-                (next - previous) / interval
-            } else {
-                0.0
-            };
         }
         std::mem::swap(
             &mut self.state.previous_command,
             &mut self.state.next_command,
         );
+        // INVARIANT: Commit policy tracking allowance and full-lead flags only after the write
+        // succeeded, so a failed bus write leaves them matched to `previous_command`.
+        self.state.policy_command_issued = self.state.pending_policy_command_issued;
+        if self.state.policy_command_issued {
+            std::mem::swap(
+                &mut self.state.policy_issued_speeds,
+                &mut self.state.pending_policy_issued_speeds,
+            );
+            std::mem::swap(
+                &mut self.state.policy_at_full_lead,
+                &mut self.state.pending_policy_at_full_lead,
+            );
+        } else {
+            self.state.policy_at_full_lead.fill(false);
+            self.state.policy_stalled_seconds.fill(0.0);
+        }
     }
 
     pub(super) fn finish_group_write(&mut self, write: GroupWrite, confirmed: bool) {
