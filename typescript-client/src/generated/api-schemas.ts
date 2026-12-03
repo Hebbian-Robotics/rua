@@ -24437,6 +24437,11 @@ export const apiSchemas = z.object({
     ),
   TraceFile: z
     .object({
+      id: z
+        .string()
+        .describe(
+          "Opaque identifier for downloading this trace from the station.",
+        ),
       modifiedUnixSeconds: z.number(),
       name: z.string(),
       sizeBytes: z.number().int().gte(0),

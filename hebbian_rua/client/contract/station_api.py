@@ -1607,6 +1607,12 @@ class TraceFile(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    id: Annotated[
+        str,
+        Field(
+            description="Opaque identifier for downloading this trace from the station."
+        ),
+    ]
     modifiedUnixSeconds: StrictFloat
     name: str
     sizeBytes: Annotated[int, Field(ge=0)]

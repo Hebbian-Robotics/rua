@@ -748,5 +748,6 @@ class StationClient:
             await self._native.list_traces()
         )
 
-    async def download_trace(self, name: str) -> bytes:
-        return await self._native.download_trace(name)
+    async def download_trace(self, trace_id: str) -> bytes:
+        """Download gzip bytes by ID from the station trace listing."""
+        return await self._native.download_trace(trace_id)

@@ -50,11 +50,12 @@ async fn main() -> ExitCode {
     let raw = cli.raw
         || matches!(
             cli.command,
-            Command::Compilation(
-                CompilationCommand::Compile { .. }
-                    | CompilationCommand::Inspect { .. }
-                    | CompilationCommand::Import { .. }
-            )
+            Command::Traces(TracesCommand::List)
+                | Command::Compilation(
+                    CompilationCommand::Compile { .. }
+                        | CompilationCommand::Inspect { .. }
+                        | CompilationCommand::Import { .. }
+                )
         );
     let invite_url_only = matches!(cli.command, Command::PhoneInvite { .. }) && !raw;
     match execute(cli).await {
@@ -497,22 +498,32 @@ async fn camera(station: &Station, command: CameraCommand) -> Result<Value, Fail
 async fn traces(station: &Station, command: TracesCommand) -> Result<Value, Failure> {
     match command {
         TracesCommand::List => json_value(&station.list_traces().await?),
-        TracesCommand::Pull { names, output } => {
-            let listed = station.list_traces().await?;
-            let wanted: Vec<String> = if names.is_empty() {
-                listed.into_iter().map(|trace| trace.name).collect()
-            } else {
-                names
-            };
+        TracesCommand::Pull {
+            mut trace_ids,
+            output,
+        } => {
+            if trace_ids.is_empty() {
+                trace_ids = station
+                    .list_traces()
+                    .await?
+                    .into_iter()
+                    .map(|trace| trace.id)
+                    .collect();
+            }
+            for trace_id in &trace_ids {
+                if trace_id.is_empty()
+                    || !trace_id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                {
+                    return Err(Failure::Usage(format!("Invalid trace ID {trace_id:?}")));
+                }
+            }
             std::fs::create_dir_all(&output).map_err(|error| Failure::Io(error.to_string()))?;
             let mut written = Vec::new();
-            for name in wanted {
-                // INVARIANT: The name comes from the station; never let it leave the directory.
-                let file_name = Path::new(&name)
-                    .file_name()
-                    .ok_or_else(|| Failure::Usage(format!("{name} is not a file name")))?;
-                let destination = output.join(file_name).with_added_extension("gz");
-                save_trace(station.get_trace_file(&name).await?, &destination).await?;
+            for trace_id in trace_ids {
+                let destination = output.join(format!("{trace_id}.jsonl.gz"));
+                save_trace(station.get_trace_file(&trace_id).await?, &destination).await?;
                 written.push(destination);
             }
             json_value(&written)

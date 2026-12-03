@@ -359,10 +359,17 @@ impl NativeStation {
         })
     }
 
-    fn download_trace<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
+    fn download_trace<'py>(
+        &self,
+        py: Python<'py>,
+        trace_id: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let station = self.current()?;
         future_into_py(py, async move {
-            let bytes = station.download_trace(&name).await.map_err(station_error)?;
+            let bytes = station
+                .download_trace(&trace_id)
+                .await
+                .map_err(station_error)?;
             Python::attach(|py| Ok(pyo3::types::PyBytes::new(py, &bytes).unbind()))
         })
     }

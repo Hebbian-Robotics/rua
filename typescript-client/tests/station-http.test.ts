@@ -123,7 +123,7 @@ test("phone invites post to the station and traces are listed and downloaded fro
       });
     if (url.pathname === "/traces")
       return Response.json([
-        { name: "a.gz", sizeBytes: 5, modifiedUnixSeconds: 1.5 },
+        { id: "trace-a", name: "a.gz", sizeBytes: 5, modifiedUnixSeconds: 1.5 },
       ]);
     return new Response(new Uint8Array([31, 139]));
   });
@@ -134,9 +134,9 @@ test("phone invites post to the station and traces are listed and downloaded fro
     body: JSON.stringify({ label: "table" }),
   });
   expect(await client.listTraces()).toEqual([
-    { name: "a.gz", sizeBytes: 5, modifiedUnixSeconds: 1.5 },
+    { id: "trace-a", name: "a.gz", sizeBytes: 5, modifiedUnixSeconds: 1.5 },
   ]);
-  expect([...(await client.downloadTrace("a.gz"))]).toEqual([31, 139]);
+  expect([...(await client.downloadTrace("trace-a"))]).toEqual([31, 139]);
 });
 
 test("an error status is a StationHttpError carrying the station's detail", async () => {
