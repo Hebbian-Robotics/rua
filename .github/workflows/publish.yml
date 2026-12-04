@@ -339,41 +339,24 @@ jobs:
         with:
           version: "0.13.6"
           enable-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Wait for the release on PyPI and npm
+      - name: Wait for the release on PyPI
         run: |
           version="${RELEASE_TAG#v}"
           for ((attempt = 0; attempt < 60; attempt++)); do
-            if curl --silent --fail --output /dev/null "https://pypi.org/pypi/hebbian-rua/${version}/json" \
-              && npm view "hebbian-rua@${version}" version > /dev/null 2>&1; then
+            if curl --silent --fail --output /dev/null "https://pypi.org/pypi/hebbian-rua/${version}/json"; then
               exit 0
             fi
             sleep 10
           done
-          printf 'hebbian-rua %s is not available on both PyPI and npm\n' "${version}" >&2
+          printf 'hebbian-rua %s is not available on PyPI\n' "${version}" >&2
           exit 1
-      - name: Pin the examples to the release
+      - name: Pin the Python examples to the release
         run: |
           version="${RELEASE_TAG#v}"
           sed -i -E "s/\"hebbian-rua==[^\"]+\"/\"hebbian-rua==${version}\"/" \
             examples/python/pyproject.toml examples/mujoco_sim/pyproject.toml
-          sed -i -E "s/\"hebbian-rua\": \"[^\"]+\"/\"hebbian-rua\": \"${version}\"/" \
-            package.json examples/typescript/agent/package.json
           env -u UV_EXCLUDE_NEWER uv lock --project examples/python
           env -u UV_EXCLUDE_NEWER uv lock --project examples/mujoco_sim
-          # npm and pnpm may observe different registry replicas immediately after publication.
-          for ((attempt = 0; attempt < 60; attempt++)); do
-            if pnpm install --lockfile-only --no-prefer-offline; then
-              exit 0
-            fi
-            sleep 10
-          done
-          printf 'Could not resolve the published npm package after retries\n' >&2
-          exit 1
       - name: Open the example pin pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -394,4 +377,4 @@ jobs:
           fi
           gh pr create --base main --head "${branch}" \
             --title "Pin the examples to ${RELEASE_TAG}" \
-            --body "Pins every example to the published ${RELEASE_TAG} packages on PyPI and npm and refreshes their lockfiles."
+            --body "Pins the Python examples to the published ${RELEASE_TAG} package on PyPI and refreshes their lockfiles."

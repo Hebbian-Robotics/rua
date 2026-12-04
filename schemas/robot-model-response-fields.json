@@ -1,7 +1,7 @@
 {
   "arm": [
     "arm",
-    "shoulder_pan_axis_position_meters",
+    "fixed_joint_origins",
     "mode",
     "fault",
     "active_trip",

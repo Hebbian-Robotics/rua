@@ -135,6 +135,21 @@ A constrained preview reports a feasible result and how far it falls short.
 Motion follows a checked joint-space path. Check physical clearance separately.
 See [commands and outcomes](write-your-own-loop.md#commands-and-outcomes).
 
+Pose projections include `jaw_yaw_ranges` when the robot profile declares
+`jaw_yaw_roll_joint`. This optional setting names an arm joint whose positive
+rotation increases jaw yaw by the same angle while preserving the approach.
+Both bundled SO-101 profiles declare it. Custom SO-101 profiles that previously
+inferred this capability from the joint name should set
+`jaw_yaw_roll_joint = "wrist_roll"`. In raw controller JSON, use the exact driven
+URDF joint name, including the arm prefix when present.
+
+Each arm in `GET /state` reports `fixed_joint_origins` in place of the previous
+shoulder-pan field. Entries have a `joint` from the station's `joint_names` and
+an `origin_meters` position in the station world frame. The station applies the
+configured base placement and includes driven arm joints with rigid paths from
+the robot base to their parent links. The list is empty when no fixed origins
+are available. Model-facing tool output uses `origin_mm`.
+
 ## Cameras
 
 [Camera setup](cameras.md) covers USB, phone and LiveKit feeds. Start the station

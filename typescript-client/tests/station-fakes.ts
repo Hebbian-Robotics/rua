@@ -56,6 +56,7 @@ function armState(options: ArmOptions) {
     last_command: options.lastCommandId
       ? commandRecord(options.lastCommandId, 2)
       : null,
+    fixed_joint_origins: [],
     measured_joint_efforts: [],
     measured_joint_velocities: [],
     measured_joints: [],

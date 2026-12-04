@@ -38,6 +38,42 @@ impl Robot {
         joints
     }
 
+    pub(crate) fn station_fixed_joint_origins(
+        config: &crate::config::ControllerConfig,
+        robot: Option<&Self>,
+    ) -> Vec<hebbian_contracts::FixedJointOrigin> {
+        let urdf = Path::new(&config.urdf);
+        let origins = match robot {
+            Some(robot) => robot.geometry.fixed_joint_origins(),
+            None if urdf.is_file() => {
+                match GeometryRobot::read_fixed_joint_origins(urdf, &config.driven_joints) {
+                    Ok(origins) => origins,
+                    Err(error) => {
+                        tracing::warn!(urdf = %urdf.display(), %error, "Fixed joint origins unavailable");
+                        return Vec::new();
+                    }
+                }
+            }
+            None => return Vec::new(),
+        };
+        let base = config.base_pose.as_ref().map_or_else(
+            nalgebra::Isometry3::identity,
+            crate::kinematics::base_pose_isometry,
+        );
+        let joint_names = config.station_joint_names();
+        origins
+            .into_iter()
+            .filter(|(slot, _)| *slot < config.joint_count)
+            .filter_map(|(slot, origin)| {
+                let joint = joint_names.get(slot)?.clone();
+                Some(hebbian_contracts::FixedJointOrigin {
+                    joint,
+                    origin_meters: base.transform_point(&nalgebra::Point3::from(origin)).into(),
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn pose_at(
         &self,
         link: &str,

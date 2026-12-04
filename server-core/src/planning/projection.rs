@@ -46,7 +46,7 @@ impl Planner {
 
     // CONSTRAINT: Only wrist roll changes jaw yaw: its limit arc uses positive roll toward positive yaw while other joints stay fixed.
     pub(super) fn jaw_yaw_ranges(&self, joints: &[f64]) -> Vec<JawYawRange> {
-        let Some(roll) = self.wrist_roll else {
+        let Some(roll) = self.jaw_yaw_roll_index else {
             return Vec::new();
         };
         let (lower, upper) = (self.lower[roll], self.upper[roll]);

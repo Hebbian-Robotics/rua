@@ -198,6 +198,10 @@ pub struct ControllerConfigInput<DriverConfig> {
     /// ended; without one, records carry joints only.
     #[serde(default)]
     pub tool_link: Option<String>,
+    /// Arm joint whose positive rotation adds the same angle to jaw yaw while
+    /// preserving the tool approach. Absent when the robot has no such model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaw_yaw_roll_joint: Option<String>,
     /// Where the arm's URDF root sits in the station's world frame; inverse
     /// kinematics takes and gives tool poses in that frame. `None` when the two
     /// frames are the same.

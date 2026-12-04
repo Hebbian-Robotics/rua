@@ -676,6 +676,22 @@ class RuntimeFailure(BaseModel):
     step: Annotated[int, Field(ge=0)]
 
 
+class FixedJointOrigin(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    joint: Annotated[str, Field(description="Joint name as listed in station state.")]
+    origin_meters: Annotated[
+        list[StrictFloat],
+        Field(
+            description="Origin in the station world frame, in metres.",
+            max_length=3,
+            min_length=3,
+        ),
+    ]
+
+
 class GripperResult1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2694,6 +2710,12 @@ class ArmState(BaseModel):
         Field(description="Which controller turns commands into motion."),
     ]
     fault: str | None = None
+    fixed_joint_origins: Annotated[
+        list[FixedJointOrigin],
+        Field(
+            description="Origins of arm joints whose upstream links are rigidly attached to the base."
+        ),
+    ]
     gripper_opening: Annotated[
         StrictFloat | None,
         Field(
@@ -2744,14 +2766,6 @@ class ArmState(BaseModel):
         ),
     ] = None
     segment: str | None = None
-    shoulder_pan_axis_position_meters: Annotated[
-        list[StrictFloat] | None,
-        Field(
-            description="Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-            max_length=3,
-            min_length=3,
-        ),
-    ] = None
     tool: Annotated[
         PoseDescription | None,
         Field(
