@@ -48,8 +48,9 @@ Use the [example checkout that matches your installed station](docs/getting-star
 For development on the current checkout,
 see [Install from source](docs/install-from-source.md).
 
-To have a coding agent guide setup of a physical SO-101, install the
-[`rua-setup` skill](cli/skills/rua-setup/SKILL.md):
+Codex discovers the RUA skills when you open this checkout as a local project.
+To use the [`rua-setup` skill](.agents/skills/rua-setup/SKILL.md) from another
+project, install it there:
 
 ```sh
 npx skills add Hebbian-Robotics/rua --skill rua-setup
@@ -66,8 +67,9 @@ registry and helps with local calibration when needed.
 | TypeScript | `pnpm add hebbian-rua` | [TypeScript SDK](typescript-client/README.md) for browsers and Node.js |
 | Rust | `cargo add hebbian-rua` | [Rust SDK](sdk/README.md) for async station access |
 
-For coding-agent help using these APIs in your application, install the
-[`rua-sdk` skill](sdk/skills/rua-sdk/SKILL.md).
+For coding-agent help using these APIs in your application, use the
+[`rua-sdk` skill](.agents/skills/rua-sdk/SKILL.md). To use it from another project,
+install it there:
 
 ```sh
 npx skills add Hebbian-Robotics/rua --skill rua-sdk
