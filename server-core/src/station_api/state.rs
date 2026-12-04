@@ -117,8 +117,12 @@ mod tests {
     #[tokio::test]
     async fn station_reports_only_fixed_joint_origins_in_world_coordinates() {
         let mut input: serde_json::Value = serde_json::from_str(TEST_CONFIG).unwrap();
-        input["urdf"] =
-            json!(Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots/so101/robot.urdf"));
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots/so101/robot.urdf");
+        let directory = tempfile::tempdir().unwrap();
+        let urdf = directory.path().join("robot.urdf");
+        // WHY: Collision meshes remain at the source location and are unavailable to this joint-only station.
+        std::fs::copy(source, &urdf).unwrap();
+        input["urdf"] = json!(urdf);
         input["driven_joints"] = json!([
             "shoulder_pan",
             "shoulder_lift",

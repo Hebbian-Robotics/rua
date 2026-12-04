@@ -58,6 +58,25 @@ pub struct Robot {
 
 impl Robot {
     pub fn load(urdf: &Path, driven_joints: &[String]) -> anyhow::Result<Self> {
+        Self::load_model(urdf, driven_joints, collision_shapes)
+    }
+
+    pub fn read_fixed_joint_origins(
+        urdf: &Path,
+        driven_joints: &[String],
+    ) -> anyhow::Result<Vec<(usize, [f64; 3])>> {
+        Ok(Self::load_model(urdf, driven_joints, |_, _, _| Ok(Vec::new()))?.fixed_joint_origins())
+    }
+
+    fn load_model(
+        urdf: &Path,
+        driven_joints: &[String],
+        load_collision_shapes: impl FnOnce(
+            &[urdf_rs::Link],
+            &[Option<usize>],
+            &Path,
+        ) -> anyhow::Result<Vec<CollisionShape>>,
+    ) -> anyhow::Result<Self> {
         let description = urdf_rs::read_file(urdf)
             .with_context(|| format!("Cannot read the URDF {}", urdf.display()))?;
         let links: Vec<String> = description.links.iter().map(|l| l.name.clone()).collect();
@@ -133,7 +152,7 @@ impl Robot {
             .collect();
 
         let directory = urdf.parent().unwrap_or_else(|| Path::new("."));
-        let shapes = collision_shapes(&description.links, &rides_on, directory)?;
+        let shapes = load_collision_shapes(&description.links, &rides_on, directory)?;
 
         let joint_parents = ordered
             .iter()

@@ -628,18 +628,8 @@ impl Link {
         let preview = Preview::new(config)?.map(|preview| Arc::new(Mutex::new(preview)));
         let robot = crate::motion_guards::load_shared_robot(config)?;
         let planner = Planner::with_robot(config, robot.as_ref())?.map(Arc::new);
-        let station_robot = match robot {
-            None if std::path::Path::new(&config.urdf).is_file() => {
-                Some(Arc::new(crate::robot::Robot::load(
-                    std::path::Path::new(&config.urdf),
-                    &config.driven_joints,
-                )?))
-            }
-            other => other,
-        };
-        let fixed_joint_origins = station_robot
-            .as_deref()
-            .map_or_else(Vec::new, |robot| robot.station_fixed_joint_origins(config));
+        let fixed_joint_origins =
+            crate::robot::Robot::station_fixed_joint_origins(config, robot.as_deref());
         Ok(Self::with_handoff(
             config,
             lease,
