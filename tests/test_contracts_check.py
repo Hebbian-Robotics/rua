@@ -12,7 +12,12 @@ from rua_dev.models import SdkTarget
 TARGETS = frozenset({SdkTarget.PYTHON})
 GENERATED = Path("schemas/openapi.json")
 REAL_RUN: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
-GENERATOR: dict[str, Any] = {"suffix": "", "fail_on_call": None, "calls": 0}
+GENERATOR: dict[str, Any] = {
+    "suffix": "",
+    "fail_on_call": None,
+    "calls": 0,
+    "seen": [],
+}
 
 
 def git(*arguments: str) -> str:
@@ -34,6 +39,11 @@ def fake_run(
     if arguments[0] != "cargo":
         return REAL_RUN(arguments, *args, **kwargs)
     GENERATOR["calls"] = int(GENERATOR["calls"]) + 1
+    # what the generator sees: its directory and the checkout's generated file at that moment
+    checkout_file = GENERATOR["checkout"] / GENERATED
+    GENERATOR["seen"].append(
+        (Path.cwd(), checkout_file.read_text() if checkout_file.exists() else None)
+    )
     if GENERATOR["fail_on_call"] == GENERATOR["calls"]:
         raise subprocess.CalledProcessError(1, arguments)
     output = {"call": arguments[-1], "suffix": GENERATOR["suffix"]}
@@ -45,6 +55,7 @@ def fake_run(
 @pytest.fixture
 def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.chdir(tmp_path)
+    GENERATOR["checkout"] = tmp_path
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(contracts, "generate_python_models", lambda: None)
     monkeypatch.setattr(catalog, "generate", lambda *arguments: None)
@@ -60,7 +71,7 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     contracts.generate_contracts(TARGETS)
     git("add", "-A")
     git("commit", "-q", "-m", "generated output")
-    GENERATOR.update(calls=0)
+    GENERATOR.update(calls=0, seen=[])
     yield tmp_path
 
 
@@ -88,6 +99,11 @@ def test_generation_never_writes_into_checkout(checkout: Path) -> None:
         contracts.generate_contracts(TARGETS, check=True)
 
     assert GENERATED.read_text() == before
+    # while the generator ran, it was outside the checkout and the checkout was untouched
+    assert GENERATOR["seen"]
+    for generator_directory, content in GENERATOR["seen"]:
+        assert generator_directory != checkout.resolve()
+        assert content == before
 
 
 def test_drift_fails_and_leaves_checkout_unchanged(checkout: Path) -> None:
