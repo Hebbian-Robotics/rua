@@ -143,6 +143,15 @@ def check_so101_setup(command: str, shared_data: Path) -> None:
     subprocess.run(
         [command, "so101", "setup", "--help"], check=True, stdout=subprocess.DEVNULL
     )
+    subprocess.run(["so101", "--version"], check=True)
+    for invocation in ([command, "so101"], ["so101"]):
+        update = subprocess.run(
+            [*invocation, "update"], capture_output=True, text=True, check=False
+        )
+        if update.returncode != 1 or "Upgrade hebbian-rua" not in update.stderr:
+            raise RuntimeError(
+                f"Bundled SO-101 update did not redirect: {update.stderr}"
+            )
     for filename in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"):
         notice = shared_data / "hebbian-rua-so101" / filename
         if not notice.read_text().strip():

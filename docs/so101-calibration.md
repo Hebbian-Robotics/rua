@@ -14,6 +14,9 @@ uv run rua so101 setup
 
 Outside a uv project, use `uvx --from hebbian-rua rua so101 setup`.
 
+Upgrade the RUA package to update its bundled `so101` executable. If you
+installed RUA with `uv tool install hebbian-rua`, run `rua update`.
+
 For source checkouts, download the `so101` archive from
 [GitHub Releases](https://github.com/Hebbian-Robotics/so101/releases), put it on
 your PATH, and run `so101 setup`. RUA 0.1.7 and older releases use a different

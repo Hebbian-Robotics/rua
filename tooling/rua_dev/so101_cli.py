@@ -40,10 +40,7 @@ def stage_so101_cli(repository: Path, destination: Path) -> None:
                 source = archive.extractfile(member)
                 if source is None:
                     raise ValueError(f"Missing SO101 archive member: {filename}")
-                if filename == "so101":
-                    output = destination / "scripts/so101"
-                else:
-                    output = destination / "data/share/hebbian-rua-so101" / filename
+                output = destination / "data/share/hebbian-rua-so101" / filename
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_bytes(source.read())
                 if filename == "so101":
@@ -94,14 +91,12 @@ def stage_so101_from_source(
         ).strip()
         if actual_version != f"so101 {version}":
             raise ValueError(f"Expected SO-101 version {version}, got {actual_version}")
-        scripts = destination / "scripts"
-        notices = destination / "data/share/hebbian-rua-so101"
-        scripts.mkdir(parents=True, exist_ok=True)
-        notices.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(binary, scripts / "so101")
+        payload_directory = destination / "data/share/hebbian-rua-so101"
+        payload_directory.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(binary, payload_directory / "so101")
         for notice in (
             source / "LICENSE",
             source / "NOTICE",
             source / "setup/src/so101_setup/assets/web/THIRD_PARTY_NOTICES.txt",
         ):
-            shutil.copy2(notice, notices / notice.name)
+            shutil.copy2(notice, payload_directory / notice.name)

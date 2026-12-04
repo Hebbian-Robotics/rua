@@ -132,6 +132,9 @@ Prebuilt wheels support Linux x86-64
 [WSL2](docs/windows-wsl.md). The Python package requires CPython 3.12 or later.
 Add RUA to your agent project with `uv add hebbian-rua`, or choose an extra
 such as `uv add 'hebbian-rua[openai]'`.
+For a standalone install, run `uv tool install hebbian-rua`. Use `rua update`
+to upgrade that install through uv. In a uv project, run
+`uv lock --upgrade-package hebbian-rua` and `uv sync` to update the dependency.
 Run `uv run rua serve --help` for station options. The [hardware profile guide](docs/hardware.md)
 shows how to configure a station with an existing calibration.
 
