@@ -7,6 +7,7 @@ self_collision_check = true
 arms = ["arm"]
 robot_assembly = { manifest = "robots/so101/robot-assemblies.toml", variant = "stock" }
 urdf_naming = "plain"
+jaw_yaw_roll_joint = "wrist_roll"
 
 # Provisional pose observed on one calibrated arm resting on its table.
 # This is a comparison reference, not proof of physical support or a move target.

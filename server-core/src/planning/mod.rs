@@ -11,7 +11,7 @@ use crate::config::ControllerConfig;
 use crate::ik::IkSolver;
 use crate::motion_guards::{build_guard, build_self_collision, load_shared_robot};
 use crate::motion_values::JointSpeed;
-use crate::robot::PathCheck;
+use crate::robot::{PathCheck, Robot};
 use crate::self_collision::SelfCollisionGuard;
 use crate::surface_guard::SurfaceGuard;
 use hebbian_contracts::{
@@ -20,20 +20,10 @@ use hebbian_contracts::{
     Segment, Waypoint,
 };
 use orientation::{orientation_summary, pose_orientation_quaternion, xyzw};
+use std::sync::Arc;
 const NO_MOVEMENT_JOINT_RADIANS: f64 = 1e-6;
 
 use crate::arm::{Rejection, rejection};
-
-const WRIST_ROLL_JOINT_NAME: &str = "wrist_roll";
-
-fn wrist_roll_index(joint_names: &[String]) -> Option<usize> {
-    joint_names.iter().position(|name| {
-        name == WRIST_ROLL_JOINT_NAME
-            || name
-                .strip_suffix(WRIST_ROLL_JOINT_NAME)
-                .is_some_and(|prefix| prefix.ends_with('_'))
-    })
-}
 
 pub struct Planner {
     solver: IkSolver,
@@ -45,31 +35,28 @@ pub struct Planner {
     self_collision: Option<SelfCollisionGuard>,
     surface: Option<SurfaceGuard>,
     jaw_axis: JawClosingAxis,
-    wrist_roll: Option<usize>,
+    jaw_yaw_roll_index: Option<usize>,
 }
 
 impl Planner {
-    // WHY: A later joint origin may move with preceding joints, so it is not a fixed axis location.
-    #[must_use]
-    pub fn shoulder_pan_axis_position(&self) -> Option<[f64; 3]> {
-        let joint = self.joint_names.first()?;
-        if joint != "shoulder_pan" && !joint.ends_with("_shoulder_pan") {
-            return None;
-        }
-        self.solver
-            .tool_pose_and_model_points(&vec![0.0; self.joint_names.len()])
-            .1
-            .first()
-            .copied()
-    }
-
     pub fn for_arm(config: &ControllerConfig) -> anyhow::Result<Option<Self>> {
         if config.tool_link.is_none() {
             return Ok(None);
         }
-        let robot = load_shared_robot(config)?.context("A tool link loads the robot model")?;
-        let solver = crate::ik::solver_for_arm(config, &robot)?
-            .context("A tool link gives a pose solver")?;
+        let robot = load_shared_robot(config)?;
+        Self::with_robot(config, robot.as_ref())
+    }
+
+    pub(crate) fn with_robot(
+        config: &ControllerConfig,
+        robot: Option<&Arc<Robot>>,
+    ) -> anyhow::Result<Option<Self>> {
+        if config.tool_link.is_none() {
+            return Ok(None);
+        }
+        let robot = robot.context("A tool link loads the robot model")?;
+        let solver =
+            crate::ik::solver_for_arm(config, robot)?.context("A tool link gives a pose solver")?;
         let joint_names = config
             .driven_joints
             .get(..config.joint_count)
@@ -77,14 +64,14 @@ impl Planner {
             .to_vec();
         Ok(Some(Self {
             solver,
-            wrist_roll: wrist_roll_index(&joint_names),
+            jaw_yaw_roll_index: config.jaw_yaw_roll_index,
             joint_names,
             lower: config.lower_limits.clone(),
             upper: config.upper_limits.clone(),
             default_joint_speed: config.default_joint_speed,
             max_joint_speed: config.max_joint_speed,
-            self_collision: build_self_collision(config, Some(&robot))?,
-            surface: build_guard(config, Some(&robot))?,
+            self_collision: build_self_collision(config, Some(robot))?,
+            surface: build_guard(config, Some(robot))?,
             jaw_axis: config.jaw_closing_axis,
         }))
     }

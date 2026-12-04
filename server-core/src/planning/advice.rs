@@ -106,7 +106,12 @@ impl Planner {
         // WHY: The ranges depend on position and approach only, so any yaw that solves
         // for this approach gives them; the tilt the solve settles at shifts them a
         // little, so each anchor is tried until one suggestion verifies.
-        for turn in [PI, FRAC_PI_2, PI + FRAC_PI_2] {
+        let anchors: &[f64] = if self.jaw_yaw_roll_index.is_some() {
+            &[PI, FRAC_PI_2, PI + FRAC_PI_2]
+        } else {
+            &[]
+        };
+        for turn in anchors {
             let anchor_yaw = (wanted.jaw_yaw_radians + turn).rem_euclid(TAU);
             let Some(anchor) = grasp_rotation(Approach::Direction(approach), anchor_yaw, axis)
                 .ok()

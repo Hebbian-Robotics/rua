@@ -230,6 +230,8 @@ struct ProfileTables {
     #[serde(default)]
     rest_reference: Option<RestReference>,
     tool_frame: String,
+    #[serde(default)]
+    jaw_yaw_roll_joint: Option<String>,
     jaw_closing_axis: JawClosingAxis,
     control: ControlTiming,
     tracking: TrackingLimits,
@@ -264,6 +266,7 @@ pub struct RobotProfile {
     pub joint_names: Vec<String>,
     pub rest_reference: Option<RestReference>,
     pub tool_frame: String,
+    pub jaw_yaw_roll_joint: Option<String>,
     pub jaw_closing_axis: JawClosingAxis,
     pub control: ControlTiming,
     pub tracking: TrackingLimits,
@@ -602,6 +605,12 @@ fn validated(tables: ProfileTables, repository_root: &Path) -> anyhow::Result<Ro
     );
     validate_arm_names(tables.arms.iter().map(String::as_str))?;
     check_rest_reference(&tables)?;
+    if let Some(joint) = &tables.jaw_yaw_roll_joint {
+        ensure!(
+            tables.joint_names.contains(joint),
+            "jaw_yaw_roll_joint {joint:?} must name an arm joint"
+        );
+    }
     let mut unique_joints = tables.joint_names.clone();
     unique_joints.sort();
     unique_joints.dedup();
@@ -670,6 +679,7 @@ fn validated(tables: ProfileTables, repository_root: &Path) -> anyhow::Result<Ro
         joint_names: tables.joint_names,
         rest_reference: tables.rest_reference,
         tool_frame: tables.tool_frame,
+        jaw_yaw_roll_joint: tables.jaw_yaw_roll_joint,
         jaw_closing_axis: tables.jaw_closing_axis,
         control,
         tracking: tables.tracking,

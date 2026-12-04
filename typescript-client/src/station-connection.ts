@@ -67,6 +67,7 @@ const RECONNECT_FIRST_BACKOFF_MILLISECONDS = 100;
 /** How long to wait for a connection, or for the first state. */
 const CONNECT_TIMEOUT_MILLISECONDS = 10_000;
 const EVENT_READ_TIMEOUT_MILLISECONDS = 30_000;
+const TELEMETRY_FLUSH_TIMEOUT_MILLISECONDS = 5_000;
 /** How long a request, or an awaited state, waits before it is given up on. */
 const REPLY_TIMEOUT_MILLISECONDS = 30_000;
 
@@ -334,6 +335,8 @@ export interface StationConnection {
   recordRunSpans(
     spans: Extract<ClientMessage, { kind: "run_spans" }>["spans"],
   ): void;
+  /** Wait up to five seconds for queued run telemetry to be sent. */
+  flushRunTelemetry(): Promise<void>;
   onConnectionChange(listener: (connected: boolean) => void): () => void;
   getState(): StationState | null;
   isConnected(): boolean;
@@ -1769,6 +1772,16 @@ export function createStationConnection(
         attempt(() => apiSchemas.shape.RunSpansRequest.parse({ spans })).pipe(
           Effect.flatMap(api.recordRunSpansHttp),
         ),
+      );
+    },
+    flushRunTelemetry() {
+      return Effect.runPromise(
+        telemetry
+          .withPermit(Effect.void)
+          .pipe(
+            Effect.timeoutOption(TELEMETRY_FLUSH_TIMEOUT_MILLISECONDS),
+            Effect.asVoid,
+          ),
       );
     },
     onConnectionChange(listener) {

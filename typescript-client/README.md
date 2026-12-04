@@ -301,9 +301,6 @@ archive uses the compiled entry point. SDK tests in the workspace continue to
 exercise the SDK under development. Run `pnpm test:package` to pack, install,
 import and typecheck the SDK in a temporary consumer outside the workspace.
 
-To try local SDK changes in the viewer or TypeScript agent, use a separate
-checkout. Pack the SDK there as shown above, then set the `hebbian-rua` dependency
-in the root and `examples/typescript/agent/package.json` manifests to
-`file:/tmp/rua-client.tgz`. Run `pnpm install --no-frozen-lockfile` from the
-root before building or starting the example. Keep those local pins and the
-resulting lockfile out of commits.
+The in-repo viewer and TypeScript agent use the workspace SDK so their station
+contract matches the checkout. Outside the workspace, install a published
+release or the packed archive above.

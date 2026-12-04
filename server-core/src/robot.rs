@@ -38,6 +38,29 @@ impl Robot {
         joints
     }
 
+    pub(crate) fn station_fixed_joint_origins(
+        &self,
+        config: &crate::config::ControllerConfig,
+    ) -> Vec<hebbian_contracts::FixedJointOrigin> {
+        let base = config.base_pose.as_ref().map_or_else(
+            nalgebra::Isometry3::identity,
+            crate::kinematics::base_pose_isometry,
+        );
+        let joint_names = config.station_joint_names();
+        self.geometry
+            .fixed_joint_origins()
+            .into_iter()
+            .filter(|(slot, _)| *slot < config.joint_count)
+            .filter_map(|(slot, origin)| {
+                let joint = joint_names.get(slot)?.clone();
+                Some(hebbian_contracts::FixedJointOrigin {
+                    joint,
+                    origin_meters: base.transform_point(&nalgebra::Point3::from(origin)).into(),
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn pose_at(
         &self,
         link: &str,

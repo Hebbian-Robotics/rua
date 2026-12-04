@@ -671,6 +671,13 @@
               "null"
             ]
           },
+          "fixed_joint_origins": {
+            "description": "Origins of arm joints whose upstream links are rigidly attached to the base.",
+            "items": {
+              "$ref": "#/components/schemas/FixedJointOrigin"
+            },
+            "type": "array"
+          },
           "gripper_opening": {
             "description": "Measured jaw opening relative to the calibrated endpoints (0 closed, 1 open).\nFeedback beyond either endpoint can fall outside that range.",
             "format": "double",
@@ -766,20 +773,6 @@
               "null"
             ]
           },
-          "shoulder_pan_axis_position_meters": {
-            "default": null,
-            "description": "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "maxItems": 3,
-            "minItems": 3,
-            "type": [
-              "array",
-              "null"
-            ]
-          },
           "tool": {
             "anyOf": [
               {
@@ -794,6 +787,7 @@
         },
         "required": [
           "arm",
+          "fixed_joint_origins",
           "mode",
           "measured_joints",
           "measured_joint_velocities",
@@ -2782,6 +2776,30 @@
             "type": "object"
           }
         ]
+      },
+      "FixedJointOrigin": {
+        "description": "A named arm joint origin fixed in the station world frame.",
+        "properties": {
+          "joint": {
+            "description": "Joint name as listed in station state.",
+            "type": "string"
+          },
+          "origin_meters": {
+            "description": "Origin in the station world frame, in metres.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "joint",
+          "origin_meters"
+        ],
+        "type": "object"
       },
       "Frame": {
         "description": "One line from the controller: a sequenced log event or an unsequenced feedback frame.",

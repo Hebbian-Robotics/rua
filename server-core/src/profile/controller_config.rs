@@ -148,6 +148,10 @@ pub fn controller_config_input(
             hold_limit_seconds: profile.guard.hold_limit_seconds,
         }),
         tool_link: Some(profile.arm_tool_frame(arm)),
+        jaw_yaw_roll_joint: profile
+            .jaw_yaw_roll_joint
+            .as_ref()
+            .map(|joint| profile.urdf_name(arm, joint)),
         base_pose: profile.base_poses.get(arm).copied(),
         policy: profile
             .policy

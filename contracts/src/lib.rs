@@ -799,6 +799,15 @@ pub struct ArmRecoveryIssue {
     pub detail: String,
 }
 
+/// A named arm joint origin fixed in the station world frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FixedJointOrigin {
+    /// Joint name as listed in station state.
+    pub joint: String,
+    /// Origin in the station world frame, in metres.
+    pub origin_meters: [f64; 3],
+}
+
 /// One arm as clients see it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ArmState {
@@ -806,9 +815,8 @@ pub struct ArmState {
     /// The arm's URDF root in the station world frame. None means the world origin.
     #[serde(default)]
     pub base_pose: Option<BasePose>,
-    /// Fixed shoulder-pan joint origin in the station world frame, when available, in metres.
-    #[serde(default)]
-    pub shoulder_pan_axis_position_meters: Option<[f64; 3]>,
+    /// Origins of arm joints whose upstream links are rigidly attached to the base.
+    pub fixed_joint_origins: Vec<FixedJointOrigin>,
     pub mode: ArmMode,
     /// Station receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.
     pub sampled_unix_nano: Option<UnixNanos>,
