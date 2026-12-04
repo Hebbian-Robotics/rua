@@ -39,7 +39,6 @@ def fake_run(
     if arguments[0] != "cargo":
         return REAL_RUN(arguments, *args, **kwargs)
     GENERATOR["calls"] = int(GENERATOR["calls"]) + 1
-    # what the generator sees: its directory and the checkout's generated file at that moment
     checkout_file = GENERATOR["checkout"] / GENERATED
     GENERATOR["seen"].append(
         (Path.cwd(), checkout_file.read_text() if checkout_file.exists() else None)
@@ -99,7 +98,6 @@ def test_generation_never_writes_into_checkout(checkout: Path) -> None:
         contracts.generate_contracts(TARGETS, check=True)
 
     assert GENERATED.read_text() == before
-    # while the generator ran, it was outside the checkout and the checkout was untouched
     assert GENERATOR["seen"]
     for generator_directory, content in GENERATOR["seen"]:
         assert generator_directory != checkout.resolve()
