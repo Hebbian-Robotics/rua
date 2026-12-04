@@ -71,6 +71,7 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
                 "mode": "holding",
                 "measured_joints": [0.123456789],
                 "measured_joint_velocities": [0.5],
+                "fixed_joint_origins": [],
                 "measured_joint_efforts": [0.42],
                 "interlocks": [
                     {"kind": "required_camera_unavailable", "camera": "table"}

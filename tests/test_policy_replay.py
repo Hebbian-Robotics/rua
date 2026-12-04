@@ -3,6 +3,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import mujoco
 import numpy as np
 import pytest
 
@@ -81,12 +82,41 @@ def test_replay_matches_the_reference_controller(
     action_error = np.abs(actions - golden["action_unclamped"]).max()
     assert action_error < ACTION_TOLERANCE, action_error
     # CONSTRAINT: The reference also clips to the training model's joint range; the controller's
-    # own limits apply to the command later, so compare where it did not clip.
-    station_unclipped = golden["measured_joints"] + recorded["action_step"] * np.clip(
-        golden["action_unclamped"], -1, 1
+    # own limits apply to the command later, so exclude only elements sitting on a training joint
+    # limit and verify every remaining element matches TargetLeadLaw on both sides.
+    lead_law = recorded["target_lead_law"]
+    lead = np.minimum(
+        float(lead_law["static_radians"])
+        + float(lead_law["following_seconds"])
+        * np.minimum(
+            np.abs(golden["measured_velocities"]),
+            float(lead_law["max_joint_speed"]),
+        ),
+        np.asarray(lead_law["load_limited_radians"]),
+    )
+    unclamped_target = (
+        np.asarray(recorded["action_offset_radians"])
+        + np.asarray(recorded["action_scale_radians"]) * golden["action_unclamped"]
+    )
+    station_unclipped = np.clip(
+        unclamped_target,
+        golden["measured_joints"] - lead,
+        golden["measured_joints"] + lead,
+    )
+    training_mj = mujoco.MjModel.from_xml_path(str(training_model))
+    joint_limits = training_mj.jnt_range[: golden["joint_target"].shape[1]]
+    at_joint_limit = (golden["joint_target"] <= joint_limits[:, 0] + 1e-5) | (
+        golden["joint_target"] >= joint_limits[:, 1] - 1e-5
+    )
+    not_joint_limited = ~at_joint_limit
+    assert not_joint_limited.mean() > 0.9
+    assert np.any(
+        (np.abs(unclamped_target - golden["joint_target"]) > 1e-5) & not_joint_limited
     )
     # CONSTRAINT: The reference computes its targets in single precision.
-    not_clipped = np.abs(golden["joint_target"] - station_unclipped) < 1e-6
-    assert not_clipped.mean() > 0.9
-    target_error = np.abs(targets - golden["joint_target"])[not_clipped].max()
+    reference_formula_error = np.abs(golden["joint_target"] - station_unclipped)[
+        not_joint_limited
+    ].max()
+    assert reference_formula_error < JOINT_TARGET_TOLERANCE, reference_formula_error
+    target_error = np.abs(targets - golden["joint_target"])[not_joint_limited].max()
     assert target_error < JOINT_TARGET_TOLERANCE, target_error

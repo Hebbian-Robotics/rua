@@ -112,6 +112,7 @@ pub(crate) fn validated_tracking_error(
     measured: crate::motion_values::MeasuredPositions<'_>,
     commanded: &[f64],
     commanded_velocities: &[f64],
+    policy_issued_speeds: Option<&[f64]>,
     interval_seconds: f64,
 ) -> Result<(), TrackingFailure> {
     let measured = measured.as_slice();
@@ -122,13 +123,6 @@ pub(crate) fn validated_tracking_error(
             "Invalid feedback interval",
         ));
     }
-    // WHY: A policy sets each target up to its lead ahead of the measured joint on purpose,
-    // so that much error is its normal command and says nothing about the arm; on the real
-    // arm, which answers a few cycles late, the full lead is still there at zero command speed.
-    let policy_target_lead = config
-        .policy
-        .as_ref()
-        .map_or(0.0, |policy| policy.max_target_lead_radians);
     for (joint, ((measured, commanded), velocity)) in measured
         .iter()
         .zip(commanded)
@@ -136,13 +130,27 @@ pub(crate) fn validated_tracking_error(
         .enumerate()
     {
         let error = (measured - commanded).abs();
-        // INVARIANT: A blocked joint falls further behind every cycle and passes this:
-        // the guard is also the stall check for an arm commanded to move.
-        let allowed = tracking_allowance_radians(
-            config.tracking_following_lag_seconds,
-            config.tracking_static_margin_radians,
-            velocity.abs(),
-        ) + policy_target_lead;
+        let allowed = match policy_issued_speeds {
+            // INVARIANT: A blocked joint falls further behind every cycle and passes this:
+            // the guard is also the stall check for an arm commanded to move.
+            None => tracking_allowance_radians(
+                config.tracking_following_lag_seconds,
+                config.tracking_static_margin_radians,
+                velocity.abs(),
+            ),
+            // WHY: A policy re-targets from the measured joint every cycle, at most the
+            // allowance at the speed it measured ahead (TargetLeadLaw), and the servo answers
+            // a few cycles late, so its error is its own lead and never accumulates: here the
+            // guard catches a joint pushed away from its fresh target by more than the static
+            // margin; the policy stall check catches a joint that does not follow.
+            Some(issued_speeds) => {
+                tracking_allowance_radians(
+                    config.tracking_following_lag_seconds,
+                    config.tracking_static_margin_radians,
+                    issued_speeds[joint],
+                ) + config.tracking_static_margin_radians
+            }
+        };
         if error > allowed {
             return Err(TrackingFailure::ExcessLag {
                 joint,
@@ -195,6 +203,7 @@ mod tests {
             crate::motion_values::MeasuredPositions::new(&[0.0, 0.0], config.joint_count).unwrap(),
             &past_margin,
             &at_rest,
+            None,
             0.01,
         );
         let trip = trip
@@ -225,6 +234,7 @@ mod tests {
                     .unwrap(),
                 &past_margin,
                 &fast_enough,
+                None,
                 0.01
             )
             .is_ok()
@@ -232,41 +242,30 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_arm_may_trail_its_command_by_the_policy_target_lead_at_rest() {
-        let lead = 0.12;
-        let mut arm: serde_json::Value = serde_json::from_str(crate::config::TEST_CONFIG).unwrap();
-        arm["driven_joints"] = serde_json::json!(["a", "b", "c", "d", "e"]);
-        arm["joint_count"] = serde_json::json!(5);
-        arm["lower_limits"] = serde_json::json!([-2.0, -2.0, -2.0, -2.0, -2.0]);
-        arm["upper_limits"] = serde_json::json!([2.0, 2.0, 2.0, 2.0, 2.0]);
-        arm["joint_effort_limits"] = serde_json::json!([10.0, 10.0, 10.0, 10.0, 10.0]);
-        let without_policy = ControllerConfig::parse(&arm.to_string()).unwrap();
-        arm["policy"] = serde_json::json!({
-            "reach_deadline_seconds": 8.0, "settle_dwell_seconds": 0.1,
-            "settled_velocity_radians_per_second": 0.15, "preview_lag_seconds": 0.05,
-            "onnx": "unused.onnx",
-            "max_target_lead_radians": lead, "tool_link": "tool",
-            "position_tolerance_meters": 0.02, "orientation_tolerance_radians": 0.1,
-        });
-        let with_policy = ControllerConfig::parse(&arm.to_string()).unwrap();
-        let margin = with_policy.tracking_static_margin_radians;
-        let measured = [0.0; 5];
-        let at_rest = [0.0; 5];
-        let trips = |config: &ControllerConfig, error: f64| {
-            let commanded = [error, 0.0, 0.0, 0.0, 0.0];
+    fn a_policy_command_trips_only_when_the_joint_is_pushed_away_from_its_fresh_target() {
+        let config = config();
+        let margin = config.tracking_static_margin_radians;
+        let lag = config.tracking_following_lag_seconds;
+        let static_command = [0.0, 0.0];
+        let trips = |error: f64, issued_speed: f64| {
             validated_tracking_error(
-                config,
-                crate::motion_values::MeasuredPositions::new(&measured, config.joint_count)
+                &config,
+                crate::motion_values::MeasuredPositions::new(&[0.0, 0.0], config.joint_count)
                     .unwrap(),
-                &commanded,
-                &at_rest,
+                &[error, 0.0],
+                &static_command,
+                Some(&[issued_speed, 0.0]),
                 0.01,
             )
             .is_err()
         };
-        assert!(trips(&without_policy, margin + lead - 0.01));
-        assert!(!trips(&with_policy, margin + lead - 0.01));
-        assert!(trips(&with_policy, margin + lead + 0.01));
+        // INVARIANT: Issued at rest, a full lead passes while a push past an extra margin trips.
+        assert!(!trips(margin + 0.001, 0.0));
+        assert!(!trips(2.0 * margin - 0.01, 0.0));
+        assert!(trips(2.0 * margin + 0.01, 0.0));
+        // INVARIANT: Issued at 2 rad/s, the same applies on top of the speed-based lead.
+        assert!(!trips(2.0 * margin + 2.0 * lag - 0.01, 2.0));
+        assert!(trips(2.0 * margin + 2.0 * lag + 0.01, 2.0));
     }
 
     #[test]
@@ -280,7 +279,8 @@ mod tests {
         let positions =
             crate::motion_values::MeasuredPositions::new(&[0.0, 0.0], config.joint_count).unwrap();
         assert!(
-            validated_tracking_error(&config, positions, &[0.0, 0.0], &[0.0, 0.0], 0.5).is_err()
+            validated_tracking_error(&config, positions, &[0.0, 0.0], &[0.0, 0.0], None, 0.5)
+                .is_err()
         );
     }
 

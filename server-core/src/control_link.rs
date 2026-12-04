@@ -19,8 +19,8 @@ use crate::planning::Planner;
 use crate::preview::{Preview, PreviewRequest};
 use crate::sync::LockUnpoisoned;
 use hebbian_contracts::{
-    ArmMode, CommandRecord, Event, Frame, Interlock, LeaseStatus, LoggedEvent, PoseOrientation,
-    PoseProjection, RejectionReason, Sample, UnixNanos,
+    ArmMode, CommandRecord, Event, FixedJointOrigin, Frame, Interlock, LeaseStatus, LoggedEvent,
+    PoseOrientation, PoseProjection, RejectionReason, Sample, UnixNanos,
 };
 
 const MAXIMUM_PENDING_SAMPLES: usize = 64;
@@ -73,6 +73,7 @@ struct Shared {
     outgoing: Sender<Outgoing>,
     preview: Option<Arc<Mutex<Preview>>>,
     planner: Option<Arc<Planner>>,
+    fixed_joint_origins: Arc<[FixedJointOrigin]>,
     reach_settings: Option<PoseGoalSettings>,
     gripper: Option<crate::config::GripperLimits>,
     has_policy: bool,
@@ -354,6 +355,11 @@ impl LinkHandle {
     }
 
     #[must_use]
+    pub(crate) fn fixed_joint_origins(&self) -> &[FixedJointOrigin] {
+        &self.shared.fixed_joint_origins
+    }
+
+    #[must_use]
     pub fn planner(&self) -> Option<&Planner> {
         self.shared.planner.as_deref()
     }
@@ -612,7 +618,7 @@ impl Link {
         config: &ControllerConfig,
         lease: Arc<Lease>,
     ) -> (Self, ControllerEndpoint) {
-        Self::with_handoff(config, lease, None, None)
+        Self::with_handoff(config, lease, None, None, Arc::from([]))
     }
 
     fn with_planning(
@@ -620,8 +626,17 @@ impl Link {
         lease: Arc<Lease>,
     ) -> anyhow::Result<(Self, ControllerEndpoint)> {
         let preview = Preview::new(config)?.map(|preview| Arc::new(Mutex::new(preview)));
-        let planner = Planner::for_arm(config)?.map(Arc::new);
-        Ok(Self::with_handoff(config, lease, planner, preview))
+        let robot = crate::motion_guards::load_shared_robot(config)?;
+        let planner = Planner::with_robot(config, robot.as_ref())?.map(Arc::new);
+        let fixed_joint_origins =
+            crate::robot::Robot::station_fixed_joint_origins(config, robot.as_deref());
+        Ok(Self::with_handoff(
+            config,
+            lease,
+            planner,
+            preview,
+            fixed_joint_origins.into(),
+        ))
     }
 
     fn with_handoff(
@@ -629,6 +644,7 @@ impl Link {
         lease: Arc<Lease>,
         planner: Option<Arc<Planner>>,
         preview: Option<Arc<Mutex<Preview>>>,
+        fixed_joint_origins: Arc<[FixedJointOrigin]>,
     ) -> (Self, ControllerEndpoint) {
         let (outgoing, queue) = channel::<Outgoing>();
         let pending_samples = Arc::new(AtomicUsize::new(0));
@@ -670,6 +686,7 @@ impl Link {
             outgoing,
             preview,
             planner,
+            fixed_joint_origins,
             reach_settings: config.policy.as_ref().map(PoseGoalSettings::from),
             gripper: config.gripper.clone(),
             has_policy: config.policy.is_some(),

@@ -1,5 +1,5 @@
 use hebbian_contracts::{LeasedStopOutcome, ServerMessage, TraceFile};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tokio::io::BufReader;
 use tokio::sync::oneshot;
 use tokio_util::io::ReaderStream;
@@ -192,7 +193,7 @@ fn router(station_state: Arc<StationHttpState>) -> Router {
         .route("/run/spans", post(record_run_spans))
         .route("/operations/{id}/cancel", post(cancel_operation))
         .route("/traces", get(list_traces))
-        .route("/traces/{name}", get(download_trace))
+        .route("/traces/{id}", get(download_trace))
         .route("/leases/release", post(release_lease))
         .route("/leases/camera", post(report_lease_camera))
         .route("/arms/{arm}/stop", post(stop_leased_arm))
@@ -1102,7 +1103,14 @@ pub(crate) async fn execute_pose_previews(
 
 fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
     let mut files = Vec::new();
+    let mut visited_directories = BTreeSet::new();
     for directory in directories {
+        let Ok(directory) = directory.canonicalize() else {
+            continue;
+        };
+        if !visited_directories.insert(directory.clone()) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(directory) else {
             continue;
         };
@@ -1121,13 +1129,17 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
                 .ok()
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map_or(0.0, |since| since.as_secs_f64());
+            let path = entry.path();
+            // WHY: The canonical path distinguishes arms and keeps IDs stable across restarts.
+            let id = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
             files.push((
                 TraceFile {
+                    id,
                     name,
                     size_bytes: metadata.len(),
                     modified_unix_seconds,
                 },
-                entry.path(),
+                path,
             ));
         }
     }
@@ -1150,25 +1162,25 @@ async fn list_traces(State(station_state): State<Arc<StationHttpState>>) -> Resp
     }
 }
 
-// INVARIANT: Resolve trace names from the directory listing, never by joining untrusted names to a path.
-fn find_trace(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
+// INVARIANT: Resolve IDs only against the configured trace directory listing.
+fn find_trace(directories: &[PathBuf], id: &str) -> Option<(TraceFile, PathBuf)> {
     trace_files(directories)
         .into_iter()
-        .find(|(file, _)| file.name == name)
-        .map(|(_, path)| path)
+        .find(|(file, _)| file.id == id)
 }
 
 async fn download_trace(
     State(station_state): State<Arc<StationHttpState>>,
-    UrlPath(name): UrlPath<String>,
+    UrlPath(id): UrlPath<String>,
 ) -> Response {
     let directories = station_state.trace_directories.clone();
-    let lookup_name = name.clone();
-    let Ok(Some(path)) =
-        tokio::task::spawn_blocking(move || find_trace(&directories, &lookup_name)).await
+    let lookup_id = id.clone();
+    let Ok(Some((trace, path))) =
+        tokio::task::spawn_blocking(move || find_trace(&directories, &lookup_id)).await
     else {
-        return (StatusCode::NOT_FOUND, format!("No trace named {name}")).into_response();
+        return (StatusCode::NOT_FOUND, format!("No trace with ID {id}")).into_response();
     };
+    let name = trace.name;
     match tokio::fs::File::open(&path).await {
         Ok(file) => {
             let compressed = GzipEncoder::new(BufReader::new(file));

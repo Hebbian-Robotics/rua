@@ -365,11 +365,10 @@ export function createStationEffectApi(
         (payload) => z.array(apiSchemas.shape.TraceFile).parse(payload),
       );
     },
-    /** A trace file's bytes exactly as served: gzip-compressed. */
-    getTraceFile(name: string) {
+    /** Download a trace by its listed ID as gzip-compressed bytes. */
+    getTraceFile(id: string) {
       return stationBinaryEffect(
-        () =>
-          stationRouteUrl(stationUrl, `/traces/${encodeURIComponent(name)}`),
+        () => stationRouteUrl(stationUrl, `/traces/${encodeURIComponent(id)}`),
         "GET",
       );
     },

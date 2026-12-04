@@ -109,8 +109,9 @@ pub struct PolicyConfig {
     pub settled_velocity_radians_per_second: f64,
     pub preview_lag_seconds: f64,
     pub onnx: String,
-    /// The furthest ahead of a measured joint the model may set its target each cycle.
-    pub max_target_lead_radians: f64,
+    /// A joint whose target the policy holds at the full lead while it moves no faster than
+    /// the settled speed for longer than this has stalled, and the arm trips.
+    pub stall_seconds: f64,
     /// The URDF link whose pose the policy tracks.
     pub tool_link: String,
     /// A reach has arrived when the tool is this close to the goal.
@@ -198,6 +199,10 @@ pub struct ControllerConfigInput<DriverConfig> {
     /// ended; without one, records carry joints only.
     #[serde(default)]
     pub tool_link: Option<String>,
+    /// Arm joint whose positive rotation adds the same angle to jaw yaw while
+    /// preserving the tool approach. Absent when the robot has no such model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaw_yaw_roll_joint: Option<String>,
     /// Where the arm's URDF root sits in the station's world frame; inverse
     /// kinematics takes and gives tool poses in that frame. `None` when the two
     /// frames are the same.
@@ -219,6 +224,10 @@ pub struct ControllerConfigInput<DriverConfig> {
     pub lower_limits: Vec<f64>,
     pub upper_limits: Vec<f64>,
     pub joint_effort_limits: Vec<f64>,
+    /// The servo's reported load per radian its target leads the measured joint, per joint,
+    /// where the arm's servos report load in proportion to that lead (SO-101 STS3215).
+    #[serde(default)]
+    pub reported_load_percent_per_radian_of_lead: Option<Vec<f64>>,
     /// How long the servos take to follow a moving command: at commanded speed
     /// `v` a joint may trail it by `v * tracking_following_lag_seconds` on top
     /// of the static margin.

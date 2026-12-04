@@ -830,11 +830,7 @@ export const robotToolInputUnits = [
   },
 ] as const;
 export const modelOutputUnits = [
-  [
-    "shoulder_pan_axis_position_meters",
-    "shoulder_pan_axis_position_mm",
-    1000.0,
-  ],
+  ["origin_meters", "origin_mm", 1000.0],
   ["position", "position_mm", 1000.0],
   ["goal_position", "goal_position_mm", 1000.0],
   ["destination_position", "destination_position_mm", 1000.0],
@@ -941,7 +937,7 @@ export const modelOutcomes = {
 export const modelResponseFields = {
   arm: [
     "arm",
-    "shoulder_pan_axis_position_meters",
+    "fixed_joint_origins",
     "mode",
     "fault",
     "active_trip",

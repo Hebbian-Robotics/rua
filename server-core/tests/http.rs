@@ -8,20 +8,11 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
 
 use std::sync::Arc;
 
 use hebbian_rua_core::station_api::DiscardTelemetry;
 use hebbian_rua_core::station_api::HttpServer;
-
-fn scratch_directory(label: &str) -> PathBuf {
-    let directory =
-        std::env::temp_dir().join(format!("hebbian-http-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).unwrap();
-    directory
-}
 
 fn get(address: SocketAddr, path: &str) -> (u16, Vec<u8>) {
     let mut stream = TcpStream::connect(address).unwrap();
@@ -80,52 +71,77 @@ fn station_without_arms_reports_unavailable() {
 }
 
 #[test]
-fn health_answers_and_a_trace_is_listed_and_served_compressed() {
-    let directory = scratch_directory("serve");
-    let traces = directory.join("traces");
-    std::fs::create_dir_all(&traces).unwrap();
-    let contents = "{\"cycle\":1}\n".repeat(1000);
-    std::fs::write(traces.join("controller-1-trace.jsonl"), &contents).unwrap();
-    std::fs::write(directory.join("secret.txt"), "not a trace").unwrap();
-    let server = HttpServer::start(
-        "127.0.0.1:0",
-        vec![traces],
-        Arc::new(DiscardTelemetry),
-        Arc::default(),
-        |_, _| Ok(axum::Router::new()),
-    )
-    .unwrap();
+fn same_named_traces_have_distinct_download_ids_across_restarts() {
+    let directory = tempfile::tempdir().unwrap();
+    let left = directory.path().join("left");
+    let right = directory.path().join("right");
+    let name = "controller-trace.jsonl";
+    let left_contents = "{\"cycle\":1}\n".repeat(1000);
+    let right_contents = "{\"cycle\":2}\n".repeat(1100);
+    for (arm, contents) in [(&left, &left_contents), (&right, &right_contents)] {
+        std::fs::create_dir(arm).unwrap();
+        std::fs::write(arm.join(name), contents).unwrap();
+    }
+    std::fs::write(directory.path().join("secret.txt"), "not a trace").unwrap();
+    let start_server = |directories| {
+        HttpServer::start(
+            "127.0.0.1:0",
+            directories,
+            Arc::new(DiscardTelemetry),
+            Arc::default(),
+            |_, _| Ok(axum::Router::new()),
+        )
+        .unwrap()
+    };
+    let list_traces = |address| {
+        let (status, body) = get(address, "/traces");
+        assert_eq!(status, 200);
+        let traces: Vec<hebbian_contracts::TraceFile> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(traces.len(), 2);
+        assert!(traces.iter().all(|trace| trace.name == name));
+        traces
+    };
+    let server = start_server(vec![left.clone(), right.clone()]);
     let address = server.local_address();
-
     let (status, body) = get(address, "/health");
     assert_eq!(status, 200);
     assert_eq!(body, br#"{"status":"ok"}"#);
+    let traces = list_traces(address);
+    assert_ne!(traces[0].id, traces[1].id);
+    server.close();
 
-    let (status, body) = get(address, "/traces");
-    assert_eq!(status, 200);
-    let listed: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(listed[0]["name"], "controller-1-trace.jsonl");
-    assert_eq!(listed[0]["sizeBytes"], contents.len());
-    assert_eq!(listed.as_array().unwrap().len(), 1);
+    let restarted = start_server(vec![right, left]);
+    let address = restarted.local_address();
+    let relisted = list_traces(address);
+    for contents in [left_contents, right_contents] {
+        let first = traces
+            .iter()
+            .find(|trace| trace.size_bytes == contents.len() as u64)
+            .unwrap();
+        let second = relisted
+            .iter()
+            .find(|trace| trace.size_bytes == contents.len() as u64)
+            .unwrap();
+        assert_eq!(first.id, second.id);
+        let (status, compressed) = get(address, &format!("/traces/{}", first.id));
+        assert_eq!(status, 200);
+        let mut decompressed = String::new();
+        flate2::read::GzDecoder::new(compressed.as_slice())
+            .read_to_string(&mut decompressed)
+            .unwrap();
+        assert_eq!(decompressed, contents);
+    }
 
-    let (status, body) = get(address, "/traces/controller-1-trace.jsonl");
-    assert_eq!(status, 200);
-    assert!(body.len() < contents.len());
-    let mut decompressed = String::new();
-    flate2::read::GzDecoder::new(body.as_slice())
-        .read_to_string(&mut decompressed)
-        .unwrap();
-    assert_eq!(decompressed, contents);
-
-    for outside in [
+    for unknown in [
+        "/traces/controller-trace.jsonl",
         "/traces/..%2Fsecret.txt",
         "/traces/%2E%2E%2Fsecret.txt",
         "/traces/secret.txt",
         "/traces/..",
     ] {
-        assert_eq!(get(address, outside).0, 404, "{outside}");
+        assert_eq!(get(address, unknown).0, 404, "{unknown}");
     }
-    server.close();
+    restarted.close();
 }
 
 #[test]

@@ -1,7 +1,7 @@
 [
   [
-    "shoulder_pan_axis_position_meters",
-    "shoulder_pan_axis_position_mm",
+    "origin_meters",
+    "origin_mm",
     1000.0
   ],
   [

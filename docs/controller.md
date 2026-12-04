@@ -95,7 +95,14 @@ cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces list
 cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces pull --output ./traces
 ```
 
-Each downloaded file has the station trace name followed by `.gz`.
+The listing shows each trace's original name and its opaque ID. Pass one or more
+listed IDs to `traces pull` to select specific traces. Each download is saved as
+`<trace-id>.jsonl.gz`, so traces with the same name can share an output directory.
+Trace IDs remain stable across station restarts while the files stay at the same
+paths.
+
+Upgrade the station and its CLI and SDK clients together. Trace downloads now
+take the ID from the listing, including in `GET /traces/{id}`.
 The [release wheel](../cli/README.md) provides the same commands through
 `hebbian-rua`.
 

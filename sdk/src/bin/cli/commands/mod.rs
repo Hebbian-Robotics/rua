@@ -515,11 +515,11 @@ pub enum TracesCommand {
     /// Example: hebbian-rua traces list
     List,
     /// Download traces into a directory exactly as served, still gzip-compressed (`gunzip` them);
-    /// every trace unless names are given. Prints the paths written.
+    /// every trace unless IDs from `traces list` are given. Prints the paths written.
     ///
     /// Example: hebbian-rua traces pull --output traces
     Pull {
-        names: Vec<String>,
+        trace_ids: Vec<String>,
         #[arg(long, default_value = "traces")]
         output: PathBuf,
     },

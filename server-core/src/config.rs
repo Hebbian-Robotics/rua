@@ -78,6 +78,8 @@ pub struct ControllerConfig {
     #[serde(skip)]
     recovery_limits: JointRecoveryLimits,
     #[serde(skip)]
+    pub(crate) jaw_yaw_roll_index: Option<usize>,
+    #[serde(skip)]
     simulator_timeouts: Option<SimTimeouts>,
     #[serde(skip)]
     pub(crate) control_timing: ControlTiming,
@@ -98,6 +100,24 @@ impl TryFrom<ControllerConfigInput> for ControllerConfig {
 
     fn try_from(input: ControllerConfigInput) -> anyhow::Result<Self> {
         let recovery_limits = validated_recovery_limits(&input)?;
+        let jaw_yaw_roll_index = input
+            .jaw_yaw_roll_joint
+            .as_ref()
+            .map(|joint| {
+                anyhow::ensure!(
+                    input.tool_link.is_some(),
+                    "jaw_yaw_roll_joint requires a tool_link"
+                );
+                input
+                    .driven_joints
+                    .iter()
+                    .take(input.joint_count)
+                    .position(|name| name == joint)
+                    .with_context(|| {
+                        format!("jaw_yaw_roll_joint {joint:?} must name a driven arm joint")
+                    })
+            })
+            .transpose()?;
         let control_timing = ControlTiming {
             period: positive_clock_duration(
                 1.0 / input.frequency_hertz,
@@ -126,6 +146,7 @@ impl TryFrom<ControllerConfigInput> for ControllerConfig {
         Ok(Self {
             input,
             recovery_limits,
+            jaw_yaw_roll_index,
             simulator_timeouts,
             control_timing,
             guard_timing,
@@ -155,6 +176,18 @@ impl ControllerConfig {
     }
 
     #[must_use]
+    pub(crate) fn station_joint_names(&self) -> &[String] {
+        self.station.as_ref().map_or_else(
+            || {
+                self.driven_joints
+                    .get(..self.joint_count)
+                    .unwrap_or_default()
+            },
+            |station| station.joint_names.as_slice(),
+        )
+    }
+
+    #[must_use]
     pub fn into_input(self) -> ControllerConfigInput {
         self.input
     }
@@ -172,6 +205,7 @@ fn validate_policy_settings(input: &ControllerConfigInput) -> anyhow::Result<()>
             policy.settle_dwell_seconds,
             policy.settled_velocity_radians_per_second,
             policy.preview_lag_seconds,
+            policy.stall_seconds,
             policy.position_tolerance_meters,
             policy.orientation_tolerance_radians,
         ]
@@ -200,6 +234,14 @@ fn validate_joint_limits(input: &ControllerConfigInput) -> anyhow::Result<JointR
         .any(|limit| !limit.is_finite() || *limit <= 0.0)
     {
         bail!("Joint effort limits must be positive and finite");
+    }
+    if let Some(slopes) = &input.reported_load_percent_per_radian_of_lead
+        && (slopes.len() != n
+            || slopes
+                .iter()
+                .any(|slope| !slope.is_finite() || *slope <= 0.0))
+    {
+        bail!("The reported load per radian of lead needs one positive, finite value per joint");
     }
     JointRecoveryLimits::new(
         &input.lower_limits,
@@ -280,6 +322,20 @@ pub(crate) const TEST_CONFIG: &str = r#"{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jaw_yaw_roll_references_must_name_an_arm_joint() {
+        let mut input: ControllerConfigInput = serde_json::from_str(TEST_CONFIG).unwrap();
+        input.tool_link = Some("tool".to_owned());
+        input.driven_joints.push("gripper".to_owned());
+        input.jaw_yaw_roll_joint = Some("a".to_owned());
+        assert!(ControllerConfig::try_from(input.clone()).is_ok());
+        for invalid_joint in ["missing", "gripper"] {
+            input.jaw_yaw_roll_joint = Some(invalid_joint.to_owned());
+            let error = ControllerConfig::try_from(input.clone()).unwrap_err();
+            assert!(error.to_string().contains("must name a driven arm joint"));
+        }
+    }
 
     #[test]
     fn unsafe_motion_limits_and_recovery_margins_are_refused() {

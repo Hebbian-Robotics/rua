@@ -3685,6 +3685,26 @@ export const apiSchemas = z.object({
         .enum(["ik", "policy"])
         .describe("Which controller turns commands into motion."),
       fault: z.union([z.string(), z.null()]).optional(),
+      fixed_joint_origins: z
+        .array(
+          z
+            .object({
+              joint: z
+                .string()
+                .describe("Joint name as listed in station state."),
+              origin_meters: z
+                .array(z.number())
+                .min(3)
+                .max(3)
+                .describe("Origin in the station world frame, in metres."),
+            })
+            .describe(
+              "A named arm joint origin fixed in the station world frame.",
+            ),
+        )
+        .describe(
+          "Origins of arm joints whose upstream links are rigidly attached to the base.",
+        ),
       gripper_opening: z
         .union([
           z
@@ -4253,25 +4273,6 @@ export const apiSchemas = z.object({
         )
         .optional(),
       segment: z.union([z.string(), z.null()]).optional(),
-      shoulder_pan_axis_position_meters: z
-        .union([
-          z
-            .array(z.number())
-            .min(3)
-            .max(3)
-            .describe(
-              "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-            ),
-          z
-            .null()
-            .describe(
-              "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-            ),
-        ])
-        .describe(
-          "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-        )
-        .default(null),
       tool: z
         .union([
           z
@@ -10443,6 +10444,16 @@ export const apiSchemas = z.object({
     .describe(
       "The boundary where an execution stopped; uncertain admission may already have acted.",
     ),
+  FixedJointOrigin: z
+    .object({
+      joint: z.string().describe("Joint name as listed in station state."),
+      origin_meters: z
+        .array(z.number())
+        .min(3)
+        .max(3)
+        .describe("Origin in the station world frame, in metres."),
+    })
+    .describe("A named arm joint origin fixed in the station world frame."),
   Frame: z
     .object({
       emitted_unix_nano: z
@@ -13392,6 +13403,28 @@ export const apiSchemas = z.object({
                   .enum(["ik", "policy"])
                   .describe("Which controller turns commands into motion."),
                 fault: z.union([z.string(), z.null()]).optional(),
+                fixed_joint_origins: z
+                  .array(
+                    z
+                      .object({
+                        joint: z
+                          .string()
+                          .describe("Joint name as listed in station state."),
+                        origin_meters: z
+                          .array(z.number())
+                          .min(3)
+                          .max(3)
+                          .describe(
+                            "Origin in the station world frame, in metres.",
+                          ),
+                      })
+                      .describe(
+                        "A named arm joint origin fixed in the station world frame.",
+                      ),
+                  )
+                  .describe(
+                    "Origins of arm joints whose upstream links are rigidly attached to the base.",
+                  ),
                 gripper_opening: z
                   .union([
                     z
@@ -14028,25 +14061,6 @@ export const apiSchemas = z.object({
                   )
                   .optional(),
                 segment: z.union([z.string(), z.null()]).optional(),
-                shoulder_pan_axis_position_meters: z
-                  .union([
-                    z
-                      .array(z.number())
-                      .min(3)
-                      .max(3)
-                      .describe(
-                        "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-                      ),
-                    z
-                      .null()
-                      .describe(
-                        "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-                      ),
-                  ])
-                  .describe(
-                    "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-                  )
-                  .default(null),
                 tool: z
                   .union([
                     z
@@ -20954,6 +20968,30 @@ export const apiSchemas = z.object({
                       .enum(["ik", "policy"])
                       .describe("Which controller turns commands into motion."),
                     fault: z.union([z.string(), z.null()]),
+                    fixed_joint_origins: z
+                      .array(
+                        z
+                          .object({
+                            joint: z
+                              .string()
+                              .describe(
+                                "Joint name as listed in station state.",
+                              ),
+                            origin_meters: z
+                              .array(z.number())
+                              .min(3)
+                              .max(3)
+                              .describe(
+                                "Origin in the station world frame, in metres.",
+                              ),
+                          })
+                          .describe(
+                            "A named arm joint origin fixed in the station world frame.",
+                          ),
+                      )
+                      .describe(
+                        "Origins of arm joints whose upstream links are rigidly attached to the base.",
+                      ),
                     gripper_opening: z
                       .union([
                         z
@@ -21554,25 +21592,6 @@ export const apiSchemas = z.object({
                         "Station receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
                       ),
                     segment: z.union([z.string(), z.null()]),
-                    shoulder_pan_axis_position_meters: z
-                      .union([
-                        z
-                          .array(z.number())
-                          .min(3)
-                          .max(3)
-                          .describe(
-                            "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-                          ),
-                        z
-                          .null()
-                          .describe(
-                            "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-                          ),
-                      ])
-                      .describe(
-                        "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-                      )
-                      .default(null),
                     tool: z
                       .union([
                         z
@@ -23639,6 +23658,28 @@ export const apiSchemas = z.object({
               .enum(["ik", "policy"])
               .describe("Which controller turns commands into motion."),
             fault: z.union([z.string(), z.null()]),
+            fixed_joint_origins: z
+              .array(
+                z
+                  .object({
+                    joint: z
+                      .string()
+                      .describe("Joint name as listed in station state."),
+                    origin_meters: z
+                      .array(z.number())
+                      .min(3)
+                      .max(3)
+                      .describe(
+                        "Origin in the station world frame, in metres.",
+                      ),
+                  })
+                  .describe(
+                    "A named arm joint origin fixed in the station world frame.",
+                  ),
+              )
+              .describe(
+                "Origins of arm joints whose upstream links are rigidly attached to the base.",
+              ),
             gripper_opening: z
               .union([
                 z
@@ -24202,25 +24243,6 @@ export const apiSchemas = z.object({
                 "Station receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
               ),
             segment: z.union([z.string(), z.null()]),
-            shoulder_pan_axis_position_meters: z
-              .union([
-                z
-                  .array(z.number())
-                  .min(3)
-                  .max(3)
-                  .describe(
-                    "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-                  ),
-                z
-                  .null()
-                  .describe(
-                    "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-                  ),
-              ])
-              .describe(
-                "Fixed shoulder-pan joint origin in the station world frame, when available, in metres.",
-              )
-              .default(null),
             tool: z
               .union([
                 z
@@ -24437,6 +24459,11 @@ export const apiSchemas = z.object({
     ),
   TraceFile: z
     .object({
+      id: z
+        .string()
+        .describe(
+          "Opaque identifier for downloading this trace from the station.",
+        ),
       modifiedUnixSeconds: z.number(),
       name: z.string(),
       sizeBytes: z.number().int().gte(0),

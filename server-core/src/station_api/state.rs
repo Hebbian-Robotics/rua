@@ -39,9 +39,7 @@ async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
     ArmState {
         arm: arm.to_owned(),
         base_pose: config.base_pose,
-        shoulder_pan_axis_position_meters: link
-            .planner()
-            .and_then(crate::planning::Planner::shoulder_pan_axis_position),
+        fixed_joint_origins: link.fixed_joint_origins().to_vec(),
         interlocks,
         revision,
         mode,
@@ -95,14 +93,65 @@ pub async fn station_state(links: &BTreeMap<String, LinkHandle>) -> Option<Stati
     Some(StationState {
         robot: station.as_ref().map(|station| station.robot.clone()),
         description: station.as_ref().map(|station| station.description.clone()),
-        joint_names: station.map_or_else(
-            || config.driven_joints[..config.joint_count].to_vec(),
-            |station| station.joint_names,
-        ),
+        joint_names: config.station_joint_names().to_vec(),
         surface_guard: config.surface_guard.clone(),
         jaw_closing_axis: config.jaw_closing_axis,
         max_joint_speed: config.max_joint_speed,
         arms,
         lease: first.lease_status(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::config::{ControllerConfig, TEST_CONFIG};
+    use crate::control_link::Link;
+    use crate::lease::{LEASE, Lease};
+
+    #[tokio::test]
+    async fn station_reports_only_fixed_joint_origins_in_world_coordinates() {
+        let mut input: serde_json::Value = serde_json::from_str(TEST_CONFIG).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots/so101/robot.urdf");
+        let directory = tempfile::tempdir().unwrap();
+        let urdf = directory.path().join("robot.urdf");
+        // WHY: Collision meshes remain at the source location and are unavailable to this joint-only station.
+        std::fs::copy(source, &urdf).unwrap();
+        input["urdf"] = json!(urdf);
+        input["driven_joints"] = json!([
+            "shoulder_pan",
+            "shoulder_lift",
+            "elbow_flex",
+            "wrist_flex",
+            "wrist_roll",
+            "gripper"
+        ]);
+        input["joint_count"] = json!(5);
+        input["lower_limits"] = json!(vec![-1.0; 5]);
+        input["upper_limits"] = json!(vec![1.0; 5]);
+        input["joint_effort_limits"] = json!(vec![10.0; 5]);
+        input["base_pose"] = json!({
+            "position_meters": [0.5, -0.2, 0.1],
+            "yaw_radians": std::f64::consts::FRAC_PI_2,
+        });
+        let config = ControllerConfig::parse(&input.to_string()).unwrap();
+        let (link, _station) = Link::for_station(&config, Arc::new(Lease::new(LEASE))).unwrap();
+
+        let state = station_state(&BTreeMap::from([("arm".to_owned(), link.handle())]))
+            .await
+            .unwrap();
+        let state = serde_json::to_value(state).unwrap();
+        let origins = state["arms"][0]["fixed_joint_origins"].as_array().unwrap();
+        assert_eq!(origins.len(), 1);
+        assert_eq!(origins[0]["joint"], "shoulder_pan");
+        let coordinates = origins[0]["origin_meters"].as_array().unwrap();
+        for (actual, expected) in coordinates.iter().zip([0.5, -0.161_164_7, 0.1624]) {
+            assert!((actual.as_f64().unwrap() - expected).abs() < 1e-6);
+        }
+    }
 }

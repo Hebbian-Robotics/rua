@@ -94,6 +94,8 @@ pub struct GuardTiming {
 pub struct EffortLimits {
     pub unit: EffortUnit,
     pub joint_effort_limits: Vec<f64>,
+    #[serde(default)]
+    pub reported_load_percent_per_radian_of_lead: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -132,9 +134,9 @@ pub struct PolicySettings {
     pub settle_dwell_seconds: f64,
     pub settled_velocity_radians_per_second: f64,
     pub preview_lag_seconds: f64,
-    // CONSTRAINT: The furthest ahead of a measured joint the model may set its target each cycle
-    // (the model's action step must not exceed it). A lead the servo chases, not a speed.
-    pub max_target_lead_radians: f64,
+    // CONSTRAINT: A free joint passes the settle speed within 0.1 s of a full policy lead at
+    // the measured 4-cycle servo delay; a target held there longer means a blocked joint.
+    pub stall_seconds: f64,
     #[serde(default)]
     pub onnx: Option<PathBuf>,
     #[serde(default = "default_policy_max_joint_speed")]
@@ -230,6 +232,8 @@ struct ProfileTables {
     #[serde(default)]
     rest_reference: Option<RestReference>,
     tool_frame: String,
+    #[serde(default)]
+    jaw_yaw_roll_joint: Option<String>,
     jaw_closing_axis: JawClosingAxis,
     control: ControlTiming,
     tracking: TrackingLimits,
@@ -264,6 +268,7 @@ pub struct RobotProfile {
     pub joint_names: Vec<String>,
     pub rest_reference: Option<RestReference>,
     pub tool_frame: String,
+    pub jaw_yaw_roll_joint: Option<String>,
     pub jaw_closing_axis: JawClosingAxis,
     pub control: ControlTiming,
     pub tracking: TrackingLimits,
@@ -482,7 +487,12 @@ fn check_limits(tables: &ProfileTables) -> anyhow::Result<()> {
             tables.guard.heartbeat_timeout_seconds,
             tables.guard.poll_seconds,
             tables.guard.hold_limit_seconds,
-        ]) && positive_and_finite(&tables.effort.joint_effort_limits),
+        ]) && positive_and_finite(&tables.effort.joint_effort_limits)
+            && tables
+                .effort
+                .reported_load_percent_per_radian_of_lead
+                .as_ref()
+                .is_none_or(|slopes| positive_and_finite(slopes)),
         "Rates, limits and timings must be positive and finite"
     );
     ensure!(
@@ -602,6 +612,12 @@ fn validated(tables: ProfileTables, repository_root: &Path) -> anyhow::Result<Ro
     );
     validate_arm_names(tables.arms.iter().map(String::as_str))?;
     check_rest_reference(&tables)?;
+    if let Some(joint) = &tables.jaw_yaw_roll_joint {
+        ensure!(
+            tables.joint_names.contains(joint),
+            "jaw_yaw_roll_joint {joint:?} must name an arm joint"
+        );
+    }
     let mut unique_joints = tables.joint_names.clone();
     unique_joints.sort();
     unique_joints.dedup();
@@ -670,6 +686,7 @@ fn validated(tables: ProfileTables, repository_root: &Path) -> anyhow::Result<Ro
         joint_names: tables.joint_names,
         rest_reference: tables.rest_reference,
         tool_frame: tables.tool_frame,
+        jaw_yaw_roll_joint: tables.jaw_yaw_roll_joint,
         jaw_closing_axis: tables.jaw_closing_axis,
         control,
         tracking: tables.tracking,

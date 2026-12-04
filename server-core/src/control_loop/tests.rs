@@ -24,7 +24,7 @@ fn feedback(positions: Vec<f64>) -> Feedback {
 fn policy_settings() -> crate::config::PolicyConfig {
     crate::config::PolicyConfig {
         onnx: "unused.onnx".into(),
-        max_target_lead_radians: 0.04,
+        stall_seconds: 0.25,
         tool_link: "tool".into(),
         reach_deadline_seconds: 8.0,
         settle_dwell_seconds: 0.1,
@@ -194,6 +194,7 @@ fn complete_combined_motion_and_opening() -> (std::time::Duration, std::time::Du
         &mut endpoint,
         &config,
         std::path::Path::new(&config.trace_directory),
+        super::TrajectoryTracking::default(),
     )
     .ok()
     .unwrap();
@@ -301,6 +302,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
             &mut left_endpoint,
             &config,
             std::path::Path::new(&config.trace_directory),
+            super::TrajectoryTracking::default(),
         )
         .ok()
         .unwrap(),
@@ -310,6 +312,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
             &mut right_endpoint,
             &config,
             std::path::Path::new(&config.trace_directory),
+            super::TrajectoryTracking::default(),
         )
         .ok()
         .unwrap(),

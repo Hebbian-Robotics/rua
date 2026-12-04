@@ -274,7 +274,7 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
     station_context: &["description", "lease"],
     arm: &[
         "arm",
-        "shoulder_pan_axis_position_meters",
+        "fixed_joint_origins",
         "mode",
         "fault",
         "active_trip",
@@ -311,11 +311,7 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
 
 /// Station field, model field, and multiplier for model-facing output.
 pub const MODEL_OUTPUT_UNITS: &[(&str, &str, f64)] = &[
-    (
-        "shoulder_pan_axis_position_meters",
-        "shoulder_pan_axis_position_mm",
-        MILLIMETRES_PER_METRE,
-    ),
+    ("origin_meters", "origin_mm", MILLIMETRES_PER_METRE),
     ("position", "position_mm", MILLIMETRES_PER_METRE),
     ("goal_position", "goal_position_mm", MILLIMETRES_PER_METRE),
     (

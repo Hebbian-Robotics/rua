@@ -23,6 +23,9 @@ class PlantArm:
     gripper_actuator: str | None = None
     # Scale MuJoCo's actuator effort to the units expected by the station.
     effort_per_newton_metre: float = 1.0
+    # Report each joint's load as this many percent per radian its latest commanded target
+    # leads the joint, capped at 100, as the SO-101's servos do; None reports actuator force.
+    reported_load_percent_per_radian_of_lead: list[float] | None = None
     # The robot description's names for the same joints (the arm's, then the
     # gripper's), which the controller drives by. Give them when your scene names
     # differ from the URDF's, as with a prefix per arm; defaults to the scene names.
@@ -40,6 +43,9 @@ class _Connection:
     gripper_address: int | None
     gripper_actuator_id: int | None
     effort_per_newton_metre: float
+    reported_load_percent_per_radian_of_lead: list[float] | None
+    # The latest commanded arm targets, before the bus delay; None while unpowered.
+    latest_targets: list[float] | None
     joint_names: list[str]
     command_delay_seconds: float
     # Commanded targets not yet delivered, with the simulated time each is due.
@@ -52,16 +58,33 @@ def _state(mujoco_data: mujoco.MjData, connection: _Connection) -> SimState:
         if connection.gripper_address is None
         else float(mujoco_data.qpos[connection.gripper_address])
     )
+    positions = [float(mujoco_data.qpos[a]) for a in connection.joint_addresses]
     return SimState(
-        positions=[float(mujoco_data.qpos[a]) for a in connection.joint_addresses],
+        positions=positions,
         velocities=[float(mujoco_data.qvel[a]) for a in connection.velocity_addresses],
-        efforts=[
+        efforts=_efforts(mujoco_data, connection, positions),
+        gripper_angle=gripper_angle,
+    )
+
+
+def _efforts(
+    mujoco_data: mujoco.MjData, connection: _Connection, positions: list[float]
+) -> list[float]:
+    slopes = connection.reported_load_percent_per_radian_of_lead
+    if slopes is None:
+        return [
             abs(float(mujoco_data.actuator_force[a]))
             * connection.effort_per_newton_metre
             for a in connection.actuator_ids
-        ],
-        gripper_angle=gripper_angle,
-    )
+        ]
+    if connection.latest_targets is None:
+        return [0.0] * len(positions)
+    return [
+        min(100.0, slope * abs(target - position))
+        for slope, target, position in zip(
+            slopes, connection.latest_targets, positions, strict=True
+        )
+    ]
 
 
 def _open(
@@ -109,6 +132,8 @@ def _open(
         gripper_address=gripper_address,
         gripper_actuator_id=gripper_actuator_id,
         effort_per_newton_metre=arm.effort_per_newton_metre,
+        reported_load_percent_per_radian_of_lead=arm.reported_load_percent_per_radian_of_lead,
+        latest_targets=None,
         command_delay_seconds=arm.command_delay_seconds,
         pending=deque(),
         joint_names=arm.controller_joint_names
@@ -179,8 +204,10 @@ def _apply(
         )
     if step.powered:
         connection.pending.append((now + connection.command_delay_seconds, step))
+        connection.latest_targets = list(step.positions)
     else:
         connection.pending.clear()
+        connection.latest_targets = None
         for actuator, _, _ in connection.actuator_parameters:
             connection.model.actuator_gainprm[actuator] = 0
             connection.model.actuator_biasprm[actuator] = 0

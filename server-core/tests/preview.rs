@@ -37,7 +37,13 @@ const JOINTS: [&str; 6] = [
     "gripper",
 ];
 const START: [f64; 5] = [0.0, -0.5, 0.8, 0.6, 0.0];
-const MAX_TARGET_LEAD_RADIANS: f64 = 0.12;
+// CONSTRAINT: The station's SO-101 tracking allowance, which the model was trained to lead by.
+const STATIC_MARGIN_RADIANS: f64 = 0.1;
+const FOLLOWING_LAG_SECONDS: f64 = 0.11;
+const MAX_JOINT_SPEED: f64 = 2.5;
+// CONSTRAINT: The SO-101 profile's effort limits and the servos' reported load per radian of lead.
+const EFFORT_LIMIT_PERCENT: f64 = 80.0;
+const REPORTED_LOAD_PERCENT_PER_RADIAN: [f64; 5] = [245.0, 298.0, 328.0, 274.0, 265.0];
 const TOOL_LINK: &str = "gripper_frame_link";
 
 fn bundled_urdf() -> PathBuf {
@@ -66,10 +72,10 @@ fn control() -> Arc<Lease> {
 }
 
 fn config(assets: &Path) -> ControllerConfig {
-    config_accepting_target_lead(assets, MAX_TARGET_LEAD_RADIANS)
+    config_with_following_lag(assets, FOLLOWING_LAG_SECONDS)
 }
 
-fn config_accepting_target_lead(assets: &Path, max_target_lead_radians: f64) -> ControllerConfig {
+fn config_with_following_lag(assets: &Path, following_lag_seconds: f64) -> ControllerConfig {
     let text = json!({
         "urdf": bundled_urdf(),
         "driven_joints": JOINTS,
@@ -80,9 +86,9 @@ fn config_accepting_target_lead(assets: &Path, max_target_lead_radians: f64) -> 
         "policy": {
             "reach_deadline_seconds":8.0,"settle_dwell_seconds":0.1,
             "settled_velocity_radians_per_second":0.15,"preview_lag_seconds":0.05,
+            "stall_seconds": 0.25,
             "onnx": assets.join("policy.onnx"),
             "tool_link": TOOL_LINK,
-            "max_target_lead_radians": max_target_lead_radians,
             "position_tolerance_meters": 0.02, "orientation_tolerance_radians": 0.1,
         },
         "trace_directory": std::env::temp_dir().join("hebbian-rua-server-preview-traces"),
@@ -94,9 +100,11 @@ fn config_accepting_target_lead(assets: &Path, max_target_lead_radians: f64) -> 
         "joint_count": 5, "frequency_hertz": 50.0, "loop_deadline_seconds": 0.1,
         "lower_limits": [-1.91986, -1.74533, -1.69, -1.65806, -2.74385],
         "upper_limits": [1.91986, 1.74533, 1.69, 1.65806, 2.84121],
-        "joint_effort_limits": [80.0, 80.0, 80.0, 80.0, 80.0],
-        "tracking_following_lag_seconds": 0.05, "tracking_static_margin_radians": 0.1,
-        "max_joint_speed": 2.5, "default_joint_speed": 2.5,
+        "joint_effort_limits": vec![EFFORT_LIMIT_PERCENT; 5],
+        "reported_load_percent_per_radian_of_lead": REPORTED_LOAD_PERCENT_PER_RADIAN,
+        "tracking_following_lag_seconds": following_lag_seconds,
+        "tracking_static_margin_radians": STATIC_MARGIN_RADIANS,
+        "max_joint_speed": MAX_JOINT_SPEED, "default_joint_speed": MAX_JOINT_SPEED,
         "stream_goal_timeout_seconds": 5.0,
         "joint_limit_recovery_tolerance_radians": 0.0349, "jaw_closing_axis": "x",
     })
@@ -144,13 +152,13 @@ fn a_reachable_pose_settles_and_the_same_question_gets_the_same_answer() {
 
 #[test]
 #[ignore = "requires a private SO-101 policy checkpoint and ORT_DYLIB_PATH"]
-fn a_model_whose_action_step_exceeds_the_accepted_target_lead_is_refused() {
+fn a_model_trained_under_another_tracking_allowance_is_refused() {
     let assets = policy_assets();
-    let error = Preview::new(&config_accepting_target_lead(&assets, 0.04))
+    let error = Preview::new(&config_with_following_lag(&assets, 0.05))
         .err()
         .unwrap();
     assert!(
-        error.to_string().contains("max_target_lead_radians"),
+        error.to_string().contains("following_lag_seconds"),
         "{error:#}"
     );
 }
@@ -286,19 +294,24 @@ fn a_live_policy_reach_uses_direct_bounded_actions_and_completes_in_simulation()
     let mut active_steps = 0;
     for line in text.lines() {
         let row: Value = serde_json::from_str(line).unwrap();
-        let max_step = row["command"]
+        let joints = row["command"]
             .as_array()
             .unwrap()
             .iter()
             .zip(row["positions"].as_array().unwrap())
-            .map(|(command, measured)| {
-                (command.as_f64().unwrap() - measured.as_f64().unwrap()).abs()
-            })
-            .fold(0.0_f64, f64::max);
-        assert!(
-            max_step <= MAX_TARGET_LEAD_RADIANS + 1e-6,
-            "policy action exceeded its trained step: {max_step}"
-        );
+            .zip(row["velocities"].as_array().unwrap());
+        let mut max_step = 0.0_f64;
+        for (joint, ((command, measured), velocity)) in joints.enumerate() {
+            let lead = (command.as_f64().unwrap() - measured.as_f64().unwrap()).abs();
+            let allowed = (STATIC_MARGIN_RADIANS
+                + FOLLOWING_LAG_SECONDS * velocity.as_f64().unwrap().abs().min(MAX_JOINT_SPEED))
+            .min(EFFORT_LIMIT_PERCENT / REPORTED_LOAD_PERCENT_PER_RADIAN[joint]);
+            assert!(
+                lead <= allowed + 1e-6,
+                "policy target led its joint by {lead} rad, past the {allowed} rad allowance"
+            );
+            max_step = max_step.max(lead);
+        }
         if max_step > 0.001 {
             active_steps += 1;
         }

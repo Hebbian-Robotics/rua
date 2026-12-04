@@ -1,9 +1,10 @@
-use super::{Runner, WRITE_PERMIT};
+use super::{Runner, ShutdownReturn, WRITE_PERMIT};
 use crate::arm::Now;
 use crate::config::ControllerConfig;
 use crate::limits::{Trip, check_effort, max_joint_deviation};
 use crate::motion_values::MeasuredPositions;
 use crate::plant::{Feedback, Plant};
+use hebbian_contracts::LoggedEvent;
 use hebbian_robot_geometry::joint_limits::RecoveryRefusal;
 const STARTUP_HOLD_SECONDS: f64 = 0.25;
 const SHUTDOWN_AT_REST_RADIANS: f64 = 0.01;
@@ -68,6 +69,15 @@ impl StartupHold {
     }
 }
 
+fn check_enable_feedback(config: &ControllerConfig, feedback: &Feedback) -> anyhow::Result<()> {
+    if let Some(fault) = feedback.fault.as_deref() {
+        anyhow::bail!("{}", EnableRefusal::FeedbackFault(fault));
+    }
+    check_effort(config, &feedback.efforts)
+        .map_err(|trip| anyhow::anyhow!("{}", EnableRefusal::Effort(trip)))?;
+    Ok(())
+}
+
 impl<P: Plant> Runner<'_, P> {
     fn begin_enable(&mut self) -> anyhow::Result<StartupHold> {
         let config = self.config;
@@ -83,11 +93,15 @@ impl<P: Plant> Runner<'_, P> {
                 | RecoveryRefusal::NotFinite { .. }) => anyhow::anyhow!(error),
             });
         }
+        // ROBOT-SAFETY: Refuse torque-on when fresh feedback already reports a servo fault or
+        // effort trip rather than energizing motors and waiting for StartupHold to catch it.
+        check_enable_feedback(config, &initial)?;
         // INVARIANT: The guard watches from before torque goes on.
         self.plant.start_guard()?;
         if let Some(checks) = &config.enable_checks {
             let settled = self.read_plant_feedback()?;
             let settled_positions = settled.validate_for_cycle(config)?.positions;
+            check_enable_feedback(config, &settled)?;
             anyhow::ensure!(
                 max_joint_deviation(settled_positions.as_slice(), initial_positions.as_slice())
                     <= checks.preflight_drift_limit_radians,
@@ -168,15 +182,21 @@ impl<P: Plant> Runner<'_, P> {
     }
 
     pub(super) fn release(&mut self, now: Now) {
-        let cleanup_errors: Vec<String> = self
-            .plant
-            .release(&WRITE_PERMIT)
-            .err()
-            .map(|error| format!("{error:#}"))
-            .into_iter()
-            .collect();
-        self.state.power_down();
-        self.state.arm().released(&cleanup_errors, now);
+        match self.plant.release(&WRITE_PERMIT) {
+            Ok(()) => {
+                self.state.power_down();
+                self.state.arm().released(&[], now);
+            }
+            Err(failure) => {
+                // ROBOT-SAFETY: Failed torque-off leaves motor power unconfirmed; fault the arm
+                // and record the trip so shutdown or disable never looks like a clean release.
+                let detail = format!("Could not confirm torque release: {failure:#}");
+                self.report.trip.get_or_insert_with(|| detail.clone());
+                (self.publish_log)(LoggedEvent::tripped(detail.clone()));
+                self.state.power_down();
+                self.state.arm().enter_fault(&detail, &[], now);
+            }
+        }
     }
 
     // ROBOT-SAFETY: On shutdown, with nothing left to carry out: return to where the arm
@@ -192,11 +212,11 @@ impl<P: Plant> Runner<'_, P> {
         };
         let measured = self.state.previous_command.clone();
         let at_rest = max_joint_deviation(&measured, &poses.rest) <= SHUTDOWN_AT_REST_RADIANS;
-        if at_rest || self.state.shutdown_return_attempted {
+        if at_rest || self.state.shutdown_return != ShutdownReturn::Pending {
             self.release(now);
             return true;
         }
-        self.state.shutdown_return_attempted = true;
+        self.state.shutdown_return = ShutdownReturn::Attempted;
         self.state.arm().allow_shutdown_return();
         let motion = self
             .config

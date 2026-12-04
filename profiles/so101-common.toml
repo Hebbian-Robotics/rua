@@ -7,6 +7,7 @@ self_collision_check = true
 arms = ["arm"]
 robot_assembly = { manifest = "robots/so101/robot-assemblies.toml", variant = "stock" }
 urdf_naming = "plain"
+jaw_yaw_roll_joint = "wrist_roll"
 
 # Provisional pose observed on one calibrated arm resting on its table.
 # This is a comparison reference, not proof of physical support or a move target.
@@ -79,3 +80,8 @@ contact_dwell_seconds = 0.2
 # Present_Load magnitude, at 80 % of rated load.
 unit = "percent_of_rated_load"
 joint_effort_limits = [80.0, 80.0, 80.0, 80.0, 80.0]
+# The STS3215 reports load in proportion to how far its target leads the measured joint: the
+# 90th percentile of Present_Load per radian of lead, fitted through the origin over leads of
+# 0.02-0.11 rad in 231,000 cycles of real follower traces. A policy leads its targets no further
+# than the load trip allows by this slope (0.24-0.33 rad), and the MuJoCo fixture reports load by it.
+reported_load_percent_per_radian_of_lead = [245.0, 298.0, 328.0, 274.0, 265.0]

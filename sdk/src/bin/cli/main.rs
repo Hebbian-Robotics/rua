@@ -2,6 +2,7 @@ mod commands;
 mod output;
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -49,11 +50,12 @@ async fn main() -> ExitCode {
     let raw = cli.raw
         || matches!(
             cli.command,
-            Command::Compilation(
-                CompilationCommand::Compile { .. }
-                    | CompilationCommand::Inspect { .. }
-                    | CompilationCommand::Import { .. }
-            )
+            Command::Traces(TracesCommand::List)
+                | Command::Compilation(
+                    CompilationCommand::Compile { .. }
+                        | CompilationCommand::Inspect { .. }
+                        | CompilationCommand::Import { .. }
+                )
         );
     let invite_url_only = matches!(cli.command, Command::PhoneInvite { .. }) && !raw;
     match execute(cli).await {
@@ -496,28 +498,51 @@ async fn camera(station: &Station, command: CameraCommand) -> Result<Value, Fail
 async fn traces(station: &Station, command: TracesCommand) -> Result<Value, Failure> {
     match command {
         TracesCommand::List => json_value(&station.list_traces().await?),
-        TracesCommand::Pull { names, output } => {
-            let listed = station.list_traces().await?;
-            let wanted: Vec<String> = if names.is_empty() {
-                listed.into_iter().map(|trace| trace.name).collect()
-            } else {
-                names
-            };
+        TracesCommand::Pull {
+            mut trace_ids,
+            output,
+        } => {
+            if trace_ids.is_empty() {
+                trace_ids = station
+                    .list_traces()
+                    .await?
+                    .into_iter()
+                    .map(|trace| trace.id)
+                    .collect();
+            }
+            for trace_id in &trace_ids {
+                if trace_id.is_empty()
+                    || !trace_id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                {
+                    return Err(Failure::Usage(format!("Invalid trace ID {trace_id:?}")));
+                }
+            }
             std::fs::create_dir_all(&output).map_err(|error| Failure::Io(error.to_string()))?;
             let mut written = Vec::new();
-            for name in wanted {
-                let bytes = station.download_trace(&name).await?;
-                // INVARIANT: The name comes from the station; never let it leave the directory.
-                let file_name = Path::new(&name)
-                    .file_name()
-                    .ok_or_else(|| Failure::Usage(format!("{name} is not a file name")))?;
-                let destination = output.join(file_name).with_added_extension("gz");
-                write_file(&destination, &bytes)?;
+            for trace_id in trace_ids {
+                let destination = output.join(format!("{trace_id}.jsonl.gz"));
+                save_trace(station.get_trace_file(&trace_id).await?, &destination).await?;
                 written.push(destination);
             }
             json_value(&written)
         }
     }
+}
+
+async fn save_trace(mut response: reqwest::Response, destination: &Path) -> Result<(), Failure> {
+    let io_failure =
+        |error: std::io::Error| Failure::Io(format!("{}: {error}", destination.display()));
+    let directory = destination.parent().unwrap_or(Path::new("."));
+    let mut pending = tempfile::NamedTempFile::new_in(directory).map_err(io_failure)?;
+    while let Some(chunk) = response.chunk().await.map_err(Error::from)? {
+        pending.write_all(&chunk).map_err(io_failure)?;
+    }
+    pending
+        .persist(destination)
+        .map_err(|error| io_failure(error.error))?;
+    Ok(())
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
@@ -551,6 +576,49 @@ fn read_json<T: DeserializeOwned>(request: &MotionFileArgs) -> Result<T, Failure
 )]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn trace_download_only_replaces_destination_after_complete_response() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let gzip: &[u8] = &[
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 43, 41, 74, 76, 78, 5, 0, 161, 213, 91, 49, 5, 0, 0, 0,
+        ];
+        let output = tempfile::tempdir().unwrap();
+        let destination = output.path().join("trace.gz");
+        for complete in [false, true] {
+            std::fs::write(&destination, b"previous").unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                for line in BufReader::new(&socket).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    gzip.len()
+                )
+                .unwrap();
+                socket
+                    .write_all(if complete { gzip } else { &gzip[..10] })
+                    .unwrap();
+            });
+            let response = reqwest::get(format!("http://{address}")).await.unwrap();
+            let result = save_trace(response, &destination).await;
+            server.join().unwrap();
+            assert_eq!(result.is_ok(), complete);
+            assert_eq!(
+                std::fs::read(&destination).unwrap(),
+                if complete { gzip } else { b"previous" }
+            );
+            assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 1);
+        }
+    }
 
     #[test]
     fn observation_frames_keep_camera_names_out_of_file_paths() {

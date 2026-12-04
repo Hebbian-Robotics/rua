@@ -68,6 +68,7 @@ def state_message(
                     "last_command": None
                     if last is None
                     else command_record(last, "2000000000"),
+                    "fixed_joint_origins": [],
                     "measured_joint_efforts": [],
                     "measured_joint_velocities": [],
                     "measured_joints": [],

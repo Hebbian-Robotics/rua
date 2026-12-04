@@ -257,7 +257,7 @@ export async function drive(
     await cancellationStop;
     robot.close();
     stopListeningForLease();
-    await lease.return();
+    await lease.return().finally(() => connection.flushRunTelemetry());
   }
 }
 

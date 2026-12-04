@@ -124,6 +124,14 @@ fn registered_cameras(
 
 impl RegisteredController {
     pub fn load_profile(&self, profile_directory: &Path) -> anyhow::Result<RobotProfile> {
+        self.load_profile_with_fragments(profile_directory, &[])
+    }
+
+    pub fn load_profile_with_fragments(
+        &self,
+        profile_directory: &Path,
+        extra_fragments: &[&str],
+    ) -> anyhow::Result<RobotProfile> {
         let setup_path = self.directory.join("setup.toml");
         let setup =
             ArmSetup::load(&setup_path, self.controller.serial.as_str()).with_context(|| {
@@ -135,11 +143,13 @@ impl RegisteredController {
         setup
             .motor_ids
             .validate_calibration_mapping(&self.directory.join("calibration.json"))?;
-        let assembly: &[_] = match setup.model_variant {
-            ModelVariant::Stock => &[],
-            ModelVariant::SoftGripperCamera => &["so101-soft-gripper-camera-assembly"],
-        };
-        let mut profile = load_robot_profile_with_fragments(profile_directory, "so101", assembly)?;
+        let mut fragments = Vec::with_capacity(1 + extra_fragments.len());
+        if matches!(setup.model_variant, ModelVariant::SoftGripperCamera) {
+            fragments.push("so101-soft-gripper-camera-assembly");
+        }
+        fragments.extend_from_slice(extra_fragments);
+        let mut profile =
+            load_robot_profile_with_fragments(profile_directory, "so101", &fragments)?;
         // WHY: Give native hardware setup time for bounded serial fault cleanup before guard takeover.
         profile.guard.heartbeat_timeout_seconds = 3.0;
         apply_motion_overrides(&self.directory.join("motion.toml"), &mut profile)?;

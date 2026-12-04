@@ -95,7 +95,7 @@ See [compilation and artifact semantics](../docs/control-model.md#compile-before
 - `camera_names`, `camera_jpeg` (use the station URL by default, or set
   `ConnectOptions.media_server` for direct access),
   `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and
-  `download_trace` (gzip bytes as served) are thin HTTP helpers.
+  `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.
 
 Run `cargo test --locked -p hebbian-rua` for SDK unit and event-stream tests.
 After [source setup](../docs/install-from-source.md#prepare-the-checkout), run

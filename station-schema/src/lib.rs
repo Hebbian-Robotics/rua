@@ -182,8 +182,8 @@ pub fn routes() -> Vec<Route> {
         route(
             "get_trace_file",
             "get",
-            "/traces/{name}",
-            "A trace file's bytes exactly as served: gzip-compressed.",
+            "/traces/{id}",
+            "Download a trace by its listed ID as gzip-compressed bytes.",
             None,
             Reply::File(&["application/gzip"]),
             true,

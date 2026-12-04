@@ -130,9 +130,9 @@ export function createStationHttpClient(
     /** The station's trace files, newest first. */
     listTraces: (): Promise<TraceFile[]> => runStationEffect(api.listTraces()),
     /** A trace file's bytes exactly as served: gzip-compressed. */
-    downloadTrace(name: string): Promise<Uint8Array> {
+    downloadTrace(traceId: string): Promise<Uint8Array> {
       return runStationEffect(
-        api.getTraceFile(name).pipe(Effect.map(({ bytes }) => bytes)),
+        api.getTraceFile(traceId).pipe(Effect.map(({ bytes }) => bytes)),
       );
     },
   };

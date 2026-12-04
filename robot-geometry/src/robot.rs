@@ -21,6 +21,7 @@ struct JointNode {
     origin: Isometry3<f64>,
     axis: Vector3<f64>,
     slot: Option<usize>,
+    fixed: bool,
 }
 
 pub(crate) struct CollisionShape {
@@ -57,6 +58,25 @@ pub struct Robot {
 
 impl Robot {
     pub fn load(urdf: &Path, driven_joints: &[String]) -> anyhow::Result<Self> {
+        Self::load_model(urdf, driven_joints, collision_shapes)
+    }
+
+    pub fn read_fixed_joint_origins(
+        urdf: &Path,
+        driven_joints: &[String],
+    ) -> anyhow::Result<Vec<(usize, [f64; 3])>> {
+        Ok(Self::load_model(urdf, driven_joints, |_, _, _| Ok(Vec::new()))?.fixed_joint_origins())
+    }
+
+    fn load_model(
+        urdf: &Path,
+        driven_joints: &[String],
+        load_collision_shapes: impl FnOnce(
+            &[urdf_rs::Link],
+            &[Option<usize>],
+            &Path,
+        ) -> anyhow::Result<Vec<CollisionShape>>,
+    ) -> anyhow::Result<Self> {
         let description = urdf_rs::read_file(urdf)
             .with_context(|| format!("Cannot read the URDF {}", urdf.display()))?;
         let links: Vec<String> = description.links.iter().map(|l| l.name.clone()).collect();
@@ -91,6 +111,7 @@ impl Robot {
                     child,
                     origin: isometry(&joint.origin),
                     axis,
+                    fixed: joint.joint_type == JointType::Fixed,
                     slot: if movable {
                         slot_of.get(joint.name.as_str()).copied()
                     } else {
@@ -131,7 +152,7 @@ impl Robot {
             .collect();
 
         let directory = urdf.parent().unwrap_or_else(|| Path::new("."));
-        let shapes = collision_shapes(&description.links, &rides_on, directory)?;
+        let shapes = load_collision_shapes(&description.links, &rides_on, directory)?;
 
         let joint_parents = ordered
             .iter()
@@ -181,6 +202,22 @@ impl Robot {
             });
         }
         poses
+    }
+
+    // WHY: A joint can rotate about its own origin, but an upstream movable joint can move it.
+    #[must_use]
+    pub fn fixed_joint_origins(&self) -> Vec<(usize, [f64; 3])> {
+        let mut fixed_poses = vec![Some(Isometry3::identity()); self.links.len()];
+        let mut origins = Vec::new();
+        for node in &self.nodes {
+            let origin = fixed_poses[node.parent].map(|parent| parent * node.origin);
+            if let (Some(slot), Some(origin)) = (node.slot, origin) {
+                origins.push((slot, origin.translation.vector.into()));
+            }
+            fixed_poses[node.child] = origin.filter(|_| node.fixed);
+        }
+        origins.sort_unstable_by_key(|(slot, _)| *slot);
+        origins
     }
 
     pub(crate) fn joint_reach(&self, mut link: usize, mut radius: f64) -> Vec<Option<f64>> {

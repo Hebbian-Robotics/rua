@@ -24,6 +24,13 @@ pub(crate) struct ServeArguments {
     /// ignores contacts, the table, gravity and loads.
     #[arg(long)]
     pub(crate) no_physics_stand_in: bool,
+    /// Run a learned SO-101 ONNX policy checkpoint instead of the default IK controller.
+    ///
+    /// Applies the bundled `so101-policy-settings` profile when the selected profile has no
+    /// `[policy]` section (including `--profile auto` for a registered arm) and sets `[policy].onnx`
+    /// to this checkpoint file.
+    #[arg(long)]
+    pub(crate) policy_onnx: Option<PathBuf>,
     /// Serve the station HTTP API and event stream on this address.
     #[arg(long, default_value = "127.0.0.1:8792")]
     pub(crate) http_address: String,

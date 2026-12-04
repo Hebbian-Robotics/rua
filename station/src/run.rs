@@ -1,8 +1,3 @@
-#![allow(
-    clippy::disallowed_types,
-    reason = "Controller setup constructs hardware plants and transfers ownership to the control loop."
-)]
-
 use std::collections::BTreeMap;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -13,12 +8,13 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::{Link, LinkHandle};
-use hebbian_rua_core::control_loop::{ArmSetup, Report, run_arms};
-use hebbian_rua_core::guard::GuardedPlant;
+use hebbian_rua_core::control_loop::{ArmSetup, Report, TrajectoryTracking, run_arms};
 use hebbian_rua_core::lease::{LEASE, Lease};
 use hebbian_rua_core::plant::{NoPhysicsStandIn, Plant};
 use hebbian_rua_core::sim_plant::SocketPlant;
-use hebbian_rua_core::so101::driver::BusTiming;
+use hebbian_rua_core::so101::driver::{
+    HardwarePlant, hardware_bus_timing, open_hardware_plant, validate_hardware_config,
+};
 use hebbian_rua_core::station_api::{self, HttpServer};
 use hebbian_rua_server::controller_process::{ControllerLaunch, PlantSelection};
 use hebbian_rua_server::controller_supervisor;
@@ -26,8 +22,8 @@ use hebbian_rua_server::run_telemetry::{self, LiveRunStore};
 use hebbian_rua_server::web::{self, WebSettings};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::controller_setup::{feetech_servos, load_config};
-use crate::timing::print_timing;
+use crate::controller_setup::load_config;
+use crate::timing::{bus_timing_json, print_timing};
 
 // CONSTRAINT: The first termination signal requests clean shutdown; a second exits immediately
 // if the loop cannot stop.
@@ -112,10 +108,6 @@ fn simulator_setups(
     Ok(setups)
 }
 
-type HardwarePlant = GuardedPlant<
-    hebbian_rua_core::so101::driver::Servos<hebbian_rua_core::so101::driver::SerialBus>,
->;
-
 fn hardware_setups(
     arms: &[ConfiguredArm],
     control: &Arc<Lease>,
@@ -124,9 +116,8 @@ fn hardware_setups(
     for arm in arms {
         let name = arm.name.as_str();
         let config = arm.config.clone();
-        let guard_config_path = config.guard.as_ref().map(|_| arm.config_path.as_path());
-        let servos = feetech_servos(&config)?;
-        let plant = GuardedPlant::new(servos, guard_config_path);
+        let plant = open_hardware_plant(&config, &arm.config_path)
+            .with_context(|| format!("Arm {name}'s hardware"))?;
         setups.push(arm_setup(name, config, plant, control));
     }
     Ok(setups)
@@ -318,9 +309,13 @@ fn run_setups<P: Plant>(
     instance: uuid::Uuid,
     shutdown_requested: &Arc<AtomicBool>,
     hardware: bool,
-    bus_timing: impl Fn(&P) -> Option<&BusTiming>,
+    trajectory_tracking: TrajectoryTracking,
+    bus_timing: impl Fn(&P) -> Option<serde_json::Value>,
 ) -> anyhow::Result<()> {
-    let (mut setups, links): (Vec<_>, Vec<_>) = setups_and_links.into_iter().unzip();
+    let (mut setups, links): (Vec<_>, Vec<_>) = setups_and_links
+        .into_iter()
+        .map(|(setup, link)| (setup.with_trajectory_tracking(trajectory_tracking), link))
+        .unzip();
     let reports = run_connected(
         &mut setups,
         &links,
@@ -357,14 +352,23 @@ fn select_plant(
                 .context("Arms on a simulator need --socket-directory for their plant sockets")?,
         })
     } else if hardware {
-        if let Some(arm) = arms.iter().find(|arm| arm.config.feetech.is_none()) {
-            anyhow::bail!("Arm {:?} needs a feetech section with --hardware", arm.name);
+        for arm in arms {
+            validate_hardware_config(&arm.config).with_context(|| format!("Arm {:?}", arm.name))?;
         }
         Ok(PlantSelection::Servos)
     } else {
         Ok(PlantSelection::NoPhysicsStandIn {
             lag_seconds: plant_lag_seconds,
         })
+    }
+}
+
+fn trajectory_tracking_for(plant: &PlantSelection) -> TrajectoryTracking {
+    match plant {
+        PlantSelection::Servos => TrajectoryTracking::SlowOnLag,
+        PlantSelection::Simulator { .. } | PlantSelection::NoPhysicsStandIn { .. } => {
+            TrajectoryTracking::Unadjusted
+        }
     }
 }
 
@@ -381,6 +385,7 @@ pub(crate) fn run_configured(
     let plant = select_plant(arms, socket_directory, plant_lag_seconds, hardware)?;
     let shutdown_requested = shutdown_flag()?;
     let control = Arc::new(Lease::new(LEASE));
+    let trajectory_tracking = trajectory_tracking_for(&plant);
     match plant {
         PlantSelection::Servos => run_setups(
             hardware_setups(arms, &control)?,
@@ -388,7 +393,8 @@ pub(crate) fn run_configured(
             instance,
             &shutdown_requested,
             true,
-            |plant| Some(plant.inner().bus().timing()),
+            trajectory_tracking,
+            |plant| Some(bus_timing_json(hardware_bus_timing(plant))),
         ),
         PlantSelection::Simulator { socket_directory } => run_setups(
             simulator_setups(
@@ -404,6 +410,7 @@ pub(crate) fn run_configured(
             instance,
             &shutdown_requested,
             false,
+            trajectory_tracking,
             |_| None,
         ),
         PlantSelection::NoPhysicsStandIn { lag_seconds } => run_setups(
@@ -412,7 +419,31 @@ pub(crate) fn run_configured(
             instance,
             &shutdown_requested,
             false,
+            trajectory_tracking,
             |_| None,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controller_slows_trajectory_progress_for_so101_hardware_only() {
+        assert_eq!(
+            trajectory_tracking_for(&PlantSelection::Servos),
+            TrajectoryTracking::SlowOnLag
+        );
+        assert_eq!(
+            trajectory_tracking_for(&PlantSelection::Simulator {
+                socket_directory: PathBuf::from("simulator"),
+            }),
+            TrajectoryTracking::Unadjusted
+        );
+        assert_eq!(
+            trajectory_tracking_for(&PlantSelection::NoPhysicsStandIn { lag_seconds: 0.05 }),
+            TrajectoryTracking::Unadjusted
+        );
     }
 }
