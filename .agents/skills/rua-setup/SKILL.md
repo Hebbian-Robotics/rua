@@ -81,7 +81,7 @@ For the viewer, check Node.js and pnpm against `.nvmrc` and the `packageManager`
 field, then run `pnpm install --frozen-lockfile` and `pnpm build` in the matching
 checkout. For the coding-agent path, verify
 `uvx --from "hebbian-rua==$rua_version" hebbian-rua --help` and use the
-checkout's `cli/skills/rua-cli/SKILL.md` for operation.
+checkout's `.agents/skills/rua-cli/SKILL.md` for operation.
 
 Start `uvx --from "hebbian-rua==$rua_version" rua serve` from the checkout root,
 adding `--so101-config-directory "$arm_config_directory"` for the verified

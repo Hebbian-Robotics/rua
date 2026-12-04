@@ -8,7 +8,9 @@ output for the phone invite URL.
 
 ## Agent skill
 
-Install the `rua-cli` skill for your coding agent with:
+Codex discovers the [`rua-cli` skill](../.agents/skills/rua-cli/SKILL.md) when
+you open the RUA checkout as a local project. To use it from another project,
+install it there:
 
 ```sh
 npx skills add Hebbian-Robotics/rua --skill rua-cli
