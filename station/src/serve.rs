@@ -136,6 +136,7 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
         &arguments.profile,
         &profile_directory,
         arguments.no_physics_stand_in,
+        arguments.policy_onnx.as_deref(),
     )?;
     let arm_names = select_arms(&robot_profile.arms, arguments.arms)?;
     let work_directory = WorkDirectory::open(arguments.work_directory)?;

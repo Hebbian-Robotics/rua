@@ -12,16 +12,111 @@ const FRAME_SIZE: usize = 3 * JOINT_COUNT;
 const HISTORY_FRAMES: usize = 10;
 const HISTORY_SIZE: usize = FRAME_SIZE * HISTORY_FRAMES;
 const GOAL_SIZE: usize = 21;
-struct ActionStep(f64);
 
-impl ActionStep {
-    fn parse(metadata: &str) -> anyhow::Result<Self> {
-        let radians: f64 = metadata.parse().context("Invalid `action_step` metadata")?;
+// CONSTRAINT: How far ahead of a measured joint the policy may set its target: the tracking
+// guard's allowance at the joint's measured speed (capped at the policy's top speed), so a
+// policy trails its command exactly as far as the guard allows any controller.
+// WHY: The servo's speed is proportional to the lead (about 9 rad/s per rad, measured on the
+// follower and in simulation, i.e. 1 / following lag), so a fixed lead caps the joint's speed;
+// at rest or blocked the policy may lead only by the static margin, like a held command.
+// ROBOT-SAFETY: The servo reports load in proportion to the lead ([effort]
+// reported_load_percent_per_radian_of_lead), so no joint leads further than its effort limit
+// allows by that slope; a station without the slope allows no policy lead law.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TargetLeadLaw {
+    pub(crate) static_radians: f64,
+    pub(crate) following_seconds: f64,
+    pub(crate) max_joint_speed: f64,
+    pub(crate) load_limited_radians: [f64; JOINT_COUNT],
+}
+
+impl TargetLeadLaw {
+    pub(crate) fn of(config: &crate::config::ControllerConfig) -> Self {
+        let mut load_limited_radians = [f64::INFINITY; JOINT_COUNT];
+        if let Some(slopes) = &config.reported_load_percent_per_radian_of_lead {
+            for ((limit, effort_limit), slope) in load_limited_radians
+                .iter_mut()
+                .zip(&config.joint_effort_limits)
+                .zip(slopes)
+            {
+                *limit = effort_limit / slope;
+            }
+        }
+        Self {
+            static_radians: config.tracking_static_margin_radians,
+            following_seconds: config.tracking_following_lag_seconds,
+            max_joint_speed: config.max_joint_speed,
+            load_limited_radians,
+        }
+    }
+
+    fn parse(
+        static_radians: &str,
+        following_seconds: &str,
+        max_joint_speed: &str,
+        load_limited_radians: &str,
+    ) -> anyhow::Result<Self> {
+        let number = |name: &str, metadata: &str| -> anyhow::Result<f64> {
+            let value: f64 = metadata
+                .parse()
+                .with_context(|| format!("Invalid `{name}` metadata"))?;
+            ensure!(
+                value.is_finite() && value >= 0.0,
+                "The policy's `{name}` must be finite and not negative"
+            );
+            Ok(value)
+        };
+        Ok(Self {
+            static_radians: number("target_lead_static_radians", static_radians)?,
+            following_seconds: number("target_lead_following_seconds", following_seconds)?,
+            max_joint_speed: number("target_lead_max_joint_speed", max_joint_speed)?,
+            load_limited_radians: {
+                let limits =
+                    parse_joint_vector("target_lead_load_limited_radians", load_limited_radians)?;
+                ensure!(
+                    limits.iter().all(|limit| *limit > 0.0),
+                    "The policy's `target_lead_load_limited_radians` must be positive"
+                );
+                limits
+            },
+        })
+    }
+
+    pub(crate) fn allowance_speed(&self, measured_velocity: f64) -> f64 {
+        measured_velocity.abs().min(self.max_joint_speed)
+    }
+
+    pub(crate) fn lead(&self, joint: usize, measured_velocity: f64) -> f64 {
+        (self.static_radians + self.following_seconds * self.allowance_speed(measured_velocity))
+            .min(self.load_limited_radians[joint])
+    }
+
+    // ROBOT-SAFETY: The model learned to move under its training law; under any other the
+    // station's clip and guard would not be the plant it was trained on.
+    fn require(&self, station: &Self) -> anyhow::Result<()> {
+        let matches = |left: f64, right: f64| (left - right).abs() <= 1e-9;
         ensure!(
-            radians.is_finite() && radians > 0.0,
-            "The policy's action step must be finite and positive"
+            self.load_limited_radians
+                .iter()
+                .zip(&station.load_limited_radians)
+                .all(|(trained, allowed)| matches(*trained, *allowed)),
+            "The policy model was trained to lead its targets at most {:?} rad by the servos' reported load, but this station allows {:?} rad: [effort] joint_effort_limits / reported_load_percent_per_radian_of_lead",
+            self.load_limited_radians,
+            station.load_limited_radians
         );
-        Ok(Self(radians))
+        ensure!(
+            matches(self.static_radians, station.static_radians)
+                && matches(self.following_seconds, station.following_seconds)
+                && matches(self.max_joint_speed, station.max_joint_speed),
+            "The policy model was trained to lead its targets by {} rad + {} s x speed (up to {} rad/s), but this station allows {} rad + {} s x speed (up to {} rad/s): [tracking] static_margin_radians, following_lag_seconds and [policy] max_joint_speed",
+            self.static_radians,
+            self.following_seconds,
+            self.max_joint_speed,
+            station.static_radians,
+            station.following_seconds,
+            station.max_joint_speed
+        );
+        Ok(())
     }
 }
 
@@ -37,44 +132,38 @@ fn parse_joint_vector(name: &str, metadata: &str) -> anyhow::Result<[f64; JOINT_
 }
 
 // CONSTRAINT: The trained model's action metadata defines the target mapping: the default pose
-// plus a per-joint scale times the action, no further than the step from the measured joint.
+// plus a per-joint scale times the action, no further from the measured joint than the lead law.
 // WHY: An absolute target lets a constant action hold the arm still as it settles.
 struct ActionMapping {
-    step: ActionStep,
+    lead_law: TargetLeadLaw,
     offset: [f64; JOINT_COUNT],
     scale: [f64; JOINT_COUNT],
 }
 
 impl ActionMapping {
-    fn parse(step: &str, offset: &str, scale: &str) -> anyhow::Result<Self> {
+    fn parse(lead_law: TargetLeadLaw, offset: &str, scale: &str) -> anyhow::Result<Self> {
         let scale = parse_joint_vector("action_scale_radians", scale)?;
         ensure!(
             scale.iter().all(|value| *value > 0.0),
             "The policy's action scale must be positive"
         );
         Ok(Self {
-            step: ActionStep::parse(step)?,
+            lead_law,
             offset: parse_joint_vector("action_offset_radians", offset)?,
             scale,
         })
     }
 
-    fn joint_target(&self, joint: usize, measured_position: f64, action: f64) -> f64 {
-        (self.offset[joint] + self.scale[joint] * action).clamp(
-            measured_position - self.step.0,
-            measured_position + self.step.0,
-        )
-    }
-
-    // CONSTRAINT: The step is how far ahead of the measured joint the policy may set its target. It is
-    // a lead the servo chases, not a joint speed, so the profile accepts it as a distance.
-    fn validate_target_lead(&self, max_target_lead_radians: f64) -> anyhow::Result<()> {
-        let step = self.step.0;
-        ensure!(
-            step <= max_target_lead_radians + 1e-12,
-            "The policy model sets targets up to {step} rad ahead of the measured joints, but the profile accepts at most {max_target_lead_radians} rad ([policy] max_target_lead_radians)"
-        );
-        Ok(())
+    fn joint_target(
+        &self,
+        joint: usize,
+        measured_position: f64,
+        measured_velocity: f64,
+        action: f64,
+    ) -> f64 {
+        let lead = self.lead_law.lead(joint, measured_velocity);
+        (self.offset[joint] + self.scale[joint] * action)
+            .clamp(measured_position - lead, measured_position + lead)
     }
 }
 // CONSTRAINT: Timing is part of this trained controller's action and history contract.
@@ -151,9 +240,11 @@ fn runtime_environment() -> anyhow::Result<ort::environment::Environment> {
 
 pub struct PolicyStep {
     pub action: [f64; JOINT_COUNT],
-    // ROBOT-SAFETY: At most the model's action step from the measured joints (ActionMapping). The loop's
-    // guards and joint limits still apply to it.
+    // ROBOT-SAFETY: At most the lead law's lead from the measured joints (ActionMapping). The
+    // loop's guards and joint limits still apply to it.
     pub joint_target: [f64; JOINT_COUNT],
+    // INVARIANT: The speed each joint's lead was allowed for; the tracking guard grants the same.
+    pub allowance_speeds: [f64; JOINT_COUNT],
 }
 
 pub struct Policy {
@@ -168,7 +259,14 @@ pub struct Policy {
 impl Policy {
     pub fn load(onnx_path: &Path, arm_urdf: &Path) -> anyhow::Result<Self> {
         let environment = runtime_environment()?;
+        // WHY: This compact 50 Hz MLP runs faster and in full float32 on CPU MLAS without
+        // platform auto-selection splitting it across mixed-precision accelerator partitions.
         let session = Session::builder(&environment)
+            .and_then(|builder| {
+                builder
+                    .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
+                    .map_err(ort::Error::from)
+            })
             .and_then(|mut builder| builder.commit_from_file(onnx_path))
             .with_context(|| format!("Cannot load the policy model {}", onnx_path.display()))?;
         let (action_mapping, observation_joint_offset) = Self::check_metadata(&session)?;
@@ -205,8 +303,14 @@ impl Policy {
             action_mode == ACTION_MODE,
             "Unsupported SO-101 policy action mode `{action_mode}`"
         );
+        let lead_law = TargetLeadLaw::parse(
+            &custom("target_lead_static_radians")?,
+            &custom("target_lead_following_seconds")?,
+            &custom("target_lead_max_joint_speed")?,
+            &custom("target_lead_load_limited_radians")?,
+        )?;
         let action_mapping = ActionMapping::parse(
-            &custom("action_step")?,
+            lead_law,
             &custom("action_offset_radians")?,
             &custom("action_scale_radians")?,
         )?;
@@ -235,9 +339,8 @@ impl Policy {
         }))
     }
 
-    pub(crate) fn validate_target_lead(&self, max_target_lead_radians: f64) -> anyhow::Result<()> {
-        self.action_mapping
-            .validate_target_lead(max_target_lead_radians)
+    pub(crate) fn require_lead_law(&self, station: &TargetLeadLaw) -> anyhow::Result<()> {
+        self.action_mapping.lead_law.require(station)
     }
 
     pub fn reset(&mut self) {
@@ -311,18 +414,23 @@ impl Policy {
         let action = self.run_network(&goal, &history)?;
         self.history = Some(history);
         self.previous_action = action;
-        let mut joint_target = [0.0; JOINT_COUNT];
-        for (joint, ((target, position), raw)) in joint_target
-            .iter_mut()
-            .zip(positions)
-            .zip(&action)
-            .enumerate()
-        {
-            *target = self.action_mapping.joint_target(joint, *position, *raw);
-        }
+        let joint_target = std::array::from_fn(|joint| {
+            self.action_mapping.joint_target(
+                joint,
+                positions[joint],
+                velocities[joint],
+                action[joint],
+            )
+        });
+        let allowance_speeds = std::array::from_fn(|joint| {
+            self.action_mapping
+                .lead_law
+                .allowance_speed(velocities[joint])
+        });
         Ok(PolicyStep {
             action,
             joint_target,
+            allowance_speeds,
         })
     }
 
@@ -398,25 +506,90 @@ pub(crate) fn validate_profile(
 
 #[cfg(test)]
 mod tests {
-    use super::{ActionMapping, ActionStep, HardwareBinding, policy_float32_features, sha256_hex};
+    use super::{
+        ActionMapping, HardwareBinding, TargetLeadLaw, policy_float32_features, sha256_hex,
+    };
     use std::path::Path;
 
-    fn mapping(step: &str) -> ActionMapping {
-        ActionMapping::parse(step, "[0.1, 0, 0, 0, 0]", "[0.4, 0.4, 0.4, 0.4, 0.4]").unwrap()
+    const STATION_LAW: TargetLeadLaw = TargetLeadLaw {
+        static_radians: 0.1,
+        following_seconds: 0.11,
+        max_joint_speed: 2.5,
+        load_limited_radians: [0.4, 0.4, 0.25, 0.4, 0.4],
+    };
+    const STATION_LOAD_LIMITS: &str = "[0.4, 0.4, 0.25, 0.4, 0.4]";
+
+    fn mapping() -> ActionMapping {
+        ActionMapping::parse(
+            STATION_LAW,
+            "[0.1, 0, 0, 0, 0]",
+            "[0.4, 0.4, 0.4, 0.4, 0.4]",
+        )
+        .unwrap()
     }
 
     #[test]
-    fn constant_action_holds_the_target_within_the_configured_joint_lead() {
-        let mapping = mapping("0.12");
+    fn a_target_leads_the_joint_by_the_tracking_allowance_at_its_measured_speed() {
+        let mapping = mapping();
+        // WHY: A constant action names one target, so it holds the arm still as it settles.
         for measured in [0.45, 0.5, 0.55] {
-            assert!((mapping.joint_target(0, measured, 1.0) - 0.5).abs() < 1e-12);
+            assert!((mapping.joint_target(0, measured, 0.0, 1.0) - 0.5).abs() < 1e-12);
         }
-        assert!((mapping.joint_target(1, 0.0, 5.0) - 0.12).abs() < 1e-12);
-        assert!((mapping.joint_target(1, 0.0, -5.0) + 0.12).abs() < 1e-12);
-        mapping.validate_target_lead(0.12).unwrap();
-        assert!(mapping.validate_target_lead(0.04).is_err());
-        for invalid in ["", "not-a-number", "NaN", "inf", "-inf", "0", "-0.12"] {
-            assert!(ActionStep::parse(invalid).is_err(), "accepted {invalid}");
+        // INVARIANT: At rest or blocked, the static margin; moving, the lag times speed on top
+        // of it, whichever way the joint turns; never more than at top speed.
+        for (velocity, lead) in [(0.0, 0.1), (1.0, 0.21), (-1.0, 0.21), (9.0, 0.375)] {
+            assert!((mapping.joint_target(1, 0.0, velocity, 5.0) - lead).abs() < 1e-12);
+            assert!((mapping.joint_target(1, 0.0, velocity, -5.0) + lead).abs() < 1e-12);
+        }
+        // ROBOT-SAFETY: A joint whose servo would report its effort limit at a shorter lead leads no further.
+        for (velocity, lead) in [(1.0, 0.21), (9.0, 0.25)] {
+            assert!((mapping.joint_target(2, 0.0, velocity, 5.0) - lead).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_model_trained_under_another_lead_law_or_with_malformed_metadata_is_refused() {
+        let trained = TargetLeadLaw::parse("0.1", "0.11", "2.5", STATION_LOAD_LIMITS).unwrap();
+        trained.require(&STATION_LAW).unwrap();
+        for station in [
+            TargetLeadLaw {
+                static_radians: 0.12,
+                ..STATION_LAW
+            },
+            TargetLeadLaw {
+                following_seconds: 0.05,
+                ..STATION_LAW
+            },
+            TargetLeadLaw {
+                max_joint_speed: 1.0,
+                ..STATION_LAW
+            },
+            TargetLeadLaw {
+                load_limited_radians: [0.4, 0.4, 0.3, 0.4, 0.4],
+                ..STATION_LAW
+            },
+            TargetLeadLaw {
+                load_limited_radians: [f64::INFINITY; 5],
+                ..STATION_LAW
+            },
+        ] {
+            assert!(trained.require(&station).is_err(), "accepted {station:?}");
+        }
+        for invalid in ["", "not-a-number", "NaN", "inf", "-0.12"] {
+            assert!(
+                TargetLeadLaw::parse(invalid, "0.11", "2.5", STATION_LOAD_LIMITS).is_err(),
+                "accepted {invalid}"
+            );
+        }
+        for invalid in [
+            "[0.4, 0.4, 0.4, 0.4]",
+            "[0.4, 0.4, 0.4, 0.4, 0]",
+            "[0.4, 0.4, 0.4, 0.4, NaN]",
+        ] {
+            assert!(
+                TargetLeadLaw::parse("0.1", "0.11", "2.5", invalid).is_err(),
+                "accepted {invalid}"
+            );
         }
         for (offset, scale) in [
             ("[0, 0, 0, 0]", "[1, 1, 1, 1, 1]"),
@@ -424,7 +597,7 @@ mod tests {
             ("[0, 0, 0, 0, NaN]", "[1, 1, 1, 1, 1]"),
         ] {
             assert!(
-                ActionMapping::parse("0.12", offset, scale).is_err(),
+                ActionMapping::parse(STATION_LAW, offset, scale).is_err(),
                 "accepted {offset} {scale}"
             );
         }

@@ -205,6 +205,7 @@ fn validate_policy_settings(input: &ControllerConfigInput) -> anyhow::Result<()>
             policy.settle_dwell_seconds,
             policy.settled_velocity_radians_per_second,
             policy.preview_lag_seconds,
+            policy.stall_seconds,
             policy.position_tolerance_meters,
             policy.orientation_tolerance_radians,
         ]
@@ -233,6 +234,14 @@ fn validate_joint_limits(input: &ControllerConfigInput) -> anyhow::Result<JointR
         .any(|limit| !limit.is_finite() || *limit <= 0.0)
     {
         bail!("Joint effort limits must be positive and finite");
+    }
+    if let Some(slopes) = &input.reported_load_percent_per_radian_of_lead
+        && (slopes.len() != n
+            || slopes
+                .iter()
+                .any(|slope| !slope.is_finite() || *slope <= 0.0))
+    {
+        bail!("The reported load per radian of lead needs one positive, finite value per joint");
     }
     JointRecoveryLimits::new(
         &input.lower_limits,

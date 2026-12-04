@@ -94,6 +94,8 @@ pub struct GuardTiming {
 pub struct EffortLimits {
     pub unit: EffortUnit,
     pub joint_effort_limits: Vec<f64>,
+    #[serde(default)]
+    pub reported_load_percent_per_radian_of_lead: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -132,9 +134,9 @@ pub struct PolicySettings {
     pub settle_dwell_seconds: f64,
     pub settled_velocity_radians_per_second: f64,
     pub preview_lag_seconds: f64,
-    // CONSTRAINT: The furthest ahead of a measured joint the model may set its target each cycle
-    // (the model's action step must not exceed it). A lead the servo chases, not a speed.
-    pub max_target_lead_radians: f64,
+    // CONSTRAINT: A free joint passes the settle speed within 0.1 s of a full policy lead at
+    // the measured 4-cycle servo delay; a target held there longer means a blocked joint.
+    pub stall_seconds: f64,
     #[serde(default)]
     pub onnx: Option<PathBuf>,
     #[serde(default = "default_policy_max_joint_speed")]
@@ -485,7 +487,12 @@ fn check_limits(tables: &ProfileTables) -> anyhow::Result<()> {
             tables.guard.heartbeat_timeout_seconds,
             tables.guard.poll_seconds,
             tables.guard.hold_limit_seconds,
-        ]) && positive_and_finite(&tables.effort.joint_effort_limits),
+        ]) && positive_and_finite(&tables.effort.joint_effort_limits)
+            && tables
+                .effort
+                .reported_load_percent_per_radian_of_lead
+                .as_ref()
+                .is_none_or(|slopes| positive_and_finite(slopes)),
         "Rates, limits and timings must be positive and finite"
     );
     ensure!(

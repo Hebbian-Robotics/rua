@@ -153,7 +153,10 @@ def build_scene(
         actuator_ids = [
             int(model.actuator(scene_name(arm, name)).id) for name in joint_names
         ]
-        apply_profile_effort_limits(model, actuator_ids, config, settings)
+        # WHY: An arm whose load is reported by its target lead keeps its servos' full stall
+        # torque, as on hardware: the station's effort guard trips on that reported load.
+        if config.reported_load_percent_per_radian_of_lead is None:
+            apply_profile_effort_limits(model, actuator_ids, config, settings)
         for name, angle in zip(
             joint_names,
             settings.start_pose_radians if start_pose is None else start_pose,

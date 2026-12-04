@@ -88,6 +88,7 @@ def main(socket_directory: Path, *, timestep_seconds: float | None = None) -> No
             effort_per_newton_metre=config.simulation_model.effort_per_newton_metre(
                 settings.rated_actuator_force
             ),
+            reported_load_percent_per_radian_of_lead=config.reported_load_percent_per_radian_of_lead,
             command_delay_seconds=command_delay_seconds(model, arm),
             step_timeout_seconds=config.sim_plant.reply_timeout_seconds,
         )

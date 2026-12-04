@@ -142,7 +142,8 @@ impl Preview {
                 let joint_goal = self
                     .runtime
                     .joint_goal(config, &feedback, &target)
-                    .context("The policy failed")?;
+                    .context("The policy failed")?
+                    .joint_target;
                 match guard_command(
                     config,
                     self.guard.as_ref(),

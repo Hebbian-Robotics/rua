@@ -9,10 +9,12 @@ before motion.
 
 ### Learned policies
 
-For a single SO-101 arm, set `controller = "policy"` in the robot profile to
-run pose goals through the ONNX policy adapter. Supply a compatible model for
-the configured arm geometry, set `[policy].onnx` to its path, and make ONNX Runtime available on the station
-host. The adapter checks the model's observation, action and geometry contract.
+For a single SO-101 arm, set `controller = "policy"` in the robot profile (or
+pass `--policy-onnx /path/to/policy.onnx` to `rua serve`) to run pose goals
+through the ONNX policy adapter. Supply a compatible model for the configured
+arm geometry, set `[policy].onnx` to its path (or pass `--policy-onnx`), and
+make ONNX Runtime available on the station host. The adapter checks the model's
+observation, action, lead-law and geometry contract.
 Use the [policy settings profile](../profiles/so101-policy-settings.toml) as a
 starting point and check the policy's behavior on your setup before powered
 operation.
@@ -26,7 +28,8 @@ metadata entries:
 | `method` | `supermimic_official_so101_pose_v1`, the observation contract |
 | `action_mode` | `default_pose_offset`: target = offset + scale × action |
 | `action_offset_radians`, `action_scale_radians` | JSON lists of 5: the target's offset and positive scale |
-| `action_step` | Furthest a target may lead the measured joint, in radians |
+| `target_lead_static_radians`, `target_lead_following_seconds`, `target_lead_max_joint_speed` | The lead law the model was trained under: a target leads its measured joint by at most static + following × speed (speed capped at the maximum). It must equal the profile's `[tracking] static_margin_radians`, `following_lag_seconds` and `[policy] max_joint_speed`, the allowance the tracking guard grants every controller |
+| `target_lead_load_limited_radians` | Per joint, the furthest a target may lead its joint regardless of speed: the profile's `[effort] joint_effort_limits` divided by `reported_load_percent_per_radian_of_lead`, the lead at which the servo would report the effort trip. It must equal the station's |
 | `observation_joint_offset` | JSON list of 5 joint offsets subtracted from observations |
 | `hardware`, `station_urdf_sha256` | Optional binding to one URDF; other arms are refused |
 

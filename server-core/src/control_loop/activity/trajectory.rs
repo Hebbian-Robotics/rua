@@ -431,6 +431,7 @@ mod tests {
                     feedback.measured_positions(&config).unwrap(),
                     &previous,
                     &velocity,
+                    None,
                     interval,
                 )
                 .is_err()
