@@ -1,7 +1,8 @@
 import json
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from rua_dev import contracts
@@ -10,8 +11,8 @@ from rua_dev.models import SdkTarget
 
 TARGETS = frozenset({SdkTarget.PYTHON})
 GENERATED = Path("schemas/openapi.json")
-REAL_RUN = subprocess.run
-GENERATOR: dict[str, object] = {"suffix": "", "fail_on_call": None, "calls": 0}
+REAL_RUN: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+GENERATOR: dict[str, Any] = {"suffix": "", "fail_on_call": None, "calls": 0}
 
 
 def git(*arguments: str) -> str:
