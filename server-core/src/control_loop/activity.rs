@@ -87,6 +87,13 @@ pub(super) enum Activity {
     Reach(Box<ActiveReach>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShutdownReturn {
+    Pending,
+    Attempted,
+    SkippedAfterTrip,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct PolicyStallLimit {
     pub(super) stall_seconds: f64,
@@ -126,7 +133,7 @@ pub(super) struct Loop<'a> {
     // A tripped arm already holds; tripping again would move that hold point
     // and repeat the event. It also refuses new motion until the check passes.
     pub(super) tripped: Option<Trip>,
-    pub(super) shutdown_return_attempted: bool,
+    pub(super) shutdown_return: ShutdownReturn,
     pub(super) gripper: Option<GripperController>,
     pub(super) gripper_command: Option<hebbian_contracts::CommandId>,
 }
@@ -227,6 +234,11 @@ impl Loop<'_> {
         self.pending_policy_at_full_lead.fill(false);
         self.hold_at = Some(feedback.positions.clone());
         self.activity = Activity::Idle;
+        // ROBOT-SAFETY: A trip during shutdown disables return-to-rest so the arm releases in
+        // place even if transient trip inputs (like policy stall) clear after holding.
+        if self.core.shutdown_requested() {
+            self.shutdown_return = ShutdownReturn::SkippedAfterTrip;
+        }
         let reason = trip.detail().to_owned();
         self.tripped = Some(trip);
         reason
@@ -570,7 +582,7 @@ pub(super) fn initialize_loop<'a>(
         reference,
         hold_at: None,
         tripped: None,
-        shutdown_return_attempted: false,
+        shutdown_return: ShutdownReturn::Pending,
         gripper: None,
         gripper_command: None,
     })

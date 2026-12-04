@@ -207,6 +207,16 @@ impl ArmCore {
             | PowerState::Disconnected(_)
             | PowerState::Reconnected) => unchanged,
         });
+        // ROBOT-SAFETY: If the settling motion ends abruptly (for example on a soft trip) before
+        // taking a queued replacement, finish that replacement as stopped before start rather than
+        // clearing command_state and leaving its record pending forever.
+        if matches!(self.command_state, CommandState::Superseding(Some(_))) {
+            let reason = match &detail {
+                Some(reason) => format!("Stopped before start: {reason}"),
+                None => "Stopped before start".to_owned(),
+            };
+            self.cancel_queued(now, &reason);
+        }
         self.end_active(outcome, detail, now);
     }
 

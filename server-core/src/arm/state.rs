@@ -224,6 +224,13 @@ impl ArmCore {
     }
 
     #[must_use]
+    pub(crate) fn finished_group_record(&self, group_id: &str) -> Option<&CommandRecord> {
+        self.records
+            .values()
+            .find(|record| record.group_id() == Some(group_id) && record.outcome().is_some())
+    }
+
+    #[must_use]
     pub(crate) fn segment(&self) -> Option<&str> {
         self.segment.as_deref()
     }

@@ -21,10 +21,10 @@ impl<P: Plant> Runner<'_, P> {
 
     pub(super) fn last_group_failure(&self, group_id: &GroupId) -> Option<String> {
         let arm = &self.state.core;
-        let record = arm.last_finished()?;
-        if record.group_id() != Some(group_id.as_str()) {
-            return None;
-        }
+        let record = arm
+            .last_finished()
+            .filter(|record| record.group_id() == Some(group_id.as_str()))
+            .or_else(|| arm.finished_group_record(group_id.as_str()))?;
         let outcome = record
             .outcome()
             .filter(|outcome| *outcome != CommandOutcome::Completed)?;
@@ -312,6 +312,7 @@ pub(super) fn form_groups<P: Plant>(runners: &mut [Runner<'_, P>], groups: &mut 
     let mut candidates: Vec<GroupMembership> = Vec::new();
     for runner in runners.iter() {
         if let Some(member) = runner.group_member()
+            && member.stop_reason.is_none()
             && !groups.iter().any(|group| group.matches(&member.group.id))
             && !candidates.iter().any(|group| group.id == member.group.id)
         {
@@ -325,13 +326,33 @@ pub(super) fn form_groups<P: Plant>(runners: &mut [Runner<'_, P>], groups: &mut 
             .map(|arm| {
                 runners.iter().position(|runner| {
                     runner.name == *arm
-                        && runner
-                            .group_member()
-                            .is_some_and(|member| member.group.id == membership.id)
+                        && runner.group_member().is_some_and(|member| {
+                            member.group.id == membership.id && member.stop_reason.is_none()
+                        })
                 })
             })
             .collect();
-        let Some(indexes) = indexes else { continue };
+        let Some(indexes) = indexes else {
+            // ROBOT-SAFETY: If any member already failed, stopped, or was rejected before
+            // group formation, stop the waiting peers cleanly instead of stranding them in
+            // Activity::Group.
+            let failed_member = membership.arms.iter().find_map(|arm| {
+                runners
+                    .iter()
+                    .find(|runner| runner.name == *arm)
+                    .and_then(|runner| runner.last_group_failure(&membership.id))
+            });
+            if let Some(detail) = failed_member {
+                for runner in runners.iter_mut() {
+                    if runner.group_member().is_some_and(|member| {
+                        member.group.id == membership.id && member.stop_reason.is_none()
+                    }) {
+                        runner.state.request_group_stop(&detail);
+                    }
+                }
+            }
+            continue;
+        };
         let plans: Vec<&ValidatedPlan> = indexes
             .iter()
             .filter_map(|index| runners[*index].group_member().map(|member| &*member.plan))

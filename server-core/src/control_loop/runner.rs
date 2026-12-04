@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::activity::{
     Activity, GroupReference, GroupWriteAttempt, Loop, MotionEffects, MotionOutput, MotionPlan,
-    PolicyRequest, PolicySession, initialize_loop, policy_failure,
+    PolicyRequest, PolicySession, ShutdownReturn, initialize_loop, policy_failure,
 };
 use super::cycle::{CycleOutputs, GripperEffect};
 use super::recovery::{RecoveryHold, assess_recovery_hold, recovery_positions};
@@ -482,12 +482,23 @@ impl<P: Plant> Runner<'_, P> {
 
     // INVARIANT: Step each grouped trajectory between the read and command halves, after every member has supplied this cycle’s reading.
     // WHY: Enabling may take longer than a cycle; restart the cycle timer after a long admission.
-    pub(super) fn dispatch_next_command(&mut self, now: Now) -> bool {
+    pub(super) fn dispatch_next_command(&mut self, now: Now, cycle_failure: Option<&Trip>) -> bool {
         let (job, mode) = {
             let arm = self.state.arm();
             (arm.next_job(), arm.mode())
         };
+        let active_trip = self.state.tripped.as_ref().or(cycle_failure);
         let Some(job) = job else {
+            // ROBOT-SAFETY: Release immediately on shutdown while a fault is active rather than
+            // commanding a return-to-rest motion under an effort, tracking, feedback, or stall trip.
+            if active_trip.is_some()
+                && self.state.arm().shutdown_requested()
+                && self.state.powered()
+            {
+                self.state.shutdown_return = ShutdownReturn::SkippedAfterTrip;
+                self.release(now);
+                return true;
+            }
             return self.shutdown_step(now);
         };
         match job {
@@ -523,15 +534,8 @@ impl<P: Plant> Runner<'_, P> {
                 );
                 false
             }
-            Job::Move { .. } | Job::Stream { .. } | Job::Reach { .. }
-                if self.state.tripped.is_some() =>
-            {
-                let reason = self
-                    .state
-                    .tripped
-                    .as_ref()
-                    .map_or("", Trip::detail)
-                    .to_owned();
+            Job::Move { .. } | Job::Stream { .. } | Job::Reach { .. } if active_trip.is_some() => {
+                let reason = active_trip.map_or("", Trip::detail).to_owned();
                 self.state
                     .arm()
                     .failed(&format!("The arm is tripped: {reason}"), now);
@@ -643,21 +647,32 @@ impl<P: Plant> Runner<'_, P> {
         let read_time = self.started.elapsed().as_secs_f64();
         self.observe_feedback(feedback, now);
 
-        let stall = self
-            .state
-            .advance_policy_stall(feedback, cycle.as_secs_f64());
-        let failure = self
-            .state
-            .cycle_failure(&validated, interval, deadline_missed)
-            .or(stall);
+        let failure = if self.state.powered() {
+            let stall = self
+                .state
+                .advance_policy_stall(feedback, cycle.as_secs_f64());
+            self.state
+                .cycle_failure(&validated, interval, deadline_missed)
+                .or(stall)
+        } else {
+            None
+        };
+        // ROBOT-SAFETY: If shutdown is requested while a fault or latched trip is active
+        // (including a stall trip whose inputs cleared after holding), skip return-to-rest
+        // so the arm releases in place instead of moving back toward a possible obstruction.
+        if (failure.is_some() || self.state.tripped.is_some())
+            && self.state.core.shutdown_requested()
+        {
+            self.state.shutdown_return = ShutdownReturn::SkippedAfterTrip;
+        }
         if failure.is_none() {
             self.state.tripped = None;
         }
         let start_next_began = Instant::now();
-        // ROBOT-SAFETY: Never dispatch a newly queued motion while a feedback or stall failure is
-        // active (including when a previous trip's hold write failed and the stale target remains).
-        let restart_timer = if failure.is_none() && matches!(self.state.activity, Activity::Idle) {
-            self.dispatch_next_command(now)
+        // ROBOT-SAFETY: Power commands (Enable, Release, Shutdown) always run when idle;
+        // dispatch_next_command blocks new motion jobs while a cycle or latched trip is active.
+        let restart_timer = if matches!(self.state.activity, Activity::Idle) {
+            self.dispatch_next_command(now, failure.as_ref())
         } else {
             false
         };

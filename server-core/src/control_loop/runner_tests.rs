@@ -29,6 +29,7 @@ struct ScriptedPlant {
     last: Feedback,
     heartbeat_fails: bool,
     position_write_fails: bool,
+    release_fails: bool,
     unanswered_reads: u32,
     recovery_unanswered_reads: u32,
     recovery_torque: Vec<bool>,
@@ -42,6 +43,7 @@ impl ScriptedPlant {
             readings: readings.into(),
             heartbeat_fails: false,
             position_write_fails: false,
+            release_fails: false,
             unanswered_reads: 0,
             recovery_unanswered_reads: 0,
             recovery_torque: vec![true, true],
@@ -103,6 +105,7 @@ impl Plant for ScriptedPlant {
 
     fn release(&mut self, _permit: &PlantWritePermit) -> anyhow::Result<()> {
         self.calls.release.fetch_add(1, Ordering::SeqCst);
+        anyhow::ensure!(!self.release_fails, "bus lost during release");
         Ok(())
     }
 
@@ -638,7 +641,10 @@ fn a_shutdown_away_from_rest_returns_once_and_then_releases() {
     runner.state.previous_command = vec![1.0, 0.0];
     runner.state.arm().submit(Command::Shutdown, now).unwrap();
     assert!(!runner.shutdown_step(now), "the return to rest begins");
-    assert!(runner.state.shutdown_return_attempted);
+    assert_eq!(
+        runner.state.shutdown_return,
+        super::ShutdownReturn::Attempted
+    );
     assert_eq!(count(&calls.release), 0);
     assert!(runner.state.powered());
     assert!(runner.shutdown_step(now), "a second attempt releases");
@@ -1175,7 +1181,7 @@ fn inconsistent_group_configuration_fails_all_members_instead_of_waiting_forever
                 .unwrap()
                 .command_id,
         );
-        runner.dispatch_next_command(now);
+        runner.dispatch_next_command(now, None);
     }
     right.config = &mismatched_config;
     let mut runners = vec![left, right];
@@ -1649,4 +1655,420 @@ fn failed_write_keeps_committed_policy_tracking_allowance() {
         runner.state.tripped
     );
     assert!(!runner.state.policy_command_issued);
+}
+
+#[test]
+fn enable_runs_after_unpowered_arm_moves_beyond_tracking_margin() {
+    let calls = Calls::default();
+    let config = config("enable-moved-unpowered");
+    let moved = at([0.5, 0.0]);
+    let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0]), moved.clone(), moved], &calls);
+    let link = test_link(&config);
+    let mut runner = runner(&mut plant, &config, &link);
+    assert!(!runner.state.powered());
+    assert_eq!(runner.state.previous_command, vec![0.0, 0.0]);
+
+    let command_id = request_enable(&mut runner);
+    let record = wait_for_enable(&mut runner, &command_id);
+    assert_eq!(
+        record.outcome(),
+        Some(hebbian_contracts::CommandOutcome::Completed)
+    );
+    assert!(runner.state.powered());
+    assert_eq!(runner.state.previous_command, vec![0.5, 0.0]);
+}
+
+#[test]
+fn release_runs_while_effort_and_feedback_faults_persist() {
+    let calls = Calls::default();
+    let config = config("release-during-fault");
+    let mut faulted = at([0.0, 0.0]);
+    faulted.efforts = vec![20.0, 0.0];
+    faulted.fault = Some("overheat".into());
+    let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0]), faulted], &calls);
+    let link = test_link(&config);
+    let mut runner = powered_runner(&mut plant, &config, &link);
+    let command_id = runner
+        .state
+        .arm()
+        .submit(Command::Disable, Now::current())
+        .unwrap()
+        .command_id;
+
+    let Begun::Done(_, restart_timer) = runner.begin_cycle(Duration::from_millis(20), None) else {
+        panic!("release must power off before commanding joints");
+    };
+    assert!(restart_timer);
+    assert!(!runner.state.powered());
+    assert_eq!(count(&calls.release), 1);
+    let record = runner.state.core.record(&command_id).unwrap();
+    assert_eq!(
+        record.outcome(),
+        Some(hebbian_contracts::CommandOutcome::Completed)
+    );
+}
+
+#[test]
+fn shutdown_releases_without_moving_while_fault_persists() {
+    let calls = Calls::default();
+    let config = config("shutdown-during-fault");
+    let mut faulted = at([0.5, 0.0]);
+    faulted.fault = Some("voltage fault".into());
+    let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0]), faulted], &calls);
+    let link = test_link(&config);
+    let mut runner = powered_runner(&mut plant, &config, &link);
+    runner.state.previous_command = vec![0.5, 0.0];
+    runner
+        .state
+        .arm()
+        .submit(Command::Shutdown, Now::current())
+        .unwrap();
+
+    let Begun::Done(_, restart_timer) = runner.begin_cycle(Duration::from_millis(20), None) else {
+        panic!("shutdown under fault must release instead of commanding a return motion");
+    };
+    assert!(restart_timer);
+    assert!(!runner.state.powered());
+    assert_eq!(
+        runner.state.shutdown_return,
+        super::ShutdownReturn::SkippedAfterTrip
+    );
+    assert_eq!(count(&calls.position_writes), 0);
+    assert_eq!(count(&calls.release), 1);
+}
+
+#[test]
+fn enable_refuses_before_torque_on_when_feedback_reports_fault_or_effort() {
+    for (name, make_feedback, expected_substring) in [
+        (
+            "enable-pre-torque-fault",
+            {
+                let mut sample = at([0.0, 0.0]);
+                sample.fault = Some("voltage fault".into());
+                sample
+            },
+            "voltage fault",
+        ),
+        (
+            "enable-pre-torque-effort",
+            {
+                let mut sample = at([0.0, 0.0]);
+                sample.efforts = vec![20.0, 0.0];
+                sample
+            },
+            "effort",
+        ),
+    ] {
+        let calls = Calls::default();
+        let config = config(name);
+        let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0]), make_feedback], &calls);
+        let link = test_link(&config);
+        let mut runner = runner(&mut plant, &config, &link);
+
+        let command_id = request_enable(&mut runner);
+        let Begun::Done(_, restart_timer) = runner.begin_cycle(Duration::from_millis(20), None)
+        else {
+            panic!("refused enable must stay unpowered");
+        };
+        assert!(restart_timer);
+        assert!(!runner.state.powered());
+        assert_eq!(
+            count(&calls.enable),
+            0,
+            "{name} must not torque on before rejecting faulted feedback"
+        );
+        let record = runner.state.core.record(&command_id).unwrap();
+        assert_eq!(
+            record.outcome(),
+            Some(hebbian_contracts::CommandOutcome::Failed)
+        );
+        assert!(
+            record
+                .detail()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains(expected_substring),
+            "unexpected detail for {name}: {:?}",
+            record.detail()
+        );
+    }
+}
+
+#[test]
+fn shutdown_after_policy_stall_trip_during_motion_releases_without_returning_to_rest() {
+    let calls = Calls::default();
+    let config = policy_tracking_config("shutdown-after-policy-stall");
+    let away = at([0.5, 0.0]);
+    let mut plant = ScriptedPlant::new(
+        vec![at([0.0, 0.0]), away.clone(), away.clone(), away],
+        &calls,
+    );
+    let link = test_link(&config);
+    let mut runner = powered_runner(&mut plant, &config, &link);
+    let now = Now::current();
+    let stream = runner
+        .state
+        .arm()
+        .submit(
+            Command::StreamJoints {
+                positions: vec![0.5, 0.0],
+                joint_speed: None,
+                stream_command_id: None,
+                gripper_angle: None,
+            },
+            now,
+        )
+        .unwrap();
+    runner.dispatch_next_command(now, None);
+    assert!(matches!(runner.state.activity, super::Activity::Stream(_)));
+    assert_eq!(
+        runner.state.core.active_command_id(),
+        Some(stream.command_id.as_str())
+    );
+
+    runner.state.policy_stall_limit = Some(crate::control_loop::activity::PolicyStallLimit {
+        stall_seconds: 0.05,
+        settled_speed: 0.05,
+    });
+    runner.state.previous_command = vec![0.6, 0.0];
+    runner.state.policy_command_issued = true;
+    runner.state.policy_issued_speeds = vec![0.0, 0.0];
+    runner.state.policy_at_full_lead = vec![true, false];
+    runner.state.policy_stalled_seconds = vec![0.04, 0.0];
+
+    runner.state.arm().submit(Command::Shutdown, now).unwrap();
+
+    let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(20), None) else {
+        panic!("active stream cycle trips in finish_cycle before releasing");
+    };
+    runner.finish_cycle(pending, None);
+    assert!(runner.state.tripped.is_some());
+    assert_eq!(
+        runner.state.shutdown_return,
+        super::ShutdownReturn::SkippedAfterTrip
+    );
+    assert!(!runner.state.policy_command_issued);
+    assert_eq!(count(&calls.release), 0);
+
+    let writes_before_release = count(&calls.position_writes);
+    let Begun::Done(flow, restart_timer) = runner.begin_cycle(Duration::from_millis(20), None)
+    else {
+        panic!("next cycle after stall trip under shutdown must release in place");
+    };
+    assert!(matches!(flow, Flow::End));
+    assert!(restart_timer);
+    assert!(!runner.state.powered());
+    assert_eq!(
+        runner.state.shutdown_return,
+        super::ShutdownReturn::SkippedAfterTrip
+    );
+    assert_eq!(count(&calls.release), 1);
+    assert_eq!(count(&calls.position_writes), writes_before_release);
+}
+
+#[test]
+fn failed_shutdown_release_faults_arm_and_records_trip() {
+    let calls = Calls::default();
+    let config = config("shutdown-release-fails");
+    let mut faulted = at([0.5, 0.0]);
+    faulted.fault = Some("voltage fault".into());
+    let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0]), faulted], &calls);
+    plant.release_fails = true;
+    let link = test_link(&config);
+    let mut runner = powered_runner(&mut plant, &config, &link);
+    runner.state.previous_command = vec![0.5, 0.0];
+    runner
+        .state
+        .arm()
+        .submit(Command::Shutdown, Now::current())
+        .unwrap();
+
+    let Begun::Done(flow, restart_timer) = runner.begin_cycle(Duration::from_millis(20), None)
+    else {
+        panic!("shutdown release failure must still exit the powered cycle");
+    };
+    assert!(matches!(flow, Flow::End));
+    assert!(restart_timer);
+    assert!(!runner.state.powered());
+    assert_eq!(runner.state.arm().mode(), ArmMode::Faulted);
+    assert!(
+        runner
+            .report
+            .trip
+            .as_deref()
+            .is_some_and(|trip| trip.contains("Could not confirm torque release")),
+        "expected unconfirmed torque release in report.trip, got {:?}",
+        runner.report.trip
+    );
+}
+
+#[test]
+fn rejected_group_member_fails_waiting_peers_instead_of_stranding_them() {
+    use crate::arm::{GroupMembership, ShortOfTarget};
+    use hebbian_contracts::{CommandOutcome, CornerPlan, Segment};
+
+    let left_config = config("group-reject-left");
+    let right_config = config("group-reject-right");
+    let mut left_faulted = at([0.0, 0.0]);
+    left_faulted.efforts = vec![20.0, 0.0];
+    let mut left_plant = ScriptedPlant::new(vec![at([0.0, 0.0]), left_faulted], &Calls::default());
+    let mut right_plant =
+        ScriptedPlant::new(vec![at([0.0, 0.0]), at([0.0, 0.0])], &Calls::default());
+    let left_link = test_link(&left_config);
+    let right_link = test_link(&right_config);
+    let mut left = powered_runner(&mut left_plant, &left_config, &left_link);
+    let mut right = powered_runner(&mut right_plant, &right_config, &right_link);
+    left.name = "left".into();
+    right.name = "right".into();
+    let membership = GroupMembership {
+        id: "rejected-member-group".into(),
+        arms: vec!["left".into(), "right".into()],
+    };
+    let motion = || CornerPlan {
+        peak_speed: 0.5,
+        trajectory_limits: None,
+        segments: vec![Segment {
+            final_gripper_angle: None,
+            pass_through: None,
+            label: "target".into(),
+            corners: vec![vec![0.0, 0.0], vec![0.2, 0.0]],
+            minimum_duration_seconds: None,
+            destination_position: None,
+            destination_quaternion: None,
+        }],
+    };
+    let now = Now::current();
+    let left_id = left
+        .state
+        .core
+        .submit_move(
+            "group",
+            motion(),
+            hebbian_contracts::JointSpeed::new(0.5).unwrap(),
+            ShortOfTarget::default(),
+            Some(membership.clone()),
+            now,
+        )
+        .unwrap()
+        .command_id;
+    let right_id = right
+        .state
+        .core
+        .submit_move(
+            "group",
+            motion(),
+            hebbian_contracts::JointSpeed::new(0.5).unwrap(),
+            ShortOfTarget::default(),
+            Some(membership),
+            now,
+        )
+        .unwrap()
+        .command_id;
+
+    let Begun::Pending(left_pending) = left.begin_cycle(Duration::from_millis(20), None) else {
+        panic!("left stays powered while tripped");
+    };
+    let Begun::Pending(right_pending) = right.begin_cycle(Duration::from_millis(20), None) else {
+        panic!("right stays powered while waiting for group");
+    };
+
+    let mut runners = vec![left, right];
+    let mut groups = Vec::new();
+    crate::control_loop::group::form_groups(&mut runners, &mut groups);
+    assert!(groups.is_empty());
+
+    runners[0].finish_cycle(left_pending, None);
+    runners[1].finish_cycle(right_pending, None);
+
+    let left_record = runners[0].state.core.record(&left_id).unwrap();
+    assert_eq!(left_record.outcome(), Some(CommandOutcome::Failed));
+    assert!(left_record.detail().unwrap().contains("The arm is tripped"));
+    assert!(matches!(runners[0].state.activity, super::Activity::Idle));
+
+    let right_record = runners[1].state.core.record(&right_id).unwrap();
+    assert_eq!(right_record.outcome(), Some(CommandOutcome::Stopped));
+    assert!(
+        right_record.detail().unwrap().contains("left ended failed"),
+        "unexpected right detail: {:?}",
+        right_record.detail()
+    );
+    assert!(matches!(runners[1].state.activity, super::Activity::Idle));
+}
+
+#[test]
+fn soft_trip_during_settling_finishes_queued_replacement_move() {
+    use hebbian_contracts::{CommandOutcome, CornerPlan, Segment};
+
+    let calls = Calls::default();
+    let config = config("trip-during-settling-replacement");
+    let mut faulted = at([0.2, 0.0]);
+    faulted.fault = Some("voltage fault".into());
+    let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0]), faulted], &calls);
+    let link = test_link(&config);
+    let mut runner = powered_runner(&mut plant, &config, &link);
+    let now = Now::current();
+
+    let first_id = start_short_move(&mut runner, None);
+    runner.dispatch_next_command(now, None);
+    runner.state.core.observe(now, &[0.2, 0.0], None, None);
+    runner.state.core.set_settling(true);
+
+    let replacement = runner
+        .state
+        .arm()
+        .submit(
+            Command::Move {
+                label: "replacement".into(),
+                plan: CornerPlan {
+                    peak_speed: 0.5,
+                    trajectory_limits: None,
+                    segments: vec![Segment {
+                        final_gripper_angle: None,
+                        pass_through: None,
+                        label: "target".into(),
+                        corners: vec![vec![0.2, 0.0], vec![0.4, 0.0]],
+                        minimum_duration_seconds: None,
+                        destination_position: None,
+                        destination_quaternion: None,
+                    }],
+                },
+                joint_speed: hebbian_contracts::JointSpeed::new(0.5).unwrap(),
+                path_limited: None,
+                pose_limited: None,
+            },
+            now,
+        )
+        .unwrap();
+
+    assert_eq!(
+        runner.state.core.record(&first_id).unwrap().outcome(),
+        Some(CommandOutcome::Superseded)
+    );
+    assert_eq!(
+        runner
+            .state
+            .core
+            .record(&replacement.command_id)
+            .unwrap()
+            .outcome(),
+        None
+    );
+
+    let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(20), None) else {
+        panic!("powered trip cycle should finish through publish_trip");
+    };
+    runner.finish_cycle(pending, None);
+
+    let replacement_record = runner.state.core.record(&replacement.command_id).unwrap();
+    assert_eq!(replacement_record.outcome(), Some(CommandOutcome::Stopped));
+    assert!(
+        replacement_record
+            .detail()
+            .unwrap_or("")
+            .contains("voltage fault"),
+        "expected trip reason in stopped replacement detail, got {:?}",
+        replacement_record.detail()
+    );
+    assert!(runner.state.arm().next_job().is_none());
+    assert!(matches!(runner.state.activity, super::Activity::Idle));
 }
