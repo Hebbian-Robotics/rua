@@ -4,7 +4,7 @@ import { apiSchemas } from "./generated/api-schemas.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
 import { CameraUnavailableError, RuaHttpError } from "./server-errors.js";
 import {
-  runServerEffect,
+  createServerTransport,
   serverParsedJsonEffect,
   serverRouteUrl,
 } from "./server-request.js";
@@ -57,9 +57,13 @@ function snapshotProblem(
 }
 
 export function createRuaHttpClient(
-  options: { serverUrl?: string; mediaUrl?: string } = {},
+  options: { serverUrl?: string; mediaUrl?: string; bearerToken?: string } = {},
 ) {
   const serverUrl = options.serverUrl ?? DEFAULT_RUA_URL;
+  const { run: runServerEffect } = createServerTransport(
+    serverUrl,
+    options.bearerToken,
+  );
   const api = createServerEffectApi(serverUrl, options.mediaUrl ?? serverUrl);
   function cameraProblem(name: string) {
     return serverParsedJsonEffect(

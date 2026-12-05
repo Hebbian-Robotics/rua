@@ -175,6 +175,7 @@ async function main(): Promise<number> {
   }
   const { config, server } = commandLine;
   const apiKey = apiKeyFromEnvironment(config.provider, process.env);
+  const bearerToken = process.env["HEBBIAN_RUA_BEARER_TOKEN"];
   const cancellation = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const)
     process.once(signal, () => {
@@ -183,7 +184,12 @@ async function main(): Promise<number> {
       process.once(signal, () => process.exit(1));
     });
   const outcome = await runAgent(
-    { ...config, serverUrl: server, apiKey },
+    {
+      ...config,
+      serverUrl: server,
+      apiKey,
+      ...(bearerToken === undefined ? {} : { bearerToken }),
+    },
     {
       signal: cancellation.signal,
       onEvent: (event) => console.log(event.line),

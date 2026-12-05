@@ -18,26 +18,64 @@ const errorBodySchema = z.object({ detail: z.string() });
 const HTTP_TIMEOUT_MILLISECONDS = 30_000;
 const MAX_PLAIN_TEXT_ERROR_LENGTH = 500;
 
-/**
- * Provide the fetch-backed HTTP client, resolving `globalThis.fetch` each time the
- * effect runs.
- *
- * WHY: `FetchHttpClient.Fetch` defaults to the `fetch` seen on first use and caches
- * it, so a replaced global `fetch` would otherwise never be used.
- */
-export function provideServerHttpClient<Result, Failure, Requirements>(
-  effect: Effect.Effect<Result, Failure, Requirements>,
-): Effect.Effect<
-  Result,
-  Failure,
-  Exclude<Requirements, HttpClient.HttpClient>
-> {
-  return Effect.suspend(() =>
-    effect.pipe(
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
-    ),
-  );
+function authenticatedFetch(
+  serverUrl: string,
+  bearerToken: string,
+): typeof fetch {
+  const server = new URL(serverUrl);
+  if (server.protocol !== "https:" && server.protocol !== "http:")
+    throw new TypeError("Bearer authentication requires an HTTP(S) RUA URL");
+  if (
+    bearerToken.trim() !== bearerToken ||
+    !/^[A-Za-z0-9._~+/-]+=*$/.test(bearerToken)
+  )
+    throw new TypeError("Invalid RUA bearer token");
+  const authorization = `Bearer ${bearerToken}`;
+  return (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.origin !== server.origin) return globalThis.fetch(input, init);
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    );
+    headers.set("Authorization", authorization);
+    return globalThis.fetch(input, { ...init, headers, redirect: "error" });
+  };
+}
+
+/** Provide the same HTTP transport to request effects and long-lived streams. */
+export function createServerTransport(serverUrl: string, bearerToken?: string) {
+  const fetchWithAuthentication =
+    bearerToken === undefined
+      ? undefined
+      : authenticatedFetch(serverUrl, bearerToken);
+
+  function provide<Result, Failure, Requirements>(
+    effect: Effect.Effect<Result, Failure, Requirements>,
+  ): Effect.Effect<
+    Result,
+    Failure,
+    Exclude<Requirements, HttpClient.HttpClient>
+  > {
+    // WHY: Resolve global fetch at runtime so callers and tests can replace it.
+    return Effect.suspend(() =>
+      effect.pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          fetchWithAuthentication ?? globalThis.fetch,
+        ),
+      ),
+    );
+  }
+
+  function run<Value>(
+    operation: Effect.Effect<Value, unknown, HttpClient.HttpClient>,
+    signal?: AbortSignal,
+  ): Promise<Value> {
+    return runSdkEffect(operation.pipe(provide), signal);
+  }
+
+  return { provide, run };
 }
 
 function parseJsonOrNull(text: string): unknown {
@@ -196,13 +234,6 @@ function withHttpTimeout<Value, Failure, Requirements>(
         Effect.fail(new RuaTimeoutError("Server request timed out")),
     }),
   );
-}
-
-export function runServerEffect<Value>(
-  operation: Effect.Effect<Value, unknown, HttpClient.HttpClient>,
-  signal?: AbortSignal,
-): Promise<Value> {
-  return runSdkEffect(operation.pipe(provideServerHttpClient), signal);
 }
 
 /** Fetch JSON using browser-relative URLs and standard Fetch options. */

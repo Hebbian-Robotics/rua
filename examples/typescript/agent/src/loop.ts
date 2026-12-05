@@ -73,6 +73,7 @@ export interface LoopConfig {
 }
 
 export interface ServerEndpoints {
+  bearerToken?: string;
   connection: RuaClient;
   serverUrl: string;
 }
@@ -233,8 +234,14 @@ async function driveTask(
   options.signal?.addEventListener("abort", stopOnAbort, { once: true });
   if (options.signal?.aborted) stopOnAbort();
   try {
-    const recording = createRecordingClient(endpoints.serverUrl);
-    if (config.record) await recording.ensure();
+    if (config.record) {
+      const { bearerToken, serverUrl } = endpoints;
+      const recording = createRecordingClient(
+        serverUrl,
+        bearerToken === undefined ? {} : { bearerToken },
+      );
+      await recording.ensure();
+    }
     let taskEnded = false;
     let cancelled = false;
     let incomplete = false;

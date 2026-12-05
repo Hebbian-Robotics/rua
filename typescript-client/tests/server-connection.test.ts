@@ -70,14 +70,19 @@ test("a stalled command request times out and cancels its transport", async () =
   }
 });
 
-test("a silent event stream applies the snapshot on the reconnect request", async () => {
+test("an authenticated event stream preserves its token and cursor on reconnect", async () => {
   const cursor = "11111111-1111-4111-8111-111111111111:1";
   const requestedCursors: (string | string[] | undefined)[] = [];
+  const bearerToken = "test-team-token";
   let onFreshSnapshotRequest: () => void = () => {};
   const freshSnapshotRequested = new Promise<void>((resolve) => {
     onFreshSnapshotRequest = resolve;
   });
   const server = createServer((request, response) => {
+    if (request.headers.authorization !== `Bearer ${bearerToken}`) {
+      response.writeHead(401).end();
+      return;
+    }
     requestedCursors.push(request.headers["last-event-id"]);
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     response.write(
@@ -90,6 +95,7 @@ test("a silent event stream applies the snapshot on the reconnect request", asyn
   const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
+    { bearerToken },
   );
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
@@ -139,7 +145,12 @@ test("the event stream keeps the server URL path prefix", async () => {
 
 test("lease refusal reports the holder from the rejection payload", async () => {
   const instance = "11111111-1111-4111-8111-111111111111";
+  const bearerToken = "test-team-token";
   const server = createServer((request, response) => {
+    if (request.headers.authorization !== `Bearer ${bearerToken}`) {
+      response.writeHead(401).end();
+      return;
+    }
     if (request.url === "/events") {
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       response.write(
@@ -171,6 +182,7 @@ test("lease refusal reports the holder from the rejection payload", async () => 
   const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
+    { bearerToken },
   );
   try {
     await expect(connection.acquireLease("test")).rejects.toMatchObject({

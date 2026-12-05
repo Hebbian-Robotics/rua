@@ -35,6 +35,10 @@ pnpm --filter @hebbian/agent start --provider openai --model gpt-6.2-astra \
 Run `pnpm --filter @hebbian/agent start --help` for arm, server, provider,
 model, camera, and recording options.
 
+For an authenticated RUA gateway, set `HEBBIAN_RUA_SERVER_URL` to the
+gateway's HTTPS URL and supply its team key through
+`HEBBIAN_RUA_BEARER_TOKEN` in the environment or `.env`.
+
 The example uses OpenTelemetry for model and tool spans. It sends span updates
 to the server as work starts and finishes. The viewer shows them live, and
 server recording saves them for playback.

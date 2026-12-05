@@ -76,6 +76,44 @@ test("camera bytes remain readable until a streamed response finishes", async ()
   }
 });
 
+test("camera requests send the bearer token only to the configured server origin", async () => {
+  const receivedAuthorization: (string | undefined)[] = [];
+  const server = createServer((request, response) => {
+    receivedAuthorization.push(request.headers.authorization);
+    if (request.url === "/cameras/redirect")
+      response.writeHead(302, { Location: "/cameras/wrist" }).end();
+    else response.end(new Uint8Array([1, 2, 3]));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const serverUrl = `http://127.0.0.1:${address.port}`;
+  const bearerToken = "test-team-token";
+  try {
+    const gateway = createRuaHttpClient({ serverUrl, bearerToken });
+    expect([...(await gateway.cameraJpeg("wrist")).jpeg]).toEqual([1, 2, 3]);
+    await expect(gateway.cameraJpeg("redirect")).rejects.toThrow();
+
+    const directMedia = createRuaHttpClient({
+      serverUrl: "https://gateway.example",
+      mediaUrl: serverUrl,
+      bearerToken,
+    });
+    expect([...(await directMedia.cameraJpeg("wrist")).jpeg]).toEqual([
+      1, 2, 3,
+    ]);
+    expect(receivedAuthorization).toEqual([
+      `Bearer ${bearerToken}`,
+      `Bearer ${bearerToken}`,
+      undefined,
+    ]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 test("a camera without a frame checks the configured direct media service", async () => {
   const requested = stubFetch((url) => {
     if (url.pathname === "/cameras")
