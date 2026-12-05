@@ -113,6 +113,20 @@ cycle numbers to measure real intervals. The controller caps the integration
 interval in `cycleSeconds` while the deadline guard uses uncapped time.
 Trace drops create gaps. Phase timings include OS scheduling delays.
 
+Summarize the cycle intervals and the feedback, inference, and write phases
+from a completed trace without connecting to an arm. Pass the deadline from the
+profile used for that run. The bundled SO-101 profile uses 200 ms.
+
+```sh
+uv run --with numpy python scripts/estimate_following_lag.py --timing --deadline-ms 200 path/to/trace.jsonl.gz
+```
+
+The report counts only recorded actual intervals against the deadline.
+Missing rows reduce coverage, and a deadline miss that ends tracing can be
+absent from the trace. Check the controller logs for reported faults. Simulator
+traces may report nominal cycle intervals, so use hardware traces for hardware
+timing comparisons.
+
 To investigate a slow cycle, separate request admission, feedback read,
 reference computation and writes using the timing fields. The [motor loop](../server-core/src/control_loop/mod.rs) defines phase order and
 where admission yields. A batch budget cannot preempt an individual request or serial
