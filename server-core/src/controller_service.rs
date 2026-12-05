@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::net::Shutdown;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,9 +29,47 @@ const CONTROLLER_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const CONTROLLER_SHUTDOWN_TIMEOUT: Duration =
     crate::control_loop::SHUTDOWN_TIMEOUT.saturating_add(WRITE_TIMEOUT);
 
-fn close_connection(stream: &UnixStream, stopped: &AtomicBool) {
+// CONSTRAINT: Clones share one blocking connection. Closing any clone must wake
+// a reader blocked on another clone. The caller authenticates the connected peer.
+pub trait ControllerConnection: Read + Write + Send + 'static {
+    fn duplicate(&self) -> io::Result<Self>
+    where
+        Self: Sized;
+    fn set_controller_write_timeout(&self, timeout: Duration) -> io::Result<()>;
+    fn close(&self) -> io::Result<()>;
+}
+
+impl ControllerConnection for UnixStream {
+    fn duplicate(&self) -> io::Result<Self> {
+        self.try_clone()
+    }
+
+    fn set_controller_write_timeout(&self, timeout: Duration) -> io::Result<()> {
+        self.set_write_timeout(Some(timeout))
+    }
+
+    fn close(&self) -> io::Result<()> {
+        self.shutdown(Shutdown::Both)
+    }
+}
+
+impl ControllerConnection for TcpStream {
+    fn duplicate(&self) -> io::Result<Self> {
+        self.try_clone()
+    }
+
+    fn set_controller_write_timeout(&self, timeout: Duration) -> io::Result<()> {
+        self.set_write_timeout(Some(timeout))
+    }
+
+    fn close(&self) -> io::Result<()> {
+        self.shutdown(Shutdown::Both)
+    }
+}
+
+fn close_connection(stream: &impl ControllerConnection, stopped: &AtomicBool) {
     stopped.store(true, Ordering::Release);
-    let _ = stream.shutdown(Shutdown::Both);
+    let _ = stream.close();
 }
 
 fn check_feedback_deadlines(
@@ -96,7 +134,7 @@ fn wait_for_controller_ready(
 }
 
 fn close_subscriptions(
-    socket: &UnixStream,
+    socket: &impl ControllerConnection,
     stopped: &AtomicBool,
     subscriptions: Vec<(LinkHandle, u64)>,
 ) {
@@ -107,7 +145,7 @@ fn close_subscriptions(
 }
 
 fn read_controller_messages(
-    socket: UnixStream,
+    socket: impl ControllerConnection,
     instance: ControllerInstanceId,
 ) -> Receiver<io::Result<ControllerMessage>> {
     let (incoming, messages) = sync_channel(OUTBOUND_CAPACITY);
@@ -179,7 +217,7 @@ impl ReadyController {
     reason = "This session owns and shuts down the connected socket on return."
 )]
 pub fn serve_server_connection(
-    socket: UnixStream,
+    socket: impl ControllerConnection,
     instance: ControllerInstanceId,
     session: &mut ServerSession,
     links: &BTreeMap<String, Arc<Link>>,
@@ -187,13 +225,13 @@ pub fn serve_server_connection(
     on_ready: impl FnOnce(ReadyController),
     on_unavailable: impl FnOnce(),
 ) -> io::Result<()> {
-    socket.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    let writer_socket = socket.try_clone()?;
-    let messages = read_controller_messages(socket.try_clone()?, instance);
+    socket.set_controller_write_timeout(WRITE_TIMEOUT)?;
+    let writer_socket = socket.duplicate()?;
+    let messages = read_controller_messages(socket.duplicate()?, instance);
     if let Err(error) = wait_for_controller_ready(&messages, shutdown)
         .and_then(|()| session.activate(instance).map_err(io::Error::other))
     {
-        let _ = socket.shutdown(Shutdown::Both);
+        let _ = socket.close();
         return Err(error);
     }
     on_ready(ReadyController { _verified: () });
@@ -276,7 +314,7 @@ pub fn serve_server_connection(
     if let Some(on_unavailable) = on_unavailable {
         on_unavailable();
     }
-    let _ = socket.shutdown(Shutdown::Both);
+    let _ = socket.close();
     result
 }
 
@@ -284,7 +322,7 @@ fn forward_events(
     arm: String,
     link: &LinkHandle,
     messages: SyncSender<ControllerMessage>,
-    socket: UnixStream,
+    socket: impl ControllerConnection,
     stopped: Arc<AtomicBool>,
 ) -> u64 {
     let (client, mut events) = link.connect(OUTBOUND_CAPACITY);
@@ -316,7 +354,7 @@ fn forward_events(
 }
 
 fn write_controller_messages(
-    mut transport: ControllerTransport<UnixStream>,
+    mut transport: ControllerTransport<impl Write>,
     messages: std::sync::mpsc::Receiver<ControllerMessage>,
     arms: &BTreeMap<String, LinkHandle>,
     ready_to_accept: &AtomicBool,
@@ -406,17 +444,17 @@ fn write_controller_messages(
     reason = "This session owns and shuts down the connected socket on return."
 )]
 pub fn serve_controller(
-    socket: UnixStream,
+    socket: impl ControllerConnection,
     instance: ControllerInstanceId,
     arms: &BTreeMap<String, LinkHandle>,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
-    socket.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    socket.set_controller_write_timeout(WRITE_TIMEOUT)?;
     let stopped = Arc::new(AtomicBool::new(false));
     let inflight = Arc::new(AtomicUsize::new(0));
     let (outbound, messages) = sync_channel::<ControllerMessage>(OUTBOUND_CAPACITY);
-    let writer_socket = socket.try_clone()?;
-    let writer_failure_socket = socket.try_clone()?;
+    let writer_socket = socket.duplicate()?;
+    let writer_failure_socket = socket.duplicate()?;
     let writer_stop = Arc::clone(&stopped);
     let writer_arms = arms.clone();
     let ready_to_accept = Arc::new(AtomicBool::new(false));
@@ -437,12 +475,12 @@ pub fn serve_controller(
             arm.clone(),
             link,
             outbound.clone(),
-            socket.try_clone()?,
+            socket.duplicate()?,
             Arc::clone(&stopped),
         );
         subscriptions.push((link.clone(), client));
     }
-    let mut reader = ControllerTransport::new(socket.try_clone()?, instance);
+    let mut reader = ControllerTransport::new(socket.duplicate()?, instance);
     let mut last_request: Option<ControllerRequestId> = None;
     let result = loop {
         if stopped.load(Ordering::Acquire) {
@@ -494,7 +532,7 @@ pub fn serve_controller(
         );
         let outbound = outbound.clone();
         let inflight = Arc::clone(&inflight);
-        let socket = socket.try_clone()?;
+        let socket = socket.duplicate()?;
         let stopped = Arc::clone(&stopped);
         thread::spawn(move || {
             let answer = answer.map_or_else(
@@ -660,7 +698,11 @@ mod tests {
     }
 
     #[test]
-    fn server_and_controller_exchange_a_command_and_fence_requests_on_unavailable() {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the command and disconnect assertions in one session lifecycle."
+    )]
+    fn server_and_controller_exchange_a_command_and_fence_requests_on_tcp_disconnect() {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
         let server_lease = Arc::new(Lease::new(LEASE));
         server_lease.controller_lost();
@@ -673,7 +715,9 @@ mod tests {
         let mut session = ServerSession::new(BTreeMap::from([("arm".into(), server_arm)]));
         let server_links = BTreeMap::from([("arm".into(), Arc::clone(&server_link))]);
         let controller_links = BTreeMap::from([("arm".into(), controller_link.handle())]);
-        let (server_socket, controller_socket) = UnixStream::pair().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let controller_socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server_socket, _) = listener.accept().unwrap();
         let disconnect_socket = server_socket.try_clone().unwrap();
         let instance = ControllerInstanceId([9; 16]);
         let callback_lease = Arc::clone(&server_lease);

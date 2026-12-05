@@ -13,7 +13,10 @@ use axum::{
 };
 use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::controller_bridge::ServerSession;
-use hebbian_rua_core::controller_service::{ReadyController, serve_server_connection};
+use hebbian_rua_core::controller_service::{
+    ControllerConnection, ReadyController, serve_server_connection,
+};
+use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::lease::Lease;
 
 use hebbian_contracts::{ControllerStatus, ReconnectRequest};
@@ -361,25 +364,15 @@ fn run(
         };
         let connection = start_connection(&mut process, shutdown, startup_timeout);
         let result = connection.and_then(|socket| {
-            serve_server_connection(
+            serve_connected_controller(
                 socket,
                 process.instance(),
                 &mut session,
                 links,
+                lease,
                 shutdown,
-                |ready| {
-                    ready.restore_motion_authority(lease);
-                    for link in links.values() {
-                        link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
-                    }
-                    supervisor.set_phase(ControllerPhase::Online { _readiness: ready });
-                },
-                || {
-                    lease.controller_lost();
-                    supervisor.set_phase(ControllerPhase::Stopping);
-                },
+                supervisor,
             )
-            .map_err(|error| format!("Controller connection ended: {error}"))
         });
         let reason = finish_controller(&mut process, result);
         lease.controller_lost();
@@ -395,6 +388,36 @@ fn run(
         });
         previous = Some(process);
     }
+}
+
+fn serve_connected_controller(
+    socket: impl ControllerConnection,
+    instance: ControllerInstanceId,
+    session: &mut ServerSession,
+    links: &BTreeMap<String, Arc<Link>>,
+    lease: &Lease,
+    shutdown: &AtomicBool,
+    supervisor: &ControllerSupervisor,
+) -> Result<(), String> {
+    serve_server_connection(
+        socket,
+        instance,
+        session,
+        links,
+        shutdown,
+        |ready| {
+            ready.restore_motion_authority(lease);
+            for link in links.values() {
+                link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
+            }
+            supervisor.set_phase(ControllerPhase::Online { _readiness: ready });
+        },
+        || {
+            lease.controller_lost();
+            supervisor.set_phase(ControllerPhase::Stopping);
+        },
+    )
+    .map_err(|error| format!("Controller connection ended: {error}"))
 }
 
 async fn read_status(State(supervisor): State<ControllerSupervisor>) -> Json<ControllerStatus> {
