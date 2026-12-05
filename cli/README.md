@@ -55,7 +55,8 @@ These examples use `arm`, the name assigned by native SO-101 setup. Run
 `--server` (default `http://127.0.0.1:8792`) is the server URL, including for
 camera requests. Set `--media-server` or `HEBBIAN_MEDIA_SERVER` to use the
 companion directly, typically at `http://127.0.0.1:8781`. Set
-`HEBBIAN_RUA_SERVER_URL` to change the default server URL.
+`HEBBIAN_RUA_SERVER_URL` to change the default server URL. For an authenticated
+gateway, use its HTTPS URL and set `HEBBIAN_RUA_BEARER_TOKEN` in the environment.
 Use `--position-mm` for world positions and `--joints-degrees` for joint
 angles. Speed, acceleration, and jerk flags spell out their degree or radian
 units. For native server input, choose `--position-m` and `--joints-radians`.

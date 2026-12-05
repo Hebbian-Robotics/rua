@@ -105,6 +105,30 @@ After [source setup](../docs/install-from-source.md#prepare-the-checkout), run
 `cargo test --locked -p hebbian-rua-server --test sdk` for SDK and CLI tests
 against the simulated SO-101.
 
+### Connect through an authenticated gateway
+
+Pass the token to `RuaClient::connect_with_token` and use the gateway's HTTPS URL. The SDK
+sends the token with HTTP and event-stream requests to the server origin,
+including reconnects. Requests carrying the token reject redirects. A
+`media_server` on another origin receives no server token.
+
+```rust,no_run
+# async fn example() -> Result<(), Box<dyn std::error::Error>> {
+use hebbian_rua::{ConnectOptions, RuaClient};
+
+let token = std::env::var("HEBBIAN_RUA_BEARER_TOKEN")?;
+let (client, _updates) = RuaClient::connect_with_token(
+    ConnectOptions {
+        server: "https://rua.example.com".into(),
+        ..ConnectOptions::default()
+    },
+    Some(&token),
+).await?;
+let state = client.state().await?;
+# Ok(())
+# }
+```
+
 ## Model-facing tools
 
 Use `RobotTools::new(&lease, "arm")` after acquiring a lease. Its

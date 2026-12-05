@@ -481,16 +481,20 @@ class RuaClient:
         *,
         media_server: str | None = None,
         run_after: int | None = None,
+        bearer_token: str | None = None,
     ) -> None:
         """Use the server URL for cameras unless a media URL is passed or set in HEBBIAN_MEDIA_SERVER.
 
         `run_after` resumes `run_telemetry` after that sequence number.
+        `bearer_token` authenticates requests and reconnects to the server origin.
         """
         if server is None:
             server = os.environ.get("HEBBIAN_RUA_SERVER_URL") or DEFAULT_SERVER
         if media_server is None:
             media_server = os.environ.get("HEBBIAN_MEDIA_SERVER") or server
-        self._native = _native.NativeRuaClient(server, media_server, run_after)
+        self._native = _native.NativeRuaClient(
+            server, media_server, run_after, bearer_token
+        )
         self._guard: _native.NativeLease | None = None
         self._closed = False
         self.lease_lost = asyncio.Event()

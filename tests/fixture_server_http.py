@@ -112,6 +112,7 @@ class ScriptedHttpServer:
         self.stream_arrived = asyncio.Condition()
         self.sequence = 0
         self.last_event_ids: list[str | None] = []
+        self.event_authorizations: list[str | None] = []
         self.lease_requested = asyncio.Event()
         self.grant_lease = asyncio.Event()
         self.lease_released = asyncio.Event()
@@ -146,6 +147,7 @@ class ScriptedHttpServer:
                 async with self.stream_arrived:
                     self.streams.append(writer)
                     self.last_event_ids.append(headers.get("last-event-id"))
+                    self.event_authorizations.append(headers.get("authorization"))
                     self.stream_arrived.notify_all()
                 if len(self.streams) == 1:
                     await self.event(

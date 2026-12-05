@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{StreamExt, stream};
 use hebbian_rua::contracts::LeaseHolder;
-use hebbian_rua::{Error, LeaseRequest, RuaClient};
+use hebbian_rua::{ConnectOptions, Error, LeaseRequest, RuaClient};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -19,6 +19,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 async fn open_event_stream(
     keepalive: bool,
+    bearer_token: Option<&str>,
 ) -> Result<(RuaClient, mpsc::UnboundedReceiver<HeaderMap>), Box<dyn std::error::Error>> {
     let (requests, received) = mpsc::unbounded_channel();
     let app = Router::new().route(
@@ -44,23 +45,40 @@ async fn open_event_stream(
             }
         }),
     );
-    Ok((connect_to_router(app).await?, received))
+    let server = start_router(app).await?;
+    let (client, _) = RuaClient::connect_with_token(
+        ConnectOptions {
+            server,
+            ..ConnectOptions::default()
+        },
+        bearer_token,
+    )
+    .await?;
+    Ok((client, received))
 }
 
-async fn connect_to_router(app: Router) -> Result<RuaClient, Box<dyn std::error::Error>> {
+async fn start_router(app: Router) -> Result<String, Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move { axum::serve(listener, app).await });
-    Ok(RuaClient::connect(&url).await?)
+    Ok(url)
+}
+
+async fn connect_to_router(app: Router) -> Result<RuaClient, Box<dyn std::error::Error>> {
+    Ok(RuaClient::connect(&start_router(app).await?).await?)
 }
 
 #[tokio::test]
-async fn a_silent_stream_reconnects_with_the_last_event_id() -> TestResult {
-    let (server, mut requests) = open_event_stream(false).await?;
+async fn an_authenticated_stream_reconnects_with_its_token_and_last_event_id() -> TestResult {
+    let (server, mut requests) = open_event_stream(false, Some("test-team-token")).await?;
     let sequence_updates = server.job_run_updates();
     let run_updates = server.run_updates();
     let first = requests.recv().await.ok_or("missing initial request")?;
     assert!(!first.contains_key("last-event-id"));
+    assert_eq!(
+        first.get("authorization"),
+        Some(&"Bearer test-team-token".parse()?)
+    );
     tokio::task::yield_now().await;
     tokio::time::pause();
 
@@ -68,14 +86,68 @@ async fn a_silent_stream_reconnects_with_the_last_event_id() -> TestResult {
         .await?
         .ok_or("missing resume request")?;
     assert_eq!(resumed.get("last-event-id"), Some(&"7".parse()?));
+    assert_eq!(resumed.get("authorization"), first.get("authorization"));
     assert!(sequence_updates.has_changed().is_ok());
     assert!(!run_updates.is_closed());
     Ok(())
 }
 
 #[tokio::test]
+async fn bearer_authentication_stays_on_the_configured_origin() -> TestResult {
+    let gateway = start_router(
+        Router::new()
+            .route(
+                "/cameras/wrist",
+                get(|headers: HeaderMap| async move {
+                    if headers
+                        .get("authorization")
+                        .is_some_and(|header| header == "Bearer test-team-token")
+                    {
+                        [1, 2, 3].into_response()
+                    } else {
+                        StatusCode::UNAUTHORIZED.into_response()
+                    }
+                }),
+            )
+            .route(
+                "/cameras/redirect",
+                get(|| async { axum::response::Redirect::temporary("/cameras/wrist") }),
+            ),
+    )
+    .await?;
+    let direct_media = start_router(Router::new().route(
+        "/cameras/wrist",
+        get(|headers: HeaderMap| async move {
+            if headers.contains_key("authorization") {
+                StatusCode::BAD_REQUEST.into_response()
+            } else {
+                [4, 5, 6].into_response()
+            }
+        }),
+    ))
+    .await?;
+    let options = ConnectOptions {
+        server: gateway,
+        ..ConnectOptions::default()
+    };
+    let token = Some("test-team-token");
+    let (client, _) = RuaClient::open_with_token(options.clone(), token)?;
+    assert_eq!(client.camera_jpeg("wrist").await?.jpeg, [1, 2, 3]);
+    assert!(client.camera_jpeg("redirect").await.is_err());
+    let (client, _) = RuaClient::open_with_token(
+        ConnectOptions {
+            media_server: direct_media,
+            ..options
+        },
+        token,
+    )?;
+    assert_eq!(client.camera_jpeg("wrist").await?.jpeg, [4, 5, 6]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn keepalive_comments_keep_an_idle_stream_connected() -> TestResult {
-    let (server, mut requests) = open_event_stream(true).await?;
+    let (server, mut requests) = open_event_stream(true, None).await?;
     requests.recv().await.ok_or("missing initial request")?;
     tokio::time::pause();
 
@@ -90,7 +162,7 @@ async fn keepalive_comments_keep_an_idle_stream_connected() -> TestResult {
 
 #[tokio::test]
 async fn closing_the_event_stream_ends_a_pending_sequence_wait() -> TestResult {
-    let (server, _requests) = open_event_stream(true).await?;
+    let (server, _requests) = open_event_stream(true, None).await?;
     let mut sequence = std::pin::pin!(server.next_job_run(0));
     tokio::select! {
         biased;
@@ -109,7 +181,7 @@ async fn closing_the_event_stream_ends_a_pending_sequence_wait() -> TestResult {
 
 #[tokio::test]
 async fn closing_the_reader_ends_existing_and_future_subscriptions() -> TestResult {
-    let (server, _requests) = open_event_stream(true).await?;
+    let (server, _requests) = open_event_stream(true, None).await?;
     let mut sequence_updates = server.job_run_updates();
     let mut run_updates = server.run_updates();
     server.clone().close_event_stream();

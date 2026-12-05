@@ -17,6 +17,12 @@ from the server by run ID. The examples use the default model view.
 Use the [motion unit converters](../../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
 
+For an authenticated gateway, pass its HTTPS URL and token explicitly as
+`RuaClient(server_url, bearer_token=token)`. The token applies to HTTP and
+event-stream requests to the server origin, including reconnects.
+Authenticated requests reject redirects. A separate media origin receives
+no server token.
+
 The Python package contains a PyO3 extension for CPython 3.12 and later.
 Published wheels include the Rust client. Source installs build it with maturin.
 A lease context awaits release on exit. The lease object exposes its status and

@@ -11,6 +11,8 @@ use hebbian_contracts::{
 };
 use tokio::sync::{broadcast, watch};
 
+use crate::authentication::ServerAuthentication;
+
 enum StreamUpdate {
     Continue,
     SnapshotRequired,
@@ -264,15 +266,21 @@ struct StreamUpdates {
 
 pub(crate) struct Shared {
     pub(crate) url: String,
+    pub(crate) authentication: ServerAuthentication,
     inner: Mutex<Inner>,
     changed: watch::Sender<u64>,
     lease_lost: watch::Sender<bool>,
 }
 
 impl Shared {
-    pub(crate) fn new(url: String, run_after: Option<u64>) -> Self {
+    pub(crate) fn new(
+        url: String,
+        run_after: Option<u64>,
+        authentication: ServerAuthentication,
+    ) -> Self {
         Self {
             url,
+            authentication,
             inner: Mutex::new(Inner {
                 stream_updates: Some(StreamUpdates {
                     // WHY: Leave room for live events that arrive while the caller finishes connecting.
@@ -497,11 +505,15 @@ impl Shared {
     }
 
     async fn serve(&self) -> Result<Infallible, String> {
-        let client = reqwest::Client::builder()
-            .read_timeout(EVENT_READ_TIMEOUT)
+        let client = self
+            .authentication
+            .configure(reqwest::Client::builder().read_timeout(EVENT_READ_TIMEOUT))
             .build()
             .map_err(|error| error.to_string())?;
-        let url = format!("{}/events", self.url.trim_end_matches('/'));
+        let mut url =
+            crate::server::endpoint(&self.url, &["events"]).map_err(|error| error.to_string())?;
+        url.set_query(None);
+        url.set_fragment(None);
         'snapshot: loop {
             let (cursor, run_cursor) = self.read(|inner| {
                 let run_cursor = match (inner.run_instance.as_deref(), inner.run_after) {
@@ -511,7 +523,10 @@ impl Shared {
                 };
                 (inner.event_cursor.clone(), run_cursor)
             });
-            let mut request = client.get(&url).header("x-rua-run-cursor", run_cursor);
+            let mut request = self
+                .authentication
+                .request(&client, reqwest::Method::GET, url.clone())
+                .header("x-rua-run-cursor", run_cursor);
             if let Some(cursor) = &cursor {
                 request = request.header("Last-Event-ID", cursor);
             }
@@ -730,13 +745,13 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use super::{EventStreamState, Shared};
+    use super::{EventStreamState, ServerAuthentication, Shared};
     use std::time::Duration;
 
     #[tokio::test]
     async fn lease_loss_is_visible_while_a_subscriber_holds_the_previous_notification()
     -> Result<(), Box<dyn std::error::Error>> {
-        let shared = Shared::new(String::new(), None);
+        let shared = Shared::new(String::new(), None, ServerAuthentication::default());
         shared.update(|inner| inner.stream = EventStreamState::Streaming);
         let generation = shared
             .reserve_lease_acquisition()

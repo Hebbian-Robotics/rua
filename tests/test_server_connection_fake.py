@@ -23,9 +23,10 @@ def run(test: Callable[[], Awaitable[None]]) -> None:
 
 def test_http_stream_resumes_and_command_outcome_waits_for_state() -> None:
     async def exercise() -> None:
+        bearer_token = "test-team-token"
         async with (
             scripted_http_server() as server,
-            RuaClient(server.url) as client,
+            RuaClient(server.url, bearer_token=bearer_token) as client,
         ):
             await client.connect()
             await server.event(
@@ -42,6 +43,7 @@ def test_http_stream_resumes_and_command_outcome_waits_for_state() -> None:
             await server.drop_stream()
             await server.wait_for_stream(2)
             assert server.last_event_ids[-1] == f"{SERVER_ID}:3"
+            assert server.event_authorizations == [f"Bearer {bearer_token}"] * 2
             await server.event(
                 "server",
                 record_frame("follower", 2, command_record("c", "5000000000")),

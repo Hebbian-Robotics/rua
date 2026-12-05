@@ -21,7 +21,7 @@ pub struct CameraJpeg {
 
 const CAPTURED_AT_HEADER: &str = "X-Captured-At-Unix-Ns";
 
-fn endpoint(base: &str, segments: &[&str]) -> Result<Url> {
+pub(crate) fn endpoint(base: &str, segments: &[&str]) -> Result<Url> {
     let mut url =
         Url::parse(base).map_err(|error| Error::Connection(format!("{base}: {error}")))?;
     url.path_segments_mut()
@@ -51,7 +51,10 @@ impl RuaClient {
         segments: &[&str],
         body: Option<&(impl Serialize + ?Sized)>,
     ) -> Result<Response> {
-        let request = self.http.request(method, endpoint(base, segments)?);
+        let request =
+            self.shared
+                .authentication
+                .request(&self.http, method, endpoint(base, segments)?);
         let request = match body {
             Some(body) => request.json(body),
             None => request,

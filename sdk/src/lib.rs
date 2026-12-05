@@ -8,6 +8,7 @@
 
 #![warn(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
+mod authentication;
 mod connection;
 mod error;
 mod job_images;

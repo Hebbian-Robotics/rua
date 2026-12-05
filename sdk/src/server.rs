@@ -4,6 +4,7 @@ mod commands;
 mod http;
 
 pub use http::CameraJpeg;
+pub(crate) use http::endpoint;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use hebbian_contracts::{
 };
 use tokio::sync::{broadcast, watch};
 
+use crate::authentication::ServerAuthentication;
 use crate::connection::{EVENT_STREAM_CLOSED, HandshakeError, RunUpdate, Shared};
 use crate::error::{Error, Result};
 
@@ -198,7 +200,18 @@ impl RuaClient {
     pub async fn connect_with(
         options: ConnectOptions,
     ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
-        let (server, run_updates) = Self::open(options)?;
+        Self::connect_with_token(options, None).await
+    }
+
+    /// Connect through a gateway using an optional bearer token scoped to the server origin.
+    ///
+    /// # Errors
+    /// The options or token are invalid, or the server cannot be reached.
+    pub async fn connect_with_token(
+        options: ConnectOptions,
+        bearer_token: Option<&str>,
+    ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
+        let (server, run_updates) = Self::open_with_token(options, bearer_token)?;
         server.wait_until_connected().await?;
         Ok((server, run_updates))
     }
@@ -209,6 +222,17 @@ impl RuaClient {
     /// # Errors
     /// The server URL is invalid or the HTTP client could not be built.
     pub fn open(options: ConnectOptions) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
+        Self::open_with_token(options, None)
+    }
+
+    /// Start the event reader with an optional bearer token scoped to the server origin.
+    ///
+    /// # Errors
+    /// The server URL or token is invalid or the HTTP client could not be built.
+    pub fn open_with_token(
+        options: ConnectOptions,
+        bearer_token: Option<&str>,
+    ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
         let url = reqwest::Url::parse(&options.server)
             .map_err(|error| Error::Connection(error.to_string()))?;
         if !matches!(url.scheme(), "http" | "https") {
@@ -223,7 +247,15 @@ impl RuaClient {
         } else {
             options.media_server.trim_end_matches('/').to_owned()
         };
-        let shared = Arc::new(Shared::new(server.clone(), options.run_after));
+        let authentication = ServerAuthentication::new(&url, bearer_token)?;
+        let http = authentication
+            .configure(reqwest::Client::builder().timeout(REPLY_TIMEOUT))
+            .build()?;
+        let shared = Arc::new(Shared::new(
+            server.clone(),
+            options.run_after,
+            authentication,
+        ));
         let run_updates = shared.subscribe_run();
         let task = Arc::clone(&shared);
         let runtime = tokio::runtime::Handle::current();
@@ -234,9 +266,7 @@ impl RuaClient {
                 task: reader,
                 runtime,
             }),
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .build()?,
+            http,
             server,
             media_server,
         };

@@ -74,11 +74,21 @@ async fn main() -> ExitCode {
 }
 
 async fn execute(cli: Cli) -> Result<Value, Failure> {
-    let server = RuaClient::connect_with(ConnectOptions {
-        server: cli.server,
-        media_server: cli.media_server.unwrap_or_default(),
-        run_after: None,
-    })
+    let bearer_token = std::env::var_os("HEBBIAN_RUA_BEARER_TOKEN")
+        .map(|token| {
+            token
+                .into_string()
+                .map_err(|_| Error::Connection("invalid RUA bearer token".into()))
+        })
+        .transpose()?;
+    let server = RuaClient::connect_with_token(
+        ConnectOptions {
+            server: cli.server,
+            media_server: cli.media_server.unwrap_or_default(),
+            run_after: None,
+        },
+        bearer_token.as_deref(),
+    )
     .await?
     .0;
     let session = Session {
