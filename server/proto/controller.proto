@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package rua.controller.v1;
+
+service ControllerLink {
+  rpc Attach(stream ControllerFrame) returns (stream ServerFrame);
+}
+
+// The authenticated stream carries one controller instance.
+message ControllerFrame {
+  oneof message {
+    Hello hello = 1;
+    Ready ready = 2;
+    Reply reply = 3;
+    Feedback feedback = 4;
+  }
+}
+
+message ServerFrame {
+  oneof message {
+    Request request = 1;
+    Shutdown shutdown = 2;
+  }
+}
+
+message Hello {
+  bytes instance_id = 1;
+  repeated string arms = 2;
+}
+
+message Ready {}
+message Shutdown {}
+
+message Request {
+  uint64 request_id = 1;
+  string arm = 2;
+  bytes payload = 3;
+}
+
+message Reply {
+  uint64 request_id = 1;
+  bytes payload = 2;
+}
+
+message Feedback {
+  string arm = 1;
+  bytes payload = 2;
+  optional double rest_gripper_angle = 3;
+}

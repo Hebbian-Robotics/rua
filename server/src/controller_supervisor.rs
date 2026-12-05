@@ -31,6 +31,9 @@ const CONTROLLER_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 enum ControllerPhase {
     Unmanaged,
     Starting,
+    AwaitingRemote {
+        reason: String,
+    },
     Online {
         _readiness: ReadyController,
     },
@@ -81,6 +84,7 @@ impl ControllerPhase {
                 reports: reports.clone(),
             }),
             Self::Online { .. } => Err("The controller is already online"),
+            Self::AwaitingRemote { .. } => Err("Start the assigned controller on the arm host"),
             Self::Unmanaged => Err("The server does not supervise a controller"),
             Self::Stopping => Err("The controller is stopping"),
             Self::Starting | Self::WaitingForGuard { .. } => {
@@ -117,7 +121,10 @@ impl ControllerPhase {
                 *self = Self::Starting;
                 LaunchDecision::Start
             }
-            Self::Online { .. } | Self::Stopping | Self::Unmanaged => LaunchDecision::Wait,
+            Self::Online { .. }
+            | Self::Stopping
+            | Self::Unmanaged
+            | Self::AwaitingRemote { .. } => LaunchDecision::Wait,
         }
     }
 
@@ -126,6 +133,11 @@ impl ControllerPhase {
             Self::Unmanaged => ControllerStatus::Unmanaged,
             Self::Starting => ControllerStatus::Starting,
             Self::Online { .. } => ControllerStatus::Online,
+            Self::AwaitingRemote { reason } => ControllerStatus::Unavailable {
+                reason: reason.clone(),
+                guard_released: false,
+                reports: Vec::new(),
+            },
             Self::Stopping => ControllerStatus::Stopping,
             Self::Unavailable {
                 reason,
@@ -255,11 +267,100 @@ pub fn start(
     (supervisor, thread)
 }
 
+pub struct RemoteControllerListener {
+    pub address: std::net::SocketAddr,
+    pub credential: uuid::Uuid,
+    pub identity: tonic::transport::Identity,
+}
+
+pub fn start_remote(
+    configuration: RemoteControllerListener,
+    mut session: ServerSession,
+    links: BTreeMap<String, Arc<Link>>,
+    lease: Arc<Lease>,
+    shutdown: Arc<AtomicBool>,
+) -> anyhow::Result<(ControllerSupervisor, JoinHandle<()>)> {
+    use crate::controller_grpc::{
+        ControllerAssignment, ControllerIngress, wire::controller_link_server::ControllerLinkServer,
+    };
+    use tokio_stream::wrappers::TcpListenerStream;
+    use tonic::transport::{Server, ServerTlsConfig};
+
+    let listener = std::net::TcpListener::bind(configuration.address)?;
+    listener.set_nonblocking(true)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let listener = {
+        let _runtime_context = runtime.enter();
+        tokio::net::TcpListener::from_std(listener)?
+    };
+    let (ingress, accepted) = ControllerIngress::new(
+        configuration.credential.to_string(),
+        ControllerAssignment::Provisioned,
+        links.keys().cloned().collect(),
+    );
+    let mut server =
+        Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
+    let (wake_worker, _) = mpsc::channel();
+    let supervisor = ControllerSupervisor {
+        phase: Arc::new(Mutex::new(ControllerPhase::AwaitingRemote {
+            reason: "Waiting for the assigned controller".into(),
+        })),
+        wake_worker,
+        recording: Arc::new(Mutex::new(None)),
+    };
+    lease.controller_lost();
+    for link in links.values() {
+        link.controller_unavailable("Waiting for the assigned controller".into());
+    }
+    let worker = supervisor.clone();
+    let thread = thread::spawn(move || {
+        let listener = runtime.spawn(async move {
+            if let Err(error) = server
+                .add_service(ControllerLinkServer::new(ingress))
+                .serve_with_incoming(TcpListenerStream::new(listener))
+                .await
+            {
+                tracing::error!(%error, "Remote controller listener stopped");
+            }
+        });
+        while !shutdown.load(Ordering::Acquire) {
+            let connection = match accepted.recv_timeout(POLL_INTERVAL) {
+                Ok(connection) => connection,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            worker.set_phase(ControllerPhase::Starting);
+            let instance = connection.instance();
+            let reason = serve_connected_controller(
+                connection,
+                instance,
+                &mut session,
+                &links,
+                &lease,
+                &shutdown,
+                &worker,
+            )
+            .err()
+            .unwrap_or_else(|| "Controller shut down cleanly".into());
+            lease.controller_lost();
+            for link in links.values() {
+                link.controller_unavailable(reason.clone());
+            }
+            worker.set_phase(ControllerPhase::AwaitingRemote { reason });
+        }
+        listener.abort();
+    });
+    Ok((supervisor, thread))
+}
+
 fn start_connection(
     process: &mut ControllerProcess,
     shutdown: &AtomicBool,
     startup_timeout: Duration,
-) -> Result<std::os::unix::net::UnixStream, String> {
+) -> Result<crate::controller_grpc::ServerConnection, String> {
     let started = Instant::now();
     while !shutdown.load(Ordering::Acquire) {
         if let Some(socket) = process.try_accept().map_err(|error| format!("{error:#}"))? {

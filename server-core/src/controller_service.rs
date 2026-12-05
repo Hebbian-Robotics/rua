@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(test)]
 use std::net::{Shutdown, TcpStream};
+#[cfg(test)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,9 +15,10 @@ use hebbian_contracts::{Event, RejectionReason};
 use crate::control_link::Link;
 use crate::control_link::LinkHandle;
 use crate::controller_bridge::ServerSession;
+#[cfg(test)]
+use crate::controller_transport::ControllerTransport;
 use crate::controller_transport::{
-    ControllerAnswer, ControllerEvent, ControllerInstanceId, ControllerMessage,
-    ControllerRequestId, ControllerTransport,
+    ControllerAnswer, ControllerEvent, ControllerInstanceId, ControllerMessage, ControllerRequestId,
 };
 use crate::lease::Lease;
 
@@ -31,7 +34,13 @@ const CONTROLLER_SHUTDOWN_TIMEOUT: Duration =
 
 // CONSTRAINT: Clones share one blocking connection. Closing any clone must wake
 // a reader blocked on another clone. The caller authenticates the connected peer.
-pub trait ControllerConnection: Read + Write + Send + 'static {
+pub trait ControllerConnection: Send + 'static {
+    fn send_message(
+        &mut self,
+        instance: ControllerInstanceId,
+        message: ControllerMessage,
+    ) -> io::Result<()>;
+    fn receive_message(&mut self, instance: ControllerInstanceId) -> io::Result<ControllerMessage>;
     fn duplicate(&self) -> io::Result<Self>
     where
         Self: Sized;
@@ -39,7 +48,20 @@ pub trait ControllerConnection: Read + Write + Send + 'static {
     fn close(&self) -> io::Result<()>;
 }
 
+#[cfg(test)]
 impl ControllerConnection for UnixStream {
+    fn send_message(
+        &mut self,
+        instance: ControllerInstanceId,
+        message: ControllerMessage,
+    ) -> io::Result<()> {
+        ControllerTransport::new(self, instance).send(message)
+    }
+
+    fn receive_message(&mut self, instance: ControllerInstanceId) -> io::Result<ControllerMessage> {
+        ControllerTransport::new(self, instance).receive()
+    }
+
     fn duplicate(&self) -> io::Result<Self> {
         self.try_clone()
     }
@@ -53,7 +75,20 @@ impl ControllerConnection for UnixStream {
     }
 }
 
+#[cfg(test)]
 impl ControllerConnection for TcpStream {
+    fn send_message(
+        &mut self,
+        instance: ControllerInstanceId,
+        message: ControllerMessage,
+    ) -> io::Result<()> {
+        ControllerTransport::new(self, instance).send(message)
+    }
+
+    fn receive_message(&mut self, instance: ControllerInstanceId) -> io::Result<ControllerMessage> {
+        ControllerTransport::new(self, instance).receive()
+    }
+
     fn duplicate(&self) -> io::Result<Self> {
         self.try_clone()
     }
@@ -150,9 +185,9 @@ fn read_controller_messages(
 ) -> Receiver<io::Result<ControllerMessage>> {
     let (incoming, messages) = sync_channel(OUTBOUND_CAPACITY);
     thread::spawn(move || {
-        let mut reader = ControllerTransport::new(socket, instance);
+        let mut reader = socket;
         loop {
-            let received = reader.receive();
+            let received = reader.receive_message(instance);
             let failed = received.is_err();
             if incoming.send(received).is_err() || failed {
                 break;
@@ -235,7 +270,7 @@ pub fn serve_server_connection(
         return Err(error);
     }
     on_ready(ReadyController { _verified: () });
-    let mut writer = ControllerTransport::new(writer_socket, instance);
+    let mut writer = writer_socket;
     let started_at = Instant::now();
     let mut feedback_times: BTreeMap<String, Option<Instant>> =
         links.keys().map(|name| (name.clone(), None)).collect();
@@ -255,7 +290,7 @@ pub fn serve_server_connection(
                 if let Some(on_unavailable) = on_unavailable.take() {
                     on_unavailable();
                 }
-                if let Err(error) = writer.send(ControllerMessage::Shutdown) {
+                if let Err(error) = writer.send_message(instance, ControllerMessage::Shutdown) {
                     return if controller_connection_closed(&error) {
                         Ok(())
                     } else {
@@ -266,7 +301,7 @@ pub fn serve_server_connection(
             } else {
                 check_feedback_deadlines(&feedback_times, links, started_at)?;
                 if let Some(message) = session.next_message() {
-                    writer.send(message)?;
+                    writer.send_message(instance, message)?;
                 }
             }
             match messages.recv_timeout(SERVER_POLL) {
@@ -354,7 +389,8 @@ fn forward_events(
 }
 
 fn write_controller_messages(
-    mut transport: ControllerTransport<impl Write>,
+    mut transport: impl ControllerConnection,
+    instance: ControllerInstanceId,
     messages: std::sync::mpsc::Receiver<ControllerMessage>,
     arms: &BTreeMap<String, LinkHandle>,
     ready_to_accept: &AtomicBool,
@@ -365,7 +401,7 @@ fn write_controller_messages(
     let mut ready = false;
     for message in messages {
         if ready {
-            transport.send(message)?;
+            transport.send_message(instance, message)?;
             continue;
         }
         match message {
@@ -425,12 +461,12 @@ fn write_controller_messages(
         }
         if awaiting.is_empty() {
             ready_to_accept.store(true, Ordering::Release);
-            transport.send(ControllerMessage::Ready)?;
+            transport.send_message(instance, ControllerMessage::Ready)?;
             for event in startup_events.drain(..) {
-                transport.send(event)?;
+                transport.send_message(instance, event)?;
             }
             for (_, (_, sample)) in std::mem::take(&mut first_samples) {
-                transport.send(sample)?;
+                transport.send_message(instance, sample)?;
             }
             ready = true;
         }
@@ -441,7 +477,8 @@ fn write_controller_messages(
 // ROBOT-SAFETY: Stop the control loop when the controller transport returns, including on protocol failure.
 #[expect(
     clippy::needless_pass_by_value,
-    reason = "This session owns and shuts down the connected socket on return."
+    clippy::too_many_lines,
+    reason = "This function owns the connected controller lifecycle and its cleanup."
 )]
 pub fn serve_controller(
     socket: impl ControllerConnection,
@@ -461,10 +498,13 @@ pub fn serve_controller(
     let writer_ready = Arc::clone(&ready_to_accept);
     // CONSTRAINT: The supervisor ends the process if a stalled loop prevents transport shutdown.
     thread::spawn(move || {
-        let transport = ControllerTransport::new(writer_socket, instance);
-        if let Err(error) =
-            write_controller_messages(transport, messages, &writer_arms, &writer_ready)
-        {
+        if let Err(error) = write_controller_messages(
+            writer_socket,
+            instance,
+            messages,
+            &writer_arms,
+            &writer_ready,
+        ) {
             tracing::error!(%error, "Controller output failed");
             close_connection(&writer_failure_socket, &writer_stop);
         }
@@ -480,13 +520,13 @@ pub fn serve_controller(
         );
         subscriptions.push((link.clone(), client));
     }
-    let mut reader = ControllerTransport::new(socket.duplicate()?, instance);
+    let mut reader = socket.duplicate()?;
     let mut last_request: Option<ControllerRequestId> = None;
     let result = loop {
         if stopped.load(Ordering::Acquire) {
             break Err(io::Error::other("Controller event transport stopped"));
         }
-        let (request_id, arm, request) = match reader.receive() {
+        let (request_id, arm, request) = match reader.receive_message(instance) {
             Ok(ControllerMessage::Shutdown) => {
                 shutdown_requested.store(true, Ordering::Release);
                 continue;

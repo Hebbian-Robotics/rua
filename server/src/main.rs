@@ -26,10 +26,10 @@ fn main() -> anyhow::Result<()> {
         .with_ansi(false)
         .init();
     match Arguments::parse().command {
-        Command::Serve { arguments, web } => serve::serve(arguments, web.settings()),
+        Command::Serve { arguments, web } => serve::serve(*arguments, web.settings()),
         Command::Controller {
             arms,
-            server_socket,
+            server_endpoint,
             server_pid,
             instance,
             socket_directory,
@@ -37,7 +37,7 @@ fn main() -> anyhow::Result<()> {
             hardware,
         } => run::run_configured(
             &run::load_arms(&arms)?,
-            &server_socket,
+            &server_endpoint,
             server_pid,
             instance,
             socket_directory,
