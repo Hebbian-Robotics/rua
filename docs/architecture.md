@@ -58,6 +58,14 @@ slows an active trajectory and includes that pacing in its fault diagnostics.
 SO-101 hardware uses slowdown. Simulator and stand-in trajectories advance
 at their planned rate. All three retain tracking fault limits.
 
+For local operation the server launches its controller and connects over a Unix
+socket. The [controller session](../server-core/src/controller_service.rs)
+runs the same framed protocol over an already-connected stream. Controller
+readiness, feedback deadlines, and disconnect fencing belong to that session.
+Local process launch and guard recovery stay with the server's supervisor.
+Remote controller deployment will need separate connection establishment and
+peer authentication.
+
 The [SO-101 driver adapter](../server-core/src/so101/driver.rs) opens the
 hardware plant, supplies bus timing, and connects the independent guard to the
 servo bus. The shared guard manages readiness, takeover, and torque release.
