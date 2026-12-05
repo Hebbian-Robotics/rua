@@ -22,21 +22,20 @@ pub(crate) enum Command {
     /// recordings and lease routes.
     Serve {
         #[command(flatten)]
-        arguments: serve::ServeArguments,
+        arguments: Box<serve::ServeArguments>,
         #[command(flatten)]
         web: WebArguments,
     },
-    /// Internal motor-controller child, started by the server supervisor.
-    #[command(hide = true)]
+    /// Run the motor controller and attach it to a RUA server.
     Controller {
         #[arg(long = "arm", required = true, value_parser = parse_arm)]
         arms: Vec<(String, PathBuf)>,
         #[arg(long)]
-        server_socket: PathBuf,
+        server_endpoint: String,
         #[arg(long)]
-        server_pid: u32,
+        server_pid: Option<u32>,
         #[arg(long)]
-        instance: uuid::Uuid,
+        instance: Option<uuid::Uuid>,
         #[arg(long)]
         socket_directory: Option<PathBuf>,
         #[arg(long, default_value_t = crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS)]

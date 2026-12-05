@@ -12,9 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hebbian_contracts::{ArmMode, Command as ArmCommand, Event};
+use hebbian_rua_core::controller_service::ControllerConnection;
 use hebbian_rua_core::controller_transport::{
     ControllerAnswer, ControllerEvent, ControllerMessage, ControllerRequest, ControllerRequestId,
-    ControllerTransport,
 };
 use hebbian_rua_server::controller_process::{ControllerLaunch, ControllerProcess, PlantSelection};
 
@@ -66,7 +66,6 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
     let child = ControllerProcess::start(&ControllerLaunch {
         executable: executable.into(),
         arms: vec![("arm".into(), config_path)],
-        work_directory: temporary.path().into(),
         plant: PlantSelection::NoPhysicsStandIn { lag_seconds: 0.05 },
     })
     .unwrap();
@@ -86,31 +85,32 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
             Err(error) => panic!("accept controller: {error:#}"),
         }
     };
-    socket
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
-    let mut server = ControllerTransport::new(socket, child.0.instance());
+    let mut server = socket;
+    let instance = child.0.instance();
     loop {
-        if matches!(server.receive().unwrap(), ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ArmMode::Disabled))
+        if matches!(server.receive_message(instance).unwrap(), ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ArmMode::Disabled))
         {
             break;
         }
         assert!(Instant::now() < deadline, "no disabled feedback");
     }
     server
-        .send(ControllerMessage::Request {
-            request_id: ControllerRequestId(0),
-            arm: "arm".into(),
-            request: ControllerRequest::Submit {
-                command: ArmCommand::Enable,
-                trace_context: None,
+        .send_message(
+            instance,
+            ControllerMessage::Request {
+                request_id: ControllerRequestId(0),
+                arm: "arm".into(),
+                request: ControllerRequest::Submit {
+                    command: ArmCommand::Enable,
+                    trace_context: None,
+                },
             },
-        })
+        )
         .unwrap();
     let mut accepted = false;
     let mut enabled = false;
     while !accepted || !enabled {
-        match server.receive().unwrap() {
+        match server.receive_message(instance).unwrap() {
             ControllerMessage::Answer {
                 request_id: ControllerRequestId(0),
                 answer: ControllerAnswer::Submitted(_),
@@ -123,7 +123,7 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
         }
         assert!(Instant::now() < deadline, "controller did not enable");
     }
-    drop(server);
+    server.close().unwrap();
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
             assert!(!status.success());
@@ -162,11 +162,12 @@ async fn controller_exits_when_server_dies_during_the_simulator_handshake()
     let mut server = tokio::process::Command::new("sh")
         .args([
             "-c",
-            r#""$1" controller --server-pid "$$" --server-socket "$2" --instance "$3" --arm "$4" --socket-directory "$5" & echo $!; wait"#,
+            r#""$1" controller --server-pid "$$" --server-endpoint "$2" --instance "$3" --arm "$4" --socket-directory "$5" & echo $!; wait"#,
             "server-supervisor",
         ])
         .arg(executable)
-        .arg(temporary.path().join("server.sock"))
+        .arg("http://127.0.0.1:1")
+        .env("RUA_CONTROLLER_CREDENTIAL", "test-launch-credential")
         .arg(uuid::Uuid::new_v4().to_string())
         .arg(format!("arm={}", config_path.display()))
         .arg(temporary.path())

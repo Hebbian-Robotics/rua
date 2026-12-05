@@ -26,6 +26,42 @@ profile or environment changes. A graceful shutdown can attempt to return to
 the recorded rest pose before releasing torque. See
 [failure handling](control-invariants.md#failure-responses).
 
+### Run the controller on the arm's computer
+
+By default, RUA starts the controller automatically over loopback and runs
+offline. For a hosted server, configure one RUA server per station. Use an
+explicit robot profile and make the station calibration available when preparing
+its configuration. The station's work directory contains a generated JSON file
+for each arm. Copy those files to the arm computer and verify that the serial
+device paths match that computer.
+
+Provision a distinct random UUID v4 for each station's controller and inject it
+as `RUA_CONTROLLER_CREDENTIAL` on the server and the arm computer. Keep this
+credential separate from participant API keys. On the server, use a certificate
+for the controller hostname that the arm computer trusts.
+
+```sh
+hebbian-rua-server serve --profile /path/to/station.toml \
+  --work-directory /path/to/station-work \
+  --controller-listen 0.0.0.0:8793 \
+  --controller-tls-cert /path/to/fullchain.pem \
+  --controller-tls-key /path/to/private-key.pem
+```
+
+On the computer with the USB servo adapter, start the controller with each arm
+assigned to that station.
+
+```sh
+hebbian-rua-server controller --server-endpoint https://station.example.com:8793 \
+  --hardware --arm arm=/path/to/arm.json
+```
+
+The controller initiates the connection, so it needs outbound TCP access to the
+TLS listener. The public HTTP API and team routing still use their existing
+addresses. The controller exits on a lost server connection. Before restarting
+it on the arm computer, follow the arm recovery procedure. The server waits for
+fresh disabled feedback and revokes the previous control lease on disconnect.
+
 ### Check a running server
 
 ```sh
