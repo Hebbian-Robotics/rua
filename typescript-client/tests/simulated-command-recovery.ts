@@ -9,8 +9,8 @@ assert.ok(
     operation === "compiled_sequence",
 );
 
-let selectedStation = serverUrl;
-const connection = createRuaClient(() => selectedStation, "agent");
+let selectedServer = serverUrl;
+const connection = createRuaClient(() => selectedServer, "agent");
 try {
   await connection.waitUntilConnected();
   const lease = await connection.acquireLease("lost reply test");
@@ -45,7 +45,7 @@ try {
           return await fetchFromNetwork(input, init);
         } catch (error) {
           if (new URL(String(input)).pathname === submissionPath) {
-            selectedStation = "http://127.0.0.1:1";
+            selectedServer = "http://127.0.0.1:1";
             gripper.gripper_opening = 0;
             revisions[arm] = currentArm.revision + 1;
           }
@@ -60,7 +60,7 @@ try {
           return await execution.wait();
         } finally {
           globalThis.fetch = fetchFromNetwork;
-          selectedStation = serverUrl;
+          selectedServer = serverUrl;
         }
       })();
       assert.equal(sequence.phase.state, "completed");

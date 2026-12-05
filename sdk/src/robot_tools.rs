@@ -16,7 +16,7 @@ use crate::job_images::{JobImageSelection, JobImages};
 use crate::tool_operations::{ToolOperation, ToolOperationAnswer};
 use crate::{CommandOptions, Error, LeaseGuard};
 
-/// A model-produced call. Arguments are parsed before any station operation.
+/// A model-produced call. Arguments are parsed before any server operation.
 #[derive(Debug, Clone)]
 pub struct RobotToolCall {
     pub id: String,
@@ -24,7 +24,7 @@ pub struct RobotToolCall {
     pub arguments: Value,
 }
 
-/// An expected outcome of a call, retaining full payloads in original station units.
+/// An expected outcome of a call, retaining full payloads in original server units.
 #[derive(Debug)]
 pub enum RobotToolOutcome {
     Returned(Value),
@@ -64,7 +64,7 @@ impl RobotToolResult {
         }
     }
 
-    /// Complete station payload in original units, or the execution error/refusal.
+    /// Complete server payload in original units, or the execution error/refusal.
     /// Pass this value to a custom formatter without changing the outcome variant.
     #[must_use]
     pub fn data(&self) -> Value {
@@ -90,11 +90,11 @@ impl RobotToolResult {
     }
 }
 
-/// Current station data and the conventions needed to interpret tool calls.
+/// Current server data and the conventions needed to interpret tool calls.
 #[derive(Debug, serde::Serialize)]
 pub struct RobotContext {
     pub conventions: Value,
-    pub station: Value,
+    pub server: Value,
 }
 
 /// A tool controller bound to an existing lease and default arm.
@@ -103,7 +103,7 @@ pub struct RobotTools<Guard> {
     lease: Guard,
     arm: String,
     descriptions: BTreeMap<String, String>,
-    sequence: JobToolConfiguration,
+    job: JobToolConfiguration,
     capabilities: Vec<hebbian_contracts::RobotToolCapability>,
     cameras: Vec<String>,
     optional_cameras: Vec<String>,
@@ -120,7 +120,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             cameras: Vec::new(),
             optional_cameras: Vec::new(),
             job_images: JobImages::default(),
-            sequence: JobToolConfiguration::default(),
+            job: JobToolConfiguration::default(),
             capabilities: hebbian_contracts::default_robot_tool_mapping(
                 hebbian_contracts::all_robot_tool_capabilities(),
             ),
@@ -152,15 +152,15 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
     }
 
     /// # Errors
-    /// The sequence configuration enables no actions or has invalid arm names.
-    pub fn with_job(mut self, sequence: JobToolConfiguration) -> std::result::Result<Self, String> {
-        sequence.validate()?;
+    /// The job configuration enables no actions or has invalid arm names.
+    pub fn with_job(mut self, job: JobToolConfiguration) -> std::result::Result<Self, String> {
+        job.validate()?;
         for capability in &mut self.capabilities {
             if let hebbian_contracts::RobotToolCapability::Job(configuration) = capability {
-                configuration.clone_from(&sequence);
+                configuration.clone_from(&job);
             }
         }
-        self.sequence = sequence;
+        self.job = job;
         Ok(self)
     }
 
@@ -172,7 +172,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             .filter(|capability| operations.contains(&capability.operation()))
             .map(|capability| match capability {
                 hebbian_contracts::RobotToolCapability::Job(_) => {
-                    hebbian_contracts::RobotToolCapability::Job(self.sequence.clone())
+                    hebbian_contracts::RobotToolCapability::Job(self.job.clone())
                 }
                 other => other,
             })
@@ -180,10 +180,10 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         self
     }
 
-    /// Transform capabilities while sharing the same station and lease.
+    /// Transform capabilities while sharing the same server and lease.
     ///
     /// # Errors
-    /// The transformation repeats a tool or leaves an invalid sequence definition.
+    /// The transformation repeats a tool or leaves an invalid job definition.
     pub fn map_tools(
         mut self,
         transform: impl FnOnce(
@@ -198,9 +198,9 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             if !seen_operations.insert(operation) {
                 return Err("A tool appears more than once".into());
             }
-            if let RobotToolCapability::Job(sequence) = capability {
-                sequence.validate()?;
-                self.sequence.clone_from(sequence);
+            if let RobotToolCapability::Job(job) = capability {
+                job.validate()?;
+                self.job.clone_from(job);
             }
         }
         self.capabilities = transformed;
@@ -215,11 +215,11 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
     }
 
     /// # Panics
-    /// Panics if the built-in catalog cannot describe a selected operation or a validated sequence.
+    /// Panics if the built-in catalog cannot describe a selected operation or a validated job.
     #[must_use]
     #[expect(
         clippy::expect_used,
-        reason = "All sequence configurations are validated before storage."
+        reason = "All job configurations are validated before storage."
     )]
     pub fn definitions(&self) -> Vec<RobotToolDefinition> {
         self.capabilities
@@ -227,7 +227,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             .map(|capability| {
                 let mut definition = capability
                     .definition()
-                    .expect("validated sequence configuration");
+                    .expect("validated job configuration");
                 if let Some(description) = self.descriptions.get(definition.name) {
                     definition.description.clone_from(description);
                 }
@@ -236,14 +236,14 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             .collect()
     }
 
-    /// Read the current station context and shared robot conventions.
+    /// Read the current server context and shared robot conventions.
     ///
     /// # Errors
-    /// Returns a station connection error when state is unavailable.
+    /// Returns a server connection error when state is unavailable.
     pub async fn context(&self) -> crate::Result<RobotContext> {
         Ok(RobotContext {
             conventions: robot_tool_context(),
-            station: crate::response_format::concise_response(
+            server: crate::response_format::concise_response(
                 serde_json::to_value(self.lease.client().state().await?)
                     .map_err(|error| Error::Connection(error.to_string()))?,
             ),
@@ -253,7 +253,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
     /// Execute one call and wait for its individual operation to finish.
     ///
     /// # Errors
-    /// Returns a connection, HTTP, or timeout error when the station cannot be reached.
+    /// Returns a connection, HTTP, or timeout error when the server cannot be reached.
     pub async fn execute(
         &self,
         call: RobotToolCall,
@@ -272,10 +272,10 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                 });
             }
         };
-        let station = self.lease.client();
+        let server = self.lease.client();
         let answer = match operation {
             ToolOperation::PosePreviews { poses } => ToolOperationAnswer::PosePreviews {
-                results: station
+                results: server
                     .preview_pose_candidates(
                         &self.arm,
                         poses.into_iter().map(|pose| (None, pose)).collect(),
@@ -316,13 +316,13 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
             ToolOperation::Job { job } => {
-                let outcome = self.run_sequence(&call.id, job, options).await?;
+                let outcome = self.run_job(&call.id, job, options).await?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
             ToolOperation::Stop { arm } => {
                 let outcome = single_command_outcome(
                     &arm,
-                    station.run_with(&arm, RobotCommand::Stop, options).await,
+                    server.run_with(&arm, RobotCommand::Stop, options).await,
                 )?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
@@ -337,7 +337,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                 return self.observe_tool(call.id, source, wait_seconds).await;
             }
             ToolOperation::DescribeRobot => {
-                let data = serde_json::to_value(station.describe_robot().await?)
+                let data = serde_json::to_value(server.describe_robot().await?)
                     .map_err(|error| Error::Connection(error.to_string()))?;
                 return Ok(RobotToolResult::new(
                     call.id,
@@ -369,8 +369,8 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             }
             return Ok(self.history_observation(call_id));
         }
-        let station = self.lease.client();
-        let (state, frames) = match station
+        let server = self.lease.client();
+        let (state, frames) = match server
             .capture_observation_http(&ObservationRequest {
                 arms: Vec::new(),
                 wait: None,
@@ -456,7 +456,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             .map(|(index, image)| {
                 (
                     format!(
-                        "Sequence {} image {}: {}, +{:.3}s, {}; retrieved {:?} Unix seconds",
+                        "Job run {} image {}: {}, +{:.3}s, {}; retrieved {:?} Unix seconds",
                         history.call_id,
                         index + 1,
                         image.camera,
@@ -485,7 +485,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         }
     }
 
-    async fn run_sequence(
+    async fn run_job(
         &self,
         call_id: &str,
         request: Job,
@@ -547,7 +547,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         let history = self
             .lease
             .client()
-            .get_job_camera_history(selection.execution_id());
+            .get_job_camera_history(selection.job_run_id());
         if let Ok(Ok(Some(history))) =
             tokio::time::timeout(std::time::Duration::from_secs(2), history).await
         {
@@ -696,14 +696,13 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                 })?
             }
             ToolOperationAnswer::Job { execution } => {
-                let sequence = execution.wait().await?;
-                let incomplete = !matches!(sequence.phase, JobRunPhase::Completed);
-                let value = serde_json::to_value(&sequence).map_err(|error| {
+                let job = execution.wait().await?;
+                let incomplete = !matches!(job.phase, JobRunPhase::Completed);
+                let value = serde_json::to_value(&job).map_err(|error| {
                     Error::Connection(format!("cannot serialize tool result: {error}"))
                 })?;
                 return Ok(classify_motion_outcome(
-                    sequence
-                        .steps
+                    job.steps
                         .iter()
                         .flatten()
                         .filter_map(|record| record.record.outcome()),
@@ -799,26 +798,26 @@ fn classify_motion_outcome(
     }
 }
 
-/// Convert explicit robot tool units and inferred variant tags into station JSON.
+/// Convert explicit robot tool units and inferred variant tags into server JSON.
 ///
 /// # Errors
-/// Returns an error for unlabeled station units, invalid numeric conversions,
+/// Returns an error for unlabeled server units, invalid numeric conversions,
 /// or a pose goal missing its orientation.
 pub fn normalize_robot_tool_arguments(mut arguments: Value) -> std::result::Result<Value, String> {
-    convert_model_arguments_to_station_units(&mut arguments)?;
+    convert_model_arguments_to_server_units(&mut arguments)?;
     normalize_arguments(&mut arguments)?;
     Ok(arguments)
 }
 
-// CONSTRAINT: Model-facing units are converted before station variants are parsed.
-fn convert_model_arguments_to_station_units(value: &mut Value) -> std::result::Result<(), String> {
+// CONSTRAINT: Model-facing units are converted before server variants are parsed.
+fn convert_model_arguments_to_server_units(value: &mut Value) -> std::result::Result<(), String> {
     use hebbian_contracts::{MODEL_INPUT_UNITS, ModelInputUnit};
 
     match value {
         Value::Object(object) => {
-            for ModelInputUnit { station_field, .. } in MODEL_INPUT_UNITS {
-                if object.contains_key(station_field) {
-                    return Err(format!("use explicit model units for {station_field}"));
+            for ModelInputUnit { server_field, .. } in MODEL_INPUT_UNITS {
+                if object.contains_key(server_field) {
+                    return Err(format!("use explicit model units for {server_field}"));
                 }
             }
             for (key, child) in &mut *object {
@@ -826,27 +825,27 @@ fn convert_model_arguments_to_station_units(value: &mut Value) -> std::result::R
                     && let Value::Object(targets) = child
                 {
                     for target in targets.values_mut() {
-                        convert_model_arguments_to_station_units(target)?;
+                        convert_model_arguments_to_server_units(target)?;
                     }
                 } else {
-                    convert_model_arguments_to_station_units(child)?;
+                    convert_model_arguments_to_server_units(child)?;
                 }
             }
             for ModelInputUnit {
                 model_field,
-                station_field,
-                scale_to_station,
+                server_field,
+                scale_to_server,
             } in MODEL_INPUT_UNITS
             {
                 if let Some(mut field) = object.remove(model_field) {
-                    scale_argument(&mut field, scale_to_station)?;
-                    object.insert(station_field.into(), field);
+                    scale_argument(&mut field, scale_to_server)?;
+                    object.insert(server_field.into(), field);
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                convert_model_arguments_to_station_units(item)?;
+                convert_model_arguments_to_server_units(item)?;
             }
         }
         _ => {}
@@ -873,7 +872,7 @@ fn scale_argument(value: &mut Value, factor: f64) -> std::result::Result<(), Str
     Ok(())
 }
 
-// CONSTRAINT: The station uses tagged variants while models may omit tags whose fields identify them.
+// CONSTRAINT: The server uses tagged variants while models may omit tags whose fields identify them.
 fn normalize_arguments(value: &mut Value) -> std::result::Result<(), String> {
     match value {
         Value::Object(object) => {
@@ -944,13 +943,13 @@ mod outcome_tests {
     use hebbian_contracts::ArmRecord;
 
     #[test]
-    fn tool_input_units_match_the_station_contract() {
+    fn tool_input_units_match_the_server_contract() {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../../tests/fixtures/model-input-units.json"))
                 .unwrap();
         let mut arguments = fixture["arguments"].clone();
-        super::convert_model_arguments_to_station_units(&mut arguments).unwrap();
-        assert_eq!(arguments, fixture["station_command"]);
+        super::convert_model_arguments_to_server_units(&mut arguments).unwrap();
+        assert_eq!(arguments, fixture["server_command"]);
     }
 
     #[test]

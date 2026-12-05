@@ -16,8 +16,8 @@ from hebbian_rua.client.llm.tool_catalog import (
 )
 from hebbian_rua.client.llm.types import RobotToolCall, RobotToolResult, RobotToolSpec
 from hebbian_rua.client.rua_client import Lease, RuaClient
-from tests.fixture_station import ARM
-from tests.fixture_station_http import scripted_http_station
+from tests.fixture_server import ARM
+from tests.fixture_server_http import scripted_http_server
 
 # CONSTRAINT: The JSON Schema keywords the tools use today, all accepted by the Anthropic,
 # OpenAI and Gemini APIs. A new keyword fails here, so someone checks it against
@@ -81,9 +81,9 @@ def robot() -> Iterator[RobotTools]:
     stack = AsyncExitStack()
 
     async def acquire() -> tuple[RuaClient, Lease]:
-        station = await stack.enter_async_context(scripted_http_station())
-        station.grant_lease.set()
-        client = await stack.enter_async_context(RuaClient(station.url))
+        server = await stack.enter_async_context(scripted_http_server())
+        server.grant_lease.set()
+        client = await stack.enter_async_context(RuaClient(server.url))
         lease = await stack.enter_async_context(client.holding_lease("model tools"))
         return client, lease
 
@@ -166,7 +166,7 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
 
 def test_custom_description_is_scoped_to_one_model_tool_view(robot: RobotTools) -> None:
     customized = RobotTools(
-        robot.station,
+        robot.server,
         robot.lease,
         ARM,
         descriptions={"set_arm_gripper": "Close the inspection gripper"},
@@ -215,15 +215,13 @@ def test_concise_views_match_the_shared_examples() -> None:
         (Path(__file__).parent / "fixtures/model-concise.json").read_text()
     )
     for fixture in fixtures:
-        keep_station_context = fixture["keep_station_context"]
+        keep_server_context = fixture["keep_server_context"]
         assert (
-            concise_output(fixture["input"], keep_station_context=keep_station_context)
+            concise_output(fixture["input"], keep_server_context=keep_server_context)
             == fixture["concise"]
         ), fixture["name"]
         assert (
-            concise_response(
-                fixture["input"], keep_station_context=keep_station_context
-            )
+            concise_response(fixture["input"], keep_server_context=keep_server_context)
             == fixture["expected"]
         ), fixture["name"]
 
@@ -343,7 +341,7 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
         assert result.is_error
         assert "not available" in result.text
     named = RobotTools(
-        robot.station,
+        robot.server,
         robot.lease,
         ARM,
         configuration=RobotToolConfiguration(

@@ -17,7 +17,7 @@ import {
   armMotionCommands,
   armPowerCommands,
 } from "./generated/arm-commands.js";
-import { createStationEffectApi } from "./generated/http-routes.js";
+import { createServerEffectApi } from "./generated/http-routes.js";
 import { attempt, runSdkEffect, withUnrefTimers } from "./sdk-effect.js";
 import {
   LeaseHeldElsewhereError,
@@ -25,24 +25,24 @@ import {
   RuaConnectionError,
   RuaHttpError,
   RuaTimeoutError,
-} from "./station-errors.js";
+} from "./server-errors.js";
 import {
-  type IncomingStationMessage,
-  parseStationEvent,
-  readStationEvents,
-  type StationEvent,
-} from "./station-events.js";
+  type IncomingServerMessage,
+  parseServerEvent,
+  readServerEvents,
+  type ServerEvent,
+} from "./server-events.js";
 import {
   canInstallLease,
-  initialStationLifecycle,
-  type StationLifecycleEvent,
-  transitionStationLifecycle,
-} from "./station-lifecycle.js";
+  initialServerLifecycle,
+  type ServerLifecycleEvent,
+  transitionServerLifecycle,
+} from "./server-lifecycle.js";
 import {
-  provideStationHttpClient,
-  runStationEffect,
-  stationRouteUrl,
-} from "./station-request.js";
+  provideServerHttpClient,
+  runServerEffect,
+  serverRouteUrl,
+} from "./server-request.js";
 import {
   type ClientMessage,
   type CommandAnswer,
@@ -61,7 +61,7 @@ import {
   type ServerMessage,
   serverMessageSchema,
   type TraceContext,
-} from "./station-types.js";
+} from "./server-types.js";
 
 type HistorySchemas = import("./generated/api-schemas.js").ApiSchemas;
 export type JobTraceContext = HistorySchemas["JobTraceContext"];
@@ -91,7 +91,7 @@ const TELEMETRY_FLUSH_TIMEOUT_MILLISECONDS = 5_000;
 /** How long a request, or an awaited state, waits before it is given up on. */
 const REPLY_TIMEOUT_MILLISECONDS = 30_000;
 
-class StationReplayGap extends RuaConnectionError {}
+class ServerReplayGap extends RuaConnectionError {}
 
 /** A model loop's run telemetry, in order, each record once. */
 export type RunRecord = Extract<
@@ -121,9 +121,9 @@ export interface ArmCommandOptions {
   readonly operationId?: string;
   /** Aborting cancels this operation and rejects. */
   readonly signal?: AbortSignal;
-  /** Parents the command's span on the station. */
+  /** Parents the command's span on the server. */
   readonly traceContext?: TraceContext;
-  /** Wait for the command's outcome (default), or resolve once the station accepts it. */
+  /** Wait for the command's outcome (default), or resolve once the server accepts it. */
   readonly waitForOutcome?: boolean;
 }
 
@@ -134,7 +134,7 @@ export interface ArmCommandOptions {
  */
 export interface JobRunHandle {
   readonly id: string;
-  readonly stationInstanceId: string;
+  readonly serverInstanceId: string;
   status(): Promise<JobRun>;
   wait(options?: {
     signal?: AbortSignal;
@@ -188,7 +188,7 @@ export interface Lease {
     operationId?: string,
   ): Promise<CommandAnswer>;
   /**
-   * Run a command to its outcome, and until the station's state shows where the
+   * Run a command to its outcome, and until the server's state shows where the
    * arm came to rest. Aborting `signal` cancels the submitted command.
    */
   runCommand(
@@ -215,7 +215,7 @@ export interface Lease {
     expectedRevisions?: Record<string, number>,
     continuation?: import("./generated/api-schemas.js").ApiSchemas["JobContinuation"],
   ): Promise<string>;
-  /** Start an ordered job and return its station-bound handle. */
+  /** Start an ordered job and return its server-bound handle. */
   startJobExecution(
     job: Job,
     captureCameras?: readonly string[],
@@ -227,9 +227,9 @@ export interface Lease {
       traceContext?: JobTraceContext;
     },
   ): Promise<JobRunHandle>;
-  /** Replace a retained execution's unattempted steps and return a station-bound handle. */
+  /** Replace a retained execution's unattempted steps and return a server-bound handle. */
   continueJobExecution(
-    priorExecutionId: string,
+    priorJobRunId: string,
     remaining: Job,
     captureCameras?: readonly string[],
     traceContext?: JobTraceContext,
@@ -260,13 +260,13 @@ export interface Lease {
 }
 
 export interface RuaClient {
-  /** The station HTTP base URL captured when the connection was created. */
+  /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
   /** Connect, and keep reconnecting while the page is open. */
   start(): void;
   close(): void;
   /**
-   * Resolves once connected; rejects at once when the station refuses the
+   * Resolves once connected; rejects at once when the server refuses the
    * connection, and after 10 s when it does not answer.
    */
   waitUntilConnected(): Promise<void>;
@@ -323,7 +323,7 @@ export interface RuaClient {
   ): Promise<
     import("./generated/api-schemas.js").ApiSchemas["JobCameraHistory"] | null
   >;
-  /** Wait for a terminal result. Aborting or timing out ends the wait; cancel the sequence to stop motion. */
+  /** Wait for a terminal result. Aborting or timing out ends the wait; cancel the job run to stop motion. */
   waitForJobRun(
     jobRunId: string,
     options?: { signal?: AbortSignal; timeoutMilliseconds?: number },
@@ -339,7 +339,7 @@ export interface RuaClient {
   /** Take the lease from whoever holds it, stopping every arm first. */
   takeLease(label: string, options?: LeaseOptions): Promise<Lease>;
   /**
-   * Revoke the current holder and wait for the station to confirm the stop.
+   * Revoke the current holder and wait for the server to confirm the stop.
    */
   revokeLease(): Promise<void>;
   /** The latest state, waiting up to 10 s for the first one. */
@@ -416,19 +416,18 @@ export function createRuaClient(
   const runRecordListeners = new Set<(record: RunRecord) => void>();
   const jobRunListeners = new Set<(job: JobRun | null) => void>();
   let latestJobRun: JobRun | null | undefined;
-  const stationAddress =
-    typeof serverUrl === "string" ? serverUrl : serverUrl();
+  const serverAddress = typeof serverUrl === "string" ? serverUrl : serverUrl();
   const connectionListeners = new Set<(connected: boolean) => void>();
   const leaseLostListeners = new Set<() => void>();
   const changeListeners = new Set<() => void>();
-  const api = createStationEffectApi(stationAddress, stationAddress);
+  const api = createServerEffectApi(serverAddress, serverAddress);
   let operationLifetime = new AbortController();
   let runAfter = options.runAfter;
   let runInstance: string | undefined;
   let eventReader: Scope.Closeable | undefined;
   let renewal: Scope.Closeable | undefined;
   let eventCursor: string | null = null;
-  let lifecycle = initialStationLifecycle;
+  let lifecycle = initialServerLifecycle;
   const isClosed = () => lifecycle.connection.kind === "closed";
   const isConnected = () => lifecycle.connection.kind === "streaming";
   const heldLeaseToken = (): string | null =>
@@ -455,7 +454,7 @@ export function createRuaClient(
   ): void {
     if (isClosed()) return;
     startBackground(
-      telemetry.withPermit(send).pipe(provideStationHttpClient),
+      telemetry.withPermit(send).pipe(provideServerHttpClient),
       "Run telemetry unavailable",
       operationLifetime.signal,
     );
@@ -486,9 +485,9 @@ export function createRuaClient(
     );
   }
 
-  function dispatch(event: StationLifecycleEvent): boolean {
+  function dispatch(event: ServerLifecycleEvent): boolean {
     const previous = lifecycle;
-    const next = transitionStationLifecycle(previous, event);
+    const next = transitionServerLifecycle(previous, event);
     if (previous === next) return false;
     lifecycle = next;
 
@@ -503,7 +502,7 @@ export function createRuaClient(
       const reader = eventReader;
       eventReader = undefined;
       operationLifetime.abort(
-        new RuaConnectionError("The station connection is closed"),
+        new RuaConnectionError("The server connection is closed"),
       );
       if (reader) stopScope(reader, "Could not stop the event reader");
     }
@@ -514,7 +513,7 @@ export function createRuaClient(
       if (event.kind === "close") {
         startBackground(
           releaseLease(previous.lease.token, true).pipe(
-            provideStationHttpClient,
+            provideServerHttpClient,
           ),
           "Could not release lease",
         );
@@ -559,7 +558,7 @@ export function createRuaClient(
         if (isClosed()) {
           finish(
             Effect.fail(
-              new RuaConnectionError("The station connection is closed"),
+              new RuaConnectionError("The server connection is closed"),
             ),
           );
           return;
@@ -599,9 +598,9 @@ export function createRuaClient(
     for (const listener of runRecordListeners) listener(record);
   }
 
-  function receive(incoming: IncomingStationMessage): void {
+  function receive(incoming: IncomingServerMessage): void {
     if (incoming.kind === "unknown") {
-      console.warn("Ignoring unknown station event", incoming.wireKind);
+      console.warn("Ignoring unknown server event", incoming.wireKind);
     }
     if (incoming.kind !== "known") return;
     match(incoming.message)
@@ -641,22 +640,19 @@ export function createRuaClient(
       .exhaustive();
   }
 
-  function applyStationEvent(
-    event: StationEvent,
+  function applyServerEvent(
+    event: ServerEvent,
     runStreamInstance: string | null,
     reader: Scope.Closeable,
   ): Effect.Effect<void, unknown> {
     return Effect.gen(function* () {
-      const incoming = yield* attempt(() => parseStationEvent(event));
+      const incoming = yield* attempt(() => parseServerEvent(event));
       if (incoming.kind === "resync_required")
         return yield* Effect.fail(
-          new StationReplayGap("Server event replay requires a snapshot"),
+          new ServerReplayGap("Server event replay requires a snapshot"),
         );
       if (incoming.kind === "ignored_event") {
-        console.warn(
-          "Ignoring unknown station stream event",
-          incoming.wireKind,
-        );
+        console.warn("Ignoring unknown server stream event", incoming.wireKind);
         return;
       }
       if (event.kind === "run" && incoming.kind !== "snapshot") {
@@ -674,7 +670,7 @@ export function createRuaClient(
         if (incoming.kind === "snapshot") {
           latestState = null;
           runAfter ??= incoming.runSequence;
-          runInstance ??= incoming.stationInstanceId;
+          runInstance ??= incoming.serverInstanceId;
           for (const message of incoming.messages) {
             if (eventReader !== reader) return;
             receive(message);
@@ -717,20 +713,20 @@ export function createRuaClient(
                   duration: CONNECT_TIMEOUT_MILLISECONDS,
                   orElse: () =>
                     Effect.fail(
-                      new RuaTimeoutError("Station event handshake timed out"),
+                      new RuaTimeoutError("Server event handshake timed out"),
                     ),
                 }),
               );
             if (response.status < 200 || response.status >= 300)
               return yield* Effect.fail(
                 new RuaConnectionError(
-                  `Station event stream returned ${response.status}`,
+                  `Server event stream returned ${response.status}`,
                 ),
               );
-            const replayGap = yield* readStationEvents(
+            const replayGap = yield* readServerEvents(
               response.stream,
               (event) =>
-                applyStationEvent(
+                applyServerEvent(
                   event,
                   response.headers["x-rua-run-cursor"] ?? null,
                   reader,
@@ -739,49 +735,49 @@ export function createRuaClient(
             ).pipe(
               Effect.as(false),
               Effect.catch((error) =>
-                error instanceof StationReplayGap
+                error instanceof ServerReplayGap
                   ? Effect.succeed(true)
                   : Effect.fail(error),
               ),
             );
             if (!replayGap)
               return yield* Effect.fail(
-                new RuaConnectionError("Station event stream ended"),
+                new RuaConnectionError("Server event stream ended"),
               );
             const retry = eventCursor !== null && !isConnected();
             eventCursor = null;
             if (!retry)
               return yield* Effect.fail(
-                new StationReplayGap("Server event replay requires a snapshot"),
+                new ServerReplayGap("Server event replay requires a snapshot"),
               );
           }),
         );
       }
     }).pipe(
       Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-      provideStationHttpClient,
+      provideServerHttpClient,
     );
   }
 
   function connect(): void {
     if (lifecycle.connection.kind !== "idle" && !isClosed()) return;
-    const url = stationRouteUrl(baseUrl(), "/events");
+    const url = serverRouteUrl(baseUrl(), "/events");
     if (isClosed()) operationLifetime = new AbortController();
     const reader = Scope.makeUnsafe();
     eventReader = reader;
     dispatch({ kind: "start" });
     // WHY: Ending a healthy session starts a fresh retry budget. Opening HTTP
-    // successfully is insufficient until we have applied a station event.
+    // successfully is insufficient until we have applied a server event.
     const fiber = startScoped(
       reader,
       consumeEventStream(url, reader).pipe(
         Effect.catch((error) =>
           Effect.suspend(() => {
             if (eventReader !== reader) return Effect.interrupt;
-            console.warn("Station event stream ended", error);
+            console.warn("Server event stream ended", error);
             dispatch({
               kind: "stream_disconnected",
-              refusal: "The station refused the connection",
+              refusal: "The server refused the connection",
             });
             if (eventReader !== reader) return Effect.interrupt;
             const phase = lifecycle.connection;
@@ -810,7 +806,7 @@ export function createRuaClient(
         ),
         Effect.forever,
       ),
-      "Station event reconnect stopped",
+      "Server event reconnect stopped",
     );
     fiber.addObserver(() => {
       if (eventReader !== reader) return;
@@ -822,7 +818,7 @@ export function createRuaClient(
 
   function ensureConnecting(): void {
     if (isClosed())
-      throw new RuaConnectionError("The station connection is closed");
+      throw new RuaConnectionError("The server connection is closed");
     connect();
   }
 
@@ -920,12 +916,12 @@ export function createRuaClient(
     operationId?: string,
   ): Promise<CommandAnswer> {
     const lifetime = requestSignal(signal);
-    return runStationEffect(
+    return runServerEffect(
       Effect.gen(function* () {
         const token = heldLeaseToken();
         if (token === null && !mayRunWithoutLease)
           return yield* Effect.fail(new LeaseLostError());
-        const { id: server_instance_id } = yield* api.getStationInstance();
+        const { id: server_instance_id } = yield* api.getServerInstance();
         const operation_id = operationId ?? newOperationId();
         const request = yield* attempt(() =>
           submit({ operation_id, server_instance_id }, token),
@@ -967,7 +963,7 @@ export function createRuaClient(
       Effect.timeoutOrElse({
         duration: REPLY_TIMEOUT_MILLISECONDS,
         orElse: () =>
-          Effect.fail(new RuaTimeoutError("Station request timed out")),
+          Effect.fail(new RuaTimeoutError("Server request timed out")),
       }),
     );
   }
@@ -992,7 +988,7 @@ export function createRuaClient(
             server_instance_id,
             lease_token: token,
           })
-          .pipe(provideStationHttpClient),
+          .pipe(provideServerHttpClient),
         "Could not cancel command",
       );
     };
@@ -1037,7 +1033,7 @@ export function createRuaClient(
               completion.pipe(
                 Effect.retry(Schedule.spaced(RECONNECT_CAP_MILLISECONDS)),
                 withUnrefTimers,
-                provideStationHttpClient,
+                provideServerHttpClient,
               ),
             ),
             "Command completion tracking stopped",
@@ -1063,7 +1059,7 @@ export function createRuaClient(
             milliseconds: REPLY_TIMEOUT_MILLISECONDS,
             error: () =>
               new RuaTimeoutError(
-                "Timed out waiting for the station state after command completion",
+                "Timed out waiting for the server state after command completion",
               ),
           },
         );
@@ -1089,12 +1085,12 @@ export function createRuaClient(
     });
   }
 
-  const stationState = Effect.gen(function* () {
+  const serverState = Effect.gen(function* () {
     yield* attempt(ensureConnecting);
     return yield* waitForEffect(() => latestState ?? undefined, {
       milliseconds: CONNECT_TIMEOUT_MILLISECONDS,
       error: () =>
-        new RuaTimeoutError("Timed out waiting for the station state"),
+        new RuaTimeoutError("Timed out waiting for the server state"),
     });
   });
 
@@ -1118,7 +1114,7 @@ export function createRuaClient(
             options.timeoutMilliseconds ?? REPLY_TIMEOUT_MILLISECONDS,
           error: () =>
             new RuaTimeoutError(
-              "Timed out waiting for the awaited station state",
+              "Timed out waiting for the awaited server state",
             ),
         },
       );
@@ -1176,13 +1172,13 @@ export function createRuaClient(
         );
       const lostDuringAcquisition = () =>
         new RuaConnectionError(
-          "The station connection was lost while acquiring the lease",
+          "The server connection was lost while acquiring the lease",
         );
       // WHY: Let a submitted acquisition read its grant even after close so it can release the token.
       return Effect.gen(function* () {
         yield* connected;
         const acquisitionGeneration = lifecycle.generation;
-        const instance = yield* api.getStationInstance();
+        const instance = yield* api.getServerInstance();
         const body = yield* attempt(() =>
           apiSchemas.shape.LeaseAcquireRequest.parse({
             request_id: newOperationId(),
@@ -1289,7 +1285,7 @@ export function createRuaClient(
           .renewLeaseHttp({ lease_token: token })
           .pipe(Effect.timeout(interval));
       }
-    }).pipe(provideStationHttpClient);
+    }).pipe(provideServerHttpClient);
     const scope = Scope.makeUnsafe();
     renewal = scope;
     const fiber = startScoped(scope, renewLease, "Lease renewal failed");
@@ -1299,7 +1295,7 @@ export function createRuaClient(
   }
 
   function baseUrl(): string {
-    return stationAddress;
+    return serverAddress;
   }
 
   function sendAs(
@@ -1358,7 +1354,7 @@ export function createRuaClient(
     );
   }
 
-  function submitSequence<Payload extends object>(
+  function submitJob<Payload extends object>(
     request: Payload,
     submit: (
       submission: Payload & { request_id: string; server_instance_id: string },
@@ -1368,7 +1364,7 @@ export function createRuaClient(
     return Effect.gen(function* () {
       const payload = structuredClone(request);
       const request_id = operationId ?? newOperationId();
-      const { id: server_instance_id } = yield* api.getStationInstance();
+      const { id: server_instance_id } = yield* api.getServerInstance();
       const submission = yield* attempt(() =>
         submit({ ...payload, request_id, server_instance_id }),
       );
@@ -1376,7 +1372,7 @@ export function createRuaClient(
       const reference = `${server_instance_id}~${executionId}`;
       return {
         id: executionId,
-        stationInstanceId: server_instance_id,
+        serverInstanceId: server_instance_id,
         status: () => connection.inspectRun(reference),
         wait: (options?: Parameters<JobRunHandle["wait"]>[0]) =>
           connection.waitForJobRun(reference, options),
@@ -1396,7 +1392,7 @@ export function createRuaClient(
     return Effect.suspend(() => {
       const token = heldLeaseToken();
       if (token === null) return Effect.fail(new LeaseLostError());
-      return submitSequence(
+      return submitJob(
         {
           lease_token: token,
           job,
@@ -1433,7 +1429,7 @@ export function createRuaClient(
     label: string,
     options: LeaseOptions,
   ): Promise<Lease> {
-    const answer = await runStationEffect(requireLease(kind, label, options));
+    const answer = await runServerEffect(requireLease(kind, label, options));
     const token = answer.lease_token;
     const isHeld = () => heldLeaseToken() === token;
     const requireCurrentLease = () => {
@@ -1443,7 +1439,7 @@ export function createRuaClient(
       request: Effect.Effect<Value, unknown, HttpClient.HttpClient>,
       signal?: AbortSignal,
     ) =>
-      runStationEffect(
+      runServerEffect(
         attempt(requireCurrentLease).pipe(
           Effect.andThen(request),
           Effect.mapError((error) =>
@@ -1478,7 +1474,7 @@ export function createRuaClient(
       cancelOperation(operationId) {
         return runLeasedRequest(
           Effect.gen(function* () {
-            const { id: server_instance_id } = yield* api.getStationInstance();
+            const { id: server_instance_id } = yield* api.getServerInstance();
             yield* attempt(requireCurrentLease);
             yield* api.cancelOperationHttp(operationId, {
               server_instance_id,
@@ -1490,7 +1486,7 @@ export function createRuaClient(
       updateStreamGoal(operationId, goal, signal) {
         return runLeasedRequest(
           Effect.gen(function* () {
-            const { id: server_instance_id } = yield* api.getStationInstance();
+            const { id: server_instance_id } = yield* api.getServerInstance();
             yield* attempt(requireCurrentLease);
             const answer = yield* api.updateStreamGoalHttp(operationId, {
               ...goal,
@@ -1509,7 +1505,7 @@ export function createRuaClient(
       finishStream(operationId, signal) {
         return runLeasedRequest(
           Effect.gen(function* () {
-            const { id: server_instance_id } = yield* api.getStationInstance();
+            const { id: server_instance_id } = yield* api.getServerInstance();
             yield* attempt(requireCurrentLease);
             const answer = yield* api.finishStreamHttp(operationId, {
               server_instance_id,
@@ -1565,7 +1561,7 @@ export function createRuaClient(
         traceContext,
       ) {
         return runLeasedRequest(
-          submitSequence(
+          submitJob(
             {
               compilation_id: compilationId,
               continuation: continuation ?? null,
@@ -1597,16 +1593,16 @@ export function createRuaClient(
         );
       },
       continueJobExecution(
-        priorExecutionId,
+        priorJobRunId,
         remaining,
         captureCameras,
         traceContext,
       ) {
         return runLeasedRequest(
-          submitSequence(
+          submitJob(
             {
               lease_token: token,
-              prior_execution_id: priorExecutionId,
+              prior_job_run_id: priorJobRunId,
               remaining,
               trace_context: jobTraceContext(traceContext),
               capture_cameras: captureCameras ? [...captureCameras] : undefined,
@@ -1655,7 +1651,7 @@ export function createRuaClient(
         );
       },
       stopRecording() {
-        return runStationEffect(
+        return runServerEffect(
           ignoreHttpStatus(
             api.stopRecordingForLease({ lease_token: token }),
             409,
@@ -1663,7 +1659,7 @@ export function createRuaClient(
         );
       },
       async return() {
-        if (isHeld()) await runStationEffect(returnLease());
+        if (isHeld()) await runServerEffect(returnLease());
       },
     };
     return lease;
@@ -1683,15 +1679,15 @@ export function createRuaClient(
     waitUntilConnected: () => runSdkEffect(connected, requestSignal()),
     arm: (arm, options = {}) => armPowerCommands(sendAs(arm, options)),
     captureObservation: (selection, signal) =>
-      runStationEffect(
+      runServerEffect(
         api.captureObservationHttp(selection),
         requestSignal(signal),
       ),
     getOperation: (operationId) =>
-      runStationEffect(api.getOperation(operationId), requestSignal()),
-    inspectRun: (id) => runStationEffect(api.inspectRun(id), requestSignal()),
+      runServerEffect(api.getOperation(operationId), requestSignal()),
+    inspectRun: (id) => runServerEffect(api.inspectRun(id), requestSignal()),
     getJobCameraHistory: (id, signal) =>
-      runStationEffect(api.getJobCameraHistory(id), requestSignal(signal)),
+      runServerEffect(api.getJobCameraHistory(id), requestSignal(signal)),
     async waitForJobRun(jobRunId, options = {}) {
       const { signal, timeoutMilliseconds } = options;
       if (
@@ -1715,10 +1711,10 @@ export function createRuaClient(
                   ),
               }),
             );
-      return runStationEffect(wait, requestSignal(signal));
+      return runServerEffect(wait, requestSignal(signal));
     },
     cancelJobRun: (id) =>
-      runStationEffect(
+      runServerEffect(
         ignoreHttpStatus(api.cancelJobRunHttp(id), 404),
         requestSignal(),
       ),
@@ -1730,7 +1726,7 @@ export function createRuaClient(
       };
     },
     preview: (arm, pose) =>
-      runStationEffect(
+      runServerEffect(
         Effect.gen(function* () {
           const response = yield* previewPoses({
             arm,
@@ -1763,35 +1759,35 @@ export function createRuaClient(
         requestSignal(),
       ),
     compileJob: (source) =>
-      runStationEffect(
+      runServerEffect(
         attempt(() => apiSchemas.shape.Job.parse(source)).pipe(
           Effect.flatMap(api.compileJob),
         ),
         requestSignal(),
       ),
     importCompiledJob: (artifact) =>
-      runStationEffect(
+      runServerEffect(
         attempt(() => apiSchemas.shape.CompiledJob.parse(artifact)).pipe(
           Effect.flatMap(api.importCompiledJob),
         ),
         requestSignal(),
       ),
     inspectCompiledJob: (id) =>
-      runStationEffect(api.inspectCompiledJob(id), requestSignal()),
-    describeRobot: () => runStationEffect(api.describeRobot(), requestSignal()),
+      runServerEffect(api.inspectCompiledJob(id), requestSignal()),
+    describeRobot: () => runServerEffect(api.describeRobot(), requestSignal()),
     inspectExecutionTrace: (runId) =>
-      runStationEffect(api.inspectExecutionTrace(runId), requestSignal()),
+      runServerEffect(api.inspectExecutionTrace(runId), requestSignal()),
     previewPoses: (body, signal) =>
-      runStationEffect(previewPoses(body), requestSignal(signal)),
+      runServerEffect(previewPoses(body), requestSignal(signal)),
     acquireLease: (label, leaseOptions = {}) =>
       grantedLease("acquire_lease", label, leaseOptions),
     takeLease: (label, leaseOptions = {}) =>
       grantedLease("take_lease", label, leaseOptions),
     revokeLease: () =>
-      runStationEffect(
+      runServerEffect(
         Effect.gen(function* () {
           const token = heldLeaseToken();
-          const instance = yield* api.getStationInstance();
+          const instance = yield* api.getServerInstance();
           yield* retryOperationEffect(
             api.revokeLeaseHttp({
               request_id: newOperationId(),
@@ -1802,7 +1798,7 @@ export function createRuaClient(
         }),
         requestSignal(),
       ),
-    state: () => runSdkEffect(stationState, requestSignal()),
+    state: () => runSdkEffect(serverState, requestSignal()),
     waitForState: (predicate, options) =>
       runSdkEffect(
         waitForStateEffect(predicate, options),
@@ -1832,19 +1828,19 @@ export function createRuaClient(
       reportTelemetry(api.recordRunEventHttp(event));
     },
     recordAgentHistoryEvent: (event) =>
-      runStationEffect(
+      runServerEffect(
         retryOperationEffect(
           api.recordAgentHistoryEventHttp(structuredClone(event)),
         ),
         requestSignal(),
       ),
     readTaskHistoryEvents: (taskId, after = "0") =>
-      runStationEffect(
+      runServerEffect(
         api.readTaskHistoryEvents(taskId, after),
         requestSignal(),
       ),
     searchHistory: (query) =>
-      runStationEffect(
+      runServerEffect(
         api.searchHistory(apiSchemas.shape.HistoryQuery.parse(query)),
         requestSignal(),
       ),

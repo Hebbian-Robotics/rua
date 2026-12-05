@@ -104,7 +104,7 @@ function ArmModels({
       model.position.set(baseX, baseY, baseZ);
       model.rotation.z = baseYaw;
       // WHY: URDFLoader clamps to the URDF's nominal limits and cloning resets
-      // ignoreLimits; draw the joints the station reports within the arm's calibrated range.
+      // ignoreLimits; draw the joints the server reports within the arm's calibrated range.
       for (const joint of Object.values(model.joints))
         joint.ignoreLimits = true;
     }

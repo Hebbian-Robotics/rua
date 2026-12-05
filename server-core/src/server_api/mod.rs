@@ -1,0 +1,33 @@
+mod admission;
+mod artifact_workspace;
+mod command_service;
+mod commands;
+mod compiled_jobs;
+mod events;
+mod executions;
+mod history_http;
+mod http;
+mod http_state;
+mod interlocks;
+mod job_history;
+mod job_http;
+mod job_images;
+mod model_assets;
+mod runtime;
+mod state;
+mod submissions;
+mod telemetry;
+
+pub use http::{HttpServer, controller_trace_directories, trace_directories};
+pub use job_images::JobCameraSource;
+pub use state::server_state;
+pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};
+
+fn parse_operation_id(
+    value: &str,
+) -> Result<submissions::OperationId, (axum::http::StatusCode, String)> {
+    submissions::OperationId::parse(value).ok_or((
+        axum::http::StatusCode::BAD_REQUEST,
+        "Expected a UUID v4 operation ID".to_owned(),
+    ))
+}

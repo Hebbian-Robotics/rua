@@ -10,11 +10,11 @@ from cyclopts import App, Parameter
 from openai import AsyncOpenAI
 
 from hebbian_rua import RobotTools, RuaClient
-from hebbian_rua.client.contract.station_api import ArmMode
+from hebbian_rua.client.contract.server_api import ArmMode
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.openai import OpenAIRobotTools
 from hebbian_rua.client.rua_client import LeasedArm
-from hebbian_rua.client.station_types import CommandResult
+from hebbian_rua.client.server_types import CommandResult
 
 CLI_HELP = """Inspect Blocks: yes/no questions about blocks on the table.
 
@@ -136,20 +136,20 @@ async def expect(command: Awaitable[CommandResult]) -> None:
 
 
 async def ask(
-    station: RuaClient,
+    server: RuaClient,
     client: AsyncOpenAI,
     model: str,
     workspace: str,
     question: str,
     camera_name: str,
 ) -> None:
-    arm_name = await station.resolve_arm_name()
-    arm = station.arm(arm_name)
-    async with station.holding_lease(question, required_cameras=[camera_name]) as lease:
+    arm_name = await server.resolve_arm_name()
+    arm = server.arm(arm_name)
+    async with server.holding_lease(question, required_cameras=[camera_name]) as lease:
         if (await arm.state()).mode != ArmMode.holding:
             await expect(arm.enable())  # the rest pose becomes the rehome target
         try:
-            robot = RobotTools(station, lease, arm_name, [camera_name])
+            robot = RobotTools(server, lease, arm_name, [camera_name])
             answer, text = await inspect_and_decide(
                 client, robot, model, workspace, question
             )
@@ -167,15 +167,15 @@ command_line = App(help=CLI_HELP, version_flags=())
 @command_line.default
 async def main(
     *,
-    camera: Annotated[str, Parameter(help="Name of the station's wrist camera.")],
+    camera: Annotated[str, Parameter(help="Name of the server's wrist camera.")],
     model: Annotated[str, Parameter(help="OpenAI model ID.")] = "gpt-6.2-astra",
     workspace: Annotated[
         str, Parameter(help="Where questions apply. Objects elsewhere are ignored.")
     ] = DEFAULT_WORKSPACE,
 ) -> None:
     load_environment()
-    async with RuaClient() as station, AsyncOpenAI() as client:
-        await station.camera_jpeg(camera)
+    async with RuaClient() as server, AsyncOpenAI() as client:
+        await server.camera_jpeg(camera)
         while True:
             # No lease is held here; main-thread stdin lets Ctrl-C exit promptly.
             question = input(  # noqa: ASYNC250
@@ -184,7 +184,7 @@ async def main(
             if not question.strip():
                 break
             await ask(
-                station,
+                server,
                 client,
                 model,
                 workspace,

@@ -794,7 +794,7 @@ export const robotToolSpecifications = [
 ];
 export const robotToolContext = {
   frames:
-    "Positions are in the station world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
+    "Positions are in the server world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
   gripper:
     "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. The step speed applies to the arm and gripper and overrides the speed in the goal.",
   limitations:
@@ -811,33 +811,33 @@ export const robotToolContext = {
 export const robotToolInputUnits = [
   {
     model_field: "position_mm",
-    scale_to_station: 0.001,
-    station_field: "position",
+    scale_to_server: 0.001,
+    server_field: "position",
   },
   {
     model_field: "jaw_yaw_degrees",
-    scale_to_station: 0.017453292519943295,
-    station_field: "jaw_yaw_radians",
+    scale_to_server: 0.017453292519943295,
+    server_field: "jaw_yaw_radians",
   },
   {
     model_field: "joints_degrees",
-    scale_to_station: 0.017453292519943295,
-    station_field: "joints",
+    scale_to_server: 0.017453292519943295,
+    server_field: "joints",
   },
   {
     model_field: "max_joint_speed_degrees_per_second",
-    scale_to_station: 0.017453292519943295,
-    station_field: "max_joint_speed",
+    scale_to_server: 0.017453292519943295,
+    server_field: "max_joint_speed",
   },
   {
     model_field: "max_joint_acceleration_degrees_per_second_squared",
-    scale_to_station: 0.017453292519943295,
-    station_field: "max_joint_acceleration",
+    scale_to_server: 0.017453292519943295,
+    server_field: "max_joint_acceleration",
   },
   {
     model_field: "max_joint_jerk_degrees_per_second_cubed",
-    scale_to_station: 0.017453292519943295,
-    station_field: "max_joint_jerk",
+    scale_to_server: 0.017453292519943295,
+    server_field: "max_joint_jerk",
   },
 ] as const;
 export const modelOutputUnits = [
@@ -965,7 +965,6 @@ export const modelResponseFields = {
     "command_id",
     "group_id",
     "stream_command_id",
-    "sequence_id",
     "job_run_id",
     "checkpoints",
     "trace_context",
@@ -981,6 +980,6 @@ export const modelResponseFields = {
     "pose_limited",
     "path_limited",
   ],
+  server_context: ["description", "lease"],
   state: ["robot", "joint_names", "max_joint_speed", "surface_guard"],
-  station_context: ["description", "lease"],
 } as const;

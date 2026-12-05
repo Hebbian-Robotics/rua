@@ -104,7 +104,7 @@ is a current lease handle. Compilation needs no lease; running still requires an
 enabled arm and live admission checks. `connection.inspectCompiledJob(id)` retrieves
 a retained artifact; save its JSON for portable export and load it with
 `connection.importCompiledJob(artifact)`. An optional third argument to
-`lease.startCompiledJobExecution` supplies `{ prior_execution_id, next_step }` for
+`lease.startCompiledJobExecution` supplies `{ prior_job_run_id, next_step }` for
 explicit continuation. See [compilation and artifact semantics](../docs/control-model.md#compile-before-running).
 
 ## Model-facing tools
@@ -216,7 +216,7 @@ customize model-facing text. `robot.tools` contains definitions, `await robot.co
 provides robot facts for your own prompt, and `await robot.execute(calls)` returns
 results with structured `data`, `text`, and outcome flags. Pass a `signal` when
 creating the tools to interrupt the batch and request cancellation of pending
-single-arm and group commands. Action sequences have their own cancellation
+single-arm and group commands. Job runs have their own cancellation
 handle. Calls use `{ id, name,
 arguments }` with parsed JSON arguments. Model inputs use `position_mm`,
 `joints_degrees`, and `max_joint_speed_degrees_per_second`. `data` retains full SI

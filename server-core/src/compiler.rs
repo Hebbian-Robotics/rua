@@ -67,7 +67,7 @@ fn compile_program(
         return Err(CompilationDiagnostic {
             step: None,
             arm: None,
-            detail: "A robot program may contain at most 1024 steps".into(),
+            detail: "A job may contain at most 1024 steps".into(),
         });
     }
     if request.steps.is_empty() {
@@ -253,7 +253,7 @@ fn check_support(
                     }
                 }
             }
-            // WHY: Station targets expose joint moves only when they use the trajectory planner.
+            // WHY: Server targets expose joint moves only when they use the trajectory planner.
             if !target.supports_joints {
                 if minimum_duration_seconds.is_some() {
                     return Err("Timing requires a planned move");

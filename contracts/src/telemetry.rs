@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Maximum number of run events and spans the station can replay per connection.
+/// Maximum number of run events and spans the server can replay per connection.
 pub const MAX_RUN_REPLAY_RECORDS: usize = 4096;
 
 /// Unix nanoseconds, written as a decimal string because they outgrow

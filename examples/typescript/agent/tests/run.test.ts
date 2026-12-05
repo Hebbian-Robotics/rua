@@ -8,9 +8,9 @@ import {
 } from "../src/run.js";
 import {
   ScriptedConversation,
-  ScriptedStation,
+  ScriptedServer,
   turn,
-} from "./station-harness.js";
+} from "./server-harness.js";
 
 const loopConfig: LoopConfig = {
   arm: "follower",
@@ -25,22 +25,22 @@ const loopConfig: LoopConfig = {
 };
 const config: AgentConfig = {
   ...loopConfig,
-  serverUrl: "http://station",
+  serverUrl: "http://server",
   apiKey: "unused",
 };
 
-let station: ScriptedStation;
+let server: ScriptedServer;
 
 beforeEach(() => {
-  station = new ScriptedStation();
-  station.install();
+  server = new ScriptedServer();
+  server.install();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("a task with no arm name uses the station's sole arm", async () => {
+test("a task with no arm name uses the server's sole arm", async () => {
   const commandLine = parseCommandLine(
     [
       "--provider",
@@ -54,7 +54,7 @@ test("a task with no arm name uses the station's sole arm", async () => {
   );
   if (commandLine === "help") throw new Error("expected a task");
   const lines: string[] = [];
-  const outcome = await station.run(
+  const outcome = await server.run(
     runAgent(
       {
         ...commandLine.config,
@@ -76,29 +76,29 @@ test("a task with no arm name uses the station's sole arm", async () => {
     usage: { turns: 1, input_tokens: 10 },
   });
   expect(lines.length).toBeGreaterThan(0);
-  expect(station.eventsOfType("run_started")).toMatchObject([
+  expect(server.eventsOfType("run_started")).toMatchObject([
     { arm: "follower", task: "Touch the block", model: "claude-fable-5-2" },
   ]);
 });
 
-test("a task with no arm name on a multi-arm station requires selection", async () => {
-  station.armNames = ["left", "right"];
+test("a task with no arm name on a multi-arm server requires selection", async () => {
+  server.armNames = ["left", "right"];
   const { arm: _arm, ...unnamedConfig } = config;
-  const outcome = await station.run(runAgent(unnamedConfig));
+  const outcome = await server.run(runAgent(unnamedConfig));
   expect(outcome).toMatchObject({
     kind: "failed",
     reason: "Select an arm from: left, right",
   });
-  expect(station.requests).not.toContain("POST /leases");
+  expect(server.requests).not.toContain("POST /leases");
 });
 
 test("a lost lease is an incomplete run, not a completed one", async () => {
-  const outcome = await station.run(
+  const outcome = await server.run(
     runAgent(config, {
       openConversation: () =>
         new ScriptedConversation([
           () => {
-            station.loseLease();
+            server.loseLease();
             return turn(["stop", {}]);
           },
         ]),
@@ -112,7 +112,7 @@ test("a lost lease is an incomplete run, not a completed one", async () => {
 
 test("aborting stops the arm and ends the run as stopped", async () => {
   const cancellation = new AbortController();
-  const outcome = await station.run(
+  const outcome = await server.run(
     runAgent(config, {
       signal: cancellation.signal,
       openConversation: () =>
@@ -125,12 +125,12 @@ test("aborting stops the arm and ends the run as stopped", async () => {
     }),
   );
   expect(outcome.kind).toBe("stopped");
-  expect(station.leaseStops).toContain("follower");
-  expect(station.returned).toBe(true);
+  expect(server.leaseStops).toContain("follower");
+  expect(server.returned).toBe(true);
 });
 
 test("a loop that throws is a failed outcome, not a rejection", async () => {
-  const outcome = await station.run(
+  const outcome = await server.run(
     runAgent(config, {
       openConversation: () => new ScriptedConversation([new Error("boom")]),
     }),

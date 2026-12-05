@@ -2,7 +2,7 @@ use hebbian_rua_core::{
     config::ControllerConfig,
     control_link::Link,
     lease::{LEASE, Lease},
-    station_api::HttpServer,
+    server_api::HttpServer,
 };
 use hebbian_rua_server::run_telemetry::LiveRunStore;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,7 +57,7 @@ async fn recorder_marks_controller_loss_even_if_telemetry_was_not_received()
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-media"))
         .args(["record", "--room", "test", "--directory"])
         .arg(&recording)
-        .args(["--station-url", "http://127.0.0.1:1"])
+        .args(["--server-url", "http://127.0.0.1:1"])
         .env("LIVEKIT_URL", "ws://127.0.0.1:1")
         .env("LIVEKIT_API_KEY", "test-key")
         .env("LIVEKIT_API_SECRET", "test-secret")
@@ -66,7 +66,7 @@ async fn recorder_marks_controller_loss_even_if_telemetry_was_not_received()
     wait_for_recorded_message(
         &mut child,
         &recording,
-        "/station/recording_errors",
+        "/server/recording_errors",
         |_, _| true,
     )
     .await?;
@@ -109,13 +109,13 @@ async fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomple
     ))?;
     let (link, _endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE)))?;
     link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
-    let server = start_station("127.0.0.1:0".into()).await?;
+    let server = start_server("127.0.0.1:0".into()).await?;
     server.attach_arms(BTreeMap::from([("left".into(), link.handle())]));
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-media"))
         .args(["record", "--room", "test", "--directory"])
         .arg(directory.path().join("recording"))
         .args([
-            "--station-url",
+            "--server-url",
             &format!("http://{}", server.local_address()),
         ])
         .env("LIVEKIT_URL", "ws://127.0.0.1:1")
@@ -124,12 +124,12 @@ async fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomple
         .kill_on_drop(true)
         .spawn()?;
     let recording = directory.path().join("recording");
-    wait_for_recorded_message(&mut child, &recording, "/station/controller", |_, event| {
+    wait_for_recorded_message(&mut child, &recording, "/server/controller", |_, event| {
         event["state"] == "available"
     })
     .await?;
     link.controller_unavailable("Controller exited".into());
-    wait_for_recorded_message(&mut child, &recording, "/station/controller", |_, event| {
+    wait_for_recorded_message(&mut child, &recording, "/server/controller", |_, event| {
         event["state"] == "unavailable"
     })
     .await?;
@@ -143,7 +143,7 @@ async fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomple
     wait_for_recorded_message(
         &mut child,
         &recording,
-        "/station/controller",
+        "/server/controller",
         |timestamp, event| event["state"] == "available" && timestamp >= recovered_after,
     )
     .await?;
@@ -163,7 +163,7 @@ async fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomple
     let messages = mcap::MessageStream::new(&data)?.collect::<Result<Vec<_>, _>>()?;
     let controller_events = messages
         .iter()
-        .filter(|message| message.channel.topic == "/station/controller")
+        .filter(|message| message.channel.topic == "/server/controller")
         .map(|message| serde_json::from_slice::<serde_json::Value>(&message.data))
         .collect::<Result<Vec<_>, _>>()?;
     assert!(
@@ -194,7 +194,7 @@ async fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomple
 }
 
 #[tokio::test]
-async fn unreachable_livekit_and_station_reconnect_preserve_recording()
+async fn unreachable_livekit_and_server_reconnect_preserve_recording()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let mut config = ControllerConfig::parse(include_str!(
@@ -209,7 +209,7 @@ async fn unreachable_livekit_and_station_reconnect_preserve_recording()
     let config = ControllerConfig::try_from(config)?;
     let (link, link_endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE)))?;
     let mut link_endpoint = Some(link_endpoint);
-    let server = start_station("127.0.0.1:0".into()).await?;
+    let server = start_server("127.0.0.1:0".into()).await?;
     let arm_links = BTreeMap::from([("left".into(), link.handle())]);
     server.attach_arms(arm_links.clone());
     let shutdown_requested = Arc::new(AtomicBool::new(false));
@@ -231,7 +231,7 @@ async fn unreachable_livekit_and_station_reconnect_preserve_recording()
         .args(["record", "--room", "test", "--directory"])
         .arg(&recording)
         .args([
-            "--station-url",
+            "--server-url",
             &format!("http://{}", server.local_address()),
         ])
         .env("LIVEKIT_URL", "ws://127.0.0.1:1")
@@ -239,7 +239,7 @@ async fn unreachable_livekit_and_station_reconnect_preserve_recording()
         .env("LIVEKIT_API_SECRET", "test-secret")
         .kill_on_drop(true)
         .spawn()?;
-    wait_for_recorded_message(&mut child, &recording, "/station/state", |_, state| {
+    wait_for_recorded_message(&mut child, &recording, "/server/state", |_, state| {
         state["arms"][0]["sampled_unix_nano"].is_string()
     })
     .await?;
@@ -251,7 +251,7 @@ async fn unreachable_livekit_and_station_reconnect_preserve_recording()
     wait_for_recorded_message(
         &mut child,
         &recording,
-        "/station/recording_errors",
+        "/server/recording_errors",
         |_, error| {
             error["detail"]
                 .as_str()
@@ -262,9 +262,9 @@ async fn unreachable_livekit_and_station_reconnect_preserve_recording()
     let address = server.local_address().to_string();
     tokio::task::spawn_blocking(move || server.close()).await?;
     let restarted_at = hebbian_contracts::unix_nanoseconds();
-    let server = start_station(address).await?;
+    let server = start_server(address).await?;
     server.attach_arms(arm_links);
-    wait_for_recorded_message(&mut child, &recording, "/station/state", |timestamp, _| {
+    wait_for_recorded_message(&mut child, &recording, "/server/state", |timestamp, _| {
         timestamp > restarted_at
     })
     .await?;
@@ -296,7 +296,7 @@ async fn unreachable_livekit_and_station_reconnect_preserve_recording()
     Ok(())
 }
 
-async fn start_station(address: String) -> Result<HttpServer, Box<dyn std::error::Error>> {
+async fn start_server(address: String) -> Result<HttpServer, Box<dyn std::error::Error>> {
     Ok(tokio::task::spawn_blocking(move || {
         HttpServer::start(
             &address,
@@ -337,18 +337,24 @@ fn verify_recording(
         assert_eq!(payload[array_start..array_start + 4], 2_u32.to_le_bytes());
     }
     assert!(messages.iter().any(
-        |message| message.channel.topic == "/station/recording_errors"
+        |message| message.channel.topic == "/server/recording_errors"
             && String::from_utf8_lossy(&message.data).contains("cameras unavailable")
     ));
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.channel.topic == "/server/state"
+                && message.log_time < restarted_at)
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.channel.topic == "/server/state"
+                && message.log_time > restarted_at)
+    );
     assert!(messages.iter().any(
-        |message| message.channel.topic == "/station/state" && message.log_time < restarted_at
-    ));
-    assert!(messages.iter().any(
-        |message| message.channel.topic == "/station/state" && message.log_time > restarted_at
-    ));
-    assert!(messages.iter().any(
-        |message| message.channel.topic == "/station/recording_errors"
-            && String::from_utf8_lossy(&message.data).contains("station")
+        |message| message.channel.topic == "/server/recording_errors"
+            && String::from_utf8_lossy(&message.data).contains("server")
     ));
     verify_run_history(messages)?;
     Ok(())
@@ -377,8 +383,8 @@ fn verify_run_history(messages: &[mcap::Message<'_>]) -> Result<(), Box<dyn std:
         );
     }
     assert!(messages.iter().any(
-        |message| message.channel.topic == "/station/recording_errors"
-            && String::from_utf8_lossy(&message.data).contains("Station event history has a gap")
+        |message| message.channel.topic == "/server/recording_errors"
+            && String::from_utf8_lossy(&message.data).contains("Server event history has a gap")
     ));
     let events = messages
         .iter()
@@ -424,22 +430,22 @@ async fn send_run_history(address: std::net::SocketAddr) -> Result<(), Box<dyn s
     Ok(())
 }
 
-// CONSTRAINT: The station can die without a chance to stop its recorder (a crash, SIGKILL).
+// CONSTRAINT: The server can die without a chance to stop its recorder (a crash, SIGKILL).
 // The recorder must notice, finalize a readable file, and say it is incomplete.
 #[tokio::test]
-async fn recorder_finalizes_as_incomplete_when_its_station_is_killed()
+async fn recorder_finalizes_as_incomplete_when_its_server_is_killed()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let directory = tempfile::tempdir()?;
     let recording = directory.path().join("recording");
     let executable = env!("CARGO_BIN_EXE_hebbian-rua-media");
-    // WHY: The shell gives the recorder a station PID that the test can kill directly.
+    // WHY: The shell gives the recorder a server PID that the test can kill directly.
     let script = format!(
         "\"{executable}\" record --room test --directory \"{}\" \
-         --station-url http://127.0.0.1:1 --station-pid $$ & echo $!; wait",
+         --server-url http://127.0.0.1:1 --server-pid $$ & echo $!; wait",
         recording.display()
     );
-    let mut station = tokio::process::Command::new("sh")
+    let mut server = tokio::process::Command::new("sh")
         .args(["-c", &script])
         .env("LIVEKIT_URL", "ws://127.0.0.1:1")
         .env("LIVEKIT_API_KEY", "test-key")
@@ -448,18 +454,18 @@ async fn recorder_finalizes_as_incomplete_when_its_station_is_killed()
         .kill_on_drop(true)
         .spawn()?;
     let mut line = String::new();
-    BufReader::new(station.stdout.take().ok_or("no stdout")?)
+    BufReader::new(server.stdout.take().ok_or("no stdout")?)
         .read_line(&mut line)
         .await?;
     let recorder_pid: i32 = line.trim().parse()?;
     wait_for_recorded_message(
-        &mut station,
+        &mut server,
         &recording,
-        "/station/recording_errors",
-        |_, error| error["source"] == "station",
+        "/server/recording_errors",
+        |_, error| error["source"] == "server",
     )
     .await?;
-    station.kill().await?;
+    server.kill().await?;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while Command::new("kill")
         .args(["-0", &recorder_pid.to_string()])
@@ -469,7 +475,7 @@ async fn recorder_finalizes_as_incomplete_when_its_station_is_killed()
     {
         assert!(
             std::time::Instant::now() < deadline,
-            "the recorder outlived its station"
+            "the recorder outlived its server"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -485,13 +491,13 @@ async fn recorder_finalizes_as_incomplete_when_its_station_is_killed()
     assert!(
         status["reason"]
             .as_str()
-            .is_some_and(|reason| reason.contains("station"))
+            .is_some_and(|reason| reason.contains("server"))
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn combined_media_service_lists_its_cameras_and_exits_with_its_station()
+async fn combined_media_service_lists_its_cameras_and_exits_with_its_server()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
@@ -499,11 +505,11 @@ async fn combined_media_service_lists_its_cameras_and_exits_with_its_station()
     let address = listener.local_addr()?.to_string();
     drop(listener);
     let unavailable_room = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let mut station = tokio::process::Command::new("sh")
+    let mut server = tokio::process::Command::new("sh")
         .args([
             "-c",
-            r#""$1" serve --address "$2" --room test --camera wrist=missing-device --station-pid "$$" & echo $!; wait"#,
-            "media-station",
+            r#""$1" serve --address "$2" --room test --camera wrist=missing-device --server-pid "$$" & echo $!; wait"#,
+            "media-server",
             env!("CARGO_BIN_EXE_hebbian-rua-media"),
             &address,
         ])
@@ -513,7 +519,7 @@ async fn combined_media_service_lists_its_cameras_and_exits_with_its_station()
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
-    let mut output = BufReader::new(station.stdout.take().ok_or("no stdout")?);
+    let mut output = BufReader::new(server.stdout.take().ok_or("no stdout")?);
     let mut line = String::new();
     let deadline = Duration::from_secs(5);
     tokio::time::timeout(deadline, output.read_line(&mut line)).await??;
@@ -536,13 +542,13 @@ async fn combined_media_service_lists_its_cameras_and_exits_with_its_station()
         })
         .await
         .map_err(|_| "the media service did not return its camera listing")??;
-        station.kill().await?;
+        server.kill().await?;
         // WHY: EOF proves the child closed its inherited pipe even in containers that
         // do not promptly reap orphans.
         let mut remainder = Vec::new();
         tokio::time::timeout(deadline, output.read_to_end(&mut remainder))
             .await
-            .map_err(|_| "the media service outlived its station")??;
+            .map_err(|_| "the media service outlived its server")??;
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;

@@ -56,20 +56,20 @@ export {
   RuaConnectionError,
   RuaHttpError,
   RuaTimeoutError,
-} from "./station-errors.js";
-export type { CameraJpeg, PhoneInvite, TraceFile } from "./station-http.js";
+} from "./server-errors.js";
+export type { CameraJpeg, PhoneInvite, TraceFile } from "./server-http.js";
 export {
   createRuaHttpClient,
   DEFAULT_MEDIA_URL,
   DEFAULT_RUA_URL,
-} from "./station-http.js";
-export { ruaRequest } from "./station-request.js";
-export type * from "./station-types.js";
+} from "./server-http.js";
+export { ruaRequest } from "./server-request.js";
+export type * from "./server-types.js";
 export {
   commandPlan,
   commandResult,
   commandWasLimited,
-} from "./station-types.js";
+} from "./server-types.js";
 export type {
   JobAction,
   JobScope,

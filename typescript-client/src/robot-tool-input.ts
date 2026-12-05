@@ -7,7 +7,7 @@ import {
 } from "./generated/arm-commands.js";
 import { robotToolInputUnits } from "./generated/robot-tools.js";
 import type { RobotToolCall } from "./robot-tool-types.js";
-import type { RobotCommand } from "./station-types.js";
+import type { RobotCommand } from "./server-types.js";
 import type { JobAction, JobScope, RobotToolName } from "./tool-catalog.js";
 
 interface ToolInputContext {
@@ -65,7 +65,7 @@ const gripperArguments = z
     max_joint_speed: z.number().nullish(),
   })
   .strict();
-const action_sequenceArguments = z
+const runJobArguments = z
   .object({ steps: z.array(z.unknown()).min(1) })
   .strict();
 const stopArguments = z.object({}).strict();
@@ -86,9 +86,9 @@ function commandMessageForArm(arm: string) {
   return { ...armMotionCommands(message), ...armPowerCommands(message) };
 }
 
-function convertModelArgumentsToStationUnits(value: unknown): unknown {
+function convertModelArgumentsToServerUnits(value: unknown): unknown {
   if (Array.isArray(value))
-    return value.map(convertModelArgumentsToStationUnits);
+    return value.map(convertModelArgumentsToServerUnits);
   if (typeof value !== "object" || value === null) return value;
   const converted: Record<string, unknown> = {};
   function scaleModelInputNumbers(value: unknown, factor: number): unknown {
@@ -97,13 +97,13 @@ function convertModelArgumentsToStationUnits(value: unknown): unknown {
     return typeof value === "number" ? value * factor : value;
   }
   for (const [key, item] of Object.entries(value)) {
-    if (robotToolInputUnits.some((unit) => unit.station_field === key))
+    if (robotToolInputUnits.some((unit) => unit.server_field === key))
       throw new Error(`Use explicit model units for ${key}`);
     const unit = robotToolInputUnits.find((unit) => unit.model_field === key);
     if (unit !== undefined) {
-      converted[unit.station_field] = scaleModelInputNumbers(
+      converted[unit.server_field] = scaleModelInputNumbers(
         item,
-        unit.scale_to_station,
+        unit.scale_to_server,
       );
     } else if (
       (key === "arms" || key === "goals") &&
@@ -114,11 +114,11 @@ function convertModelArgumentsToStationUnits(value: unknown): unknown {
       converted[key] = Object.fromEntries(
         Object.entries(item).map(([arm, target]) => [
           arm,
-          convertModelArgumentsToStationUnits(target),
+          convertModelArgumentsToServerUnits(target),
         ]),
       );
     } else {
-      converted[key] = convertModelArgumentsToStationUnits(item);
+      converted[key] = convertModelArgumentsToServerUnits(item);
     }
   }
   return converted;
@@ -156,7 +156,7 @@ export function parseRobotToolCall(
 ): ParsedRobotToolCall {
   try {
     const args = argumentsObject.parse(
-      convertModelArgumentsToStationUnits(call.arguments),
+      convertModelArgumentsToServerUnits(call.arguments),
     );
     const toolName = context.availableToolNames.get(call.name);
     if (toolName === undefined)
@@ -164,7 +164,7 @@ export function parseRobotToolCall(
     return match(toolName)
       .returnType<ParsedRobotToolCall>()
       .with("run_job", () => {
-        const input = action_sequenceArguments.parse(args);
+        const input = runJobArguments.parse(args);
         const message = clientMessage({
           kind: "start_job",
           request_id: null,
@@ -185,7 +185,7 @@ export function parseRobotToolCall(
                       !context.jobScope.arms.includes(name)
                     )
                       throw new Error(
-                        `Arm ${name} is not available in this sequence`,
+                        `Arm ${name} is not available in this job`,
                       );
                     const raw = argumentsObject.parse(rawAction);
                     const action = apiSchemas.shape.ArmCommand.parse({
@@ -226,7 +226,7 @@ export function parseRobotToolCall(
                         !context.jobActions.has("gripper"))
                     )
                       throw new Error(
-                        "This action is not available in the configured sequence",
+                        "This action is not available in the configured job",
                       );
                     return [name, action];
                   }),

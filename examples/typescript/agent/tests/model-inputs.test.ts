@@ -101,7 +101,7 @@ function modelReply(provider: Provider, turn: number): Response {
 
 function observation(cameras: Record<string, number[]>): Observation {
   return {
-    text: "Station observation",
+    text: "Server observation",
     cameras: Object.fromEntries(
       Object.entries(cameras).map(([name, bytes]) => [
         name,
@@ -153,7 +153,7 @@ test.each(PROVIDERS)(
     const conversation = new Conversation({
       apiKey: "local-test-key",
       model: testModelIds[provider],
-      systemPrompt: "Inspect the station",
+      systemPrompt: "Inspect the server",
       firstObservation: {
         ...observation({ wrist: [1, 2] }),
         referenceImagesJpeg: [Buffer.from([13, 14])],

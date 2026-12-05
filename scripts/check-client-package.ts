@@ -53,7 +53,7 @@ import { createRuaClient, apiSchemas } from "hebbian-rua";
 assert.ok(import.meta.resolve("hebbian-rua").endsWith("/dist/index.js"));
 assert.equal(typeof createRuaClient, "function");
 assert.ok(apiSchemas.shape.RobotState);
-const serverUrl = process.env.RUA_PACKAGE_CHECK_STATION;
+const serverUrl = process.env.RUA_PACKAGE_CHECK_SERVER;
 if (serverUrl) {
   const connection = createRuaClient(serverUrl, "agent");
   try {

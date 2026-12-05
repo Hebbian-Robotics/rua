@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { apiSchemas } from "hebbian-rua";
-import { stationConnection } from "../src/viewer-connection.js";
+import { serverConnection } from "../src/viewer-connection.js";
 
 const [viewerUrl, serverUrl] = process.argv.slice(2);
 assert.ok(viewerUrl && serverUrl);
@@ -41,16 +41,16 @@ async function operationStatus() {
 }
 
 try {
-  stationConnection.start();
+  serverConnection.start();
   const arm = await waitFor(() =>
-    stationConnection.isConnected()
-      ? stationConnection.getState()?.arms[0]
+    serverConnection.isConnected()
+      ? serverConnection.getState()?.arms[0]
       : undefined,
   );
   assert.ok(arm.measured_joints);
   const [firstJoint, ...otherJoints] = arm.measured_joints;
   assert.ok(firstJoint !== undefined);
-  const lease = await stationConnection.acquireLease("viewer cancellation");
+  const lease = await serverConnection.acquireLease("viewer cancellation");
   try {
     const cancellation = new AbortController();
     const admission = await lease.sendCommand(

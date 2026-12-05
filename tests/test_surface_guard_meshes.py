@@ -1,4 +1,4 @@
-# WHY: If the training and station meshes drift apart, the table guard could
+# WHY: If the training and server meshes drift apart, the table guard could
 # reject safe reaches or allow reaches that the policy assumes are unsafe. Compare
 # both models' lowest moving points at the same joints, excluding the base.
 
@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from examples.mujoco_sim.so101_model import So101MujocoModelPin
-from tests.fixture_station import resolve_simulator_arm
+from tests.fixture_server import resolve_simulator_arm
 
 if TYPE_CHECKING:
     import mujoco
@@ -47,7 +47,7 @@ def lowest_moving_mesh_point(model: "mujoco.MjModel", data: "mujoco.MjData") -> 
     return lowest
 
 
-def station_lowest_points(
+def server_lowest_points(
     binary: Path, urdf: Path, samples: np.ndarray, directory: Path
 ) -> list[float]:
     probe = directory / "probe.json"
@@ -69,7 +69,7 @@ def station_lowest_points(
     return json.loads(result.stdout)
 
 
-def test_station_and_training_meshes_agree_where_the_arm_is_above_the_table(
+def test_server_and_training_meshes_agree_where_the_arm_is_above_the_table(
     server_binary: Path, tmp_path: Path
 ) -> None:
     mujoco = pytest.importorskip("mujoco")
@@ -85,15 +85,15 @@ def test_station_and_training_meshes_agree_where_the_arm_is_above_the_table(
         GOAL_JOINT_LOWER, GOAL_JOINT_UPPER, (CONFIGURATIONS, len(ARM_JOINTS))
     )
     differences_millimetres = []
-    for joints, station_lowest in zip(
+    for joints, server_lowest in zip(
         samples,
-        station_lowest_points(server_binary, config.urdf, samples, tmp_path),
+        server_lowest_points(server_binary, config.urdf, samples, tmp_path),
         strict=True,
     ):
         training_data.qpos[addresses] = joints
         mujoco.mj_forward(training, training_data)
         differences_millimetres.append(
-            (station_lowest - lowest_moving_mesh_point(training, training_data)) * 1000
+            (server_lowest - lowest_moving_mesh_point(training, training_data)) * 1000
         )
     absolute = np.abs(differences_millimetres)
     assert np.median(absolute) <= MEDIAN_TOLERANCE_MILLIMETRES

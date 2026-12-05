@@ -12,6 +12,7 @@ authors = [
     { name = "Hebbian Robotics" },
 ]
 dependencies = [
+    "opentelemetry-api>=1.39",
     "pydantic>=2.11",
     "python-dotenv>=1.2.4",
 ]
@@ -136,7 +137,7 @@ possibly-unresolved-reference = "error"
 
 [tool.ty.src]
 exclude = [
-    "hebbian_rua/client/contract/station_api.py",
+    "hebbian_rua/client/contract/server_api.py",
 ]
 
 [tool.ty.environment]
@@ -150,7 +151,7 @@ testpaths = [
 ]
 addopts = "-q"
 markers = [
-    "server: requires the Rust station binary",
+    "server: requires the Rust server binary",
     "typescript: requires Node.js and pnpm for TypeScript integration tests",
 ]
 
@@ -161,7 +162,7 @@ root_packages = [
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "client transformations are independent of live station and provider adapters"
+name = "client transformations are independent of live server and provider adapters"
 type = "forbidden"
 source_modules = [
     "hebbian_rua.client.llm.tool_catalog",

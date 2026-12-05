@@ -6,9 +6,9 @@ import { OpenAIResponseError } from "../src/providers/errors.js";
 import {
   type Received,
   ScriptedConversation,
-  ScriptedStation,
+  ScriptedServer,
   turn,
-} from "./station-harness.js";
+} from "./server-harness.js";
 
 const config: LoopConfig = {
   arm: "follower",
@@ -22,11 +22,11 @@ const config: LoopConfig = {
   record: false,
 };
 
-let station: ScriptedStation;
+let server: ScriptedServer;
 
 beforeEach(() => {
-  station = new ScriptedStation();
-  station.install();
+  server = new ScriptedServer();
+  server.install();
 });
 
 afterEach(() => {
@@ -39,19 +39,19 @@ async function runLoop(
   overrides: Partial<LoopConfig> = {},
   signal?: AbortSignal,
 ) {
-  const connection = createRuaClient("http://station", "agent");
+  const connection = createRuaClient("http://server", "agent");
   connection.start();
   const conversation = new ScriptedConversation(steps);
   const output: { line: string; requestsSent: number }[] = [];
   try {
-    const outcome = await station.run(
+    const outcome = await server.run(
       drive(
         { ...config, ...overrides },
-        { connection, serverUrl: "http://station" },
+        { connection, serverUrl: "http://server" },
         {
           openConversation: () => conversation,
           print: (line) =>
-            output.push({ line, requestsSent: station.requests.length }),
+            output.push({ line, requestsSent: server.requests.length }),
           ...(signal ? { signal } : {}),
         },
       ),
@@ -65,7 +65,7 @@ async function runLoop(
 test("Claude request telemetry is parented to the model turn without model content", async () => {
   vi.stubEnv("ANTHROPIC_BASE_URL", "http://claude.test");
   let submittedRequest: string | undefined;
-  const stationFetch = globalThis.fetch;
+  const serverFetch = globalThis.fetch;
   const modelEvents = [
     {
       type: "message_start",
@@ -114,7 +114,7 @@ test("Claude request telemetry is parented to the model turn without model conte
     (input: string | URL | Request, init?: RequestInit) => {
       const url =
         input instanceof Request ? new URL(input.url) : new URL(input);
-      if (url.host !== "claude.test") return stationFetch(input, init);
+      if (url.host !== "claude.test") return serverFetch(input, init);
       if (typeof init?.body === "string") submittedRequest = init.body;
       return Promise.resolve(
         new Response(
@@ -130,19 +130,19 @@ test("Claude request telemetry is parented to the model turn without model conte
     },
   );
 
-  const connection = createRuaClient("http://station", "agent");
+  const connection = createRuaClient("http://server", "agent");
   connection.start();
   try {
-    const outcome = await station.run(
+    const outcome = await server.run(
       drive(
         { ...config, task: "private prompt" },
-        { connection, serverUrl: "http://station" },
+        { connection, serverUrl: "http://server" },
         { apiKey: "local-test-key" },
       ),
     );
     expect(outcome.result).toBe("private result");
 
-    const spans = station.finishedSpans();
+    const spans = server.finishedSpans();
     const modelSpan = spans.find((span) => span.name === "chat anthropic");
     const requestSpans = spans.filter(
       (span) => span.parent_span_id === modelSpan?.span_id,
@@ -156,7 +156,7 @@ test("Claude request telemetry is parented to the model turn without model conte
       /private prompt|private result/,
     );
     const request = JSON.parse(submittedRequest ?? "{}");
-    expect(station.historyEvents.map((entry) => entry["event"])).toContainEqual(
+    expect(server.historyEvents.map((entry) => entry["event"])).toContainEqual(
       expect.objectContaining({
         kind: "model_turn",
         provider_response_id: "msg_1",
@@ -174,7 +174,7 @@ function resultsOf(received: Received | undefined) {
   return received;
 }
 
-test("a plan, a motion and a finish run end to end and are reported to the station", async () => {
+test("a plan, a motion and a finish run end to end and are reported to the server", async () => {
   const plan = { steps: [{ text: "touch", status: "active" }] };
   const notes = { notes: ["Red block"] };
   const preview = { poses: [{ pose: { position_mm: [200, 0, 100] } }] };
@@ -190,9 +190,9 @@ test("a plan, a motion and a finish run end to end and are reported to the stati
     turn(["finish", { outcome: "succeeded", reason: "Touched the block" }]),
   ]);
   expect(result).toBe("Touched the block");
-  expect(station.returned).toBe(true);
+  expect(server.returned).toBe(true);
 
-  const types = station.events.map((event) => event["type"]);
+  const types = server.events.map((event) => event["type"]);
   expect(types[0]).toBe("run_started");
   expect(types.at(-1)).toBe("run_finished");
   expect(types).toEqual(
@@ -204,7 +204,7 @@ test("a plan, a motion and a finish run end to end and are reported to the stati
       "plan_update",
     ]),
   );
-  expect(station.eventsOfType("model_turn")[0]).toEqual({
+  expect(server.eventsOfType("model_turn")[0]).toEqual({
     type: "model_turn",
     turn: {
       tool_calls: [
@@ -232,7 +232,7 @@ test("a plan, a motion and a finish run end to end and are reported to the stati
       },
     },
   });
-  expect(station.eventsOfType("run_finished")[0]).toMatchObject({
+  expect(server.eventsOfType("run_finished")[0]).toMatchObject({
     result: "Touched the block",
     usage: {
       turns: 2,
@@ -245,8 +245,8 @@ test("a plan, a motion and a finish run end to end and are reported to the stati
   expect(output.at(-1)?.line).toBe(
     "2 model calls, 20 input (8 cached) and 10 output tokens",
   );
-  const commandRequest = station.requests.indexOf("POST /commands");
-  const previewRequest = station.requests.indexOf("POST /pose_previews");
+  const commandRequest = server.requests.indexOf("POST /commands");
+  const previewRequest = server.requests.indexOf("POST /pose_previews");
   expect(commandRequest).toBeGreaterThanOrEqual(0);
   expect(previewRequest).toBeGreaterThanOrEqual(0);
   const firstRobotRequest = Math.min(commandRequest, previewRequest);
@@ -269,9 +269,9 @@ test("a plan, a motion and a finish run end to end and are reported to the stati
   expect(first.observation?.text).toContain("- Red block");
   expect(Object.keys(first.observation?.cameras ?? {})).toEqual(["cam"]);
 
-  const finished = station.finishedSpans();
+  const finished = server.finishedSpans();
   const stopSpan = finished.find((span) => span.name === "execute_tool stop");
-  const traceparent = station.commands[0]?.trace_context?.traceparent;
+  const traceparent = server.commands[0]?.trace_context?.traceparent;
   expect(traceparent).toBe(`00-${stopSpan?.trace_id}-${stopSpan?.span_id}-01`);
 
   expect(finished.map((span) => span.name)).toEqual(
@@ -295,7 +295,7 @@ test("a plan, a motion and a finish run end to end and are reported to the stati
       .every((span) => span.parent_span_id === root?.span_id),
   ).toBe(true);
   for (const span of finished) {
-    const updates = station.spans.filter(
+    const updates = server.spans.filter(
       (update) => update.span_id === span.span_id,
     );
     expect(
@@ -336,7 +336,7 @@ test("planning and previews return results without fresh images; observe refresh
   expect(refresh.observation?.text).toContain("block is left");
   expect(Object.keys(refresh.observation?.cameras ?? {})).toEqual(["cam"]);
   expect(
-    station.requests.filter((request) => request.includes("/observations")),
+    server.requests.filter((request) => request.includes("/observations")),
   ).toHaveLength(2);
 });
 
@@ -354,8 +354,8 @@ test("finish must be alone, so the rest of its turn is refused", async () => {
     turn(["finish", { outcome: "succeeded", reason: "really done" }]),
   ]);
   expect(result).toBe("really done");
-  expect(station.commands).toHaveLength(0);
-  expect(station.eventsOfType("plan_update")).toHaveLength(0);
+  expect(server.commands).toHaveLength(0);
+  expect(server.eventsOfType("plan_update")).toHaveLength(0);
   const mixed = resultsOf(conversation.received[0]);
   const repeated = resultsOf(conversation.received[1]);
   expect(mixed.errors).toEqual([true, true, true]);
@@ -379,10 +379,10 @@ test("a turn without tool calls gets a nudge observation", async () => {
     "Call a tool: run_job, preview_pose, update_plan, observe_robot, stop or finish.",
   );
   const taskIds = new Set(
-    station.historyEvents.map((entry) => entry["task_id"]),
+    server.historyEvents.map((entry) => entry["task_id"]),
   );
   expect(taskIds.size).toBe(1);
-  expect(station.historyEvents.map((entry) => entry["event"])).toEqual([
+  expect(server.historyEvents.map((entry) => entry["event"])).toEqual([
     expect.objectContaining({ kind: "task_started" }),
     expect.objectContaining({ kind: "model_turn", tool_calls: [] }),
     expect.objectContaining({
@@ -417,7 +417,7 @@ test("jobs from one model turn carry its recorded task and turn IDs", async () =
     ],
     { cameras: [] },
   );
-  const captured = station.historyEvents[1] as {
+  const captured = server.historyEvents[1] as {
     task_id: string;
     event: { turn_id: string; tool_calls: { tool_call_id: string }[] };
   };
@@ -430,7 +430,7 @@ test("jobs from one model turn carry its recorded task and turn IDs", async () =
     }),
   );
   expect(
-    [...station.jobSubmissions.values()].map((job) => job["trace_context"]),
+    [...server.jobSubmissions.values()].map((job) => job["trace_context"]),
   ).toEqual(expected);
 });
 
@@ -442,10 +442,10 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
   };
   const inherited = `00-${active.traceId}-${active.spanId}-01`;
   const explicit = "00-00112233445566778899aabbccddeeff-0011223344556677-01";
-  const connection = createRuaClient("http://station", "agent");
+  const connection = createRuaClient("http://server", "agent");
   connection.start();
   try {
-    await station.run(
+    await server.run(
       context.with(trace.setSpanContext(context.active(), active), async () => {
         const lease = await connection.acquireLease("trace inheritance");
         try {
@@ -493,7 +493,7 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
       }),
     );
     expect(
-      [...station.jobSubmissions.values()].map(
+      [...server.jobSubmissions.values()].map(
         (submission) => submission["trace_context"],
       ),
     ).toEqual([
@@ -531,10 +531,10 @@ test("a model that keeps replying without an outcome ends at an explicit turn li
 test("a refusal ends the run with the provider named", async () => {
   const { result } = await runLoop([{ kind: "refusal", usage: null }]);
   expect(result).toBe("The anthropic model declined the task");
-  expect(station.eventsOfType("model_turn")).toEqual([
+  expect(server.eventsOfType("model_turn")).toEqual([
     { type: "model_turn", turn: { usage: null } },
   ]);
-  const span = station
+  const span = server
     .finishedSpans()
     .find((candidate) => candidate.name === "chat anthropic");
   expect(span?.status.message).toBe("The model declined the task");
@@ -547,9 +547,9 @@ test("a provider error stops the arm and ends the run", async () => {
   expect(result).toBe(
     "Model provider error; loop stopped: OpenAI response failed",
   );
-  expect(station.leaseStops).toContain("follower");
+  expect(server.leaseStops).toContain("follower");
   expect(
-    station.finishedSpans().find((span) => span.name === "chat anthropic")
+    server.finishedSpans().find((span) => span.name === "chat anthropic")
       ?.status,
   ).toEqual({
     code: "STATUS_CODE_ERROR",
@@ -560,14 +560,14 @@ test("a provider error stops the arm and ends the run", async () => {
 test("an observation that went stale gets error results and a fresh observation, not a command", async () => {
   const { conversation, result } = await runLoop([
     () => {
-      station.revision = 1;
-      station.emitState();
+      server.revision = 1;
+      server.emitState();
       return turn(["stop", {}]);
     },
     turn(["finish", { outcome: "succeeded", reason: "recovered" }]),
   ]);
   expect(result).toBe("recovered");
-  expect(station.commands).toHaveLength(0);
+  expect(server.commands).toHaveLength(0);
   const stale = resultsOf(conversation.received[0]);
   expect(stale.texts[0]).toContain("The arm was interrupted");
   expect(stale.observation?.text).toContain(
@@ -576,7 +576,7 @@ test("an observation that went stale gets error results and a fresh observation,
 });
 
 test("an arm that faulted ends the run during recovery", async () => {
-  station.armMode = "faulted";
+  server.armMode = "faulted";
   const { result } = await runLoop([]);
   expect(result).toBe("Arm follower is faulted");
 });
@@ -585,7 +585,7 @@ test("losing the lease ends the run without stopping the recording", async () =>
   const { result } = await runLoop(
     [
       () => {
-        station.loseLease();
+        server.loseLease();
         return turn(["stop", {}]);
       },
     ],
@@ -594,16 +594,16 @@ test("losing the lease ends the run without stopping the recording", async () =>
   expect(result).toBe(
     "The lease was lost: taken, revoked, returned for an interruption or lapsed",
   );
-  expect(station.requests).toContain("POST /recording/ensure");
-  expect(station.requests).not.toContain("POST /recording/stop-for-lease");
-  expect(station.commands).toHaveLength(0);
+  expect(server.requests).toContain("POST /recording/ensure");
+  expect(server.requests).not.toContain("POST /recording/stop-for-lease");
+  expect(server.commands).toHaveLength(0);
 });
 
 test("a normal finish stops the recording the run started", async () => {
   await runLoop([turn(["finish", { outcome: "succeeded", reason: "ok" }])], {
     record: true,
   });
-  expect(station.requests).toContain("POST /recording/stop-for-lease");
+  expect(server.requests).toContain("POST /recording/stop-for-lease");
 });
 
 test("cancelling stops the arm and leaves the recording running", async () => {
@@ -619,14 +619,14 @@ test("cancelling stops the arm and leaves the recording running", async () => {
     cancellation.signal,
   );
   expect(result).toBe("Run cancelled; the arm was stopped");
-  expect(station.commands).toHaveLength(0);
-  expect(station.leaseStops).toContain("follower");
-  expect(station.requests).not.toContain("POST /recording/stop-for-lease");
-  expect(station.returned).toBe(true);
+  expect(server.commands).toHaveLength(0);
+  expect(server.leaseStops).toContain("follower");
+  expect(server.requests).not.toContain("POST /recording/stop-for-lease");
+  expect(server.returned).toBe(true);
 });
 
 test("cancellation returns the lease while a model request is still pending", async () => {
-  const connection = createRuaClient("http://station", "agent");
+  const connection = createRuaClient("http://server", "agent");
   connection.start();
   const abort = new AbortController();
   let completeModelTurn: () => void = () => {};
@@ -638,27 +638,27 @@ test("cancellation returns the lease while a model request is still pending", as
     });
   const running = drive(
     config,
-    { connection, serverUrl: "http://station" },
+    { connection, serverUrl: "http://server" },
     { signal: abort.signal, openConversation: () => conversation },
   );
   try {
-    await station.run(
+    await server.run(
       new Promise<void>((resolve) => {
         const checkLease = () => {
-          if (station.returned) resolve();
+          if (server.returned) resolve();
           else setImmediate(checkLease);
         };
         checkLease();
       }),
     );
-    expect(station.leaseStops).toContain("follower");
-    const result = await station.run(running);
+    expect(server.leaseStops).toContain("follower");
+    const result = await server.run(running);
     expect(result.cancelled).toBe(true);
     // INVARIANT: A late provider response must not execute any of its proposed tools.
     completeModelTurn();
     await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(station.eventsOfType("tool_result")).toEqual([]);
-    expect(station.commands).toHaveLength(0);
+    expect(server.eventsOfType("tool_result")).toEqual([]);
+    expect(server.commands).toHaveLength(0);
   } finally {
     connection.close();
   }
@@ -675,7 +675,7 @@ test.each([
     response.usage.model = "claude-fable-5-2";
     response.usage.cachedInputTokens = 0;
     await runLoop([response], { inferenceMode });
-    const modelSpan = station
+    const modelSpan = server
       .finishedSpans()
       .find((span) => span.name === "chat anthropic");
     expect(modelSpan?.attributes["hebbian.estimated_cost_usd"]).toBeCloseTo(
@@ -695,6 +695,6 @@ test("a history-only observe returns its result without another live capture", a
   expect(review.texts[0]).toContain("No job image history is available");
   expect(review.observation).toBeUndefined();
   expect(
-    station.requests.filter((request) => request.includes("/observations")),
+    server.requests.filter((request) => request.includes("/observations")),
   ).toHaveLength(1);
 });

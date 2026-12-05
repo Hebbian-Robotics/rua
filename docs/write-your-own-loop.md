@@ -26,8 +26,8 @@ checks the preview, moves to a target and checks the outcome before opening the
 gripper. Choose a target appropriate for your arm and verify clearance before
 running it. Use the same steps in your loop, supplying your own target.
 
-Use `station.arm("arm")` to read state, enable the arm or stop it.
-Use `station.holding_lease(...)` to acquire a lease and send motion through
+Use `server.arm("arm")` to read state, enable the arm or stop it.
+Use `server.holding_lease(...)` to acquire a lease and send motion through
 `lease.arm("arm")`. Check the enable result before moving. See
 [control leases](control-model.md#control-leases) for handoff and interruption.
 
@@ -42,14 +42,14 @@ In Python, pass the converted values to a normal SDK call:
 
 ```python
 from hebbian_rua import angular_radians, position_metres
-from hebbian_rua.client.contract.station_api import GraspOrientation, NamedApproach
+from hebbian_rua.client.contract.server_api import GraspOrientation, NamedApproach
 
 target = position_metres([200, 0, 100], unit="mm")
 orientation = GraspOrientation(
     approach=NamedApproach.down,
     jaw_yaw_radians=angular_radians(90, unit="deg"),
 )
-# Example: await station.arm("arm").preview_pose(target, orientation)
+# Example: await server.arm("arm").preview_pose(target, orientation)
 ```
 
 In TypeScript, use `positionMetres([200, 0, 100], "mm")` and
@@ -65,11 +65,11 @@ radians per second squared.
 | Call | Does |
 | --- | --- |
 | `lease.arm(name).move_to_pose(position, orientation=None, *, max_joint_speed=None)` | Tool position in metres, world frame. A `GraspOrientation(approach, jaw_yaw_radians)` is an approach (`"down"`, `"forward"` or a vector) plus jaw yaw in radians. Without one, the tool keeps its current orientation. |
-| `station.arm(name).preview_pose(position, orientation=None)` | Moves nothing. Returns a `PoseProjection` whose outcome is `projected` with a pose, `within_tolerance`, pose errors and any constraint reason, or `unavailable` with a reason and no pose. It also includes the available jaw yaws. A request refusal returns `PreviewRefused`. Without an orientation the solver chooses one. |
+| `server.arm(name).preview_pose(position, orientation=None)` | Moves nothing. Returns a `PoseProjection` whose outcome is `projected` with a pose, `within_tolerance`, pose errors and any constraint reason, or `unavailable` with a reason and no pose. It also includes the available jaw yaws. A request refusal returns `PreviewRefused`. Without an orientation the solver chooses one. |
 | `lease.arm(name).move_to_joints(joints, *, max_joint_speed=None)` | Joint targets in radians. |
 | `lease.arm(name).rehome()` | Return to the joint pose and gripper opening saved at enable time. |
 | `lease.arm(name).set_gripper(opening)` | 0 closed, 1 open. Stopping short can indicate contact or a blockage; it does not prove a grasp. |
-| `station.arm(name).stop()` | Stop arm and gripper motion and hold with torque enabled. Needs no lease; does not end an agent run. |
+| `server.arm(name).stop()` | Stop arm and gripper motion and hold with torque enabled. Needs no lease; does not end an agent run. |
 
 For planned single-arm moves, the SDK also accepts `max_joint_acceleration`
 and `max_joint_jerk` as optional keyword arguments. Use the same caps when
@@ -98,8 +98,8 @@ snapshot.gripper_opening  # 0 closed to 1 open; None without a gripper
 snapshot.fault  # str or None
 ```
 
-Camera frames are separate: `await station.camera_names()` and
-`(await station.camera_jpeg(name)).jpeg`. Frames and state are not time-synchronized.
+Camera frames are separate: `await server.camera_names()` and
+`(await server.camera_jpeg(name)).jpeg`. Frames and state are not time-synchronized.
 
 ## Run a job
 
@@ -113,7 +113,7 @@ With the arm named `arm` enabled, submit two joint targets from Python:
 ```python
 import asyncio
 
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     JobJointsGoal,
     JobMove,
 )
@@ -121,17 +121,15 @@ from hebbian_rua.client.rua_client import RuaClient
 
 
 async def main():
-    async with RuaClient() as station:
-        async with station.holding_lease("job example") as lease:
+    async with RuaClient() as server:
+        async with server.holding_lease("job example") as lease:
             result = await lease.arm("arm").run_job(
                 [
                     JobMove(
                         goal=JobJointsGoal(joints=[0.1, 0, 0, 0, 0]),
                         gripper_opening=1.0,
                     ),
-                    JobMove(
-                        goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0])
-                    ),
+                    JobMove(goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0])),
                 ]
             )
             print(result.phase, result.steps)
@@ -201,7 +199,7 @@ its own.
 
 ## With a model: four pieces
 
-`RobotTools(station, lease, arm_name, camera_names)` provides a default set of
+`RobotTools(server, lease, arm_name, camera_names)` provides a default set of
 model-facing tools. Use them as provided, filter or combine them with your own
 tools, or build your own toolset using the direct SDK calls above. The server
 applies the same motion checks to each path. For a structured observation with
@@ -236,7 +234,7 @@ For interruptions, import `capture_when_ready` from
 for arm and required-camera recovery and get a fresh capture with the arm's
 revision. Pass that revision as `expected_revision` when executing tools.
 The server refuses commands with `stale_revision` if the arm was interrupted
-since the capture. `station.ensure_recording()`
+since the capture. `server.ensure_recording()`
 starts or joins a recording; use `lease.stop_recording()` when the task
 ends so a handover cannot stop the new holder's recording. In TypeScript,
 `robot.observeWhenReady()` returns the capture and each arm's revision, the recording
@@ -259,7 +257,7 @@ schema and argument parsing:
 ```python
 from hebbian_rua import RobotTools, filter_job_actions
 
-robot = RobotTools(station, lease, "arm").map_tools(
+robot = RobotTools(server, lease, "arm").map_tools(
     filter_job_actions(lambda action: action != "joints")
 )
 ```

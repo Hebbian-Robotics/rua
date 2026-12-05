@@ -12,7 +12,7 @@ use hebbian_contracts::{Event, RejectionReason};
 
 use crate::control_link::Link;
 use crate::control_link::LinkHandle;
-use crate::controller_bridge::StationSession;
+use crate::controller_bridge::ServerSession;
 use crate::controller_transport::{
     ControllerAnswer, ControllerEvent, ControllerInstanceId, ControllerMessage,
     ControllerRequestId, ControllerTransport,
@@ -22,7 +22,7 @@ use crate::lease::Lease;
 const OUTBOUND_CAPACITY: usize = 512;
 const MAXIMUM_IN_FLIGHT_REQUESTS: usize = 128;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-const STATION_POLL: Duration = Duration::from_millis(5);
+const SERVER_POLL: Duration = Duration::from_millis(5);
 const INITIAL_FEEDBACK_TIMEOUT: Duration = Duration::from_secs(10);
 const UNGUARDED_FEEDBACK_TIMEOUT: Duration = Duration::from_secs(3);
 const CONTROLLER_READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -69,7 +69,7 @@ fn wait_for_controller_ready(
         if shutdown.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Station is shutting down",
+                "Server is shutting down",
             ));
         }
         if Instant::now() >= startup_deadline {
@@ -78,7 +78,7 @@ fn wait_for_controller_ready(
                 "Controller did not report fresh disabled feedback",
             ));
         }
-        match messages.recv_timeout(STATION_POLL) {
+        match messages.recv_timeout(SERVER_POLL) {
             Ok(Ok(ControllerMessage::Ready)) => return Ok(()),
             Ok(Ok(_)) => {
                 return Err(io::Error::new(
@@ -173,15 +173,15 @@ impl ReadyController {
     }
 }
 
-// ROBOT-SAFETY: The controller must exclusively own the bus and complete startup checks before admitting commands. Fence handoffs before invalidating the station lease on disconnect.
+// ROBOT-SAFETY: The controller must exclusively own the bus and complete startup checks before admitting commands. Fence handoffs before invalidating the server lease on disconnect.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "This session owns and shuts down the connected socket on return."
 )]
-pub fn serve_station_connection(
+pub fn serve_server_connection(
     socket: UnixStream,
     instance: ControllerInstanceId,
-    session: &mut StationSession,
+    session: &mut ServerSession,
     links: &BTreeMap<String, Arc<Link>>,
     shutdown: &AtomicBool,
     on_ready: impl FnOnce(ReadyController),
@@ -231,7 +231,7 @@ pub fn serve_station_connection(
                     writer.send(message)?;
                 }
             }
-            match messages.recv_timeout(STATION_POLL) {
+            match messages.recv_timeout(SERVER_POLL) {
                 Ok(Ok(ControllerMessage::Answer { request_id, answer })) => {
                     if !session.answer(instance, request_id, answer, |arm, record| {
                         if let Some(link) = links.get(arm) {
@@ -250,7 +250,7 @@ pub fn serve_station_connection(
                 Ok(Ok(ControllerMessage::Request { .. } | ControllerMessage::Shutdown)) => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "Controller sent a request to the station",
+                        "Controller sent a request to the server",
                     ));
                 }
                 Ok(Ok(ControllerMessage::Ready)) => {
@@ -297,7 +297,7 @@ fn forward_events(
             match messages.try_send(message) {
                 Ok(()) => {}
                 // INVARIANT: Samples may be skipped, but losing a logged outcome would make
-                // the station's command history unreliable.
+                // the server's command history unreliable.
                 Err(TrySendError::Full(ControllerMessage::Event(ControllerEvent {
                     event,
                     ..
@@ -546,28 +546,28 @@ mod tests {
         let (link, _endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
         let link = Arc::new(link);
         let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
-        let (station_socket, controller_socket) = UnixStream::pair().unwrap();
-        station_socket
+        let (server_socket, controller_socket) = UnixStream::pair().unwrap();
+        server_socket
             .set_read_timeout(Some(Duration::from_millis(150)))
             .unwrap();
         let instance = ControllerInstanceId([3; 16]);
         let service = thread::spawn(move || {
             serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
         });
-        let mut station = ControllerTransport::new(station_socket, instance);
+        let mut server = ControllerTransport::new(server_socket, instance);
         assert!(
-            station.receive().is_err(),
+            server.receive().is_err(),
             "preflight alone must not report readiness"
         );
         let publishing = Arc::new(AtomicBool::new(false));
         let publisher = publish_disabled_feedback(Arc::clone(&link), Arc::clone(&publishing));
         assert!(matches!(
-            station.receive().unwrap(),
+            server.receive().unwrap(),
             ControllerMessage::Ready
         ));
         publishing.store(true, Ordering::Release);
         publisher.join().unwrap();
-        drop(station);
+        drop(server);
         assert!(service.join().unwrap().is_err());
         Arc::try_unwrap(link).ok().unwrap().close();
     }
@@ -579,8 +579,8 @@ mod tests {
         let link = Arc::new(link);
         let inbox = endpoint.inbox;
         let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
-        let (station_socket, controller_socket) = UnixStream::pair().unwrap();
-        station_socket
+        let (server_socket, controller_socket) = UnixStream::pair().unwrap();
+        server_socket
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let instance = ControllerInstanceId([7; 16]);
@@ -589,9 +589,9 @@ mod tests {
         });
         let publishing = Arc::new(AtomicBool::new(false));
         let publisher = publish_disabled_feedback(Arc::clone(&link), Arc::clone(&publishing));
-        let mut station = ControllerTransport::new(station_socket, instance);
+        let mut server = ControllerTransport::new(server_socket, instance);
         assert!(matches!(
-            station.receive().unwrap(),
+            server.receive().unwrap(),
             ControllerMessage::Ready
         ));
         publishing.store(true, Ordering::Release);
@@ -604,7 +604,7 @@ mod tests {
                 trace_context: None,
             },
         };
-        station.send(request()).unwrap();
+        server.send(request()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         let admitted = loop {
             if let Some(request) = inbox.next() {
@@ -617,7 +617,7 @@ mod tests {
         apply_single_request(admitted, &mut core);
         loop {
             if matches!(
-                station.receive().unwrap(),
+                server.receive().unwrap(),
                 ControllerMessage::Answer {
                     request_id: ControllerRequestId(0),
                     answer: ControllerAnswer::Submitted(_)
@@ -626,7 +626,7 @@ mod tests {
                 break;
             }
         }
-        station.send(request()).unwrap();
+        server.send(request()).unwrap();
         assert!(service.join().unwrap().is_err());
         assert!(
             inbox.next().is_none(),
@@ -635,7 +635,7 @@ mod tests {
         Arc::try_unwrap(link).ok().unwrap().close();
     }
 
-    fn assert_saved_jaw_feedback_reaches_station(controller_link: &Link, station_link: &Link) {
+    fn assert_saved_jaw_feedback_reaches_server(controller_link: &Link, server_link: &Link) {
         let mut holding_sample = hebbian_contracts::Sample::blank();
         holding_sample.mode = hebbian_contracts::ArmMode::Holding;
         holding_sample.positions = vec![0.0, 0.0];
@@ -644,10 +644,10 @@ mod tests {
         holding_sample.rest_gripper_angle = Some(0.4);
         controller_link.publish_sample(holding_sample);
 
-        let station_handle = station_link.handle();
+        let server_handle = server_link.handle();
         let feedback_deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let sample = station_handle
+            let sample = server_handle
                 .wait_for_sample(Duration::from_millis(10))
                 .unwrap();
             if sample.mode == hebbian_contracts::ArmMode::Holding {
@@ -660,30 +660,30 @@ mod tests {
     }
 
     #[test]
-    fn station_and_controller_exchange_a_command_and_fence_requests_on_unavailable() {
+    fn server_and_controller_exchange_a_command_and_fence_requests_on_unavailable() {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
-        let station_lease = Arc::new(Lease::new(LEASE));
-        station_lease.controller_lost();
-        let (station_link, station_arm) =
-            Link::for_station(&config, Arc::clone(&station_lease)).unwrap();
-        let station_link = Arc::new(station_link);
+        let server_lease = Arc::new(Lease::new(LEASE));
+        server_lease.controller_lost();
+        let (server_link, server_arm) =
+            Link::for_server(&config, Arc::clone(&server_lease)).unwrap();
+        let server_link = Arc::new(server_link);
         let (controller_link, controller_endpoint) =
             Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
         let controller_link = Arc::new(controller_link);
-        let mut session = StationSession::new(BTreeMap::from([("arm".into(), station_arm)]));
-        let station_links = BTreeMap::from([("arm".into(), Arc::clone(&station_link))]);
+        let mut session = ServerSession::new(BTreeMap::from([("arm".into(), server_arm)]));
+        let server_links = BTreeMap::from([("arm".into(), Arc::clone(&server_link))]);
         let controller_links = BTreeMap::from([("arm".into(), controller_link.handle())]);
-        let (station_socket, controller_socket) = UnixStream::pair().unwrap();
-        let disconnect_socket = station_socket.try_clone().unwrap();
+        let (server_socket, controller_socket) = UnixStream::pair().unwrap();
+        let disconnect_socket = server_socket.try_clone().unwrap();
         let instance = ControllerInstanceId([9; 16]);
-        let callback_lease = Arc::clone(&station_lease);
+        let callback_lease = Arc::clone(&server_lease);
         let (notify_ready, readiness) = sync_channel(1);
-        let station = thread::spawn(move || {
-            serve_station_connection(
-                station_socket,
+        let server = thread::spawn(move || {
+            serve_server_connection(
+                server_socket,
                 instance,
                 &mut session,
-                &station_links,
+                &server_links,
                 &AtomicBool::new(false),
                 |ready| {
                     ready.restore_motion_authority(&callback_lease);
@@ -700,16 +700,16 @@ mod tests {
                 &AtomicBool::new(false),
             )
         });
-        assert!(station_lease.with_captured_lease(None, || {}).is_none());
+        assert!(server_lease.with_captured_lease(None, || {}).is_none());
         let publishing = Arc::new(AtomicBool::new(false));
         let publisher =
             publish_disabled_feedback(Arc::clone(&controller_link), Arc::clone(&publishing));
         readiness.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert!(station_lease.with_captured_lease(None, || {}).is_some());
+        assert!(server_lease.with_captured_lease(None, || {}).is_some());
         let deadline = Instant::now() + Duration::from_secs(3);
         let pending = loop {
             if let Ok(pending) =
-                station_link
+                server_link
                     .controller_loop_arm()
                     .submit(ControllerRequest::Submit {
                         command: Command::Enable,
@@ -737,22 +737,22 @@ mod tests {
         };
         let command_id = record.command_id.clone();
 
-        assert_saved_jaw_feedback_reaches_station(&controller_link, &station_link);
+        assert_saved_jaw_feedback_reaches_server(&controller_link, &server_link);
         disconnect_socket.shutdown(Shutdown::Both).unwrap();
-        assert!(station.join().unwrap().is_err());
+        assert!(server.join().unwrap().is_err());
         assert!(controller.join().unwrap().is_err());
-        station_link.controller_unavailable("Controller exited".into());
+        server_link.controller_unavailable("Controller exited".into());
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let recorded = runtime
-            .block_on(station_link.handle().find_record(command_id))
+            .block_on(server_link.handle().find_record(command_id))
             .expect("accepted record survived controller loss");
         assert_eq!(
             recorded.outcome(),
             Some(hebbian_contracts::CommandOutcome::Interrupted)
         );
-        assert!(station_lease.with_captured_lease(None, || {}).is_none());
+        assert!(server_lease.with_captured_lease(None, || {}).is_none());
         assert!(
-            station_link
+            server_link
                 .controller_loop_arm()
                 .submit(ControllerRequest::Submit {
                     command: Command::Enable,
@@ -761,6 +761,6 @@ mod tests {
                 .is_err()
         );
         Arc::try_unwrap(controller_link).ok().unwrap().close();
-        Arc::try_unwrap(station_link).ok().unwrap().close();
+        Arc::try_unwrap(server_link).ok().unwrap().close();
     }
 }

@@ -8,7 +8,7 @@ docs/control-model.md.
 
 import asyncio
 
-from hebbian_rua.client.contract.station_api import ArmMode, ArmState
+from hebbian_rua.client.contract.server_api import ArmMode, ArmState
 from hebbian_rua.client.llm.robot_tools import (
     ArmRecoveryEnded as ArmRecoveryEnded,
 )
@@ -18,7 +18,7 @@ from hebbian_rua.client.llm.robot_tools import (
     RobotTools,
 )
 from hebbian_rua.client.rua_client import RuaClient
-from hebbian_rua.client.station_types import LeaseLost
+from hebbian_rua.client.server_types import LeaseLost
 
 ARM_INTERLOCKS = frozenset({"arm_disconnected", "recovery_approval_required"})
 
@@ -43,7 +43,7 @@ async def _arm_state(client: RuaClient, arm: str) -> ArmState:
     for snapshot in (await client.state()).arms:
         if snapshot.arm == arm:
             return snapshot
-    raise ValueError(f"The station has no arm {arm}")
+    raise ValueError(f"The server has no arm {arm}")
 
 
 def _arm_interlocked(arm_state: ArmState) -> bool:
@@ -76,17 +76,17 @@ async def capture_when_ready(
     """Wait for required resources and capture a fresh observation, returning it
     with the arm's revision it is valid for; send that as `expected_revision`."""
     while True:
-        if robot.station.lease_lost.is_set():
+        if robot.server.lease_lost.is_set():
             raise LeaseLost
         try:
             captured = await robot.capture(note, extra_lines, wait_milliseconds=5000)
         except ObservationWaitTimedOut:
             continue
-        if robot.station.lease_lost.is_set():
+        if robot.server.lease_lost.is_set():
             raise LeaseLost
         captured_revision = captured.observation.revisions[robot.arm]
-        latest = await _arm_state(robot.station, robot.arm)
-        if robot.station.lease_lost.is_set():
+        latest = await _arm_state(robot.server, robot.arm)
+        if robot.server.lease_lost.is_set():
             raise LeaseLost
         # INVARIANT: Ignore captures already superseded by the live state feed.
         if latest.revision <= captured_revision:

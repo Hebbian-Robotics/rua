@@ -930,7 +930,7 @@ impl<P: Plant> Runner<'_, P> {
 
     pub(super) fn finished_or_continue(&self) -> Flow {
         // CONSTRAINT: A simulator that is gone ends the arm's run: nothing paces the loop any
-        // more, and the closed socket tells the station the controller is not live.
+        // more, and the closed socket tells the server the controller is not live.
         if self.plant_lost || self.state.core.shutdown_finished() {
             Flow::End
         } else {

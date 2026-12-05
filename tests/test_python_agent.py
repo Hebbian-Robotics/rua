@@ -18,10 +18,10 @@ from examples.python.agent_quickstart import (
     run_task,
 )
 from hebbian_rua import ModelContent, RobotOutput, RobotToolCall, RuaClient
-from hebbian_rua.client.contract.station_api import HistoryQuery
-from hebbian_rua.client.station_types import LeaseHeldElsewhere
-from tests.fixture_station import ARM, running_station
-from tests.fixture_station_http import scripted_http_station
+from hebbian_rua.client.contract.server_api import HistoryQuery
+from hebbian_rua.client.server_types import LeaseHeldElsewhere
+from tests.fixture_server import ARM, running_server
+from tests.fixture_server_http import scripted_http_server
 
 
 @pytest.mark.server
@@ -55,8 +55,8 @@ def test_python_agent_records_a_task_that_cannot_acquire_control(
             assert finished.kind == "task_finished"
             assert finished.outcome == "failed"
 
-    with running_station(server_binary) as station:
-        asyncio.run(exercise(station.server))
+    with running_server(server_binary) as server:
+        asyncio.run(exercise(server.server))
 
 
 @pytest.mark.parametrize(
@@ -71,7 +71,7 @@ def test_agent_cli_requires_provider_and_model(
 ) -> None:
     script = Path(__file__).resolve().parents[1] / "examples/python/agent_quickstart.py"
     result = subprocess.run(
-        [sys.executable, str(script), "Describe the station", *arguments],
+        [sys.executable, str(script), "Describe the server", *arguments],
         capture_output=True,
         text=True,
         timeout=10,
@@ -119,11 +119,11 @@ def test_agent_cli_requires_provider_key_before_connecting(tmp_path: Path) -> No
 def test_finish_reports_completion_and_rejects_combined_robot_actions(
     server_binary: Path,
 ) -> None:
-    with running_station(server_binary) as station:
+    with running_server(server_binary) as server:
 
         async def exercise() -> None:
             async with (
-                RuaClient(station.server) as client,
+                RuaClient(server.server) as client,
                 client.holding_lease("example finish") as lease,
             ):
                 robot = AgentRobotTools(client, lease, ARM)
@@ -269,8 +269,8 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
 
     def format_observation(output: RobotOutput) -> ModelContent:
         if output.kind == "observation":
-            return ModelContent("initial station state", {"table": b"initial frame"})
-        return ModelContent("fresh station state", {"table": b"fresh frame"})
+            return ModelContent("initial server state", {"table": b"initial frame"})
+        return ModelContent("fresh server state", {"table": b"fresh frame"})
 
     model_id = {
         "openai": "gpt-6.2-astra",
@@ -282,16 +282,16 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
         async with (
             asyncio.timeout(10),
             await asyncio.start_server(respond, "127.0.0.1", 0) as provider_server,
-            scripted_http_station() as station,
+            scripted_http_server() as server,
         ):
             port = provider_server.sockets[0].getsockname()[1]
             monkeypatch.setenv(base_url_variable, f"http://127.0.0.1:{port}")
             monkeypatch.setenv(f"{provider.upper()}_API_KEY", "local-test-key")
             monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "false")
             monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-            station.grant_lease.set()
+            server.grant_lease.set()
             async with (
-                RuaClient(station.url) as client,
+                RuaClient(server.url) as client,
                 client.holding_lease("model loop test") as lease,
             ):
                 robot = AgentRobotTools(
@@ -300,11 +300,10 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
                 robot.task_id = "provider-fixture-task"
                 await run_agent(robot, "initial task", model_id, "instructions")
                 assert all(
-                    event["task_id"] == robot.task_id
-                    for event in station.history_events
+                    event["task_id"] == robot.task_id for event in server.history_events
                 )
                 first_turn, result, second_turn = [
-                    event["event"] for event in station.history_events
+                    event["event"] for event in server.history_events
                 ]
                 assert first_turn["kind"] == second_turn["kind"] == "model_turn"
                 assert first_turn["provider"] == second_turn["provider"] == provider
@@ -337,7 +336,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
     assert "initial task" in first
     assert "aW5pdGlhbCBmcmFtZQ==" in first
     assert "initial task" not in second
-    assert "initial station state" not in second
+    assert "initial server state" not in second
     assert "aW5pdGlhbCBmcmFtZQ==" not in second
     assert "ZnJlc2ggZnJhbWU=" in second
 
@@ -348,7 +347,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             assert follow_up["input"][0] == {
                 "type": "function_call_output",
                 "call_id": "observe-1",
-                "output": "fresh station state",
+                "output": "fresh server state",
             }
         case "anthropic":
             assert follow_up["thread"] == {
@@ -358,7 +357,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             assert follow_up["messages"][0]["content"][0] == {
                 "type": "tool_result",
                 "tool_use_id": "observe-1",
-                "content": "fresh station state",
+                "content": "fresh server state",
                 "is_error": False,
             }
         case "gemini":
@@ -367,6 +366,6 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
                 "type": "function_result",
                 "name": "observe_robot",
                 "call_id": "observe-1",
-                "result": [{"type": "text", "text": "fresh station state"}],
+                "result": [{"type": "text", "text": "fresh server state"}],
                 "is_error": False,
             }

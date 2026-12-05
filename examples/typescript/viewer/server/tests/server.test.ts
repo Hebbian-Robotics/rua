@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { ScriptedStation } from "../../../agent/tests/station-harness.js";
+import { ScriptedServer } from "../../../agent/tests/server-harness.js";
 import {
   MAX_RUN_REQUEST_BYTES,
   modelProvidersSchema,
@@ -14,9 +14,9 @@ afterEach(() => {
 });
 
 function app(environment: NodeJS.ProcessEnv = { OPENAI_API_KEY: "key" }) {
-  new ScriptedStation().install();
+  new ScriptedServer().install();
   const manager = new RunManager({
-    serverUrl: "http://station",
+    serverUrl: "http://server",
     environment,
     openConversation: () => ({
       nextTurn: () => new Promise(() => {}),
@@ -28,7 +28,7 @@ function app(environment: NodeJS.ProcessEnv = { OPENAI_API_KEY: "key" }) {
   });
   return createApp({
     manager,
-    allowedOrigins: ["http://station:8792"],
+    allowedOrigins: ["http://server:8792"],
     configuredProviders: environment["OPENAI_API_KEY"] ? ["openai"] : [],
   });
 }
@@ -157,10 +157,10 @@ test("invalid image content and oversized run uploads are rejected before a run 
 test("CORS allows the viewer origin only", async () => {
   const server = app();
   const allowed = await server.request("/api/health", {
-    headers: { Origin: "http://station:8792" },
+    headers: { Origin: "http://server:8792" },
   });
   expect(allowed.headers.get("access-control-allow-origin")).toBe(
-    "http://station:8792",
+    "http://server:8792",
   );
   const other = await server.request("/api/health", {
     headers: { Origin: "http://evil" },

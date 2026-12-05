@@ -14,7 +14,7 @@ its own, follow those links or open the same paths at the project's release tag.
 | --- | --- | --- |
 | Python | [Python SDK](https://github.com/Hebbian-Robotics/rua/blob/main/hebbian_rua/client/README.md) | [Read arm state](https://github.com/Hebbian-Robotics/rua/blob/main/examples/python/README.md#read-your-arms-state) |
 | TypeScript | [TypeScript SDK](https://github.com/Hebbian-Robotics/rua/blob/main/typescript-client/README.md) | [Read robot state](https://github.com/Hebbian-Robotics/rua/blob/main/typescript-client/README.md#read-robot-state) |
-| Rust | [Rust SDK](https://github.com/Hebbian-Robotics/rua/blob/main/sdk/README.md) | Connect with `RuaClient::connect` and read `station.state()` using the lifecycle in the guide. |
+| Rust | [Rust SDK](https://github.com/Hebbian-Robotics/rua/blob/main/sdk/README.md) | Connect with `RuaClient::connect` and read `server.state()` using the lifecycle in the guide. |
 
 ## Build against a running server
 

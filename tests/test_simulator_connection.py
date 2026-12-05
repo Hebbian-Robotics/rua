@@ -6,9 +6,9 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from examples.mujoco_sim.arm_config import load_station_arms
+from examples.mujoco_sim.arm_config import load_server_arms
 from hebbian_rua.simulator import PlantConnection, PlantDisconnected, SimState
-from tests.fixture_station import MUJOCO_PROFILE, StationProcess
+from tests.fixture_server import MUJOCO_PROFILE, ServerProcess
 
 
 def test_simulator_exchanges_plant_messages() -> None:
@@ -22,8 +22,8 @@ def exchange_plant_messages(socket_directory: Path) -> None:
         listener.bind(str(socket_path))
         listener.listen()
         with PlantConnection.connect(socket_directory, "arm") as connection:
-            station, _ = listener.accept()
-            with station, station.makefile("rwb") as lines:
+            server, _ = listener.accept()
+            with server, server.makefile("rwb") as lines:
                 state = SimState(positions=[0.1], velocities=[0.0], efforts=[0.0])
                 connection.send_hello(["joint"], state)
                 assert b'"protocol_version":1' in lines.readline()
@@ -34,7 +34,7 @@ def exchange_plant_messages(socket_directory: Path) -> None:
                 assert step.powered
                 connection.send_state(state)
                 assert SimState.model_validate_json(lines.readline()) == state
-                station.shutdown(socket.SHUT_RDWR)
+                server.shutdown(socket.SHUT_RDWR)
                 with pytest.raises(PlantDisconnected):
                     connection.read_step()
 
@@ -44,7 +44,7 @@ def test_simulator_rejects_invalid_arm_socket_name(tmp_path: Path) -> None:
         PlantConnection.connect(tmp_path, "../arm")
 
 
-def test_simulator_and_station_state_use_the_selected_arm_in_a_reused_directory(
+def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
     server_binary: Path, tmp_path: Path
 ) -> None:
     profile = tmp_path / "workbench.toml"
@@ -60,7 +60,7 @@ def test_simulator_and_station_state_use_the_selected_arm_in_a_reused_directory(
         work = Path(directory)
         (work / "bench_a.json").write_text("obsolete profile")
         (work / ".simulator-arms.json").write_text('["bench_a"]')
-        station = StationProcess(
+        server = ServerProcess(
             [
                 "--local-only-no-remote-cameras",
                 "--profile",
@@ -79,8 +79,8 @@ def test_simulator_and_station_state_use_the_selected_arm_in_a_reused_directory(
             executable=server_binary,
         )
         try:
-            address = station.http_server()
-            configs = load_station_arms(work)
+            address = server.http_server()
+            configs = load_server_arms(work)
             assert list(configs) == ["bench_b"]
             base_pose = configs["bench_b"].base_pose
             assert base_pose is not None
@@ -91,5 +91,5 @@ def test_simulator_and_station_state_use_the_selected_arm_in_a_reused_directory(
             assert arm["arm"] == "bench_b"
             assert arm["base_pose"] == expected_base
         finally:
-            station.stop()
+            server.stop()
         assert not (work / ".simulator-arms.json").exists()

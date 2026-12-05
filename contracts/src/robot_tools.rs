@@ -1,6 +1,6 @@
-//! Model-facing tool definitions derived from the station contract.
+//! Model-facing tool definitions derived from the server contract.
 //!
-//! The model supplies orientation fields without the station's `kind` tag;
+//! The model supplies orientation fields without the server's `kind` tag;
 //! SDK adapters add that tag before sending the request.
 
 use schemars::{JsonSchema, Schema, schema_for};
@@ -110,7 +110,7 @@ pub struct ObserveArguments {
 #[serde(deny_unknown_fields)]
 pub struct StopArguments {}
 
-/// Station operation, or local observation behavior, used by a model tool.
+/// Server operation, or local observation behavior, used by a model tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RobotToolOperation {
@@ -262,16 +262,16 @@ impl ModelOutcome {
 #[derive(Debug, Serialize)]
 pub struct ModelResponseFields {
     pub state: &'static [&'static str],
-    pub station_context: &'static [&'static str],
+    pub server_context: &'static [&'static str],
     pub arm: &'static [&'static str],
     pub diagnostic: &'static [&'static str],
     pub earlier_step: &'static [&'static str],
 }
 
-/// Shared field selections for station snapshots and command history.
+/// Shared field selections for server snapshots and command history.
 pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
     state: &["robot", "joint_names", "max_joint_speed", "surface_guard"],
-    station_context: &["description", "lease"],
+    server_context: &["description", "lease"],
     arm: &[
         "arm",
         "fixed_joint_origins",
@@ -291,7 +291,6 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
         "command_id",
         "group_id",
         "stream_command_id",
-        "sequence_id",
         "job_run_id",
         "checkpoints",
         "trace_context",
@@ -309,7 +308,7 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
     ],
 };
 
-/// Station field, model field, and multiplier for model-facing output.
+/// Server field, model field, and multiplier for model-facing output.
 pub const MODEL_OUTPUT_UNITS: &[(&str, &str, f64)] = &[
     ("origin_meters", "origin_mm", MILLIMETRES_PER_METRE),
     ("position", "position_mm", MILLIMETRES_PER_METRE),
@@ -421,45 +420,45 @@ pub const MODEL_OUTPUT_UNITS: &[(&str, &str, f64)] = &[
     ),
 ];
 
-/// A numeric tool argument whose model units differ from the station contract.
+/// A numeric tool argument whose model units differ from the server contract.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct ModelInputUnit {
     pub model_field: &'static str,
-    pub station_field: &'static str,
-    pub scale_to_station: f64,
+    pub server_field: &'static str,
+    pub scale_to_server: f64,
 }
 
 /// Unit conversions shared by the model tool schema and all SDK adapters.
 pub const MODEL_INPUT_UNITS: [ModelInputUnit; 6] = [
     ModelInputUnit {
         model_field: "position_mm",
-        station_field: "position",
-        scale_to_station: METRES_PER_MILLIMETRE,
+        server_field: "position",
+        scale_to_server: METRES_PER_MILLIMETRE,
     },
     ModelInputUnit {
         model_field: "jaw_yaw_degrees",
-        station_field: "jaw_yaw_radians",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "jaw_yaw_radians",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
     ModelInputUnit {
         model_field: "joints_degrees",
-        station_field: "joints",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "joints",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
     ModelInputUnit {
         model_field: "max_joint_speed_degrees_per_second",
-        station_field: "max_joint_speed",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "max_joint_speed",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
     ModelInputUnit {
         model_field: "max_joint_acceleration_degrees_per_second_squared",
-        station_field: "max_joint_acceleration",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "max_joint_acceleration",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
     ModelInputUnit {
         model_field: "max_joint_jerk_degrees_per_second_cubed",
-        station_field: "max_joint_jerk",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "max_joint_jerk",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
 ];
 
@@ -521,15 +520,15 @@ fn adapt(value: &mut Value) {
                 }
             }
             for ModelInputUnit {
-                station_field,
+                server_field,
                 model_field,
                 ..
             } in MODEL_INPUT_UNITS
             {
                 if let Some(Value::Object(properties)) = object.get_mut("properties")
-                    && let Some(mut property) = properties.remove(station_field)
+                    && let Some(mut property) = properties.remove(server_field)
                 {
-                    let description = match station_field {
+                    let description = match server_field {
                         "jaw_yaw_radians" => Some("Jaw yaw in degrees."),
                         "max_joint_speed" => Some(
                             "Peak speed in degrees per second; clamped to the profile maximum.",
@@ -550,7 +549,7 @@ fn adapt(value: &mut Value) {
                     properties.insert(model_field.into(), property);
                     if let Some(Value::Array(required)) = object.get_mut("required") {
                         for field in required {
-                            if field == station_field {
+                            if field == server_field {
                                 *field = json!(model_field);
                             }
                         }
@@ -587,7 +586,7 @@ fn gripper_arguments_schema() -> Result<Value, String> {
     }
 
     let command = model_arguments::<RobotCommand>();
-    let variant = schema_variant(&command, "oneOf", "StationSetGripperCommand")?;
+    let variant = schema_variant(&command, "oneOf", "ServerSetGripperCommand")?;
     let mut arguments: CommandArguments = serde_json::from_value(variant.clone())
         .map_err(|error| format!("Invalid gripper command schema: {error}"))?;
     arguments.keywords.remove("title");
@@ -657,7 +656,7 @@ impl RobotToolCapability {
     /// Build the model-facing definition with the selected job configuration.
     ///
     /// # Errors
-    /// Returns an error for invalid job configuration or missing station schema fields.
+    /// Returns an error for invalid job configuration or missing server schema fields.
     pub fn definition(&self) -> Result<RobotToolDefinition, String> {
         let (description, parameters) = match self {
             Self::Job(configuration) => (
@@ -702,11 +701,11 @@ impl RobotToolCapability {
     }
 }
 
-/// Robot conventions and limitations independent of a particular station.
+/// Robot conventions and limitations independent of a particular server.
 #[must_use]
 pub fn robot_tool_context() -> Value {
     json!({
-        "frames": "Positions are in the station world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
+        "frames": "Positions are in the server world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
         "orientation": format!("Approach points from palm toward fingertips: down (world -Z), forward (world +X), or a world vector. Jaw yaw describes the closing axis about minus approach; for down, 0 degrees closes along world X and 90 along world Y. Zero uses projected world +X, switching to +Y when the absolute normalized approach X exceeds {}. Quaternions are [x, y, z, w]. Pose moves require orientation; preview can choose it.", crate::JAW_REFERENCE_SWITCH_APPROACH_X),
         "motion": "A move passes through optional waypoints in order and settles at its goal. A waypoint gripper_opening starts at that waypoint. For one planned arm per step, optional at_seconds sets an earliest reference arrival from the start of that step. Time every waypoint and the goal in strictly increasing order. Motion limits can make each section take longer, and the next step starts after settling. A pose goal is solved to joints; the arm follows a joint-space path, not necessarily a straight Cartesian line. Use separate approach, descend and lift steps when clearance requires them. Tool position is the configured tool-frame origin, not the lowest point of the fingers or camera.",
         "surface_guard": "The configured surface height is a nominal or measured table plane. Leeway permits modeled geometry below that plane; it does not lower the table. The guard checks the lowest moving geometry, not just the tool frame, and permits recovery upward from below its limit.",
@@ -770,7 +769,7 @@ fn select_goal_variants(goal: &mut Value, configuration: &JobToolConfiguration) 
 /// Compose the model's job schema without exposing unused actions or arm selectors.
 ///
 /// # Errors
-/// The configuration is invalid or the generated station schema lacks a selected action.
+/// The configuration is invalid or the generated server schema lacks a selected action.
 pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, String> {
     configuration.validate()?;
     let source = model_arguments::<ArmCommand>();
@@ -848,7 +847,7 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
     )
 }
 
-/// Parse a specialized interface into the general station step representation.
+/// Parse a specialized interface into the general server step representation.
 ///
 /// # Errors
 /// The arguments use an unavailable arm/action, omit an action, or are malformed.

@@ -1,4 +1,4 @@
-"""Socket transport for a simulator implementing one station arm."""
+"""Socket transport for a simulator implementing one server arm."""
 
 import socket
 import time
@@ -13,11 +13,11 @@ DEFAULT_STEP_TIMEOUT_SECONDS = 5.0
 
 
 class PlantDisconnected(ConnectionError):
-    """The station closed its plant connection."""
+    """The server closed its plant connection."""
 
 
 class PlantConnection:
-    """Exchange plant messages with one station arm over a Unix socket."""
+    """Exchange plant messages with one server arm over a Unix socket."""
 
     def __init__(
         self,
@@ -38,7 +38,7 @@ class PlantConnection:
         timeout_seconds: float = 60.0,
         step_timeout_seconds: float = DEFAULT_STEP_TIMEOUT_SECONDS,
     ) -> "PlantConnection":
-        """Connect to an arm's plant socket, waiting for the station to listen."""
+        """Connect to an arm's plant socket, waiting for the server to listen."""
         if not arm or Path(arm).name != arm or arm in {".", ".."}:
             raise ValueError("Arm must be a single nonempty socket name")
         path = socket_directory / f"{arm}.plant.sock"
@@ -51,7 +51,7 @@ class PlantConnection:
             except OSError as error:
                 stream.close()
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"No station is listening at {path}") from error
+                    raise TimeoutError(f"No server is listening at {path}") from error
                 time.sleep(
                     min(SOCKET_POLL_SECONDS, max(0, deadline - time.monotonic()))
                 )
@@ -65,15 +65,15 @@ class PlantConnection:
         )
 
     def read_step(self) -> SimStep:
-        """Read the next target and simulation duration from the station."""
+        """Read the next target and simulation duration from the server."""
         try:
             line = self._lines.readline()
         except TimeoutError as error:
             raise PlantDisconnected(
-                "Timed out waiting for the station's next plant step"
+                "Timed out waiting for the server's next plant step"
             ) from error
         if not line:
-            raise PlantDisconnected("The station closed the plant connection")
+            raise PlantDisconnected("The server closed the plant connection")
         return SimStep.model_validate_json(line)
 
     def send_state(self, state: SimState) -> None:

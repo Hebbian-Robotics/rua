@@ -1,4 +1,4 @@
-//! The station's HTTP routes: the generated per-route methods (`generated/http_routes.rs`)
+//! The server's HTTP routes: the generated per-route methods (`generated/http_routes.rs`)
 //! and the few that read more than a body.
 
 #[path = "generated/http_routes.rs"]

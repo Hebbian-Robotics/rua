@@ -4,7 +4,7 @@ import { useId, useState } from "react";
 import { Alert } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
-import { stationJson } from "../../api.js";
+import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 
 function InviteValue({ label, value }: { label: string; value: string }) {
@@ -33,7 +33,7 @@ export function PhoneCameraSetup() {
   const inviteMutation = useMutation({
     mutationFn: async (cameraLabel: string) => {
       const invite = apiSchemas.shape.PhoneInvite.parse(
-        await stationJson("/api/media/phone-invites", {
+        await serverJson("/api/media/phone-invites", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

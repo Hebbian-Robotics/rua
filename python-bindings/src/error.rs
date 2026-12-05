@@ -20,7 +20,7 @@ fn with_error_details(
     })
 }
 
-pub(crate) fn station_error(error: Error) -> PyErr {
+pub(crate) fn server_error(error: Error) -> PyErr {
     let message = error.to_string();
     match error {
         Error::Connection(_) => PyConnectionError::new_err(message),

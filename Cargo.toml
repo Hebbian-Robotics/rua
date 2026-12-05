@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["python-bindings", "robot-geometry", "contracts", "server-core", "station", "station-access", "station-schema", "recordings", "livekit-cameras", "sdk"]
-default-members = ["robot-geometry", "contracts", "server-core", "station", "station-access", "recordings", "sdk"]
+members = ["python-bindings", "robot-geometry", "contracts", "server-core", "server", "server-access", "server-schema", "recordings", "livekit-cameras", "sdk"]
+default-members = ["robot-geometry", "contracts", "server-core", "server", "server-access", "recordings", "sdk"]
 # livekit-cameras links libwebrtc (needs clang 21); build it with `-p livekit-cameras`.
 
 [workspace.dependencies]
@@ -27,7 +27,7 @@ unimplemented = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
-# Video conversion needs optimization even when the rest of the station is built
+# Video conversion needs optimization even when the rest of the server is built
 # for development; otherwise live camera frames accumulate noticeable delay.
 [profile.dev.package.cameras]
 opt-level = 3

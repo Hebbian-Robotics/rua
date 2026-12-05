@@ -9,7 +9,7 @@ use hebbian_contracts::JobCameraHistory;
 
 pub use hebbian_contracts::JobImageBoundary;
 
-/// A historical JPEG with station retrieval timing, independent of robot state timing.
+/// A historical JPEG with server retrieval timing, independent of robot state timing.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct JobImage {
     pub camera: String,
@@ -45,7 +45,7 @@ enum LatestSequence {
 }
 
 struct ExecutionImageIdentity {
-    execution_id: String,
+    job_run_id: String,
     call_id: Arc<str>,
 }
 
@@ -53,8 +53,8 @@ struct ExecutionImageIdentity {
 pub(crate) struct JobImageSelection(Arc<ExecutionImageIdentity>);
 
 impl JobImageSelection {
-    pub(crate) fn execution_id(&self) -> &str {
-        &self.0.execution_id
+    pub(crate) fn job_run_id(&self) -> &str {
+        &self.0.job_run_id
     }
 }
 
@@ -64,8 +64,8 @@ pub(crate) struct JobImageSubmission {
 }
 
 impl JobImageSubmission {
-    pub(crate) fn complete(self, execution_id: Option<&str>) -> Option<JobImageSelection> {
-        self.images.finish_submission(&self.call_id, execution_id)
+    pub(crate) fn complete(self, job_run_id: Option<&str>) -> Option<JobImageSelection> {
+        self.images.finish_submission(&self.call_id, job_run_id)
     }
 }
 
@@ -104,7 +104,7 @@ impl JobImages {
     fn finish_submission(
         &self,
         submission: &Arc<str>,
-        execution_id: Option<&str>,
+        job_run_id: Option<&str>,
     ) -> Option<JobImageSelection> {
         let mut latest = self
             .0
@@ -114,9 +114,9 @@ impl JobImages {
         {
             return None;
         }
-        let selection = execution_id.map(|execution_id| {
+        let selection = job_run_id.map(|job_run_id| {
             JobImageSelection(Arc::new(ExecutionImageIdentity {
-                execution_id: execution_id.to_owned(),
+                job_run_id: job_run_id.to_owned(),
                 call_id: Arc::clone(submission),
             }))
         });

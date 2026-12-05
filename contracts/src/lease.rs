@@ -26,7 +26,7 @@ pub enum OnInterruption {
     ReturnLease,
 }
 
-/// The requested holder and interruption policy for a station lease.
+/// The requested holder and interruption policy for a server lease.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LeaseRequest {
@@ -38,20 +38,20 @@ pub struct LeaseRequest {
     pub on_interruption: OnInterruption,
 }
 
-/// Acquire a station lease, optionally taking it from the current holder.
+/// Acquire a server lease, optionally taking it from the current holder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LeaseAcquireRequest {
     /// Caller-generated UUID v4, reused when retrying this acquisition.
     pub request_id: String,
-    /// The station process observed before this acquisition was created.
+    /// The server process observed before this acquisition was created.
     pub server_instance_id: String,
     pub request: LeaseRequest,
     #[serde(default)]
     pub take: bool,
 }
 
-/// Revoke the station lease using an identity stable across retries.
+/// Revoke the server lease using an identity stable across retries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LeaseRevokeRequest {
@@ -59,11 +59,11 @@ pub struct LeaseRevokeRequest {
     pub server_instance_id: String,
 }
 
-/// Why the station could not acquire or revoke a lease.
+/// Why the server could not acquire or revoke a lease.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LeaseRefusal {
-    /// The holder observed when the station refused the request.
+    /// The holder observed when the server refused the request.
     Held {
         status: LeaseStatus,
     },
@@ -149,7 +149,7 @@ impl std::fmt::Display for Interlock {
             Self::RequiredCameraUnavailable { camera } => write!(
                 formatter,
                 "Required camera {camera} is unavailable. Motion resumes when it gives a fresh frame. \
-                 If LiveKit is down, restart the station with --local-only-no-remote-cameras"
+                 If LiveKit is down, restart the server with --local-only-no-remote-cameras"
             ),
         }
     }

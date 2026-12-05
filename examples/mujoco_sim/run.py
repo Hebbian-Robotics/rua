@@ -2,7 +2,7 @@ import io
 from pathlib import Path
 
 import cyclopts
-from arm_config import load_station_arms
+from arm_config import load_server_arms
 from camera_server import CAMERA_SOCKET_NAME, CameraServer
 from mujoco_runtime import mujoco
 from PIL import Image
@@ -20,7 +20,7 @@ from sim_plant import PlantArm, serve_plants
 
 CLI_HELP = """Development fixture for plant transport, control and camera validation.
 
-Start the station with a simulation profile, then run this fixture with the
+Start the server with a simulation profile, then run this fixture with the
 same socket directory. It supplies one overview and each arm's
 wrist camera. Users own their simulator; see docs/simulators.md for the public
 adapter contract.
@@ -31,7 +31,7 @@ command_line = cyclopts.App(help=CLI_HELP)
 
 @command_line.default
 def main(socket_directory: Path, *, timestep_seconds: float | None = None) -> None:
-    configs = load_station_arms(socket_directory)
+    configs = load_server_arms(socket_directory)
     settings = (
         MujocoSettings()
         if timestep_seconds is None
@@ -72,8 +72,8 @@ def main(socket_directory: Path, *, timestep_seconds: float | None = None) -> No
     arms = {}
     for arm, config in configs.items():
         if config.sim_plant is None:
-            raise ValueError(f"{arm}: station did not configure a simulator plant")
-        scene_joints = [scene_name(arm, name) for name in config.station.joint_names]
+            raise ValueError(f"{arm}: server did not configure a simulator plant")
+        scene_joints = [scene_name(arm, name) for name in config.server.joint_names]
         gripper = (
             scene_name(arm, settings.gripper_joint)
             if config.simulation_model.gripper_force_fraction is not None

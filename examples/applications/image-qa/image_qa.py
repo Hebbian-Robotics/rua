@@ -12,7 +12,7 @@ from openai import AsyncOpenAI
 from hebbian_rua import RuaClient
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.rua_client import LeasedArm
-from hebbian_rua.client.station_types import CommandResult
+from hebbian_rua.client.server_types import CommandResult
 
 CLI_HELP = """Image Q&A: yes/no questions about whatever is on a display in front of the arm.
 
@@ -98,18 +98,18 @@ command_line = App(help=CLI_HELP, version_flags=())
 @command_line.default
 async def main(
     *,
-    camera: Annotated[str, Parameter(help="Name of the station's wrist camera.")],
+    camera: Annotated[str, Parameter(help="Name of the server's wrist camera.")],
     model: Annotated[str, Parameter(help="OpenAI model ID.")] = "gpt-6.2-astra",
 ) -> None:
     load_environment()
     async with (
-        RuaClient() as station,
+        RuaClient() as server,
         AsyncOpenAI() as client,
-        station.holding_lease("image q&a", required_cameras=[camera]) as lease,
+        server.holding_lease("image q&a", required_cameras=[camera]) as lease,
     ):
-        await station.camera_jpeg(camera)
-        arm_name = await station.resolve_arm_name()
-        arm = station.arm(arm_name)
+        await server.camera_jpeg(camera)
+        arm_name = await server.resolve_arm_name()
+        arm = server.arm(arm_name)
         moving = lease.arm(arm_name)
         await expect(arm.enable())  # the rest pose becomes the rehome target
         try:
@@ -123,7 +123,7 @@ async def main(
                     break
                 # Auto-exposure lags after a move; the first frames come out washed out.
                 await asyncio.sleep(EXPOSURE_SETTLE_SECONDS)
-                jpeg = (await station.camera_jpeg(camera)).jpeg
+                jpeg = (await server.camera_jpeg(camera)).jpeg
                 answer, text = await decide(client, model, jpeg, question)
                 run = RUNS / time.strftime("%Y%m%d-%H%M%S")
                 run.mkdir(parents=True)

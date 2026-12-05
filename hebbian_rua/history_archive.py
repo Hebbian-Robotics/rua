@@ -1,5 +1,3 @@
-"""Portable, offline copies of server-owned history and its finalized recordings."""
-
 import hashlib
 import json
 import shutil
@@ -66,7 +64,7 @@ FROM links;
 
 
 class HistoryArchiveError(ValueError):
-    """The source history or an artifact cannot be safely combined."""
+    pass
 
 
 @contextmanager
@@ -123,7 +121,7 @@ def _copy_recordings(
     history: sqlite3.Connection, sources: Sequence[Path], destination: Path
 ) -> None:
     history.executescript(ARCHIVE_SCHEMA)
-    # Rebuild the index from files actually copied into this archive.
+    # INVARIANT: Index only files materialized in this archive.
     with history:
         history.execute("DELETE FROM history_archive_artifacts")
         for (name,) in history.execute(
@@ -185,7 +183,7 @@ def _merge_agent_events(target: sqlite3.Connection, source: sqlite3.Connection) 
 def _merge_job_events(
     target: sqlite3.Connection, source: sqlite3.Connection, run_id: str
 ) -> None:
-    # The per-run prefix survives repeated exports. Database row IDs are local.
+    # CONSTRAINT: The per-run prefix survives repeated exports. Database row IDs are local.
     event_query = (
         "SELECT received_unix_nano, kind, payload FROM job_events "
         "WHERE run_id = ? ORDER BY sequence"
@@ -223,12 +221,11 @@ def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> N
 
 
 def _join_non_null(separator: str, *values: str | None) -> str:
-    # Archive triggers run with Python's SQLite, whose version can predate concat_ws.
+    # CONSTRAINT: Python's SQLite can predate concat_ws, which the archive triggers use.
     return separator.join(value for value in values if value is not None)
 
 
 def export_history(source: Path, destination: Path) -> None:
-    """Copy a consistent SQLite snapshot and the finalized recordings it references."""
     with _new_archive(destination):
         _snapshot(source, destination)
         with closing(sqlite3.connect(destination / DATABASE_NAME)) as history:
@@ -236,7 +233,6 @@ def export_history(source: Path, destination: Path) -> None:
 
 
 def merge_history(sources: Sequence[Path], destination: Path) -> None:
-    """Combine overlapping archives into a fresh queryable SQLite database."""
     if len(sources) < 2:
         raise HistoryArchiveError("Provide at least two history archives")
     with _new_archive(destination):
@@ -254,7 +250,6 @@ def merge_history(sources: Sequence[Path], destination: Path) -> None:
 
 
 def query_history(directory: Path, statement: str, output: TextIO) -> None:
-    """Write query results as JSON lines without modifying the archive."""
     with closing(_read_history(directory)) as history:
         history.execute("PRAGMA query_only = ON")
         history.row_factory = sqlite3.Row
@@ -263,7 +258,10 @@ def query_history(directory: Path, statement: str, output: TextIO) -> None:
 
 
 def history_command(arguments: list[str], output: TextIO) -> None:
-    parser = ArgumentParser(prog="rua history", description=__doc__)
+    parser = ArgumentParser(
+        prog="rua history",
+        description="Portable, offline copies of server-owned history and its finalized recordings.",
+    )
     commands = parser.add_subparsers(dest="action", required=True)
     export = commands.add_parser(
         "export", help="Export history from a recordings directory"

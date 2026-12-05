@@ -1,4 +1,4 @@
-//! The resumable HTTP event stream and its cached station observations.
+//! The resumable HTTP event stream and its cached server observations.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
@@ -21,7 +21,7 @@ const EVENT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const RETAINED_RECORDS: usize = 10_000;
 
-pub(crate) const EVENT_STREAM_CLOSED: &str = "the station event stream is closed";
+pub(crate) const EVENT_STREAM_CLOSED: &str = "the server event stream is closed";
 
 /// What the telemetry stream of a model loop's run reports.
 #[derive(Debug, Clone)]
@@ -398,7 +398,7 @@ impl Shared {
     }
 
     pub(crate) fn publish_lease_loss_status(&self) {
-        // INVARIANT: Acquire the watch lock with no station lock held. Sample the
+        // INVARIANT: Acquire the watch lock with no server lock held. Sample the
         // latest state once publications are serialized so a late publisher cannot
         // overwrite a newer transition with its own snapshot.
         self.lease_lost.send_modify(|published| {
@@ -549,7 +549,7 @@ impl Shared {
                     }
                 }
             }
-            return Err("station event stream ended".into());
+            return Err("server event stream ended".into());
         }
     }
 
@@ -565,7 +565,7 @@ impl Shared {
         }
         if kind == "snapshot" {
             let snapshot: ServerEventSnapshot<Incoming> = serde_json::from_str(data)
-                .map_err(|error| format!("Invalid station snapshot: {error}"))?;
+                .map_err(|error| format!("Invalid server snapshot: {error}"))?;
             let ServerEventSnapshot {
                 items,
                 run_sequence,
@@ -590,7 +590,7 @@ impl Shared {
                 self.update_stream(|inner| inner.run_instance = Some(instance.to_owned()));
             }
             return Ok(StreamUpdate::Continue);
-        } else if kind == "station" {
+        } else if kind == "server" {
             let incoming = serde_json::from_str(data).map_err(|error| error.to_string())?;
             if matches!(incoming, Incoming::Control(StreamControl::ResyncRequired)) {
                 return Ok(StreamUpdate::SnapshotRequired);
@@ -613,7 +613,7 @@ impl Shared {
             Incoming::Known(message) => message,
             Incoming::Control(_) => return,
             Incoming::Unsupported { kind } => {
-                tracing::debug!(kind, "Ignoring unsupported station message");
+                tracing::debug!(kind, "Ignoring unsupported server message");
                 return;
             }
         };

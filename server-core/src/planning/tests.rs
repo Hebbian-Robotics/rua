@@ -562,10 +562,10 @@ fn so101_self_collision() -> Planner {
 #[test]
 fn a_waypoint_move_can_keep_two_almost_touching_links_still() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("stationary-links.urdf");
+    let path = directory.path().join("serverary-links.urdf");
     std::fs::write(
         &path,
-        r#"<robot name="stationary-links">
+        r#"<robot name="serverary-links">
         <link name="base"><collision><geometry><box size="0.01 0.01 0.01"/></geometry></collision></link>
         <link name="arm"/>
         <link name="tip"><collision><origin xyz="0 0.0100001 0"/><geometry><box size="0.01 0.01 0.01"/></geometry></collision></link>

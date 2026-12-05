@@ -11,7 +11,7 @@ import {
   positionMetres,
 } from "../src/index.js";
 import { parseRobotToolCall } from "../src/robot-tool-input.js";
-import { fakeLease } from "./station-fakes.js";
+import { fakeLease } from "./server-fakes.js";
 
 const connection = createRuaClient("http://localhost", "agent");
 const robot = createRobotTools({
@@ -29,7 +29,7 @@ const robot = createRobotTools({
   arm: "follower",
 });
 
-test("public SDK units produce the same station inputs", () => {
+test("public SDK units produce the same server inputs", () => {
   expect(positionMetres([200, -100, 50], "mm")).toEqual([0.2, -0.1, 0.05]);
   expect(positionMetres([0.2, -0.1, 0.05], "m")).toEqual([0.2, -0.1, 0.05]);
   expect(angularRadians(90, "deg")).toBeCloseTo(Math.PI / 2);
@@ -37,7 +37,7 @@ test("public SDK units produce the same station inputs", () => {
   expect(jointRadians([90, -180], "deg")).toEqual([Math.PI / 2, -Math.PI]);
 });
 
-test("tool input units match the station contract", () => {
+test("tool input units match the server contract", () => {
   const fixture = JSON.parse(
     readFileSync(
       new URL("../../tests/fixtures/model-input-units.json", import.meta.url),
@@ -55,7 +55,7 @@ test("tool input units match the station contract", () => {
   );
   expect(parsed).toMatchObject({
     kind: "message",
-    message: { kind: "move_arms", command: fixture.station_command },
+    message: { kind: "move_arms", command: fixture.server_command },
   });
 });
 
@@ -112,7 +112,7 @@ test("timed sequences convert angles and retain waypoint and goal seconds", () =
   });
 });
 
-test("pose previews convert degree-based joint caps to station units", () => {
+test("pose previews convert degree-based joint caps to server units", () => {
   const parsed = parseRobotToolCall(
     {
       id: "preview-caps",
@@ -175,12 +175,12 @@ test.each([
 ] as const)(
   "classifies a $reason refusal for the model",
   async ({ reason, halt, interrupted }) => {
-    const connection = createRuaClient("http://station", "agent");
+    const connection = createRuaClient("http://server", "agent");
     const lease = fakeLease({
       runCommand: async () => ({
         status: "refused",
         reason,
-        detail: "The station refused the command",
+        detail: "The server refused the command",
       }),
     });
     const robot = createRobotTools({
@@ -242,13 +242,13 @@ test("concise views match the shared examples", async () => {
     ),
   ) as {
     name: string;
-    keep_station_context: boolean;
+    keep_server_context: boolean;
     input: unknown;
     concise: unknown;
     expected: unknown;
   }[];
   for (const fixture of fixtures) {
-    const options = { keepStationContext: fixture.keep_station_context };
+    const options = { keepServerContext: fixture.keep_server_context };
     expect(conciseOutput(fixture.input, options), fixture.name).toEqual(
       fixture.concise,
     );
@@ -274,7 +274,7 @@ test("group outcomes match the shared examples", async () => {
     expected_status: string;
   }[];
   for (const example of examples) {
-    const connection = createRuaClient("http://station", "agent");
+    const connection = createRuaClient("http://server", "agent");
     const record = apiSchemas.shape.CommandRecord.parse(example.record);
     const robot = createRobotTools({
       tools: [
@@ -327,7 +327,7 @@ test("group outcomes match the shared examples", async () => {
 });
 
 test("tool calls run concurrently and results retain input order", async () => {
-  const connection = createRuaClient("http://station", "agent");
+  const connection = createRuaClient("http://server", "agent");
   const started: number[] = [];
   let releaseFirst: (() => void) | undefined;
   const firstFinished = new Promise<void>((resolve) => {

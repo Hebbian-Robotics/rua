@@ -7,15 +7,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The failures a caller branches on.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The station could not be reached, the connection was lost before an
-    /// answer arrived, or the station sent something unreadable. A command that
+    /// The server could not be reached, the connection was lost before an
+    /// answer arrived, or the server sent something unreadable. A command that
     /// failed this way may or may not have been accepted. Keep its operation ID to recover the outcome.
-    #[error("station connection: {0}")]
+    #[error("server connection: {0}")]
     Connection(String),
     /// Someone else holds the lease. `None` when the holder is not known.
     #[error("the lease is held elsewhere: {}", describe_holder(.0.as_deref()))]
     LeaseHeldElsewhere(Option<Box<LeaseStatus>>),
-    /// The station refused a command, preview or message; nothing moved.
+    /// The server refused a command, preview or message; nothing moved.
     #[error("refused ({reason:?}): {detail}")]
     Refused {
         reason: RejectionReason,
@@ -28,13 +28,13 @@ pub enum Error {
         detail: Option<String>,
         record: Box<CommandRecord>,
     },
-    /// The station did not answer in time.
+    /// The server did not answer in time.
     #[error("timed out waiting for {0}")]
     Timeout(&'static str),
     /// The media service has no fresh frame for this camera. `listed` is what it reports, so a
     /// camera missing from it was never published or the name is wrong, while one listed as
-    /// unavailable stopped streaming. `last_error` is the latest failure the station saw in
-    /// the media programs' output for it, when the station could be asked.
+    /// unavailable stopped streaming. `last_error` is the latest failure the server saw in
+    /// the media programs' output for it, when the server could be asked.
     #[error("camera '{name}' is not streaming ({}){}", describe_cameras(.listed), describe_last_error(.last_error.as_deref()))]
     CameraUnavailable {
         name: String,
@@ -68,7 +68,7 @@ fn describe_holder(status: Option<&LeaseStatus>) -> String {
 fn describe_cameras(listed: &[CameraListing]) -> String {
     if listed.is_empty() {
         return "the media service lists no cameras; check that the media service is running and \
-                the station's --camera device ids are current"
+                the server's --camera device ids are current"
             .to_owned();
     }
     let names: Vec<String> = listed

@@ -15,7 +15,7 @@ import pytest
 from opentelemetry import trace
 
 from hebbian_rua import HttpError, RobotToolCall, RobotTools
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
     CommandRecord,
     HistoryQuery,
@@ -29,18 +29,18 @@ from hebbian_rua.client.contract.station_api import (
     LeaseHolder,
 )
 from hebbian_rua.client.rua_client import JobRunHandle, RuaClient
-from hebbian_rua.client.station_types import jobs_traced_with
-from tests.fixture_station import (
+from hebbian_rua.client.server_types import jobs_traced_with
+from tests.fixture_server import (
     ARM,
     REPOSITORY_ROOT,
-    running_station,
-    station_process,
-    wait_until_station_live,
+    running_server,
+    server_process,
+    wait_until_server_live,
 )
 
 
 async def run_python_operation(
-    station_url: str, operation: Literal["command", "run_job", "history"]
+    server_url: str, operation: Literal["command", "run_job", "history"]
 ) -> str:
     if operation == "history":
         event = AgentHistoryEvent.model_validate(
@@ -54,13 +54,13 @@ async def run_python_operation(
                 },
             }
         )
-        async with RuaClient(station_url) as client:
+        async with RuaClient(server_url) as client:
             await client.record_agent_history_event(event)
             page = await client.read_task_history_events(event.task_id)
             assert page.events == [event]
         return event.event_id
     async with (
-        RuaClient(station_url) as client,
+        RuaClient(server_url) as client,
         client.holding_lease("lost reply test") as lease,
     ):
         arm = lease.arm(ARM)
@@ -103,8 +103,8 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
         "history": "/history/events",
     }[operation]
     success_status = 204 if operation == "history" else 200
-    with running_station(server_binary) as station:
-        upstream_address = urlsplit(station.server)
+    with running_server(server_binary) as server:
+        upstream_address = urlsplit(server.server)
         submissions: list[tuple[str, str]] = []
         submissions_lock = Lock()
 
@@ -214,9 +214,9 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
 def test_foreign_instance_cannot_read_wait_or_cancel_an_existing_execution(
     server_binary: Path,
 ) -> None:
-    async def check(station_url: str) -> None:
+    async def check(server_url: str) -> None:
         async with (
-            RuaClient(station_url) as client,
+            RuaClient(server_url) as client,
             client.holding_lease("execution identity test") as lease,
         ):
             execution = await lease.start_job_execution(
@@ -232,12 +232,12 @@ def test_foreign_instance_cannot_read_wait_or_cancel_an_existing_execution(
             assert isinstance((await execution.wait()).phase, JobRunCompleted)
             assert (await execution.status()).id == execution.id
 
-    with running_station(server_binary) as station:
-        asyncio.run(check(station.server))
+    with running_server(server_binary) as server:
+        asyncio.run(check(server.server))
 
 
 @pytest.mark.server
-def test_execution_handle_detects_station_restart_at_same_url(
+def test_execution_handle_detects_server_restart_at_same_url(
     server_binary: Path,
     tmp_path: Path,
 ) -> None:
@@ -311,11 +311,9 @@ def test_execution_handle_detects_station_restart_at_same_url(
             assert b"already submitted" in rejected.read()
 
     async def check() -> None:
-        with station_process(
-            server_binary, recordings_directory=recordings
-        ) as original:
+        with server_process(server_binary, recordings_directory=recordings) as original:
             url = original.http_server()
-            wait_until_station_live(url)
+            wait_until_server_live(url)
             async with RuaClient(url) as client:
                 await client.record_agent_history_event(turn)
                 await client.record_agent_history_event(turn)
@@ -331,13 +329,13 @@ def test_execution_handle_detects_station_restart_at_same_url(
                     assert isinstance(completed.phase, JobRunCompleted)
                     assert completed.steps[0][0].record.trace_context == context.trace
                 original.stop()
-                with station_process(
+                with server_process(
                     server_binary,
                     recordings_directory=recordings,
                     http_address=urlsplit(url).netloc,
                 ) as replacement:
                     assert replacement.http_server() == url
-                    await asyncio.to_thread(wait_until_station_live, url)
+                    await asyncio.to_thread(wait_until_server_live, url)
                     async with RuaClient(url) as replacement_client:
                         assert (
                             await replacement_client.inspect_run(execution.id)
@@ -461,5 +459,5 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
                 assert metadata.trace.traceparent == expected_parent
                 assert run.steps[0][0].record.trace_context == metadata.trace
 
-    with running_station(server_binary) as station:
-        asyncio.run(exercise(station.server))
+    with running_server(server_binary) as server:
+        asyncio.run(exercise(server.server))

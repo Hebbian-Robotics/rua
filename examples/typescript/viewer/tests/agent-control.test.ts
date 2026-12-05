@@ -10,7 +10,7 @@ import { readViewerPreferences } from "../src/features/settings/preferences.js";
 import { useViewerPreferences } from "../src/features/settings/use-viewer-preferences.js";
 import type { RunRequest } from "../src/run-logic.js";
 
-const stationState: RobotState = {
+const serverState: RobotState = {
   arms: [
     {
       active_command: null,
@@ -74,7 +74,7 @@ function AgentControlWithPreferences({
 }: Pick<ComponentProps<typeof AgentControl>, "onStartRun">) {
   const { preferences, updatePreferences } = useViewerPreferences();
   return createElement(AgentControl, {
-    stationState,
+    serverState,
     cameraNames: [],
     agent,
     startingRun: false,

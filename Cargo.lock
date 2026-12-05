@@ -1464,8 +1464,8 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "server-access",
  "signal-hook 0.4.6",
- "station-access",
  "tempfile",
  "tokio",
  "tracing",
@@ -2223,8 +2223,8 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "server-access",
  "sha2",
- "station-access",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4243,6 +4243,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "server-access"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hebbian-rua-contracts",
+ "livekit-api",
+ "livekit-camera-invite",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4412,24 +4430,6 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
-
-[[package]]
-name = "station-access"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "hebbian-rua-contracts",
- "livekit-api",
- "livekit-camera-invite",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "uuid",
-]
 
 [[package]]
 name = "stl_io"

@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ModelConversation } from "../../../agent/src/providers/types.js";
 import {
   ScriptedConversation,
-  ScriptedStation,
+  ScriptedServer,
   turn,
-} from "../../../agent/tests/station-harness.js";
+} from "../../../agent/tests/server-harness.js";
 import {
   RUN_OUTPUT_LINE_LIMIT,
   type Run,
@@ -22,7 +22,7 @@ const request = runRequestSchema.parse({
   task: "stack",
   settings: { provider: "openai", model: "gpt-6.2-astra" },
 });
-let station: ScriptedStation;
+let server: ScriptedServer;
 let time: number;
 
 let conversations: ModelConversation[];
@@ -35,7 +35,7 @@ function manager(
 ) {
   let count = 0;
   return new RunManager({
-    serverUrl: "http://station",
+    serverUrl: "http://server",
     environment: options.environment ?? { OPENAI_API_KEY: "key" },
     now: () => (time += 1),
     newId: () => `run-${++count}`,
@@ -50,7 +50,7 @@ function manager(
 }
 
 async function untilEnded(runs: RunManager, id: string): Promise<Run> {
-  await station.run(
+  await server.run(
     new Promise<void>((resolve) => {
       const unsubscribe = runs.subscribe(id, (event) => {
         if (event.type === "phase" && event.phase.state === "ended") {
@@ -64,8 +64,8 @@ async function untilEnded(runs: RunManager, id: string): Promise<Run> {
 }
 
 beforeEach(() => {
-  station = new ScriptedStation();
-  station.install();
+  server = new ScriptedServer();
+  server.install();
   time = 1000;
   conversations = [];
 });
@@ -111,7 +111,7 @@ test("attached references reach the model and the live summary keeps their filen
   expect(JSON.stringify(ended)).not.toContain(jpegBase64);
 });
 
-test("completed output is available in the live session and the station captures the outcome", async () => {
+test("completed output is available in the live session and the server captures the outcome", async () => {
   conversations.push(
     new ScriptedConversation([
       turn(["finish", { outcome: "succeeded", reason: "all done" }]),
@@ -130,7 +130,7 @@ test("completed output is available in the live session and the station captures
   });
   expect(ended.output).toContain("all done");
   expect(events).toContainEqual({ type: "phase", phase: ended.phase });
-  expect(station.historyEvents).toContainEqual(
+  expect(server.historyEvents).toContainEqual(
     expect.objectContaining({
       task_id: started.id,
       event: {
@@ -175,8 +175,8 @@ test("stop aborts the loop, stops the arm and records the run stopped", async ()
   const run = runs.start(request);
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "stopped" } });
-  expect(station.leaseStops).toContain("follower");
-  expect(station.returned).toBe(true);
+  expect(server.leaseStops).toContain("follower");
+  expect(server.returned).toBe(true);
 });
 
 test("a loop that throws is a failed run and the manager keeps working", async () => {
@@ -191,7 +191,7 @@ test("a loop that throws is a failed run and the manager keeps working", async (
   expect(failed.phase).toMatchObject({
     outcome: { kind: "failed", detail: "model exploded" },
   });
-  expect(station.historyEvents).toContainEqual(
+  expect(server.historyEvents).toContainEqual(
     expect.objectContaining({
       task_id: failed.id,
       event: {
@@ -209,7 +209,7 @@ test("a run whose lease was lost is recorded incomplete", async () => {
   conversations.push(
     new ScriptedConversation([
       () => {
-        station.loseLease();
+        server.loseLease();
         return turn(["stop", {}]);
       },
     ]),
@@ -224,10 +224,10 @@ test("a run whose lease was lost is recorded incomplete", async () => {
   });
 });
 
-test("a missing API key fails the run without touching the station", () => {
+test("a missing API key fails the run without touching the server", () => {
   const runs = manager({ environment: {} });
   expect(() => runs.start(request)).toThrow("API key");
-  expect(station.requests).toEqual([]);
+  expect(server.requests).toEqual([]);
 });
 
 test("only one run is active at a time", async () => {
@@ -310,7 +310,7 @@ test("shutdown while stopping records the run as interrupted", async () => {
   const run = runs.start(request);
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "interrupted" } });
-  expect(station.returned).toBe(true);
+  expect(server.returned).toBe(true);
 });
 
 test("the viewer retains only the most recent session", async () => {

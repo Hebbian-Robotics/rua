@@ -130,7 +130,7 @@ pub struct SimPlantConfig {
     /// How long a simulator may take to answer one step before the arm trips.
     pub reply_timeout_seconds: f64,
     /// Whether simulated time follows the wall clock (the default, which the
-    /// station's own timeouts assume), or runs as fast as the simulator replies,
+    /// server's own timeouts assume), or runs as fast as the simulator replies,
     /// for batch runs without clients.
     #[serde(default = "default_real_time")]
     pub real_time: bool,
@@ -203,7 +203,7 @@ pub struct ControllerConfigInput<DriverConfig> {
     /// preserving the tool approach. Absent when the robot has no such model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jaw_yaw_roll_joint: Option<String>,
-    /// Where the arm's URDF root sits in the station's world frame; inverse
+    /// Where the arm's URDF root sits in the server's world frame; inverse
     /// kinematics takes and gives tool poses in that frame. `None` when the two
     /// frames are the same.
     #[serde(default)]
@@ -244,7 +244,7 @@ pub struct ControllerConfigInput<DriverConfig> {
     pub jaw_closing_axis: JawClosingAxis,
     /// The robot as clients are told about it; none in a bare config.
     #[serde(default)]
-    pub station: Option<RobotSetupDescription>,
+    pub server: Option<RobotSetupDescription>,
 }
 
 /// What clients are told about the robot, the same for every arm.

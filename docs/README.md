@@ -38,7 +38,7 @@ reports what happened for the model’s next turn.
 ## Add capabilities
 
 - [Connect cameras](cameras.md): use USB or phone cameras
-  with LiveKit and run multiple stations.
+  with LiveKit and run multiple servers.
 - [Record telemetry and camera video](recording.md) to MCAP and play it back in
   the browser viewer.
 - [Connect a different simulator](simulators.md) to the RUA server.

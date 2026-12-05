@@ -9,7 +9,7 @@ settle_dwell_seconds = 0.1
 settled_velocity_radians_per_second = 0.15
 preview_lag_seconds = 0.05
 # A free joint passes the settle speed within 0.1 s of a full lead (simulation at the
-# follower's measured 4-cycle servo delay; one clean start in the station traces: 0.09 s).
+# follower's measured 4-cycle servo delay; one clean start in the server traces: 0.09 s).
 # A target held at the full lead longer than this, the joint barely moving, is a stall.
 stall_seconds = 0.25
 # A model leads its targets by at most the [tracking] allowance at the joint's measured

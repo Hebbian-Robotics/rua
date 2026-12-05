@@ -1,7 +1,7 @@
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 use std::time::Duration;
 
-/// Capped retry delays for long-running station clients and workers.
+/// Capped retry delays for long-running server clients and workers.
 /// Callers reset the delay when their operation has recovered.
 #[derive(Debug)]
 pub struct Backoff {

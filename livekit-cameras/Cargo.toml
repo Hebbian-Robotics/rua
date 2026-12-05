@@ -22,7 +22,7 @@ cameras = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "
 livekit-camera-publisher = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "de08446090cddf84bf53ebafdf930aa0be90bcff" }
 clap = { version = "4.6.9", features = ["derive"] }
 livekit = { version = "=0.11.0", features = ["rustls-tls-native-roots"] }
-station-access = { path = "../station-access" }
+server-access = { path = "../server-access" }
 # Keep the SDK's signaling dependency on the matching release.
 livekit-signaling = "=0.2.0"
 mcap = "=0.26.0"
@@ -47,8 +47,8 @@ nusb = "0.2.9"
 futures-util = { version = "0.3", default-features = false }
 prost = "0.14"
 hebbian-rua-core = { path = "../server-core" }
-# The run telemetry buffer lives in the station; the recorder test needs a real one.
-hebbian-rua-server = { path = "../station" }
+# The run telemetry buffer lives in the server; the recorder test needs a real one.
+hebbian-rua-server = { path = "../server" }
 tempfile = "3"
 
 [lints]

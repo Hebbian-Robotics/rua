@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use crate::{error::station_error, lease::NativeLease};
+use crate::{error::server_error, lease::NativeLease};
 use hebbian_rua::{
     LeaseGuard, RobotToolCall, RobotToolOutcome, RobotTools,
     contracts::{JobAction, JobScope, JobToolConfiguration, RejectionReason, RobotToolCapability},
@@ -103,7 +103,7 @@ impl NativeTools {
     fn context<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let tools = self.tools.clone();
         future_into_py(py, async move {
-            let context = tools.context().await.map_err(station_error)?;
+            let context = tools.context().await.map_err(server_error)?;
             Python::attach(|py| Ok(pythonize(py, &context)?.unbind()))
         })
     }
@@ -124,7 +124,7 @@ impl NativeTools {
         let options = depythonize(options)?;
         let tools = self.tools.clone();
         future_into_py(py, async move {
-            let result = tools.execute(call, options).await.map_err(station_error)?;
+            let result = tools.execute(call, options).await.map_err(server_error)?;
             let disposition = match &result.outcome {
                 RobotToolOutcome::Returned(_) => "returned",
                 RobotToolOutcome::Faulted(_)

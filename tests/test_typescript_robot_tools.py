@@ -6,14 +6,14 @@ from threading import Thread
 
 import pytest
 
-from tests.fixture_station import running_station
+from tests.fixture_server import running_server
 
 
 @pytest.mark.server
 @pytest.mark.typescript
-def test_typescript_robot_tools_use_the_simulated_station(server_binary: Path) -> None:
+def test_typescript_robot_tools_use_the_simulated_server(server_binary: Path) -> None:
     repository_directory = Path(__file__).resolve().parent.parent
-    with running_station(server_binary) as station:
+    with running_server(server_binary) as server:
         subprocess.run(
             [
                 "pnpm",
@@ -21,7 +21,7 @@ def test_typescript_robot_tools_use_the_simulated_station(server_binary: Path) -
                 "tsx",
                 "--conditions=development",
                 "typescript-client/tests/simulated-robot-tools.ts",
-                station.server,
+                server.server,
             ],
             cwd=repository_directory,
             check=True,
@@ -31,7 +31,7 @@ def test_typescript_robot_tools_use_the_simulated_station(server_binary: Path) -
 
 @pytest.mark.server
 @pytest.mark.typescript
-def test_packed_typescript_client_observes_the_station(server_binary: Path) -> None:
+def test_packed_typescript_client_observes_the_server(server_binary: Path) -> None:
     class CameraHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             if self.path == "/cameras":
@@ -57,13 +57,13 @@ def test_packed_typescript_client_observes_the_station(server_binary: Path) -> N
         camera_thread = Thread(target=camera_server.serve_forever, daemon=True)
         camera_thread.start()
         try:
-            with running_station(
+            with running_server(
                 server_binary, media_address=f"127.0.0.1:{camera_server.server_port}"
-            ) as station:
+            ) as server:
                 subprocess.run(
                     ["pnpm", "test:package"],
                     cwd=repository_directory,
-                    env=os.environ | {"RUA_PACKAGE_CHECK_STATION": station.server},
+                    env=os.environ | {"RUA_PACKAGE_CHECK_SERVER": server.server},
                     check=True,
                     timeout=120,
                 )

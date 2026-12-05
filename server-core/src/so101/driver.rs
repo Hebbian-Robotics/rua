@@ -17,7 +17,7 @@ use crate::plant::{
 pub use hebbian_so101::driver::{BusTiming, SerialBus, ServoBus, Servos, StateBlock};
 use hebbian_so101::telemetry as hardware;
 
-pub(crate) fn station_error(error: anyhow::Error) -> anyhow::Error {
+pub(crate) fn server_error(error: anyhow::Error) -> anyhow::Error {
     if error.is::<hardware::CommunicationFailure>() {
         let message = error.to_string();
         error.context(CommunicationFailure(message))
@@ -70,8 +70,7 @@ impl<B: ServoBus> Plant for Servos<B> {
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
         // INVARIANT: Move buffers across the boundary and return them even when a read fails.
         let mut hardware_feedback = std::mem::take(feedback).into();
-        let result =
-            Servos::read_feedback_into(self, &mut hardware_feedback).map_err(station_error);
+        let result = Servos::read_feedback_into(self, &mut hardware_feedback).map_err(server_error);
         *feedback = hardware_feedback.into();
         result
     }
@@ -79,13 +78,13 @@ impl<B: ServoBus> Plant for Servos<B> {
     fn observe_recovery(&mut self) -> anyhow::Result<RecoveryObservation> {
         Servos::observe_recovery(self)
             .map(Into::into)
-            .map_err(station_error)
+            .map_err(server_error)
     }
 
     fn hold_recovery(&mut self, _permit: &PlantWritePermit) -> anyhow::Result<RecoveryObservation> {
         Servos::hold_recovery(self)
             .map(Into::into)
-            .map_err(station_error)
+            .map_err(server_error)
     }
 
     fn enable_recovery(
@@ -95,7 +94,7 @@ impl<B: ServoBus> Plant for Servos<B> {
     ) -> anyhow::Result<RecoveryObservation> {
         Servos::enable_recovery(self, drift_limit_radians)
             .map(Into::into)
-            .map_err(station_error)
+            .map_err(server_error)
     }
 
     fn command(
@@ -104,30 +103,30 @@ impl<B: ServoBus> Plant for Servos<B> {
         positions: &[f64],
         _seconds: f64,
     ) -> anyhow::Result<()> {
-        Servos::command(self, positions).map_err(station_error)
+        Servos::command(self, positions).map_err(server_error)
     }
 
     fn command_gripper(&mut self, _permit: &PlantWritePermit, angle: f64) -> anyhow::Result<()> {
-        Servos::command_gripper(self, angle).map_err(station_error)
+        Servos::command_gripper(self, angle).map_err(server_error)
     }
 
     fn preflight(&mut self) -> anyhow::Result<()> {
-        Servos::preflight(self).map_err(station_error)
+        Servos::preflight(self).map_err(server_error)
     }
 
     fn enable(&mut self, _permit: &PlantWritePermit) -> anyhow::Result<()> {
-        Servos::enable(self).map_err(station_error)
+        Servos::enable(self).map_err(server_error)
     }
 
     fn release(&mut self, _permit: &PlantWritePermit) -> anyhow::Result<()> {
-        Servos::release(self).map_err(station_error)
+        Servos::release(self).map_err(server_error)
     }
 
     fn reconnect(&mut self) -> Reconnection {
         match Servos::reconnect(self) {
             hardware::Reconnection::Waiting => Reconnection::Waiting,
             hardware::Reconnection::Restored => Reconnection::Restored,
-            hardware::Reconnection::Failed(error) => Reconnection::Failed(station_error(error)),
+            hardware::Reconnection::Failed(error) => Reconnection::Failed(server_error(error)),
         }
     }
 }
@@ -186,7 +185,7 @@ impl GuardedArm for Servos<SerialBus> {
     }
 
     fn release(&mut self) -> anyhow::Result<()> {
-        Servos::release(self).map_err(crate::so101::driver::station_error)
+        Servos::release(self).map_err(crate::so101::driver::server_error)
     }
 }
 
@@ -195,7 +194,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hardware_observations_reach_the_station_without_losing_health_evidence() {
+    fn hardware_observations_reach_the_server_without_losing_health_evidence() {
         let observation = hardware::RecoveryObservation {
             feedback: hardware::Feedback {
                 positions: vec![0.25],
@@ -216,13 +215,10 @@ mod tests {
             motor_torque: vec![(1, true), (6, false)],
             health_issue: Some("Motor torque changed".into()),
         };
-        let station: RecoveryObservation = observation.into();
-        assert_eq!(station.motor_torque, [(1, true), (6, false)]);
-        assert_eq!(
-            station.health_issue.as_deref(),
-            Some("Motor torque changed")
-        );
-        let feedback = station.feedback;
+        let server: RecoveryObservation = observation.into();
+        assert_eq!(server.motor_torque, [(1, true), (6, false)]);
+        assert_eq!(server.health_issue.as_deref(), Some("Motor torque changed"));
+        let feedback = server.feedback;
         assert_eq!(feedback.positions, [0.25]);
         assert_eq!(feedback.velocities, [0.1]);
         assert_eq!(feedback.efforts, [12.0]);
@@ -249,11 +245,11 @@ mod tests {
     fn bus_failures_remain_reconnectable_and_configuration_errors_do_not() {
         let failure = anyhow::Error::new(hardware::CommunicationFailure("no reply".into()))
             .context("Reading joint state");
-        let failure = station_error(failure);
+        let failure = server_error(failure);
         assert!(failure.is::<CommunicationFailure>());
         assert!(failure.is::<hardware::CommunicationFailure>());
         assert!(format!("{failure:#}").contains("no reply"));
-        let configuration_error = station_error(anyhow::anyhow!("Gains differ"));
+        let configuration_error = server_error(anyhow::anyhow!("Gains differ"));
         assert!(!configuration_error.is::<CommunicationFailure>());
     }
 }

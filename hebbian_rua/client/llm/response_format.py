@@ -1,4 +1,4 @@
-"""Readable model responses; station records retain their original SI values."""
+"""Readable model responses; server records retain their original SI values."""
 
 import json
 from collections.abc import Collection
@@ -63,7 +63,7 @@ def render_output(
         history = output.job_images
         for index, image in enumerate(history.images):
             label = (
-                f"Sequence {history.call_id} image {index + 1}: {image.camera}, "
+                f"Job run {history.call_id} image {index + 1}: {image.camera}, "
                 f"+{image.elapsed_seconds:.3f}s, {image.boundary}; "
                 f"retrieved {image.retrieved_between_unix_seconds} Unix seconds"
             )
@@ -97,7 +97,7 @@ def render_output(
 
 
 def default_formatter(output: RobotOutput) -> ModelContent:
-    """A concise model view; full station data remains on the result/observation."""
+    """A concise model view; full server data remains on the result/observation."""
     return render_output(summarize_output(output))
 
 

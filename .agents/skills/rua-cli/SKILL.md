@@ -8,7 +8,7 @@ description: Operate and inspect a Hebbian robot-use server with the hebbian-rua
 Use `hebbian-rua` to talk to an existing server. This client is separate
 from `rua serve`, which starts the server. Both come with the published
 `hebbian-rua` Python wheel. In a project that installs the wheel, call it as
-`uv run hebbian-rua`; without a project, use `uvx hebbian-rua==<station version>`
+`uv run hebbian-rua`; without a project, use `uvx hebbian-rua==<server version>`
 so the CLI matches the server. From a RUA source checkout, use
 `cargo run --locked -p hebbian-rua --bin hebbian-rua --`.
 
@@ -37,11 +37,11 @@ and a nonzero exit code. Motion waits for its outcome.
 - Capture: `observation --camera NAME --output DIR` checks selected arm revisions during capture and saves JPEGs with individual timestamps. Repeat `--arm`, `--camera` or `--optional-camera`; frames are not necessarily simultaneous.
 - Operation status: `operation ID` reads a retained command outcome. Exact cancellation requires the original lease; use `stop` or `job cancel` when appropriate.
 - Compiled sequences: `compilation compile steps.json > artifact.json`, `compilation inspect ID`, `compilation import artifact.json`, and `compilation run ID`. Compilation and import do not move; run acquires a lease and waits. Artifacts use native units and can be saved unchanged.
-- Continue a finished compiled execution with `compilation run ID --prior-execution EXECUTION_ID --next-step INDEX`, where INDEX is the zero-based first unattempted step of a compatible revised compilation. The server checks the prefix and rejects repeated attempted steps.
+- Continue a finished compiled execution with `compilation run ID --prior-job-run JOB_RUN_ID --next-step INDEX`, where INDEX is the zero-based first unattempted step of a compatible revised compilation. The server checks the prefix and rejects repeated attempted steps.
 - Power and recovery: `enable`, `disable`, `stop`, `clear-fault`, `approve-recovery`, `rehome` take an arm name. Approve recovery only after inspecting and supporting the arm.
 - Move: `move-joints`, `move-pose`, `gripper`; use `preview-pose` (one pose) or `preview-poses <arm> <file|->` (many, answered in order) to inspect feasibility without moving.
 - Coordinated moves: `move-arms <file|->`; ordered steps: `job run <file|->`, `get <id>`, `cancel <id>`. Read their help for JSON contracts; `-` reads stdin.
-- Sequence images: run `job run steps.json --camera wrist` (repeat `--camera`), then `job images ID --output DIR`. Capture is best effort; metadata reports timing, missed samples and truncation. `null` means pending or unavailable; completed history expires after five minutes or earlier if evicted. Compiled runs do not capture images.
+- Job images: run `job run steps.json --camera wrist` (repeat `--camera`), then `job images ID --output DIR`. Capture is best effort; metadata reports timing, missed samples and truncation. `null` means pending or unavailable; completed history expires after five minutes or earlier if evicted. Compiled runs do not capture images.
 - Images: `camera snapshot <name> --out <path>` saves a JPEG to inspect; a `camera_unavailable` error lists the cameras the media service knows and the server's `last_error` for that camera (why it failed to open), and `camera list` shows each one's availability; `phone-invite <label>` creates a phone-stream invite.
 - Recording: `record start|status|stop`. It continues until stopped, independently of the motion lease.
 - Diagnostics: `traces pull [trace_ids...] --output <directory>` saves gzip-compressed traces. Get IDs from `traces list` or omit them to pull all traces.

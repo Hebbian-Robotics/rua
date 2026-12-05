@@ -260,7 +260,7 @@ async function acquireLease(label: string): Promise<ViewerLease> {
       ),
   };
 }
-export const stationConnection = {
+export const serverConnection = {
   start,
   acquireLease,
   getState: () => latestState,

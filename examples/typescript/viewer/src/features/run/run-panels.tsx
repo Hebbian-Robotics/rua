@@ -28,11 +28,11 @@ import {
   visibleRunContents,
 } from "../../run-visibility.js";
 import { spanEnd, spanStart, type TraceSpan } from "../../span-time.js";
-import { stationConnection } from "../../viewer-connection.js";
+import { serverConnection } from "../../viewer-connection.js";
 
 function LiveJobRun() {
   const [jobRun, setJobRun] = useState<JobRun | null>(null);
-  useEffect(() => stationConnection.onJobRun(setJobRun), []);
+  useEffect(() => serverConnection.onJobRun(setJobRun), []);
   if (!jobRun) return null;
   return (
     <section aria-label="Job progress">

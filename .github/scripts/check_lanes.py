@@ -11,7 +11,7 @@ ALL_LANES = {
     "typescript",
     "rust",
     "rust_sdk",
-    "station",
+    "server",
     "viewer",
     "contracts",
     "wheel",
@@ -36,25 +36,25 @@ RUST_CONFIGURATION_LANES = {
     "comments",
     "rust",
     "python",
-    "station",
+    "server",
     "contracts",
     "wheel",
 }
 WIRE_CONTRACT_LANES = RUST_CONFIGURATION_LANES | {"typescript"}
-SDK_LANES = {"comments", "rust_sdk", "python", "station", "wheel"}
+SDK_LANES = {"comments", "rust_sdk", "python", "server", "wheel"}
 SDK_TEST_LANES = {"comments", "rust_sdk"}
-STATION_LANES = {"comments", "rust", "station", "wheel"}
+SERVER_LANES = {"comments", "rust", "server", "wheel"}
 RUST_TEST_LANES = {"comments", "rust"}
 TYPESCRIPT_LANES = {"comments", "typescript"}
-TYPESCRIPT_SDK_LANES = TYPESCRIPT_LANES | {"station"}
+TYPESCRIPT_SDK_LANES = TYPESCRIPT_LANES | {"server"}
 VIEWER_LANES = TYPESCRIPT_LANES | {"viewer"}
 PYTHON_LANES = {"comments", "python"}
 
 FILE_LANES = {
     "THIRD_PARTY_NOTICES.md": {"documentation", "wheel"},
     "licenses/media-notices.md": {"documentation", "wheel"},
-    "station/Cargo.toml": STATION_LANES | {"contracts"},
-    "station/tests/sdk.rs": SDK_TEST_LANES,
+    "server/Cargo.toml": SERVER_LANES | {"contracts"},
+    "server/tests/sdk.rs": SDK_TEST_LANES,
     "examples/typescript/viewer/shared/media-status-schema.ts": VIEWER_LANES
     | {"contracts"},
     "examples/typescript/viewer/shared/recording-status-schema.ts": VIEWER_LANES
@@ -71,7 +71,7 @@ DIRECTORY_LANES = (
     (".cargo", RUST_CONFIGURATION_LANES),
     ("contracts", WIRE_CONTRACT_LANES),
     ("schemas", WIRE_CONTRACT_LANES),
-    ("station-schema", {"comments", "rust", "contracts", "wheel"}),
+    ("server-schema", {"comments", "rust", "contracts", "wheel"}),
     ("sdk/src/generated", SDK_LANES | {"contracts"}),
     ("sdk/tests", SDK_TEST_LANES),
     ("sdk", SDK_LANES),
@@ -79,25 +79,25 @@ DIRECTORY_LANES = (
     ("livekit-cameras/tests", RUST_TEST_LANES),
     ("livekit-cameras", {"comments", "rust", "wheel"}),
     ("cli", {"comments", "rust", "wheel"}),
-    ("station/tests/sdk", SDK_TEST_LANES),
-    ("station/tests", RUST_TEST_LANES),
-    ("station", STATION_LANES),
+    ("server/tests/sdk", SDK_TEST_LANES),
+    ("server/tests", RUST_TEST_LANES),
+    ("server", SERVER_LANES),
     ("server-core/tests", RUST_TEST_LANES),
-    ("server-core", STATION_LANES),
-    ("station-access", STATION_LANES),
-    ("robot-geometry", STATION_LANES),
-    ("recordings", STATION_LANES),
+    ("server-core", SERVER_LANES),
+    ("server-access", SERVER_LANES),
+    ("robot-geometry", SERVER_LANES),
+    ("recordings", SERVER_LANES),
     ("examples/typescript/viewer", VIEWER_LANES),
     ("examples/typescript/agent", VIEWER_LANES),
     ("examples/typescript", TYPESCRIPT_LANES),
     ("typescript-client/src/generated", TYPESCRIPT_SDK_LANES | {"contracts"}),
     ("typescript-client", TYPESCRIPT_SDK_LANES),
     ("hebbian_rua/client/contract", WIRE_CONTRACT_LANES),
-    ("hebbian_rua", PYTHON_LANES | {"station", "wheel"}),
+    ("hebbian_rua", PYTHON_LANES | {"server", "wheel"}),
     ("tests/fixtures", ALL_LANES),
-    ("tests", PYTHON_LANES | {"station"}),
-    ("typings", PYTHON_LANES | {"station"}),
-    ("examples/mujoco_sim", PYTHON_LANES | {"station"}),
+    ("tests", PYTHON_LANES | {"server"}),
+    ("typings", PYTHON_LANES | {"server"}),
+    ("examples/mujoco_sim", PYTHON_LANES | {"server"}),
     ("examples/python", PYTHON_LANES),
     ("examples/applications", PYTHON_LANES),
 )

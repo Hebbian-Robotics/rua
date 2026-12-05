@@ -162,10 +162,10 @@ impl RecordingArchive {
     pub fn metadata(&self, room: &str) -> Result<(), RecorderError> {
         self.json("/recording/metadata", &json!({
             "room": room,
-            "timestampSource": "video: publisher capture time or arrival; arm frames: controller emission; run telemetry: server receipt; station snapshots: recorder arrival",
+            "timestampSource": "video: publisher capture time or arrival; arm frames: controller emission; run telemetry: server receipt; server snapshots: recorder arrival",
             "stateSamplingHz": 10,
             "limitations": [
-                "Station telemetry resumes only while the station retains the requested event range",
+                "Server telemetry resumes only while the server retains the requested event range",
             ],
         }), unix_nanoseconds())
     }

@@ -20,7 +20,7 @@ macro_rules! job_request_example {
     };
 }
 
-const ABOUT: &str = "Drive a Hebbian robot-use station from bash.
+const ABOUT: &str = "Drive a Hebbian robot-use server from bash.
 
 Commands print one JSON value on stdout and exit. The phone-invite command prints its URL
 as plain text unless you pass --raw.
@@ -33,7 +33,7 @@ Output is the same concise model view the SDKs give their tools: positions in mi
 (`position_mm`), joint angles in degrees (`joints_degrees`), rounded, null fields omitted, and
 history and diagnostics left out (checkpoints, trace metadata, render geometry, a sequence's full
 steps, each arm's last command). `state` also keeps the robot `description` (frames) and the lease
-holder. Pass `--raw` for full records with the station's native field units.
+holder. Pass `--raw` for full records with the server's native field units.
 Motion commands wait for the outcome and exit 1 unless it completed.
 
 Lease: motion commands (`rehome`, `move-joints`, `move-pose`, `move-arms`, `gripper`, `job run`) acquire and renew the lease for the invocation; it is released when the command exits
@@ -56,7 +56,7 @@ pub struct Cli {
     /// Direct media URL for cameras. Defaults to the RUA server URL.
     #[arg(long, global = true, env = "HEBBIAN_MEDIA_SERVER", value_name = "URL")]
     pub media_server: Option<String>,
-    /// Print the station's full records in their native units instead of the compact
+    /// Print the server's full records in their native units instead of the compact
     /// millimetre and degree form.
     #[arg(long, global = true)]
     pub raw: bool,
@@ -109,7 +109,7 @@ pub enum Command {
     /// Example: hebbian-rua enable arm
     Enable { arm: String },
     /// Approve recovery after inspecting and supporting the arm, once it has faulted or been
-    /// disabled and the station is waiting for approval (`recovery_issue` in state).
+    /// disabled and the server is waiting for approval (`recovery_issue` in state).
     ///
     /// Example: hebbian-rua approve-recovery arm
     ApproveRecovery { arm: String },
@@ -197,7 +197,7 @@ pub enum Command {
     /// Who holds the lease, and the operator's override.
     #[command(subcommand)]
     Lease(LeaseCommand),
-    /// Record the station: spans, state and video.
+    /// Record the server: spans, state and video.
     #[command(subcommand)]
     Record(RecordCommand),
     /// Print an invite URL that streams a phone as camera `phone_<label>`.
@@ -210,13 +210,13 @@ pub enum Command {
     /// List the cameras, or save a JPEG frame.
     ///
     /// For live video, run `lk cloud auth` or set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET in the
-    /// station's environment or .env. Run `rua camera-devices` and start the station with
+    /// server's environment or .env. Run `rua camera-devices` and start the server with
     /// `rua serve --camera wrist=2 --camera overhead=4`, using your device selectors.
     /// Open Room viewer at https://hebbian-robotics.github.io/livekit-cameras/ and enter
     /// the server_url and token from `curl --fail http://127.0.0.1:8792/media/access-token`.
     ///
     /// If LiveKit Cloud is unavailable, run `livekit-server --dev` and point LIVEKIT_URL at
-    /// ws://127.0.0.1:7880, or restart the station with `--local-only-no-remote-cameras`.
+    /// ws://127.0.0.1:7880, or restart the server with `--local-only-no-remote-cameras`.
     /// See docs/cameras.md, "When LiveKit Cloud is unavailable".
     #[command(subcommand)]
     Camera(CameraCommand),
@@ -256,7 +256,7 @@ pub struct PoseArgs {
     jaw_yaw_degrees: Option<f64>,
 }
 
-/// Joint angle inputs normalized to the station's radians.
+/// Joint angle inputs normalized to the server's radians.
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
 pub struct JointArgs {
@@ -280,10 +280,10 @@ impl JointArgs {
 #[derive(Debug, Args)]
 #[group(skip)]
 pub struct TrajectoryArgs {
-    /// Peak joint speed in degrees per second; the station clamps it.
+    /// Peak joint speed in degrees per second; the server clamps it.
     #[arg(long, conflicts_with = "speed_radians_per_second")]
     speed_degrees_per_second: Option<f64>,
-    /// Peak joint speed in radians per second; the station clamps it.
+    /// Peak joint speed in radians per second; the server clamps it.
     #[arg(long)]
     speed_radians_per_second: Option<f64>,
     /// Joint acceleration cap in degrees per second squared.
@@ -432,7 +432,7 @@ pub enum JobCommand {
     Images {
         id: String,
         /// Directory for JPEG files.
-        #[arg(long, default_value = "sequence-images")]
+        #[arg(long, default_value = "job-images")]
         output: PathBuf,
     },
 }
@@ -446,16 +446,16 @@ pub enum CompilationCommand {
     },
     /// Print a portable, native-unit compilation artifact.
     Inspect { id: String },
-    /// Import a native-unit artifact, recompiling its source for this station.
+    /// Import a native-unit artifact, recompiling its source for this server.
     Import { path: PathBuf },
     /// Run a retained compilation under a motion lease and wait for its outcome.
     Run {
         id: String,
         /// Prior finished execution whose prefix must match this compilation.
         #[arg(long, requires = "next_step")]
-        prior_execution: Option<String>,
+        prior_job_run: Option<String>,
         /// Zero-based index of the first unattempted step.
-        #[arg(long, requires = "prior_execution")]
+        #[arg(long, requires = "prior_job_run")]
         next_step: Option<usize>,
     },
 }
@@ -531,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_sequence_example_in_the_help_is_a_valid_request() {
+    fn the_job_example_in_the_help_is_a_valid_request() {
         let request: hebbian_rua::contracts::Job = serde_json::from_value(
             hebbian_rua::normalize_robot_tool_arguments(
                 serde_json::from_str(job_request_example!()).expect("valid JSON"),

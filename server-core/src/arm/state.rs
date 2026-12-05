@@ -181,7 +181,7 @@ impl ArmCore {
         self.gripper_command.is_some()
     }
 
-    pub(crate) fn stationary_joints(&self) -> Option<&[f64]> {
+    pub(crate) fn serverary_joints(&self) -> Option<&[f64]> {
         if self.mode() != ArmMode::Holding || self.command_state != CommandState::Idle {
             return None;
         }

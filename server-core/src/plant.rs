@@ -95,7 +95,7 @@ pub struct RecoveryObservation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pacing {
     Clock,
-    // CONSTRAINT: Reply-paced simulation advances by the nominal period and waits out wall time so station timeouts remain meaningful.
+    // CONSTRAINT: Reply-paced simulation advances by the nominal period and waits out wall time so server timeouts remain meaningful.
     RepliesAtClockSpeed,
     RepliesAsFastAsPossible,
 }

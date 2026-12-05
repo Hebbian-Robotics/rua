@@ -8,7 +8,7 @@ self-hosted-runner:
     - nscloud-cache-tag-rua-check-python-3.14
     - nscloud-cache-tag-rua-check-integration
     - nscloud-cache-tag-rua-check-wheel-arm64
-    - nscloud-cache-tag-rua-check-station
+    - nscloud-cache-tag-rua-check-server
     - nscloud-cache-tag-rua-check-contracts
     - nscloud-cache-tag-rua-release-sdk-packages
     - nscloud-cache-size-50gb

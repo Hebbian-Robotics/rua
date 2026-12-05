@@ -141,11 +141,11 @@ impl RuaClient {
             .await?)
     }
 
-    /// Identify the current station process.
+    /// Identify the current server process.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn get_station_instance(&self) -> Result<ServerInstance> {
+    pub async fn get_server_instance(&self) -> Result<ServerInstance> {
         Ok(self
             .request(Method::GET, &self.server, &["instance"], None::<&()>)
             .await?
@@ -197,7 +197,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Read the station's retained camera images for one execution.
+    /// Read the server's retained camera images for one execution.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -255,7 +255,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Load an exported compilation by recompiling its source against this station.
+    /// Load an exported compilation by recompiling its source against this server.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -292,7 +292,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Inspect a retained station-owned compilation.
+    /// Inspect a retained server-owned compilation.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -326,7 +326,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Acquire or take the station lease.
+    /// Acquire or take the server lease.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -353,7 +353,7 @@ impl RuaClient {
         Ok(())
     }
 
-    /// Release a current station lease.
+    /// Release a current server lease.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -368,7 +368,7 @@ impl RuaClient {
         Ok(())
     }
 
-    /// Renew a current station lease.
+    /// Renew a current server lease.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -378,7 +378,7 @@ impl RuaClient {
         Ok(())
     }
 
-    /// Stop the current lease holder and revoke the station lease.
+    /// Stop the current lease holder and revoke the server lease.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -568,7 +568,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Whether the station is recording.
+    /// Whether the server is recording.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -647,7 +647,7 @@ impl RuaClient {
         Ok(())
     }
 
-    /// The whole station.
+    /// The whole server.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].

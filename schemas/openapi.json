@@ -551,7 +551,7 @@
               }
             ],
             "default": null,
-            "description": "The arm's URDF root in the station world frame. None means the world origin."
+            "description": "The arm's URDF root in the server world frame. None means the world origin."
           },
           "commanded_joints": {
             "description": "Joint setpoint sent in the latest sample, if the arm was commanded.",
@@ -668,7 +668,7 @@
                 "type": "null"
               }
             ],
-            "description": "Station receipt time of the newest sample in Unix nanoseconds. Absent before the first sample."
+            "description": "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample."
           },
           "segment": {
             "type": [
@@ -1057,7 +1057,7 @@
                 "default": [],
                 "description": "Cameras the holder cannot work without.",
                 "items": {
-                  "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                  "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                   "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
                   "type": "string"
                 },
@@ -1101,7 +1101,7 @@
                 "default": [],
                 "description": "Cameras the holder cannot work without.",
                 "items": {
-                  "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                  "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                   "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
                   "type": "string"
                 },
@@ -1217,7 +1217,7 @@
                 "type": "boolean"
               },
               "camera": {
-                "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                 "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
                 "type": "string"
               },
@@ -1576,7 +1576,7 @@
       },
       "CommandPose": {
         "additionalProperties": false,
-        "description": "The target pose or streamed goal in the station world frame.",
+        "description": "The target pose or streamed goal in the server world frame.",
         "properties": {
           "position": {
             "items": {
@@ -1620,7 +1620,7 @@
             "$ref": "#/components/schemas/RecordedCommand"
           },
           "command_id": {
-            "description": "Station identifier for one accepted command and its subsequent records.",
+            "description": "Server identifier for one accepted command and its subsequent records.",
             "type": "string"
           },
           "label": {
@@ -1653,7 +1653,7 @@
       },
       "CommandSubmissionRequest": {
         "additionalProperties": false,
-        "description": "Submit one arm command with a client-generated operation identifier.\nThe station uses the identifier to recognize retries of the same submission.",
+        "description": "Submit one arm command with a client-generated operation identifier.\nThe server uses the identifier to recognize retries of the same submission.",
         "properties": {
           "arm": {
             "type": "string"
@@ -2150,7 +2150,7 @@
           "capture_cameras": {
             "description": "Best-effort image capture for this execution. Empty disables capture.",
             "items": {
-              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
               "type": "string"
             },
@@ -2159,12 +2159,12 @@
           "lease_token": {
             "type": "string"
           },
-          "prior_execution_id": {
+          "prior_job_run_id": {
             "type": "string"
           },
           "remaining": {
             "$ref": "#/components/schemas/Job",
-            "description": "Replacement steps and fresh revision fences. The station supplies the attempted prefix."
+            "description": "Replacement steps and fresh revision fences. The server supplies the attempted prefix."
           },
           "request_id": {
             "type": "string"
@@ -2187,7 +2187,7 @@
           "request_id",
           "server_instance_id",
           "lease_token",
-          "prior_execution_id",
+          "prior_job_run_id",
           "remaining"
         ],
         "type": "object"
@@ -2459,7 +2459,7 @@
                 "$ref": "#/components/schemas/RecordedCommand"
               },
               "command_id": {
-                "description": "Station identifier for one accepted command and its subsequent records.",
+                "description": "Server identifier for one accepted command and its subsequent records.",
                 "type": "string"
               },
               "kind": {
@@ -2558,7 +2558,7 @@
             "type": "object"
           },
           {
-            "description": "The station lost its motor-controller process; the arm's torque is unknown.",
+            "description": "The server lost its motor-controller process; the arm's torque is unknown.",
             "properties": {
               "kind": {
                 "const": "controller_unavailable",
@@ -2861,14 +2861,14 @@
         "type": "object"
       },
       "FixedJointOrigin": {
-        "description": "A named arm joint origin fixed in the station world frame.",
+        "description": "A named arm joint origin fixed in the server world frame.",
         "properties": {
           "joint": {
-            "description": "Joint name as listed in station state.",
+            "description": "Joint name as listed in server state.",
             "type": "string"
           },
           "origin_meters": {
-            "description": "Origin in the station world frame, in metres.",
+            "description": "Origin in the server world frame, in metres.",
             "items": {
               "format": "double",
               "type": "number"
@@ -3325,7 +3325,7 @@
               "type": "integer"
             },
             "default": {},
-            "description": "Revisions fence every participating arm throughout the sequence.",
+            "description": "Revisions fence every participating arm throughout the job.",
             "type": "object"
           },
           "steps": {
@@ -3341,10 +3341,10 @@
         "type": "object"
       },
       "JobCameraHistory": {
-        "description": "Selected evidence for one execution. Image timing is measured at the station.",
+        "description": "Selected evidence for one execution. Image timing is measured at the server.",
         "properties": {
           "expires_in_seconds": {
-            "description": "Remaining retention at the time the station prepared this response.",
+            "description": "Remaining retention at the time the server prepared this response.",
             "format": "double",
             "type": "number"
           },
@@ -3378,7 +3378,7 @@
             "$ref": "#/components/schemas/JobImageBoundary"
           },
           "camera": {
-            "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
             "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
             "type": "string"
           },
@@ -3407,18 +3407,18 @@
             "minimum": 0,
             "type": "integer"
           },
-          "prior_execution_id": {
+          "prior_job_run_id": {
             "type": "string"
           }
         },
         "required": [
-          "prior_execution_id",
+          "prior_job_run_id",
           "next_step"
         ],
         "type": "object"
       },
       "JobImageBoundary": {
-        "description": "Why a best-effort sequence image was requested.",
+        "description": "Why a best-effort job image was requested.",
         "enum": [
           "start",
           "motion",
@@ -3530,7 +3530,7 @@
         "type": "object"
       },
       "JobRun": {
-        "description": "The station's retained job state.",
+        "description": "The server's retained job state.",
         "properties": {
           "arms": {
             "items": {
@@ -3866,7 +3866,7 @@
       },
       "LeaseAcquireRequest": {
         "additionalProperties": false,
-        "description": "Acquire a station lease, optionally taking it from the current holder.",
+        "description": "Acquire a server lease, optionally taking it from the current holder.",
         "properties": {
           "request": {
             "$ref": "#/components/schemas/LeaseRequest"
@@ -3876,7 +3876,7 @@
             "type": "string"
           },
           "server_instance_id": {
-            "description": "The station process observed before this acquisition was created.",
+            "description": "The server process observed before this acquisition was created.",
             "type": "string"
           },
           "take": {
@@ -3943,7 +3943,7 @@
             "type": "boolean"
           },
           "camera": {
-            "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
             "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
             "type": "string"
           },
@@ -3995,10 +3995,10 @@
         ]
       },
       "LeaseRefusal": {
-        "description": "Why the station could not acquire or revoke a lease.",
+        "description": "Why the server could not acquire or revoke a lease.",
         "oneOf": [
           {
-            "description": "The holder observed when the station refused the request.",
+            "description": "The holder observed when the server refused the request.",
             "properties": {
               "kind": {
                 "const": "held",
@@ -4054,7 +4054,7 @@
       },
       "LeaseRequest": {
         "additionalProperties": false,
-        "description": "The requested holder and interruption policy for a station lease.",
+        "description": "The requested holder and interruption policy for a server lease.",
         "properties": {
           "holder": {
             "$ref": "#/components/schemas/LeaseHolder"
@@ -4069,7 +4069,7 @@
           "required_cameras": {
             "default": [],
             "items": {
-              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
               "type": "string"
             },
@@ -4084,7 +4084,7 @@
       },
       "LeaseRevokeRequest": {
         "additionalProperties": false,
-        "description": "Revoke the station lease using an identity stable across retries.",
+        "description": "Revoke the server lease using an identity stable across retries.",
         "properties": {
           "request_id": {
             "type": "string"
@@ -4119,7 +4119,7 @@
           "required_cameras": {
             "description": "Cameras the holder cannot work without.",
             "items": {
-              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
               "type": "string"
             },
@@ -4462,7 +4462,7 @@
           "optional_cameras": {
             "default": [],
             "items": {
-              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
               "type": "string"
             },
@@ -4471,7 +4471,7 @@
           "required_cameras": {
             "default": [],
             "items": {
-              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
               "type": "string"
             },
@@ -4540,7 +4540,7 @@
             "type": "array"
           },
           "state_sequence": {
-            "description": "Decimal station event sequence.",
+            "description": "Decimal server event sequence.",
             "type": "string"
           }
         },
@@ -4551,7 +4551,7 @@
         "type": "object"
       },
       "OperationStatus": {
-        "description": "Station-owned progress of one operation.",
+        "description": "Server-owned progress of one operation.",
         "oneOf": [
           {
             "properties": {
@@ -4788,7 +4788,7 @@
         "type": "string"
       },
       "PoseDescription": {
-        "description": "The tool's pose at some joints, in the station's world frame.",
+        "description": "The tool's pose at some joints, in the server's world frame.",
         "properties": {
           "model_points": {
             "description": "Each joint's origin, then the tool's: the points a viewer draws the arm through.",
@@ -5546,7 +5546,7 @@
                 "const": "continuation",
                 "type": "string"
               },
-              "prior_execution_id": {
+              "prior_job_run_id": {
                 "type": "string"
               },
               "remaining": {
@@ -5555,7 +5555,7 @@
             },
             "required": [
               "kind",
-              "prior_execution_id",
+              "prior_job_run_id",
               "remaining"
             ],
             "type": "object"
@@ -5587,7 +5587,7 @@
         "type": "object"
       },
       "RecordingStatus": {
-        "description": "Where the station's recorder is. Recording starts and stops only on request,\nindependent of power and the lease.",
+        "description": "Where the server's recorder is. Recording starts and stops only on request,\nindependent of power and the lease.",
         "oneOf": [
           {
             "properties": {
@@ -6027,7 +6027,7 @@
               "kind",
               "joints"
             ],
-            "title": "StationStreamJointsCommand",
+            "title": "ServerStreamJointsCommand",
             "type": "object"
           },
           {
@@ -6059,7 +6059,7 @@
               "kind",
               "opening"
             ],
-            "title": "StationSetGripperCommand",
+            "title": "ServerSetGripperCommand",
             "type": "object"
           }
         ]
@@ -6102,7 +6102,7 @@
         "type": "object"
       },
       "RobotState": {
-        "description": "The whole station, as `GET /state` and the event stream provide it.",
+        "description": "The whole server, as `GET /state` and the event stream provide it.",
         "properties": {
           "arms": {
             "items": {
@@ -6186,7 +6186,7 @@
       },
       "RunCompiledJobRequest": {
         "additionalProperties": false,
-        "description": "Submit a station-owned compilation under current execution authority.",
+        "description": "Submit a server-owned compilation under current execution authority.",
         "properties": {
           "compilation_id": {
             "type": "string"
@@ -6482,7 +6482,7 @@
         "type": "object"
       },
       "ServerInstance": {
-        "description": "Identifies one station process for retry and event-cursor fencing.",
+        "description": "Identifies one server process for retry and event-cursor fencing.",
         "properties": {
           "id": {
             "type": "string"
@@ -6501,7 +6501,7 @@
         "type": "object"
       },
       "ServerMessage": {
-        "description": "Station event and result models shared with SDKs.",
+        "description": "Server event and result models shared with SDKs.",
         "oneOf": [
           {
             "properties": {
@@ -6660,7 +6660,7 @@
             "type": "object"
           },
           {
-            "description": "The station, ten times a second.",
+            "description": "The server, ten times a second.",
             "properties": {
               "kind": {
                 "const": "state",
@@ -6853,7 +6853,7 @@
       },
       "StartJobRequest": {
         "additionalProperties": false,
-        "description": "Start a job under an explicit station lease.",
+        "description": "Start a job under an explicit server lease.",
         "properties": {
           "await_first_admission": {
             "default": false,
@@ -6863,7 +6863,7 @@
           "capture_cameras": {
             "description": "Best-effort image capture for this execution. Empty disables capture.",
             "items": {
-              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
               "type": "string"
             },
@@ -7034,7 +7034,7 @@
         "description": "One trace file, as `GET /traces` lists it.",
         "properties": {
           "id": {
-            "description": "Opaque identifier for downloading this trace from the station.",
+            "description": "Opaque identifier for downloading this trace from the server.",
             "type": "string"
           },
           "modifiedUnixSeconds": {
@@ -7166,7 +7166,7 @@
   },
   "info": {
     "description": "Generated by `hebbian-rua-server schema --openapi`.",
-    "title": "Hebbian robot-use station",
+    "title": "Hebbian robot-use server",
     "version": "0.1.11"
   },
   "openapi": "3.1.0",
@@ -7219,7 +7219,7 @@
         },
         "summary": "Stop one arm while holding the lease.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/cameras": {
@@ -7261,7 +7261,7 @@
         "summary": "The cameras the media service knows.",
         "x-direct-media": true,
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/cameras/{name}": {
@@ -7312,7 +7312,7 @@
         "summary": "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
         "x-direct-media": true,
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/commands": {
@@ -7360,7 +7360,7 @@
         },
         "summary": "Submit an individual arm command.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/controller": {
@@ -7398,7 +7398,7 @@
         },
         "summary": "The controller's availability and guard reports.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/controller/reconnect": {
@@ -7446,7 +7446,7 @@
         },
         "summary": "Reconnect after the operator supports the arm.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/events": {
@@ -7483,9 +7483,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Stream station events with resumable event IDs.",
+        "summary": "Stream server events with resumable event IDs.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/group_commands": {
@@ -7533,7 +7533,7 @@
         },
         "summary": "Submit a coordinated arm command.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/health": {
@@ -7574,7 +7574,7 @@
         },
         "summary": "Answers while the process runs.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/history/changes": {
@@ -7613,7 +7613,7 @@
         },
         "summary": "Stream a history refresh notice on connection and after durable changes.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/history/events": {
@@ -7654,7 +7654,7 @@
         },
         "summary": "Record an agent history event idempotently.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/history/search": {
@@ -7702,7 +7702,7 @@
         },
         "summary": "Search saved tasks and job runs by text, task, model, operator, or failure.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/history/tasks/{id}/events/{after}": {
@@ -7758,12 +7758,12 @@
         },
         "summary": "Read a page of durable agent events for a task. Start at cursor 0.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/instance": {
       "get": {
-        "operationId": "get_station_instance",
+        "operationId": "get_server_instance",
         "responses": {
           "200": {
             "content": {
@@ -7794,9 +7794,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Identify the current station process.",
+        "summary": "Identify the current server process.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/job-runs/latest": {
@@ -7841,7 +7841,7 @@
         },
         "summary": "The newest job, if any.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/job-runs/{id}": {
@@ -7853,7 +7853,7 @@
             "name": "id",
             "required": true,
             "schema": {
-              "description": "Execution ID or {server_instance_id}~{execution_id}. A mismatched station instance returns HTTP 409.",
+              "description": "Execution ID or {server_instance_id}~{job_run_id}. A mismatched server instance returns HTTP 409.",
               "type": "string"
             }
           }
@@ -7890,7 +7890,7 @@
         },
         "summary": "A running or recently finished job by identifier.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/job-runs/{id}/cancel": {
@@ -7902,7 +7902,7 @@
             "name": "id",
             "required": true,
             "schema": {
-              "description": "Execution ID or {server_instance_id}~{execution_id}. A mismatched station instance returns HTTP 409.",
+              "description": "Execution ID or {server_instance_id}~{job_run_id}. A mismatched server instance returns HTTP 409.",
               "type": "string"
             }
           }
@@ -7932,7 +7932,7 @@
         },
         "summary": "Cancel a job.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/job-runs/{id}/completion": {
@@ -7944,7 +7944,7 @@
             "name": "id",
             "required": true,
             "schema": {
-              "description": "Execution ID or {server_instance_id}~{execution_id}. A mismatched station instance returns HTTP 409.",
+              "description": "Execution ID or {server_instance_id}~{job_run_id}. A mismatched server instance returns HTTP 409.",
               "type": "string"
             }
           }
@@ -7988,7 +7988,7 @@
         },
         "summary": "Wait for one retained execution to finish. Returns null if still running after twenty seconds.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/job-runs/{id}/images": {
@@ -8041,9 +8041,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Read the station's retained camera images for one execution.",
+        "summary": "Read the server's retained camera images for one execution.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/job-runs/{id}/trace": {
@@ -8091,7 +8091,7 @@
         },
         "summary": "Inspect a saved job submission, compilation, outcome, and recording references.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/jobs": {
@@ -8139,7 +8139,7 @@
         },
         "summary": "Start a job under a lease.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/jobs/compile": {
@@ -8187,7 +8187,7 @@
         },
         "summary": "Compile a job without acquiring control or moving hardware.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/jobs/compiled/import": {
@@ -8233,9 +8233,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Load an exported compilation by recompiling its source against this station.",
+        "summary": "Load an exported compilation by recompiling its source against this server.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/jobs/compiled/run": {
@@ -8283,7 +8283,7 @@
         },
         "summary": "Run a retained compilation under a current lease.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/jobs/compiled/{id}": {
@@ -8329,9 +8329,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Inspect a retained station-owned compilation.",
+        "summary": "Inspect a retained server-owned compilation.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/jobs/continue": {
@@ -8379,7 +8379,7 @@
         },
         "summary": "Continue a retained execution with replacement steps for its unattempted suffix.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/leases": {
@@ -8445,9 +8445,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Acquire or take the station lease.",
+        "summary": "Acquire or take the server lease.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/leases/camera": {
@@ -8488,7 +8488,7 @@
         },
         "summary": "Report a required camera's availability.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/leases/release": {
@@ -8527,9 +8527,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Release a current station lease.",
+        "summary": "Release a current server lease.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/leases/renew": {
@@ -8568,9 +8568,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Renew a current station lease.",
+        "summary": "Renew a current server lease.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/leases/revoke": {
@@ -8629,9 +8629,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Stop the current lease holder and revoke the station lease.",
+        "summary": "Stop the current lease holder and revoke the server lease.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/media/access-token": {
@@ -8669,7 +8669,7 @@
         },
         "summary": "Watch-only LiveKit access to every camera in the room.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/media/local-cameras": {
@@ -8711,7 +8711,7 @@
         "summary": "List USB cameras available for local preview in local-only mode. Fetch frames from `/cameras/{name}`.",
         "x-direct-media": true,
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/media/phone-invites": {
@@ -8759,7 +8759,7 @@
         },
         "summary": "Create an invite from a loopback connection to stream a phone as camera `phone_<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address a phone can reach.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/media/status": {
@@ -8798,7 +8798,7 @@
         "summary": "The media service and the current state of each configured camera.",
         "x-direct-media": true,
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/model/{arm}/{asset}": {
@@ -8861,7 +8861,7 @@
         },
         "summary": "The configured arm's URDF as robot.urdf, or a referenced mesh (asset may contain slashes).",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/observations": {
@@ -8909,7 +8909,7 @@
         },
         "summary": "Capture selected arm state and camera frames under the same observation revisions.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/operations/{id}": {
@@ -8957,7 +8957,7 @@
         },
         "summary": "The retained status and outcomes of an operation.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/operations/{id}/cancel": {
@@ -9008,7 +9008,7 @@
         },
         "summary": "Cancel an operation while holding its lease.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/operations/{id}/completion": {
@@ -9073,7 +9073,7 @@
         },
         "summary": "Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/operations/{id}/finish-stream": {
@@ -9131,7 +9131,7 @@
         },
         "summary": "Release a live job stream and hold at the braked position.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/operations/{id}/goal": {
@@ -9189,7 +9189,7 @@
         },
         "summary": "Update a live stream using its operation identifier and a newer goal sequence.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/pose_previews": {
@@ -9237,7 +9237,7 @@
         },
         "summary": "Preview independent pose candidates for one arm in input order.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/recording/enabled": {
@@ -9273,9 +9273,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Whether the station can record.",
+        "summary": "Whether the server can record.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/recording/ensure": {
@@ -9313,7 +9313,7 @@
         },
         "summary": "Start or join a recording and return its name. Refuse while a recording is stopping.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/recording/start": {
@@ -9351,7 +9351,7 @@
         },
         "summary": "Start recording and return the recording's name.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/recording/status": {
@@ -9387,9 +9387,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Whether the station is recording.",
+        "summary": "Whether the server is recording.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/recording/stop": {
@@ -9427,7 +9427,7 @@
         },
         "summary": "Stop recording.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/recording/stop-for-lease": {
@@ -9475,7 +9475,7 @@
         },
         "summary": "Stop recording only while the token still holds the lease.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/recordings": {
@@ -9513,7 +9513,7 @@
         },
         "summary": "The recordings on disk.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/recordings/{path}": {
@@ -9554,7 +9554,7 @@
         },
         "summary": "Delete a recording.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       },
       "get": {
         "operationId": "get_recording_file",
@@ -9601,7 +9601,7 @@
         },
         "summary": "A file of a recording.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/robot": {
@@ -9639,7 +9639,7 @@
         },
         "summary": "Describe configured arms, supported motions, grippers, and cameras.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/run": {
@@ -9677,7 +9677,7 @@
         },
         "summary": "The model loop's live telemetry.",
         "x-sdk": false,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/run/events": {
@@ -9718,7 +9718,7 @@
         },
         "summary": "Record a model-loop event.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/run/spans": {
@@ -9759,7 +9759,7 @@
         },
         "summary": "Record model-loop span updates.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/state": {
@@ -9795,9 +9795,9 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "The whole station.",
+        "summary": "The whole server.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/traces": {
@@ -9838,7 +9838,7 @@
         },
         "summary": "The controller's trace files, newest first.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     },
     "/traces/{id}": {
@@ -9887,7 +9887,7 @@
         },
         "summary": "Download a trace by its listed ID as gzip-compressed bytes.",
         "x-sdk": true,
-        "x-server": "station"
+        "x-server": "server"
       }
     }
   }

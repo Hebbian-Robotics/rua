@@ -9,6 +9,7 @@ DISTRIBUTION_DIRECTORY = ROOT
 PACKAGE_DIRECTORY = ROOT / "hebbian_rua/client"
 OWN_PACKAGE = "hebbian_rua"
 ALLOWED_THIRD_PARTY = {
+    "opentelemetry": "opentelemetry-api",
     "pydantic": "pydantic",
     "dotenv": "python-dotenv",
 }

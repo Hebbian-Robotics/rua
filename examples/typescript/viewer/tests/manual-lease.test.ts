@@ -88,7 +88,7 @@ test("a granted lease is held, announced once and returned on request", async ()
   assert(lease.holdsLease() && changes === 1, "Held, and announced once");
   assert(
     fake.claims[0] === lease.label,
-    "The station receives the viewer label",
+    "The server receives the viewer label",
   );
 
   await lease.returnLease();
@@ -124,12 +124,12 @@ test("a refused or unreachable acquire holds nothing", async () => {
   const failed = await lease.acquire();
   assert(
     failed.kind === "failed" && failed.message.includes("network down"),
-    "An unreachable station is a failure with the reason",
+    "An unreachable server is a failure with the reason",
   );
   assert(!lease.holdsLease(), "Nothing was granted");
 });
 
-test("the lease ends when the station says so or a command is refused for it", async () => {
+test("the lease ends when the server says so or a command is refused for it", async () => {
   const fake = fakeConnection();
   const lease = createManualLease(fake.connection);
   await lease.acquire();

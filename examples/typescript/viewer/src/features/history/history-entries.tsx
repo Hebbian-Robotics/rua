@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ApiSchemas, apiSchemas } from "hebbian-rua";
 import { useState } from "react";
-import { stationJson } from "../../api.js";
+import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 
 export function errorsForHistory(error: unknown) {
@@ -76,7 +76,7 @@ export function HistoryJob({
     queryKey: ["history", "job", runId],
     queryFn: async ({ signal }) =>
       apiSchemas.shape.ExecutionTrace.parse(
-        await stationJson(`/api/job-runs/${encodeURIComponent(runId)}/trace`, {
+        await serverJson(`/api/job-runs/${encodeURIComponent(runId)}/trace`, {
           signal,
         }),
       ),

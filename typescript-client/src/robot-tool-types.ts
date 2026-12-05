@@ -1,4 +1,4 @@
-import type { RobotState, TraceContext } from "./station-types.js";
+import type { RobotState, TraceContext } from "./server-types.js";
 
 export interface RobotToolCall {
   id: string;
@@ -9,7 +9,7 @@ export interface RobotToolCall {
 export interface RobotToolResult {
   call: RobotToolCall;
   text: string;
-  /** Complete payload in original station units and precision. */
+  /** Complete payload in original server units and precision. */
   data: unknown;
   /** Selected model text parsed as JSON when possible. */
   readonly modelData: unknown;
@@ -22,7 +22,7 @@ export interface RobotToolResult {
 }
 
 export interface RobotObservation {
-  /** Complete station state in original units and precision. */
+  /** Complete server state in original units and precision. */
   data: RobotState;
   text: string;
   cameras: Record<string, Uint8Array>;
@@ -37,7 +37,7 @@ export interface ObservationText {
 }
 
 /**
- * Runs one tool call. `run` takes the W3C trace context its station commands
+ * Runs one tool call. `run` takes the W3C trace context its server commands
  * should be parented to; a loop uses this to put each call in a span.
  */
 export type ToolCallWrapper = (
@@ -51,7 +51,7 @@ export type ToolCallWrapper = (
   ) => Promise<RobotToolResult>,
 ) => Promise<RobotToolResult>;
 
-/** A camera sample retrieved during a model job; timing is measured at the station. */
+/** A camera sample retrieved during a model job; timing is measured at the server. */
 export interface JobImage {
   camera: string;
   jpeg: Uint8Array;
@@ -60,7 +60,7 @@ export interface JobImage {
   boundary: "start" | "motion" | "step" | "end";
 }
 
-/** Bounded visual evidence, independent of station recording and motion outcomes. */
+/** Bounded visual evidence, independent of server recording and motion outcomes. */
 export interface JobImageHistory {
   callId: string;
   images: readonly JobImage[];

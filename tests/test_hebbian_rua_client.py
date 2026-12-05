@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     ArmMode,
     CommandCompletion,
     CommandOutcomeUnknown,
@@ -30,8 +30,8 @@ from hebbian_rua.client.rua_client import (
     ResultOutcome,
     RuaClient,
 )
-from hebbian_rua.client.station_types import CameraUnavailable
-from tests.fixture_station import ARM, running_station
+from hebbian_rua.client.server_types import CameraUnavailable
+from tests.fixture_server import ARM, running_server
 
 
 def test_closing_a_client_ends_its_telemetry_stream() -> None:
@@ -50,7 +50,7 @@ def test_closing_a_client_ends_its_telemetry_stream() -> None:
 
 @pytest.mark.server
 def test_enable_move_and_stop_round_trip(server_binary: Path) -> None:
-    with running_station(server_binary, enabled=False) as running:
+    with running_server(server_binary, enabled=False) as running:
 
         async def exercise() -> None:
             async with (
@@ -77,7 +77,7 @@ def test_enable_move_and_stop_round_trip(server_binary: Path) -> None:
         asyncio.run(exercise())
 
 
-def test_an_unreachable_station_fails_on_the_first_call() -> None:
+def test_an_unreachable_server_fails_on_the_first_call() -> None:
     async def exercise() -> None:
         async with RuaClient("http://127.0.0.1:9") as client:
             with pytest.raises(ConnectionError, match=r"127\.0\.0\.1:9"):
@@ -223,7 +223,7 @@ def test_a_camera_without_a_frame_names_the_cameras_the_media_service_lists(
     media_url: str,
 ) -> None:
     async def exercise() -> None:
-        # WHY: One stub plays both the station (media status) and the media service.
+        # WHY: One stub plays both the server (media status) and the media service.
         async with RuaClient(media_url, media_server=media_url) as client:
             with pytest.raises(CameraUnavailable) as failure:
                 await client.camera_jpeg("wrist")

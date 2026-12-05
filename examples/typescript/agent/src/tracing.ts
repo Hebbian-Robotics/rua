@@ -39,7 +39,7 @@ function unixNanoseconds([seconds, nanoseconds]: HrTime): string {
   return (BigInt(seconds) * 1_000_000_000n + BigInt(nanoseconds)).toString();
 }
 
-function stationSpanProcessor(connection: RuaClient): SpanProcessor {
+function serverSpanProcessor(connection: RuaClient): SpanProcessor {
   function reportSpan(span: ReadableSpan, active: boolean): void {
     const { spanId, traceId } = span.spanContext();
     const start = unixNanoseconds(span.startTime);
@@ -123,7 +123,7 @@ function spanRunner(tracer: Tracer, parent: Context) {
 
 export type SpanRunner = ReturnType<typeof spanRunner>;
 
-export async function withStationTrace<Result>(
+export async function withServerTrace<Result>(
   connection: RuaClient,
   name: string,
   attributes: Attributes,
@@ -134,7 +134,7 @@ export async function withStationTrace<Result>(
   ) => Promise<Result>,
 ): Promise<Result> {
   const provider = new TracerProvider({
-    spanProcessors: [stationSpanProcessor(connection)],
+    spanProcessors: [serverSpanProcessor(connection)],
   });
   const tracer = provider.getTracer("hebbian.agent");
   const withRootSpan = spanRunner(tracer, ROOT_CONTEXT);

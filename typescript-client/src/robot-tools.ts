@@ -26,7 +26,7 @@ import {
   CommandRefusedError,
   LeaseLostError,
   RuaTimeoutError,
-} from "./station-errors.js";
+} from "./server-errors.js";
 import {
   type ArmState,
   type CommandAnswer,
@@ -37,7 +37,7 @@ import {
   type Job,
   type PreviewPose,
   type RobotState,
-} from "./station-types.js";
+} from "./server-types.js";
 import {
   configurationFromCapabilities,
   createRobotToolCatalog,
@@ -240,7 +240,7 @@ export type RobotToolView = ReturnType<typeof createRobotToolsCore> & {
   withOutputFormatter: (formatter: OutputFormatter) => RobotToolView;
 };
 
-/** Model-facing tools backed by the station. Acquire the lease first. */
+/** Model-facing tools backed by the server. Acquire the lease first. */
 export function createRobotTools(options: RobotToolsOptions): RobotToolView {
   const catalog = createRobotToolCatalog(options);
   const jobImages = new JobImages();
@@ -325,7 +325,7 @@ function createRobotToolsCore(
     );
   }
 
-  function stationState() {
+  function serverState() {
     return fromPromise((signal) =>
       connection.waitForState(() => true, {
         signal,
@@ -336,7 +336,7 @@ function createRobotToolsCore(
 
   function armOf(state: RobotState): ArmState {
     const selected = state.arms.find((candidate) => candidate.arm === arm);
-    if (!selected) throw new Error(`The station has no arm ${arm}`);
+    if (!selected) throw new Error(`The server has no arm ${arm}`);
     return selected;
   }
 
@@ -448,7 +448,7 @@ function createRobotToolsCore(
           ),
         );
         if (observation === null) continue;
-        const latest = armOf(yield* stationState());
+        const latest = armOf(yield* serverState());
         if (tracking.isLost() || !lease.isHeld())
           return yield* Effect.fail(new LeaseLostError());
         const revision = observation.revisions[arm];
@@ -458,8 +458,8 @@ function createRobotToolsCore(
     });
   }
 
-  /** Factual conventions and the current station's robot description. */
-  const context = stationState().pipe(
+  /** Factual conventions and the current server's robot description. */
+  const context = serverState().pipe(
     Effect.map((state) => ({
       conventions: { ...robotToolContext },
       profile: state.robot,
@@ -645,7 +645,7 @@ function createRobotToolsCore(
             const outcomes = sequence.steps
               .flat()
               .map(({ record }) => modelRecordRule(record).class);
-            const modes = (yield* stationState()).arms
+            const modes = (yield* serverState()).arms
               .filter((candidate) => sequence.arms.includes(candidate.arm))
               .map((candidate) => candidate.mode);
             return result(
@@ -754,7 +754,7 @@ function createRobotToolsCore(
   const waitForArmRecovery = Effect.gen(function* () {
     while (true) {
       if (tracking.isLost()) return yield* Effect.fail(new LeaseLostError());
-      const selected = armOf(yield* stationState());
+      const selected = armOf(yield* serverState());
       if (selected.mode === "faulted") return false;
       if (selected.mode === "holding" && armInterlocks(selected).length === 0)
         return true;
@@ -792,7 +792,7 @@ function createRobotToolsCore(
       wrap?: ToolCallWrapper,
     ) => runSdkEffect(execute(calls, revisions, wrap), signal),
     waitForArmRecovery: () => runSdkEffect(waitForArmRecovery, signal),
-    /** Selected images from the latest sequence, retained for at most five minutes. */
+    /** Selected images from the latest job run, retained for at most five minutes. */
     jobImages: () => tracking.jobImages.snapshot(),
     close: tracking.close,
   };

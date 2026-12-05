@@ -2,7 +2,7 @@
   "name": "@hebbian/agent",
   "version": "0.1.0",
   "private": true,
-  "description": "The reference model loop in TypeScript: Claude, OpenAI and Gemini drive the arm through the station",
+  "description": "The reference model loop in TypeScript: Claude, OpenAI and Gemini drive the arm through the server",
   "license": "MIT",
   "type": "module",
   "exports": {

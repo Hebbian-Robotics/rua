@@ -108,7 +108,7 @@ and enter any API key locally. Point to the matching getting-started guide for
 checking the physical arm against the 3D model and enabling Agent mode. Suggest
 “Describe what you can observe. Keep the arm and gripper still.” as the first
 task, and explain that the agent can still command motion and needs supervision.
-For the CLI, point to the bundled CLI skill and the same stationary first task.
+For the CLI, point to the bundled CLI skill and the same serverary first task.
 
 Show where to inspect activity, how to record and replay if configured, and how
 to add a phone camera if LiveKit is available. Point to the examples and

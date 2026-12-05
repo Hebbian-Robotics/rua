@@ -76,7 +76,7 @@ and disable a connected arm before restarting its server.
 Configure [LiveKit cameras](cameras.md) and install FFmpeg before starting the
 server. Use `--local-only-no-remote-cameras` to run without LiveKit or recording.
 
-Call `await station.ensure_recording()` with the Python SDK to start or join
+Call `await server.ensure_recording()` with the Python SDK to start or join
 a recording. The TypeScript equivalent is `createRecordingClient(url).ensure()`.
 Both calls require a server that supports `POST /recording/ensure`.
 Concurrent callers receive the same recording name. If a recording is stopping,
@@ -162,7 +162,7 @@ Inspect `history_archive_recordings` for unavailable media, which has a null
 Use [MCAP Tools' video exporter](https://github.com/Hebbian-Robotics/mcap-tools#export-mcap-camera-video-to-mp4)
 with a RUA camera topic of the form `/cameras/<camera>/video`, using the camera's
 registered name. Its guide covers commands,
-supported formats and timing limits. RUA's viewer provides station-specific
+supported formats and timing limits. RUA's viewer provides server-specific
 playback; its range reader, video remuxing and shared clock come from the
 [MCAP browser library](https://github.com/Hebbian-Robotics/mcap-tools/tree/main/typescript).
 

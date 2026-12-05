@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button.js";
 import { Tooltip } from "@/components/ui/tooltip.js";
 import { errorMessage } from "../errors.js";
 import { armControl } from "../manual-lease.js";
-import { useStationState } from "../use-station-state.js";
+import { useServerState } from "../use-server-state.js";
 import "./navigation.css";
 
 export type ViewerNavigationLink = {
@@ -171,7 +171,7 @@ function ViewerNavigation({
     window.addEventListener("keydown", handleSidebarShortcut);
     return () => window.removeEventListener("keydown", handleSidebarShortcut);
   }, []);
-  const { stationState, connected } = useStationState();
+  const { serverState, connected } = useServerState();
   const [stopMessage, setStopMessage] = useState("");
   const [stopPending, setStopPending] = useState(false);
   const [stopFailed, setStopFailed] = useState(false);
@@ -181,30 +181,28 @@ function ViewerNavigation({
     return () => window.clearTimeout(timeout);
   }, [stopMessage, stopPending, stopFailed]);
   async function stopArms(): Promise<void> {
-    if (!connected || !stationState || stopPending) return;
+    if (!connected || !serverState || stopPending) return;
     setStopPending(true);
     setStopFailed(false);
     onStop?.();
     setStopMessage("Stopping arms…");
     const results = await Promise.allSettled(
-      stationState.arms.map((arm) => armControl(arm.arm).stop()),
+      serverState.arms.map((arm) => armControl(arm.arm).stop()),
     );
     const failures = results.flatMap((result, index) =>
       result.status === "rejected"
         ? [
-            `${stationState.arms[index]?.arm ?? "Arm"}: ${errorMessage(result.reason)}`,
+            `${serverState.arms[index]?.arm ?? "Arm"}: ${errorMessage(result.reason)}`,
           ]
         : result.value.status === "refused"
-          ? [
-              `${stationState.arms[index]?.arm ?? "Arm"}: ${result.value.detail}`,
-            ]
+          ? [`${serverState.arms[index]?.arm ?? "Arm"}: ${result.value.detail}`]
           : [],
     );
     setStopFailed(failures.length > 0);
     setStopPending(false);
     setStopMessage(failures.length ? failures.join(" · ") : "Stop requested.");
   }
-  const stopDisabled = stopPending || !connected || !stationState?.arms.length;
+  const stopDisabled = stopPending || !connected || !serverState?.arms.length;
   const stopControl = (
     <Tooltip
       text="Stop all connected arms"
@@ -270,7 +268,7 @@ function ViewerNavigation({
           ))}
         </ul>
       </nav>
-      <div className="viewer-station-status">
+      <div className="viewer-server-status">
         <div
           role="status"
           title={connected ? "RUA server connected" : "RUA server offline"}

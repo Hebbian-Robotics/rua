@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.92"
 authors = ["Hebbian Robotics"]
 license = "MIT"
-description = "Robot control, profile resolution, and station HTTP services."
+description = "Robot control, profile resolution, and server HTTP services."
 publish = false
 
 [dependencies]

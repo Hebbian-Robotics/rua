@@ -7,8 +7,8 @@ continue reading state and camera snapshots.
 See [control invariants and failure responses](control-invariants.md) for the
 Rust admission guarantees and the controller's handling of invalid inputs.
 
-In Python, use `station.holding_lease(...)` and send motion through the returned
-lease. Power, stop and state access are available through `station.arm(...)`.
+In Python, use `server.holding_lease(...)` and send motion through the returned
+lease. Power, stop and state access are available through `server.arm(...)`.
 Commands return outcomes; check them before proceeding to another action.
 
 ## Control leases
@@ -200,12 +200,12 @@ workspace.
 ## Compile before running
 
 Normal job submissions compile automatically. To inspect a
-job before acquiring control, call `station.compile_job(source)`.
+job before acquiring control, call `server.compile_job(source)`.
 Compilation checks structure and configured capabilities for up to 1,024
 ordered steps. The runtime prepares each step from measured state.
 
 ```python
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     JobGripper,
     Job,
     JobStep,
@@ -213,10 +213,10 @@ from hebbian_rua.client.contract.station_api import (
 )
 
 source = Job(steps=[JobStep(arms={"arm": JobGripper(gripper_opening=0.8)})])
-outcome = await station.compile_job(source)
+outcome = await server.compile_job(source)
 if isinstance(outcome, JobCompiled):
     print(outcome.artifact.compiled)
-    async with station.holding_lease("inspected job") as lease:
+    async with server.holding_lease("inspected job") as lease:
         execution = await lease.start_compiled_job_execution(
             outcome.artifact.compilation_id
         )
@@ -229,7 +229,7 @@ else:
 The `JobRunHandle` handle binds status, wait and cancel requests to the
 server instance that accepted the job.
 
-Enable the arm with `station.arm("arm").enable()` and check its outcome
+Enable the arm with `server.arm("arm").enable()` and check its outcome
 before running. Compilation can succeed
 while an arm is disabled; execution still requires enablement, a current lease
 and live admission checks. `inspect_compiled_job(compilation_id)` retrieves a retained
@@ -256,12 +256,12 @@ contract:
 
 ```python
 from pathlib import Path
-from hebbian_rua.client.contract.station_api import CompiledJob
+from hebbian_rua.client.contract.server_api import CompiledJob
 
 artifact_path = Path("compilation.json")
 artifact_path.write_text(outcome.artifact.model_dump_json(indent=2))
 saved = CompiledJob.model_validate_json(artifact_path.read_text())
-imported = await station.import_compiled_job(saved)
+imported = await server.import_compiled_job(saved)
 ```
 
 Run this after the successful-compilation branch above. Import accepts schema
@@ -272,8 +272,8 @@ result has a new compilation ID and still requires explicit execution.
 
 ### Continue a finished execution
 
-Use `lease.continue_job_execution(prior_execution_id, remaining)` in
-Python or `lease.continueJobExecution(priorExecutionId, remaining)` in
+Use `lease.continue_job_execution(prior_job_run_id, remaining)` in
+Python or `lease.continueJobExecution(priorJobRunId, remaining)` in
 TypeScript. Pass a job request with the replacement steps and
 any fresh revision fences. The server supplies the earlier steps from the
 retained execution and validates and prepares the new steps through the
@@ -288,7 +288,7 @@ relative to the original job and contains only its own command records.
 
 To choose a later starting step explicitly, compile the revised full action
 job and pass an
-explicit `JobContinuation(prior_execution_id=execution.id, next_step=N)` to
+explicit `JobContinuation(prior_job_run_id=execution.id, next_step=N)` to
 `lease.start_compiled_job_execution(..., continuation=...)`. `next_step` is zero-based,
 and the preceding source prefix must match the prior execution. The runtime rejects
 starts that repeat an attempted step, including a partially executed coordinated
@@ -300,7 +300,7 @@ link the prior execution and starting index.
 Explicit compile and import requests save a `compilation.json` inspection file.
 Executions of these compilations save records and per-step preparation and
 timing snapshots under the
-[temporary workspace](../server-core/src/station_api/artifact_workspace.rs).
+[temporary workspace](../server-core/src/server_api/artifact_workspace.rs).
 Preparation snapshots identify the planned source operations. Check the
 execution record for admission and completion. Export the inspection JSON or
 copy the workspace beside your recording for longer retention.

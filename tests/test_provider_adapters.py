@@ -26,7 +26,7 @@ from hebbian_rua.client.llm.anthropic import (
 from hebbian_rua.client.llm.gemini import GeminiInteractionRobotTools, GeminiRobotTools
 from hebbian_rua.client.llm.openai import OpenAIRobotTools
 from hebbian_rua.client.llm.tool_turn import RobotToolTurn
-from tests.fixture_station_http import scripted_http_station
+from tests.fixture_server_http import scripted_http_server
 
 type Provider = Literal["openai", "anthropic", "gemini"]
 
@@ -153,14 +153,14 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
     provider: Provider,
 ) -> None:
     async def exercise() -> None:
-        async with scripted_http_station() as station:
-            station.grant_lease.set()
+        async with scripted_http_server() as server:
+            server.grant_lease.set()
             async with (
-                RuaClient(station.url) as client,
+                RuaClient(server.url) as client,
                 client.holding_lease("provider adapter test") as lease,
             ):
                 selected_images = {
-                    "Sequence move image 1: table, +0.250s, motion": b"first",
+                    "Job run move image 1: table, +0.250s, motion": b"first",
                     "table": b"current",
                 }
 
@@ -207,7 +207,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         blocks = json.loads(json.dumps(observation))["content"]
                         assert blocks[1] == {
                             "type": "input_text",
-                            "text": "Camera: Sequence move image 1: table, +0.250s, motion",
+                            "text": "Camera: Job run move image 1: table, +0.250s, motion",
                         }
                         assert (
                             blocks[2]["image_url"] == "data:image/jpeg;base64,Zmlyc3Q="
@@ -244,7 +244,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         assert "Invalid input" in outputs[-1]["output"]
                         assert (
                             messages[-1]["content"][1]["text"]
-                            == "Camera: Sequence move image 1: table, +0.250s, motion"
+                            == "Camera: Job run move image 1: table, +0.250s, motion"
                         )
                         assert (
                             messages[-1]["content"][2]["image_url"]
@@ -262,7 +262,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         blocks = json.loads(json.dumps(observation))["content"]
                         assert blocks[1] == {
                             "type": "text",
-                            "text": "Camera: Sequence move image 1: table, +0.250s, motion",
+                            "text": "Camera: Job run move image 1: table, +0.250s, motion",
                         }
                         assert blocks[2]["source"]["data"] == "Zmlyc3Q="
                         assert blocks[3] == {"type": "text", "text": "Camera: table"}
@@ -287,7 +287,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         assert outputs[-1]["is_error"]
                         assert (
                             messages[-1]["content"][1]["text"]
-                            == "Camera: Sequence move image 1: table, +0.250s, motion"
+                            == "Camera: Job run move image 1: table, +0.250s, motion"
                         )
                         assert (
                             messages[-1]["content"][2]["source"]["data"] == "Zmlyc3Q="
@@ -304,7 +304,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         assert observation.parts is not None
                         assert (
                             observation.parts[1].text
-                            == "Camera: Sequence move image 1: table, +0.250s, motion"
+                            == "Camera: Job run move image 1: table, +0.250s, motion"
                         )
                         assert observation.parts[2].inline_data is not None
                         assert observation.parts[2].inline_data.data == b"first"
@@ -341,7 +341,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         assert "error" in outputs[-1]["response"]
                         assert (
                             messages[-1]["parts"][1]["text"]
-                            == "Camera: Sequence move image 1: table, +0.250s, motion"
+                            == "Camera: Job run move image 1: table, +0.250s, motion"
                         )
                         assert (
                             messages[-1]["parts"][2]["inline_data"]["data"] == b"first"
@@ -368,10 +368,10 @@ def test_stored_provider_turn_sends_only_new_results_and_camera_frames(
     provider: Provider,
 ) -> None:
     async def exercise() -> None:
-        async with scripted_http_station() as station:
-            station.grant_lease.set()
+        async with scripted_http_server() as server:
+            server.grant_lease.set()
             async with (
-                RuaClient(station.url) as client,
+                RuaClient(server.url) as client,
                 client.holding_lease("stored provider adapter test") as lease,
             ):
 

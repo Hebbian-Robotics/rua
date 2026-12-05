@@ -134,7 +134,7 @@ impl ValidatedPlan {
                 || max_joint_deviation(self.initial_corner(), &initial) <= CONTINUITY_RADIANS,
             "Continuous path start changed after planning"
         );
-        // INVARIANT: Preserve the exact input to the station's checked waypoint solver.
+        // INVARIANT: Preserve the exact input to the server's checked waypoint solver.
         if !self.0.is_continuous() {
             validate_straight_section_travel(&self.0.segments[0], &initial)?;
             self.0.segments[0].corners[0] = initial;

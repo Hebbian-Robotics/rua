@@ -37,7 +37,7 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Station and controller output, and the command outcome or error text. Remove API keys, access tokens and other private information before posting.
+      description: Server and controller output, and the command outcome or error text. Remove API keys, access tokens and other private information before posting.
       render: text
     validations:
       required: true

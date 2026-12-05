@@ -10,7 +10,7 @@ export type FollowArm = Pick<ArmState, "arm" | "mode"> & {
   sampled_unix_nano?: string | null;
 };
 
-// CONSTRAINT: The station ends a stream that gets no goal for `stream_goal_timeout_seconds`
+// CONSTRAINT: The server ends a stream that gets no goal for `stream_goal_timeout_seconds`
 // (0.5 s). A held drag has nothing new to say once the arm catches up, so the
 // newest goal is repeated well inside that deadline to keep the stream open.
 const GOAL_KEEPALIVE_MILLISECONDS = 200;

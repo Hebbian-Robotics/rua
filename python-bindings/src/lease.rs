@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::error::station_error;
+use crate::error::server_error;
 use hebbian_rua::LeaseGuard;
 use pyo3::{exceptions::PyRuntimeError, prelude::*};
 use pyo3_async_runtimes::tokio::future_into_py;
@@ -35,7 +35,7 @@ impl NativeLease {
     {
         let guard = self.current()?;
         future_into_py(py, async move {
-            let value = operation(guard).await.map_err(station_error)?;
+            let value = operation(guard).await.map_err(server_error)?;
             Python::attach(|py| Ok(pythonize(py, &value)?.unbind()))
         })
     }
@@ -55,7 +55,7 @@ impl NativeLease {
     fn release<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let release = self.guard.take().map(|guard| {
             pyo3_async_runtimes::tokio::get_runtime()
-                .spawn(async move { guard.return_lease().await.map_err(station_error) })
+                .spawn(async move { guard.return_lease().await.map_err(server_error) })
         });
         future_into_py(py, async move {
             if let Some(release) = release {
@@ -133,11 +133,11 @@ impl NativeLease {
             ))
         })
     }
-    #[pyo3(signature = (prior_execution_id, remaining, trace_context=None))]
+    #[pyo3(signature = (prior_job_run_id, remaining, trace_context=None))]
     fn continue_job_execution<'py>(
         &self,
         py: Python<'py>,
-        prior_execution_id: String,
+        prior_job_run_id: String,
         remaining: &Bound<'_, PyAny>,
         trace_context: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -146,7 +146,7 @@ impl NativeLease {
         self.operation(py, move |guard| async move {
             let execution = guard
                 .continue_job_execution_with_trace(
-                    &prior_execution_id,
+                    &prior_job_run_id,
                     remaining,
                     Vec::new(),
                     trace_context,

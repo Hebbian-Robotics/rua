@@ -2,7 +2,7 @@
 
 Keeping them free of the driver and simulator stacks (MuJoCo) means importing the
 contract never loads any of them; tests/test_hebbian_rua.client_boundary.py
-guards that. The station's own types are generated from Rust into `station_api.py`.
+guards that. The server's own types are generated from Rust into `server_api.py`.
 """
 
 from typing import Annotated, Literal

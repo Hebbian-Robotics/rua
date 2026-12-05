@@ -1,6 +1,6 @@
 import { ruaRequest } from "hebbian-rua";
 
-export async function stationJson(
+export async function serverJson(
   path: string,
   init?: RequestInit,
 ): Promise<unknown> {

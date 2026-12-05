@@ -1,5 +1,5 @@
 from hebbian_rua.bindings._native import HttpError
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     CompiledJob,
     ExecutionTrace,
     Job,
@@ -44,7 +44,7 @@ from hebbian_rua.client.llm.types import (
     RobotToolSpec,
 )
 from hebbian_rua.client.rua_client import JobRunHandle, RuaClient
-from hebbian_rua.client.station_types import JobUnavailable, jobs_traced_with
+from hebbian_rua.client.server_types import JobUnavailable, jobs_traced_with
 from hebbian_rua.client.units import (
     AngleUnit,
     LengthUnit,

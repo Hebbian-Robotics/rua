@@ -11,7 +11,7 @@ import {
   newManualLabel,
 } from "./control-logic.js";
 import { errorMessage } from "./errors.js";
-import { stationConnection, type ViewerLease } from "./viewer-connection.js";
+import { serverConnection, type ViewerLease } from "./viewer-connection.js";
 
 export interface ManualLease {
   readonly label: string;
@@ -39,7 +39,7 @@ export interface ManualLease {
 }
 
 export function createManualLease(
-  connection: Pick<typeof stationConnection, "acquireLease" | "onLeaseLost">,
+  connection: Pick<typeof serverConnection, "acquireLease" | "onLeaseLost">,
   randomHex: () => string = () =>
     Math.floor(Math.random() * 0x10000)
       .toString(16)
@@ -79,7 +79,7 @@ export function createManualLease(
         }
         return {
           kind: "failed",
-          message: `Could not reach the station: ${errorMessage(error)}`,
+          message: `Could not reach the server: ${errorMessage(error)}`,
         };
       }
     },
@@ -149,7 +149,7 @@ export function createManualLease(
   };
 }
 
-export const manualLease: ManualLease = createManualLease(stationConnection);
+export const manualLease: ManualLease = createManualLease(serverConnection);
 
 export function sendArmCommand(
   arm: string,
@@ -170,5 +170,5 @@ export function armMotion(
 }
 
 export function armControl(arm: string) {
-  return stationConnection.arm(arm, { waitForOutcome: false });
+  return serverConnection.arm(arm, { waitForOutcome: false });
 }

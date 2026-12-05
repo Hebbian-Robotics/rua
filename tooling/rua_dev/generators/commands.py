@@ -3,7 +3,7 @@ from pathlib import Path
 
 from rua_dev.models import SdkTarget
 
-RUST_PATH = Path("sdk/src/generated/station_commands.rs")
+RUST_PATH = Path("sdk/src/generated/server_commands.rs")
 PYTHON_PATH = Path("hebbian_rua/client/contract/arm_commands.py")
 TYPESCRIPT_PATH = Path("typescript-client/src/generated/arm-commands.ts")
 # WHY: The one place that says which commands need no lease: power, fault recovery and stop. Every
@@ -175,7 +175,7 @@ def generate_rust(variants: list[Variant], definitions: dict) -> str:
     ]
     for owner, receiver, needs_lease in (
         ("RuaClient", "self", False),
-        ("LeaseGuard", "self.station", True),
+        ("LeaseGuard", "self.server", True),
     ):
         lines.append(f"impl {owner} {{")
         lines.extend(
@@ -230,8 +230,8 @@ def rust_methods(
         lines.append(
             f"    pub async fn {variant.kind}_with({', '.join([*parameters, 'options: CommandOptions'])}) -> Result<CommandRecord> {{"
         )
-        run_method = "run_with_lease" if receiver == "self.station" else "run_with"
-        target = "self" if receiver == "self.station" else receiver
+        run_method = "run_with_lease" if receiver == "self.server" else "run_with"
+        target = "self" if receiver == "self.server" else receiver
         lines += [
             f"        {target}.{run_method}(arm, {body}, options).await",
             "    }",
@@ -251,12 +251,12 @@ def generate_python(variants: list[Variant], definitions: dict) -> str:
         "",
         "from typing import TYPE_CHECKING",
         "",
-        "from hebbian_rua.client.contract.station_api import (",
+        "from hebbian_rua.client.contract.server_api import (",
         *[f"    {name}," for name in sorted(imported)],
         ")",
         "",
         "if TYPE_CHECKING:",
-        "    from hebbian_rua.client.station_types import CommandResult",
+        "    from hebbian_rua.client.server_types import CommandResult",
         "",
         "type RobotCommand = " + " | ".join(variant.title for variant in variants),
     ]
@@ -325,7 +325,7 @@ def typescript_type(variant: Variant, field: Field) -> str:
 def generate_typescript(variants: list[Variant]) -> str:
     lines = [
         f"// {HEADER}",
-        'import type { RobotCommand } from "../station-types.js";',
+        'import type { RobotCommand } from "../server-types.js";',
     ]
     for function_name, needs_lease, summary in (
         (

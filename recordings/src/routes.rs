@@ -9,7 +9,7 @@ use axum::{
 };
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
-// WHY: The station and offline playback server share the recording library routes.
+// WHY: The server and offline playback server share the recording library routes.
 pub fn router(library: RecordingLibrary) -> Router {
     Router::new()
         .route("/recordings", get(list))

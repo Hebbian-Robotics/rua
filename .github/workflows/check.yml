@@ -30,7 +30,7 @@ jobs:
       typescript: ${{ steps.classify.outputs.typescript }}
       rust: ${{ steps.classify.outputs.rust == 'true' || steps.classify.outputs.rust_sdk == 'true' }}
       rust_full: ${{ steps.classify.outputs.rust }}
-      station: ${{ steps.classify.outputs.station }}
+      server: ${{ steps.classify.outputs.server }}
       viewer: ${{ steps.classify.outputs.viewer }}
       contracts: ${{ steps.classify.outputs.contracts }}
       wheel: ${{ steps.classify.outputs.wheel }}
@@ -70,7 +70,7 @@ jobs:
           lychee --offline --include-fragments --extensions md
           README.md CONTRIBUTING.md THIRD_PARTY_NOTICES.md docs examples cli/README.md
           hebbian_rua/client/README.md livekit-cameras/README.md recordings/README.md
-          robot-geometry/README.md sdk/README.md server-core/README.md station-access/README.md
+          robot-geometry/README.md sdk/README.md server-core/README.md server-access/README.md
           tooling/source-doc-lint/README.md typescript-client/README.md
           CODE_OF_CONDUCT.md SECURITY.md
 
@@ -134,7 +134,7 @@ jobs:
         if: needs.changes.outputs.rust == 'true'
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-check-station
+      - uses: ./.github/actions/setup-check-server
         if: needs.changes.outputs.rust == 'true'
         with:
           install-python-sdk: 'false'
@@ -190,12 +190,12 @@ jobs:
       - run: pnpm lint && pnpm knip
       - run: pnpm test:viewer && pnpm build
 
-  station-integration:
+  server-integration:
     needs: changes
-    if: needs.changes.outputs.station == 'true' || needs.changes.outputs.viewer == 'true'
+    if: needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true'
     runs-on:
       - nscloud-ubuntu-24.04-amd64-4x16-with-cache
-      - nscloud-cache-tag-rua-check-station
+      - nscloud-cache-tag-rua-check-server
       - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
     timeout-minutes: 60
@@ -203,17 +203,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-check-station
+      - uses: ./.github/actions/setup-check-server
         with:
           install-media-tools: 'false'
       - uses: ./.github/actions/setup-check-node
-      - name: Run station integration tests
+      - name: Run server integration tests
         env:
-          FULL_STATION_CHECK: ${{ needs.changes.outputs.station }}
+          FULL_SERVER_CHECK: ${{ needs.changes.outputs.server }}
         run: |
           HEBBIAN_RUA_SERVER="$(uv run --no-sync python -c 'from rua_dev.native_build import build_server; print(build_server())')"
           export HEBBIAN_RUA_SERVER
-          if [[ "$FULL_STATION_CHECK" == true ]]; then
+          if [[ "$FULL_SERVER_CHECK" == true ]]; then
             uv run --no-sync pytest -m server -n 4 --durations=10
           else
             uv run --no-sync pytest tests/test_viewer_session.py -n 4 --durations=10
@@ -259,7 +259,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-check-station
+      - uses: ./.github/actions/setup-check-server
         with:
           install-python-sdk: 'false'
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -294,21 +294,21 @@ jobs:
           UV_OFFLINE=1 uv run --no-sync rua-dev package check "$wheel" --dependency-lock "$dependency_lock"
 
   integration:
-    needs: [changes, station-integration, installed-wheel, contracts]
-    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.station == 'true' || needs.changes.outputs.viewer == 'true' || needs.changes.outputs.wheel == 'true' || needs.changes.outputs.contracts == 'true')
+    needs: [changes, server-integration, installed-wheel, contracts]
+    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' || needs.changes.outputs.wheel == 'true' || needs.changes.outputs.contracts == 'true')
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
       - name: Require selected integration checks to pass
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
-          STATION_REQUIRED: ${{ needs.changes.outputs.station == 'true' || needs.changes.outputs.viewer == 'true' }}
+          SERVER_REQUIRED: ${{ needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' }}
           WHEEL_REQUIRED: ${{ needs.changes.outputs.wheel }}
           CONTRACT_REQUIRED: ${{ needs.changes.outputs.contracts }}
-          STATION_RESULT: ${{ needs.station-integration.result }}
+          SERVER_RESULT: ${{ needs.server-integration.result }}
           WHEEL_RESULT: ${{ needs.installed-wheel.result }}
           CONTRACT_RESULT: ${{ needs.contracts.result }}
         run: |
           [[ "$CHANGES_RESULT" == success ]]
-          [[ "$STATION_REQUIRED" == false || "$STATION_RESULT" == success ]]
+          [[ "$SERVER_REQUIRED" == false || "$SERVER_RESULT" == success ]]
           [[ "$WHEEL_REQUIRED" == false || "$WHEEL_RESULT" == success ]]
           [[ "$CONTRACT_REQUIRED" == false || "$CONTRACT_RESULT" == success ]]

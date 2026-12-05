@@ -67,7 +67,7 @@ describe("createLivePoseFollow", () => {
     expect(reports.at(-1)).toBe("Follow stopped: no");
   });
 
-  it("repeats the newest goal while the drag is held, so the station's goal timeout never ends the stream", async () => {
+  it("repeats the newest goal while the drag is held, so the server's goal timeout never ends the stream", async () => {
     vi.useFakeTimers();
     try {
       stubBrowserEvents();

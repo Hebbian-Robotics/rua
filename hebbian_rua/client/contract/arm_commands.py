@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     ApproveRecoveryCommand,
     ClearFaultCommand,
     DisableCommand,
@@ -12,13 +12,13 @@ from hebbian_rua.client.contract.station_api import (
     MoveToPoseCommand,
     QuaternionOrientation,
     RehomeCommand,
-    StationSetGripperCommand,
-    StationStreamJointsCommand,
+    ServerSetGripperCommand,
+    ServerStreamJointsCommand,
     StopCommand,
 )
 
 if TYPE_CHECKING:
-    from hebbian_rua.client.station_types import CommandResult
+    from hebbian_rua.client.server_types import CommandResult
 
 type RobotCommand = (
     EnableCommand
@@ -29,8 +29,8 @@ type RobotCommand = (
     | RehomeCommand
     | MoveToJointsCommand
     | MoveToPoseCommand
-    | StationStreamJointsCommand
-    | StationSetGripperCommand
+    | ServerStreamJointsCommand
+    | ServerSetGripperCommand
 )
 
 
@@ -165,7 +165,7 @@ class ArmMotionCommands:
         `gripper_opening`: The initial gripper target, 0 closed to 1 open, if the stream drives it.
         """
         return await self._run_command(
-            StationStreamJointsCommand(
+            ServerStreamJointsCommand(
                 joints=joints,
                 gripper_opening=gripper_opening,
                 max_joint_speed=max_joint_speed,
@@ -186,6 +186,6 @@ class ArmMotionCommands:
         `max_joint_speed`: Peak gripper speed in rad/s; uses the arm default and maximum.
         """
         return await self._run_command(
-            StationSetGripperCommand(opening=opening, max_joint_speed=max_joint_speed),
+            ServerSetGripperCommand(opening=opening, max_joint_speed=max_joint_speed),
             expected_revision=expected_revision,
         )

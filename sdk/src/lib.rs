@@ -1,4 +1,4 @@
-//! An async client for a Hebbian robot-use station.
+//! An async client for a Hebbian robot-use server.
 //!
 //! [`RuaClient::connect`] opens a resumable HTTP event stream and submits commands
 //! over HTTP with operation identifiers. Acquire
@@ -13,7 +13,7 @@ mod error;
 mod job_images;
 mod response_format;
 mod robot_tools;
-mod station;
+mod server;
 mod units;
 
 pub use hebbian_contracts as contracts;
@@ -31,7 +31,7 @@ pub use robot_tools::{
     RobotContext, RobotToolCall, RobotToolOutcome, RobotToolResult, RobotTools,
     normalize_robot_tool_arguments,
 };
-pub use station::{
+pub use server::{
     CameraJpeg, CommandOptions, ConnectOptions, DEFAULT_MEDIA_SERVER, DEFAULT_SERVER, JobRunHandle,
     JobSubmissionOptions, LeaseGuard, LeaseRequest, RuaClient,
 };

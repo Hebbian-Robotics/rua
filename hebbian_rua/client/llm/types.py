@@ -59,7 +59,7 @@ class ModelContent:
 
 @dataclass(frozen=True)
 class RobotOutput:
-    """Station data and context passed through transforms before rendering.
+    """Server data and context passed through transforms before rendering.
 
     Payloads stay in original SI units until the final renderer.
 
@@ -95,7 +95,7 @@ class RobotToolResult:
     halt: bool = False
     interrupted: bool = False
 
-    # INVARIANT: Full station payload in original units, or the original error text.
+    # INVARIANT: Full server payload in original units, or the original error text.
     data: object = field(kw_only=True)
     cameras: dict[str, bytes] = field(default_factory=dict, kw_only=True)
     job_images: JobImageHistory | None = field(default=None, kw_only=True)

@@ -55,7 +55,7 @@ cargo test --locked -p hebbian-rua-core --test preview -- --include-ignored
 
 ## Generated contracts and SDKs
 
-Edit the owning Rust types or the [server route table](../station-schema/src/lib.rs),
+Edit the owning Rust types or the [server route table](../server-schema/src/lib.rs),
 then regenerate the schemas and SDKs from the repository root. The generator
 builds the schema emitter without launching a server:
 

@@ -54,7 +54,7 @@ import {
   metersToMillimeters,
   millimetersToMeters,
 } from "../../shared/measurements.js";
-import { stationConnection } from "../../viewer-connection.js";
+import { serverConnection } from "../../viewer-connection.js";
 import type { SceneProjection } from "../robot-scene/robot-scene.js";
 import {
   armAcceptsManualControl,
@@ -68,7 +68,7 @@ import {
 
 type Position = [number, number, number];
 type ManualProps = {
-  stationState: RobotState | null;
+  serverState: RobotState | null;
   motionLimits: MotionLimits;
   armName: string;
   changingArmPower: boolean;
@@ -104,7 +104,7 @@ async function requestManualCommand(
 }
 
 export function ManualControl({
-  stationState,
+  serverState,
   motionLimits,
   armName,
   changingArmPower,
@@ -147,10 +147,10 @@ export function ManualControl({
   ]);
   const [followEnabled, setFollowEnabled] = useState(false);
   const [followStatus, setFollowStatus] = useState("");
-  const arm = stationState?.arms.find((candidate) => candidate.arm === armName);
+  const arm = serverState?.arms.find((candidate) => candidate.arm === armName);
   const armCanBeManuallyControlled = armAcceptsManualControl(arm?.mode ?? null);
   const manualView = manualControlView(
-    stationState?.lease ?? null,
+    serverState?.lease ?? null,
     held,
     manualLease.label,
   );
@@ -214,7 +214,7 @@ export function ManualControl({
           : null;
       },
       preview: (armToPreview, pose) =>
-        stationConnection.preview(armToPreview, pose),
+        serverConnection.preview(armToPreview, pose),
       onPending: () => setConfirmed(null),
       onCalculating: () => {
         setPreviewUnavailable(false);

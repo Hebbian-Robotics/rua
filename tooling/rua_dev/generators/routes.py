@@ -255,7 +255,7 @@ def generate_rust(operations: list[Operation]) -> str:
             f"self.request(Method::{operation.method}, {base}, "
             f"&[{rust_segments(operation)}], {body}).await"
         )
-        # Lease routes and the retrying history writer have dedicated SDK entry points.
+        # WHY: Lease routes and the retrying history writer have dedicated SDK entry points.
         visibility = (
             "pub(crate) "
             if operation.name == "record_agent_history_event_http"
@@ -304,10 +304,10 @@ def generate_typescript(operations: list[Operation]) -> str:
         'import { z } from "zod";',
         "",
         'import { type ApiSchemas, apiSchemas } from "./api-schemas.js";',
-        'import { stationBinaryEffect, stationParsedJsonEffect, stationRouteUrl, stationVoidEffect } from "../station-request.js";',
+        'import { serverBinaryEffect, serverParsedJsonEffect, serverRouteUrl, serverVoidEffect } from "../server-request.js";',
         "",
-        "/** Effect-native station routes; the caller supplies the HTTP client service. */",
-        "export function createStationEffectApi(serverUrl: string | URL, mediaUrl: string | URL) {",
+        "/** Effect-native server routes; the caller supplies the HTTP client service. */",
+        "export function createServerEffectApi(serverUrl: string | URL, mediaUrl: string | URL) {",
         "  return {",
     ]
     for operation in operations:
@@ -323,7 +323,7 @@ def generate_typescript(operations: list[Operation]) -> str:
             for segment in operation.segments
         )
         base = "mediaUrl" if operation.direct_media else "serverUrl"
-        url = f"() => stationRouteUrl({base}, `/{path}`)"
+        url = f"() => serverRouteUrl({base}, `/{path}`)"
         body = ", body" if operation.body else ""
         lines += [
             f"    /** {operation.summary} */",
@@ -332,16 +332,16 @@ def generate_typescript(operations: list[Operation]) -> str:
         match operation.reply:
             case NonJsonReply.FILE:
                 lines.append(
-                    f'      return stationBinaryEffect({url}, "{operation.method}"{body});'
+                    f'      return serverBinaryEffect({url}, "{operation.method}"{body});'
                 )
             case NonJsonReply.UNIT:
                 lines.append(
-                    f'      return stationVoidEffect({url}, "{operation.method}"{body});'
+                    f'      return serverVoidEffect({url}, "{operation.method}"{body});'
                 )
             case JsonReply(schema):
                 parser = typescript_parser(schema)
                 lines.append(
-                    f'      return stationParsedJsonEffect({url}, "{operation.method}", (payload) => {parser}.parse(payload){body});'
+                    f'      return serverParsedJsonEffect({url}, "{operation.method}", (payload) => {parser}.parse(payload){body});'
                 )
             case _:
                 assert_never(operation.reply)

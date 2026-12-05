@@ -10,7 +10,7 @@ The server serves state, commands, events, camera access and recordings.
 `hebbian-rua` is a [separate client CLI](../cli/README.md). The
 [selected profile](install-from-source.md#start-the-server) supplies the arms,
 model, hardware mapping and limits. Use a separate work directory for each
-running server. See [serve options](../station/src/commands/mod.rs) or run
+running server. See [serve options](../server/src/commands/mod.rs) or run
 `uv run cargo run -p hebbian-rua-server -- serve --help` for flags
 and defaults.
 
@@ -46,12 +46,12 @@ run. A failed check returns a nonzero exit status.
 ### HTTP and event access
 
 Use the [OpenAPI contract](../schemas/openapi.json) for routes and payloads.
-The [server route table](../station-schema/src/lib.rs) owns those descriptions.
+The [server route table](../server-schema/src/lib.rs) owns those descriptions.
 
 - To retry a submission after a lost reply, reuse the operation ID and the
   original request body. A different body with that ID conflicts. An expired
   outcome returns HTTP 410 on retry. Inspect or cancel a running request by
-  operation ID. See [request tracking](../server-core/src/station_api/submissions.rs).
+  operation ID. See [request tracking](../server-core/src/server_api/submissions.rs).
 - Send stream goal updates with increasing sequence numbers for the same
   operation ID. The stream keeps the speed set when it started.
 - Release a job stream with `POST /operations/{id}/finish-stream`. Wait for
@@ -59,20 +59,20 @@ The [server route table](../station-schema/src/lib.rs) owns those descriptions.
   and the watchdog still produce stopped runs.
 - Resume the event stream with the last event ID. If its history is unavailable,
   the server begins that stream with a fresh state snapshot.
-  [Event replay](../server-core/src/station_api/events.rs).
+  [Event replay](../server-core/src/server_api/events.rs).
 - Revoke control with `POST /leases/revoke`. Include the server instance ID
   and reuse the request ID on retry. A successful response confirms that the
   stop settled and the lease cleared. When acquisition is refused because
   another client holds the lease, the JSON reply includes the holder observed
-  at refusal. [Server routes](../station-schema/src/lib.rs).
+  at refusal. [Server routes](../server-schema/src/lib.rs).
 - Run telemetry travels on the same HTTP stream as SSE events named `run`.
   Omit `X-RUA-Run-Cursor` or use `latest` to begin with the current run
-  snapshot. Use `<station-instance>:<sequence>` to resume after a delivered
+  snapshot. Use `<server-instance>:<sequence>` to resume after a delivered
   run record. The response returns the current server instance in this
   header. An expired run cursor or a server restart
   produces `run_resync` and a fresh run snapshot while state replay uses
   its own cursor.
-- Request [observations](../station-schema/src/lib.rs) to read arm state and camera
+- Request [observations](../server-schema/src/lib.rs) to read arm state and camera
   snapshots together. Required cameras must return an image. The returned arm
   revisions let you reject motion based on a stale observation. A lease holder
   can add a `wait` with the selected arm, lease token and a deadline of up to
@@ -136,17 +136,16 @@ Cancel a command or job through `POST /operations/{id}/cancel`
 using its original server instance and lease. This also fences a submission
 that has yet to reach the server.
 
-The SDKs wait for jobs by execution ID through
+The SDKs wait for jobs by job run ID through
 `GET /job-runs/{id}/completion`. The server returns the terminal
-record, `null` if the sequence is still running after twenty seconds, or
+record, `null` if the job is still running after twenty seconds, or
 HTTP 404 if the execution is unknown or has been evicted. A caller can
 stop waiting without cancelling the execution. Use the updated SDKs with
 a server that exposes this route.
 
 ## Control, tools and results
 
-See the [control model](control-model.md) for leases, command outcomes, action
-sequences and [explicit compilation](control-model.md#compile-before-running).
+See the [control model](control-model.md) for leases, command outcomes, jobs and [explicit compilation](control-model.md#compile-before-running).
 [Write your own loop](write-your-own-loop.md) covers direct commands and tool
 selection. [Model output](model-output.md) describes the data shown to models.
 
@@ -200,12 +199,10 @@ for protective stops and recovery.
 
 ### Server-bound job runs
 
-Sequence status, completion and cancellation accept either the execution ID or
-`{server_instance_id}~{execution_id}` in the existing ID path segment. The
+Job status, completion and cancellation accept either the job run ID or
+`{server_instance_id}~{job_run_id}` in the existing ID path segment. The
 server checks the instance before looking up or cancelling the execution. A
 different instance returns HTTP 409, including after a restart at the same URL.
 SDK execution handles retain the instance from the accepted submission and
 the connection used for it. Create a new connection when selecting a different
 server. A TypeScript URL callback is evaluated once at connection creation.
-Deploy the updated server before using execution handles or the agent loops
-that use them. Earlier stations only understand bare execution IDs.

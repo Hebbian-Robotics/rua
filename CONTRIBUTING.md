@@ -13,7 +13,7 @@ Choose checks for the component you are changing:
 | Python SDK or tooling | `uv run rua-dev validate --lane python` |
 | TypeScript SDK | `pnpm check` and `pnpm --filter hebbian-rua test` |
 | TypeScript example applications | `pnpm check` and `pnpm --filter @hebbian/agent test` |
-| Rust control or station behavior | A focused Cargo test, such as `cargo test --locked -p hebbian-rua-server --bin hebbian-rua-server so101` after setup |
+| Rust control or server behavior | A focused Cargo test, such as `cargo test --locked -p hebbian-rua-server --bin hebbian-rua-server so101` after setup |
 | Shared wire types | Regenerate from the owning Rust types with `uv run rua-dev contracts` |
 
 Run `uv run rua-dev validate --help` for the lanes in your checkout.
@@ -147,7 +147,7 @@ keep RUA integration instructions in this repository.
 `profiles/` ships two runnable SO-101 starting points, `so101` for hardware and
 `so101-sim-only-no-real-arm` for the simulator socket. Use incomplete TOML
 fragments for settings shared across scenarios. Keep runnable combinations in
-the owning examples and keep per-station calibration and ports in local profiles.
+the owning examples and keep per-server calibration and ports in local profiles.
 The [server-core profile test](server-core/src/profile/tests.rs)
 `bundled_profiles_offer_only_hardware_and_simulator_presets` checks the two
 bundled entry points.

@@ -1,5 +1,3 @@
-// Owns the agent loop and the current viewer session. Durable history lives on the RUA server.
-
 import { type ActorRefFrom, createActor } from "xstate";
 import {
   type AgentOutcome,

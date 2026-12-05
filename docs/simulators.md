@@ -12,7 +12,7 @@ your robot:
 
 ```sh
 uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
-  --profile so101-sim-only-no-real-arm --work-directory /tmp/rua-station
+  --profile so101-sim-only-no-real-arm --work-directory /tmp/rua-server
 ```
 
 With the published wheel, use `uvx --from hebbian-rua==0.1.11 rua serve`
@@ -20,7 +20,7 @@ with the same arguments.
 
 Then start your simulator integration before the server's connection timeout,
 30 seconds by default (`--simulator-connect-seconds`).
-For the bundled SO-101 profile it connects to `/tmp/rua-station/arm.plant.sock`.
+For the bundled SO-101 profile it connects to `/tmp/rua-server/arm.plant.sock`.
 The `so101-sim-only-no-real-arm` preset and the hardware profile share the
 SO-101 control defaults in [`so101-common.toml`](../profiles/so101-common.toml).
 The simulator adapter supplies plant feedback and uses its own physics and transport settings.

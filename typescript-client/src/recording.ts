@@ -1,12 +1,12 @@
-import { createStationEffectApi } from "./generated/http-routes.js";
-import { runStationEffect } from "./station-request.js";
+import { createServerEffectApi } from "./generated/http-routes.js";
+import { runServerEffect } from "./server-request.js";
 
 export function createRecordingClient(serverUrl: string) {
-  const api = createStationEffectApi(serverUrl, serverUrl);
+  const api = createServerEffectApi(serverUrl, serverUrl);
   return {
-    start: () => runStationEffect(api.startRecording()),
-    status: () => runStationEffect(api.recordingStatus()),
-    stop: () => runStationEffect(api.stopRecording()),
-    ensure: () => runStationEffect(api.ensureRecording()),
+    start: () => runServerEffect(api.startRecording()),
+    status: () => runServerEffect(api.recordingStatus()),
+    stop: () => runServerEffect(api.stopRecording()),
+    ensure: () => runServerEffect(api.ensureRecording()),
   };
 }

@@ -9,7 +9,7 @@ from examples.python.agent_quickstart import (
     next_observation_revisions,
 )
 from hebbian_rua import RobotToolCall, RobotToolResult
-from hebbian_rua.client.contract.station_api import ArmMode
+from hebbian_rua.client.contract.server_api import ArmMode
 
 
 def test_observation_is_reused_for_read_only_turns_and_refreshed_after_motion() -> None:
@@ -52,7 +52,7 @@ def test_changed_arm_revision_rejects_the_batch_before_dispatch() -> None:
 
     robot = object.__new__(AgentRobotTools)
     robot.arm = "arm"
-    robot.station = SimpleNamespace(  # ty: ignore[invalid-assignment]
+    robot.server = SimpleNamespace(  # ty: ignore[invalid-assignment]
         arm=lambda _name: SimpleNamespace(state=state),
         lease_lost=asyncio.Event(),
     )

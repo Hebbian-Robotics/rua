@@ -42,8 +42,8 @@ import {
   type ViewerNavigationLink,
   ViewerShell,
 } from "../shared/navigation.js";
-import { useStationState } from "../use-station-state.js";
-import { stationConnection } from "../viewer-connection.js";
+import { useServerState } from "../use-server-state.js";
+import { serverConnection } from "../viewer-connection.js";
 import "./ui.css";
 import "./workspace.css";
 
@@ -177,7 +177,7 @@ export function WorkspaceApp({
   });
   const [selectedArm, setSelectedArm] = useState("");
   const [telemetryOpen, setTelemetryOpen] = useState(false);
-  const { stationState, connected } = useStationState();
+  const { serverState, connected } = useServerState();
   const [liveRun, setLiveRun] = useState<LiveRun | null>(null);
   const [currentTime, setCurrentTime] = useState(() => Date.now() / 1000);
   const [target, setTarget] = useState<Position | null>(null);
@@ -204,7 +204,7 @@ export function WorkspaceApp({
   const { run, setRun } = agent;
   const runActive = isRunActive(run);
   const controlModeLocked = controlModeLockReason(
-    connected ? (stationState?.arms ?? []) : [],
+    connected ? (serverState?.arms ?? []) : [],
     startingRun || runActive,
     changingArmPower,
   );
@@ -212,7 +212,7 @@ export function WorkspaceApp({
   useEffect(() => {
     if (canSwitchMode) void manualLease.returnLease();
   }, [canSwitchMode]);
-  const armNames = stationState?.arms.map((arm) => arm.arm) ?? [];
+  const armNames = serverState?.arms.map((arm) => arm.arm) ?? [];
   const armName = armNames.includes(selectedArm)
     ? selectedArm
     : (armNames[0] ?? "");
@@ -247,8 +247,8 @@ export function WorkspaceApp({
     [setProjection],
   );
   useEffect(() => {
-    const unsubscribeRun = stationConnection.onRun(setLiveRun);
-    stationConnection.start();
+    const unsubscribeRun = serverConnection.onRun(setLiveRun);
+    serverConnection.start();
     const interval = setInterval(() => setCurrentTime(Date.now() / 1000), 1000);
     const onHashChange = () => {
       navigatedWithinViewer.current = true;
@@ -287,8 +287,8 @@ export function WorkspaceApp({
     if (
       value === controlMode ||
       controlModeLockReason(
-        stationConnection.isConnected()
-          ? (stationConnection.getState()?.arms ?? [])
+        serverConnection.isConnected()
+          ? (serverConnection.getState()?.arms ?? [])
           : [],
         startingRun || runActive,
         changingArmPower,
@@ -316,7 +316,7 @@ export function WorkspaceApp({
       stopFollowing();
       await manualLease.returnLease();
       if (beforeAgentStart) await beforeAgentStart();
-      const controller = stationState?.arms.find(
+      const controller = serverState?.arms.find(
         ({ arm }) => arm === request.arm,
       )?.controller;
       setRun(
@@ -369,7 +369,7 @@ export function WorkspaceApp({
         <ArmControl
           stopControl={stopControl}
           stopFeedback={stopFeedback}
-          stationState={connected ? stationState : null}
+          serverState={connected ? serverState : null}
           armName={armName}
           onSelectArm={(name) => {
             stopFollowing();
@@ -383,7 +383,7 @@ export function WorkspaceApp({
               !(
                 run?.phase.state === "stopping" &&
                 connected &&
-                stationState?.lease === null
+                serverState?.lease === null
               ))
           }
           manualSelected={controlMode === "manual"}
@@ -395,7 +395,7 @@ export function WorkspaceApp({
       )}
     >
       <ControllerRecovery />
-      <RecoveryControls state={connected ? stationState : null} />
+      <RecoveryControls state={connected ? serverState : null} />
       <main
         ref={workspacePage}
         hidden={page !== "workspace"}
@@ -470,7 +470,7 @@ export function WorkspaceApp({
                   <div className="grid gap-1">
                     <h3>Local camera</h3>
                     <p className="m-0 text-sm text-muted-foreground">
-                      Plug the wrist camera into the station laptop. The station
+                      Plug the wrist camera into the server laptop. The server
                       detects the arm’s registered wrist camera automatically.
                       To use a different camera, run{" "}
                       <code>rua camera-devices</code> on the RUA server and pass{" "}
@@ -518,9 +518,9 @@ export function WorkspaceApp({
             </section>
             <RobotScene
               colorScheme={colorScheme}
-              jointNames={stationState?.joint_names ?? []}
+              jointNames={serverState?.joint_names ?? []}
               arms={
-                stationState?.arms.map((arm) => ({
+                serverState?.arms.map((arm) => ({
                   arm: arm.arm,
                   basePose: arm.base_pose,
                   measuredJoints: arm.measured_joints,
@@ -535,7 +535,7 @@ export function WorkspaceApp({
               showCommanded={preferences.showCommandedJoints}
               target={target}
               projection={projection}
-              surfaceGuard={stationState?.surface_guard ?? null}
+              surfaceGuard={serverState?.surface_guard ?? null}
               onTargetChange={setTarget}
               onTargetDrag={setDragging}
               onProjectionValidityChange={onProjectionValidityChange}
@@ -616,7 +616,7 @@ export function WorkspaceApp({
                     heading.scrollIntoView({ block: "start" });
                   }
                 }}
-                stationState={connected ? stationState : null}
+                serverState={connected ? serverState : null}
                 cameraNames={cameraNames}
               />
             </div>
@@ -628,7 +628,7 @@ export function WorkspaceApp({
                   armName={armName}
                   changingArmPower={changingArmPower}
                   active={controlMode === "manual"}
-                  stationState={stationState}
+                  serverState={serverState}
                   target={target}
                   setTarget={setTarget}
                   projection={projection}
@@ -687,7 +687,7 @@ export function WorkspaceApp({
           focusOnMount={navigatedWithinViewer.current}
           preferences={preferences}
           update={updatePreferences}
-          arms={connected ? (stationState?.arms ?? null) : null}
+          arms={connected ? (serverState?.arms ?? null) : null}
           agent={agent}
           section={settingsSection}
         />

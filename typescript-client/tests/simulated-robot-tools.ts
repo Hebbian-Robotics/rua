@@ -63,14 +63,14 @@ try {
     httpPreviews.results[0]?.id,
     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   );
-  // WHY: Reorder real station answers to exercise the adapter's ID-based correlation.
-  const stationPreviewPoses = connection.previewPoses.bind(connection);
+  // WHY: Reorder real server answers to exercise the adapter's ID-based correlation.
+  const serverPreviewPoses = connection.previewPoses.bind(connection);
   connection.previewPoses = async (request) => {
     assert.equal(
       new Set(request.poses.map((candidate) => candidate.id)).size,
       request.poses.length,
     );
-    const response = await stationPreviewPoses(request);
+    const response = await serverPreviewPoses(request);
     return { ...response, results: response.results.toReversed() };
   };
   const [preview] = await robot.execute([
@@ -134,7 +134,7 @@ try {
       Math.abs((projectedPosition[index] ?? Infinity) - coordinate * 1000) < 1,
     );
   });
-  connection.previewPoses = stationPreviewPoses;
+  connection.previewPoses = serverPreviewPoses;
   const [gripper] = await robot.execute([
     {
       id: "gripper",

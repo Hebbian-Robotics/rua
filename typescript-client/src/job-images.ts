@@ -68,7 +68,7 @@ export class JobImages {
       images: history.images.map((image) => {
         const [started, finished] = image.frame.retrieved_between_unix_seconds;
         if (started === undefined || finished === undefined)
-          throw new Error("Sequence image is missing retrieval times");
+          throw new Error("Job image is missing retrieval times");
         return {
           camera: image.camera,
           jpeg: Uint8Array.from(atob(image.frame.jpeg_base64), (byte) =>

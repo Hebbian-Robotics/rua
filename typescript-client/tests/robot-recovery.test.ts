@@ -8,7 +8,7 @@ import {
   type RobotState,
   type RuaClient,
 } from "../src/index.js";
-import { fakeLease, stateMessage } from "./station-fakes.js";
+import { fakeLease, stateMessage } from "./server-fakes.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -19,7 +19,7 @@ type Mode = "holding" | "disconnected" | "faulted";
 
 /** A connection whose state is whatever the test sets, and wakes state waiters on demand. */
 function steerableConnection() {
-  const connection: RuaClient = createRuaClient("http://station", "agent");
+  const connection: RuaClient = createRuaClient("http://server", "agent");
   let mode: Mode = "holding";
   let interlocks: { kind: string }[] = [];
   const listeners = new Set<(state: RobotState) => void>();
@@ -84,7 +84,7 @@ function toolsFor(connection: RuaClient, lease: Lease = fakeLease()) {
   });
 }
 
-test("a station command is parented to the trace context the wrapper supplies", async () => {
+test("a server command is parented to the trace context the wrapper supplies", async () => {
   const { connection } = steerableConnection();
   const runCommand = vi.fn(async () => ({
     status: "refused" as const,

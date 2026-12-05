@@ -10,11 +10,11 @@ function parseRun(
   return parsed;
 }
 
-test("parses the station, camera and model flags with a hyphenated task after --", () => {
+test("parses the server, camera and model flags with a hyphenated task after --", () => {
   const { config, server } = parseRun(
     [
       "--server",
-      "http://station:8792",
+      "http://server:8792",
       "--camera",
       "chest,wrist_l",
       "--optional-camera",
@@ -33,7 +33,7 @@ test("parses the station, camera and model flags with a hyphenated task after --
     ],
     {},
   );
-  expect(server).toBe("http://station:8792");
+  expect(server).toBe("http://server:8792");
   expect(config).toMatchObject({
     arm: "follower",
     task: "--pick up the cube",

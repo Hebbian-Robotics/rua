@@ -24,7 +24,7 @@ Start the server from the repository root:
 ```sh
 uv run --project examples/mujoco_sim --locked rua serve --local-only-no-remote-cameras \
   --profile "$PWD/examples/mujoco_sim/profiles/single.toml" \
-  --work-directory /tmp/hebbian-station
+  --work-directory /tmp/hebbian-server
 ```
 
 When the server logs `Simulator plant sockets are ready`, start MuJoCo in a
@@ -32,7 +32,7 @@ second terminal:
 
 ```sh
 uv run --project examples/mujoco_sim --locked python examples/mujoco_sim/run.py \
-  --socket-directory /tmp/hebbian-station
+  --socket-directory /tmp/hebbian-server
 ```
 
 The first run may download the pinned MJCF model. If the download needs more
@@ -80,7 +80,7 @@ EOF
 ORT_DYLIB_PATH=/absolute/path/to/libonnxruntime.so \
   uv run --project examples/mujoco_sim --locked rua serve --local-only-no-remote-cameras \
   --profile "$policy_directory/policy.toml" \
-  --work-directory /tmp/hebbian-station
+  --work-directory /tmp/hebbian-server
 ```
 
 Use the library for your platform, such as `libonnxruntime.dylib` on macOS.

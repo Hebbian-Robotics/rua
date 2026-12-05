@@ -44,7 +44,7 @@ Install the CLI from crates.io with `cargo install hebbian-rua`. The CLI is
 available through Cargo starting with 0.1.11; match its version to the server
 version.
 
-Without a project, pin the server’s version: `uvx hebbian-rua==<station version> state`.
+Without a project, pin the server’s version: `uvx hebbian-rua==<server version> state`.
 From a source checkout, `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state` builds and runs
 the current source, and `cargo install --locked --path sdk` installs it. The
 examples below omit the `uv run` prefix.
@@ -90,9 +90,9 @@ a saved artifact for this server. Save an artifact using shell redirection. `com
 <id>` acquires a motion lease and waits for the result, applying `--expected-revision`.
 Compile input uses model units by default or native units with `--input-native`. Artifacts
 are always printed in native units so they can be imported unchanged.
-The run prints `execution_id` alongside the result. To continue a finished execution from
+The run prints `job_run_id` alongside the result. To continue a finished job run from
 an unattempted zero-based step in a compatible revised compilation, use
-`compilation run <id> --prior-execution <execution-id> --next-step <index>`.
+`compilation run <id> --prior-job-run <job-run-id> --next-step <index>`.
 The server checks that the prior prefix matches and refuses to repeat attempted steps.
 
 `state`; `enable|disable|stop|clear-fault|rehome <arm>`; `move-joints`; `move-pose`;
@@ -142,10 +142,10 @@ To sample cameras during a job, repeat `--camera` on the run command:
 
 ```sh
 hebbian-rua job run steps.json --camera wrist --camera overhead
-hebbian-rua job images <execution-id> --output sequence-images
+hebbian-rua job images <job-run-id> --output job-images
 ```
 
-When cameras are selected, the run prints `execution_id` alongside its result. The images command saves numbered JPEGs and
+When cameras are selected, the run prints `job_run_id` alongside its result. The images command saves numbered JPEGs and
 prints their camera names, capture times, elapsed times and job boundaries, along with
 retention, missed sample and truncation information. Capture is best effort and does not
 delay motion. It returns `null` while capture is pending or if history is unavailable. A

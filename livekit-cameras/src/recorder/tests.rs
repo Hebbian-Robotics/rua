@@ -104,7 +104,7 @@ fn check_archive(directory: &Path, first_at: u64) -> Result<(), Box<dyn std::err
         if message.channel.topic == "/cameras/chest/segments" {
             segments.push(serde_json::from_slice::<Value>(&message.data)?);
         }
-        if message.channel.topic == "/station/recording_statistics" {
+        if message.channel.topic == "/server/recording_statistics" {
             statistics.push(serde_json::from_slice::<Value>(&message.data)?);
         }
         if message.channel.topic == "/cameras/chest/video" {

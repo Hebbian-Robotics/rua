@@ -117,7 +117,7 @@ for returned data, invalid input, refusal or incomplete motion. Tool inputs and
 `result.model_data()` use millimeters and degrees; `result.data()` and the
 underlying client retain metres and radians. Rust `observe` returns
 current state and configured camera JPEGs by default; `source: "last_job_run"`
-requests retained sequence images instead. The application attaches labelled
+requests retained job images instead. The application attaches labelled
 JPEGs from `result.cameras` to its model messages. `RuaClient::camera_jpeg` remains
 available for direct snapshot access. `tools.execute_calls(calls, options).await` executes
 calls concurrently, waits for every outcome, and returns results in input order.
@@ -127,7 +127,7 @@ have powered off. A communication interruption returns
 Each call can request a speed; server limits apply in every SDK.
 
 Use `with_cameras(vec!["wrist".into()])` to sample images while model action
-sequences execute, independently of recording. `tools.job_images()` returns
+jobs execute, independently of recording. `tools.job_images()` returns
 up to eight selected JPEGs with timing, their call identifier, and notices about
 gaps or retention limits. Automatic observations should contain current images;
 attach historical images only when requested. The `observe_robot` tool supplies them
@@ -175,7 +175,7 @@ let tools = RobotTools::new(&lease, "arm")
 `map_tools` takes `FnOnce(Vec<RobotToolCapability>) -> Vec<RobotToolCapability>`.
 Each mapping receives the previous mapping's capabilities, in the selected order;
 definitions retain that order.
-Use iterator `filter` and `map` to select whole tools or change a sequence's
+Use iterator `filter` and `map` to select whole tools or change a job's
 `JobScope`. Invalid configurations return an error. Clone a view before
 mapping when both interfaces are needed; views borrow the same lease and do not
 open another connection. To replace the preset, return a selection from

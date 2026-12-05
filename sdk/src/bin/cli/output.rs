@@ -37,7 +37,7 @@ pub fn json_value(value: &impl Serialize) -> Result<Value, Failure> {
     serde_json::to_value(value).map_err(|error| Failure::Io(error.to_string()))
 }
 
-// WHY: A station state keeps its description and lease holder, which an agent has no other way
+// WHY: A server state keeps its description and lease holder, which an agent has no other way
 // to learn; no other CLI output has that shape.
 pub fn print_compactable(value: Value, raw: bool) -> String {
     if raw {
@@ -46,7 +46,7 @@ pub fn print_compactable(value: Value, raw: bool) -> String {
         concise_response_with(
             value,
             ConciseOptions {
-                keep_station_context: true,
+                keep_server_context: true,
             },
         )
         .to_string()
@@ -96,7 +96,7 @@ impl Failure {
                 put("kind", json!("incomplete"));
                 put("detail", json!(detail));
                 if let Some(id) = record.get("id") {
-                    put("execution_id", id.clone());
+                    put("job_run_id", id.clone());
                 }
                 put("record", record.clone());
             }

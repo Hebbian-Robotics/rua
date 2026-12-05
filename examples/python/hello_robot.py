@@ -3,7 +3,7 @@ from typing import Annotated
 from cyclopts import App, Parameter
 
 from hebbian_rua import RuaClient
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     ArmMode,
     PreviewRefused,
     ProjectedPoseOutcome,
@@ -30,20 +30,20 @@ async def main(
     *,
     requested_arm: Annotated[
         str | None,
-        Parameter(name="--arm", help="Arm name. Defaults to the station's sole arm."),
+        Parameter(name="--arm", help="Arm name. Defaults to the server's sole arm."),
     ] = None,
 ) -> int | None:
     load_environment()
-    async with RuaClient() as station:
+    async with RuaClient() as server:
         try:
-            arm_name = await station.resolve_arm_name(requested_arm)
+            arm_name = await server.resolve_arm_name(requested_arm)
         except ValueError as error:
             command_line.error_console.print(str(error), markup=False)
             return 2
-        arm = station.arm(arm_name)
+        arm = server.arm(arm_name)
         # Holding the lease keeps the viewer and other programs off the arm while we run.
         # Only the lease can move the arm; enable, stop and reads are on `arm`.
-        async with station.holding_lease("hello robot") as lease:
+        async with server.holding_lease("hello robot") as lease:
             moving_arm = lease.arm(arm_name)
             if (await arm.state()).mode != ArmMode.holding:
                 enabled = await arm.enable()  # the arm holds its current pose

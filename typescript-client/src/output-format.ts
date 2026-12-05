@@ -1,7 +1,7 @@
 import { conciseOutput, modelResponse } from "./response-format.js";
 import type { JobImageHistory, RobotToolCall } from "./robot-tool-types.js";
 
-/** Station data and context; transforms preserve SI units until final rendering. */
+/** Server data and context; transforms preserve SI units until final rendering. */
 export type RobotOutput =
   | {
       readonly kind: "result";
@@ -69,7 +69,7 @@ export function renderOutput(
   const text = typeof data === "string" ? data : JSON.stringify(data);
   const historicalCameras = Object.fromEntries(
     (output.jobImages?.images ?? []).map((image, index) => [
-      `Sequence ${output.jobImages?.callId} image ${index + 1}: ${image.camera}, +${image.elapsedSeconds.toFixed(3)}s, ${image.boundary}; retrieved ${image.retrievedBetweenUnixSeconds.join("–")} Unix seconds`,
+      `Job run ${output.jobImages?.callId} image ${index + 1}: ${image.camera}, +${image.elapsedSeconds.toFixed(3)}s, ${image.boundary}; retrieved ${image.retrievedBetweenUnixSeconds.join("–")} Unix seconds`,
       image.jpeg,
     ]),
   );
@@ -79,7 +79,7 @@ export function renderOutput(
     text: [
       ...(output.jobImages
         ? [
-            `Visual history for run_job call ${output.jobImages.callId}: sampled images, not synchronized robot state. Missing samples: ${output.jobImages.missedSamples}; retention truncated: ${output.jobImages.truncated}. Images named for the sequence are historical; plain camera names are current.`,
+            `Visual history for run_job call ${output.jobImages.callId}: sampled images, not synchronized robot state. Missing samples: ${output.jobImages.missedSamples}; retention truncated: ${output.jobImages.truncated}. Images named for the job run are historical; plain camera names are current.`,
           ]
         : []),
       ...output.notes,

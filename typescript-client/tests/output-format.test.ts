@@ -12,7 +12,7 @@ import {
   selectOutputCameras,
   summarizeOutput,
 } from "../src/index.js";
-import { commandRecord, fakeLease, stateMessage } from "./station-fakes.js";
+import { commandRecord, fakeLease, stateMessage } from "./server-fakes.js";
 
 test("formatting views retain full history and measured progress from a failed motion", async () => {
   const record = apiSchemas.shape.CommandRecord.parse({
@@ -56,7 +56,7 @@ test("formatting views retain full history and measured progress from a failed m
       },
     ],
   });
-  const connection = createRuaClient("http://station", "agent");
+  const connection = createRuaClient("http://server", "agent");
   const robot = createRobotTools({
     connection,
     lease: fakeLease({
@@ -161,8 +161,8 @@ test("output transforms compose before rendering without changing the source dat
   });
 });
 
-test("observation views select presentation while retaining complete station data", async () => {
-  const connection = createRuaClient("http://station", "agent");
+test("observation views select presentation while retaining complete server data", async () => {
+  const connection = createRuaClient("http://server", "agent");
   const state = apiSchemas.shape.RobotState.parse(stateMessage([{}]).state);
   const arm = state.arms[0];
   if (!arm) throw new Error("Missing fixture arm");
@@ -223,7 +223,7 @@ test("camera selection filters historical images as well as current images", () 
   const rendered = renderOutput(selectOutputCameras(output, ["front"]));
   expect(rendered.cameras).toEqual({
     front: new Uint8Array([9]),
-    "Sequence move image 1: front, +0.000s, start; retrieved 100–101 Unix seconds":
+    "Job run move image 1: front, +0.000s, start; retrieved 100–101 Unix seconds":
       new Uint8Array([1, 2, 3]),
   });
   expect(rendered.text).toContain("historical");

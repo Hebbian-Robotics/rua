@@ -36,7 +36,7 @@ from hebbian_rua import (
     RuaClient,
     filter_job_actions,
 )
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
     ArmMode,
     CommandOutcomeUnknown,
@@ -52,19 +52,19 @@ from hebbian_rua.client.contract.station_api import (
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.robot_tools import CallWrapper, CapturedObservation
 from hebbian_rua.client.rua_client import commands_parented_to
-from hebbian_rua.client.station_types import LeaseLost, jobs_traced_with
+from hebbian_rua.client.server_types import LeaseLost, jobs_traced_with
 
 CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 
 Set a model-provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY).
-Connect to a station with a real arm whenever available. Reserve simulation
+Connect to a server with a real arm whenever available. Reserve simulation
 for testing without hardware.
 Select required cameras with --camera wrist and optional cameras with
---optional-camera phone_overhead. A station phone invite labeled overhead
-publishes as phone_overhead. Configure LiveKit on the station to watch in Room
+--optional-camera phone_overhead. A server phone invite labeled overhead
+publishes as phone_overhead. Configure LiveKit on the server to watch in Room
 viewer at https://hebbian-robotics.github.io/livekit-cameras/.
 If LiveKit Cloud is unavailable, run a local LiveKit server or restart the
-station with --local-only-no-remote-cameras, then open the RUA example viewer.
+server with --local-only-no-remote-cameras, then open the RUA example viewer.
 
 The provider stores conversation history. The loop executes the robot tools.
 """
@@ -252,7 +252,7 @@ class AgentRobotTools(RobotTools):
 
     async def save_history(self, event: dict[str, object]) -> None:
         if self.task_id is not None:
-            await save_agent_history(self.station, self.task_id, event)
+            await save_agent_history(self.server, self.task_id, event)
 
     @asynccontextmanager
     async def record_model_turn(
@@ -374,9 +374,9 @@ class AgentRobotTools(RobotTools):
         )
 
     async def observation_is_stale(self, revisions: Mapping[str, int]) -> bool:
-        if self.station.lease_lost.is_set():
+        if self.server.lease_lost.is_set():
             raise LeaseLost
-        arm = await self.station.arm(self.arm).state()
+        arm = await self.server.arm(self.arm).state()
         return arm.revision != revisions.get(self.arm) or arm.mode in {
             ArmMode.disconnected,
             ArmMode.reconnected,
@@ -716,7 +716,7 @@ def report_stop(should_stop: bool) -> None:
 
 
 async def run_task(
-    station: RuaClient,
+    server: RuaClient,
     provider: Provider,
     model: str,
     task: str,
@@ -728,19 +728,19 @@ async def run_task(
 ) -> None:
     task_id = str(uuid4())
     await save_agent_history(
-        station, task_id, {"kind": "task_started", "description": task}
+        server, task_id, {"kind": "task_started", "description": task}
     )
     try:
-        async with station.holding_lease(task, required_cameras=cameras) as lease:
+        async with server.holding_lease(task, required_cameras=cameras) as lease:
             robot = AgentRobotTools(
-                station, lease, arm_name, cameras, optional_cameras=optional_cameras
+                server, lease, arm_name, cameras, optional_cameras=optional_cameras
             ).map_tools(filter_job_actions(lambda action: action != "joints"))
             robot.tracer_provider = tracer_provider
             robot.task_id = task_id
             instructions = (
                 "Use the robot tools to carry out the task. You are operating in a "
                 "supervised development workspace. Operate the configured SO-101 using "
-                "Cartesian targets and gripper actions. Pose targets are in the station "
+                "Cartesian targets and gripper actions. Pose targets are in the server "
                 "world frame. In the standard SO-101 layout, +X is forward, +Y is left "
                 "when facing +X, and +Z is up. Camera image directions depend on the camera "
                 "pose. Choose the next useful action for the task. Preview "
@@ -757,7 +757,7 @@ async def run_task(
                 "Call finish alone to report the task outcome. "
                 "Robot context: " + json.dumps(await robot.context())
             )
-            arm = station.arm(arm_name)
+            arm = server.arm(arm_name)
             if (await arm.state()).mode != ArmMode.holding:
                 enabled = await arm.enable()
                 if not enabled.completed:
@@ -771,18 +771,18 @@ async def run_task(
                     await run_gemini(robot, task, model, instructions)
     except asyncio.CancelledError:
         await save_agent_history(
-            station, task_id, {"kind": "task_finished", "outcome": "abandoned"}
+            server, task_id, {"kind": "task_finished", "outcome": "abandoned"}
         )
         raise
     except Exception as error:
         await save_agent_history(
-            station,
+            server,
             task_id,
             {"kind": "task_finished", "outcome": "failed", "detail": str(error)},
         )
         raise
     await save_agent_history(
-        station,
+        server,
         task_id,
         {
             "kind": "task_finished",
@@ -814,19 +814,19 @@ async def main(
     provider: Annotated[Provider, Parameter(help="Model provider.")],
     model: Annotated[str, Parameter(help="Model ID.")],
     arm: Annotated[
-        str | None, Parameter(help="Arm name. Defaults to the station's sole arm.")
+        str | None, Parameter(help="Arm name. Defaults to the server's sole arm.")
     ] = None,
     camera: Annotated[
         tuple[str, ...],
         Parameter(
-            help="Required station camera name. Repeat for multiple cameras.",
+            help="Required server camera name. Repeat for multiple cameras.",
             negative=False,
         ),
     ] = (),
     optional_camera: Annotated[
         tuple[str, ...],
         Parameter(
-            help="Station camera that may be unavailable. Repeat for multiple cameras.",
+            help="Server camera that may be unavailable. Repeat for multiple cameras.",
             negative=False,
         ),
     ] = (),
@@ -868,14 +868,14 @@ async def main(
         span_context = span.get_span_context()
         if span_context.is_valid:
             print(f"Trace ID: {span_context.trace_id:032x}", file=sys.stderr)
-        async with RuaClient(server, media_server=media_server) as station:
+        async with RuaClient(server, media_server=media_server) as client:
             try:
-                arm_name = await station.resolve_arm_name(arm)
+                arm_name = await client.resolve_arm_name(arm)
             except ValueError as error:
                 command_line.error_console.print(str(error), markup=False)
                 return 2
             await run_task(
-                station,
+                client,
                 provider,
                 model,
                 task,

@@ -44,7 +44,7 @@ import {
 } from "./providers/types.js";
 import type { FinishInput } from "./tools.js";
 import { AGENT_TOOLS, systemPrompt, TaskMemory } from "./tools.js";
-import { KIND_ATTRIBUTE, markSpanError, withStationTrace } from "./tracing.js";
+import { KIND_ATTRIBUTE, markSpanError, withServerTrace } from "./tracing.js";
 import { estimateModelCost, RunUsage, type UsageSnapshot } from "./usage.js";
 
 const MAXIMUM_LEASE_LABEL_CHARACTERS = 200;
@@ -72,7 +72,7 @@ export interface LoopConfig {
   record: boolean;
 }
 
-export interface StationEndpoints {
+export interface ServerEndpoints {
   connection: RuaClient;
   serverUrl: string;
 }
@@ -145,7 +145,7 @@ export function requirePositiveModelTurnLimit(maxModelTurns: number): number {
 async function resolveSoleArm(connection: RuaClient): Promise<string> {
   const { arms } = await connection.state();
   const [soleArm, ...otherArms] = arms;
-  if (soleArm === undefined) throw new Error("The station reports no arms");
+  if (soleArm === undefined) throw new Error("The server reports no arms");
   if (otherArms.length > 0) {
     throw new Error(
       `Select an arm from: ${arms.map(({ arm }) => arm).join(", ")}`,
@@ -156,7 +156,7 @@ async function resolveSoleArm(connection: RuaClient): Promise<string> {
 
 export async function drive(
   requested: LoopConfig,
-  endpoints: StationEndpoints,
+  endpoints: ServerEndpoints,
   options: DriveOptions = {},
 ): Promise<DriveResult> {
   if (requested.maxModelTurns !== undefined)
@@ -191,7 +191,7 @@ export async function drive(
 
 async function driveTask(
   requested: LoopConfig,
-  endpoints: StationEndpoints,
+  endpoints: ServerEndpoints,
   options: DriveOptions,
   history: Pick<RunEnvironment, "connection" | "taskId" | "print">,
 ): Promise<DriveResult> {
@@ -239,7 +239,7 @@ async function driveTask(
     let cancelled = false;
     let incomplete = false;
     let taskOutcome: DriveResult["taskOutcome"] = "unknown";
-    const result = await withStationTrace(
+    const result = await withServerTrace(
       connection,
       "invoke_agent hebbian",
       {
@@ -341,7 +341,7 @@ async function runLoop(
   });
   const first = await observe(
     environment,
-    `Task: ${config.task}\nThe station's robot profile supplies the default and maximum joint speeds.`,
+    `Task: ${config.task}\nThe server's robot profile supplies the default and maximum joint speeds.`,
   );
   const firstObservation: Observation = config.referenceImagesJpeg
     ? { ...first.observation, referenceImagesJpeg: config.referenceImagesJpeg }
@@ -619,7 +619,7 @@ async function runTurns(
       for (const snapshot of (await connection.state()).arms)
         await lease.stopArm(snapshot.arm);
       return incompleteEnding(
-        `Station communication error; loop stopped: ${error.message}`,
+        `Server communication error; loop stopped: ${error.message}`,
       );
     }
     for (const result of outcome.results)

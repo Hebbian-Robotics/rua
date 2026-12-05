@@ -687,7 +687,7 @@ export const apiSchemas = z.object({
                     })
                     .strict()
                     .describe(
-                      "The target pose or streamed goal in the station world frame.",
+                      "The target pose or streamed goal in the server world frame.",
                     ),
                   kind: z.literal("policy_reach"),
                 })
@@ -708,7 +708,7 @@ export const apiSchemas = z.object({
                     })
                     .strict()
                     .describe(
-                      "The target pose or streamed goal in the station world frame.",
+                      "The target pose or streamed goal in the server world frame.",
                     ),
                   kind: z.literal("pose_stream"),
                 })
@@ -759,7 +759,7 @@ export const apiSchemas = z.object({
           command_id: z
             .string()
             .describe(
-              "Station identifier for one accepted command and its subsequent records.",
+              "Server identifier for one accepted command and its subsequent records.",
             ),
           label: z
             .string()
@@ -1132,7 +1132,7 @@ export const apiSchemas = z.object({
                         })
                         .strict()
                         .describe(
-                          "The target pose or streamed goal in the station world frame.",
+                          "The target pose or streamed goal in the server world frame.",
                         ),
                       kind: z.literal("policy_reach"),
                     })
@@ -1153,7 +1153,7 @@ export const apiSchemas = z.object({
                         })
                         .strict()
                         .describe(
-                          "The target pose or streamed goal in the station world frame.",
+                          "The target pose or streamed goal in the server world frame.",
                         ),
                       kind: z.literal("pose_stream"),
                     })
@@ -1206,7 +1206,7 @@ export const apiSchemas = z.object({
               command_id: z
                 .string()
                 .describe(
-                  "Station identifier for one accepted command and its subsequent records.",
+                  "Server identifier for one accepted command and its subsequent records.",
                 ),
               label: z
                 .string()
@@ -1477,7 +1477,7 @@ export const apiSchemas = z.object({
           z.null(),
         ])
         .describe(
-          "The arm's URDF root in the station world frame. None means the world origin.",
+          "The arm's URDF root in the server world frame. None means the world origin.",
         )
         .default(null),
       commanded_joints: z
@@ -1507,15 +1507,15 @@ export const apiSchemas = z.object({
             .object({
               joint: z
                 .string()
-                .describe("Joint name as listed in station state."),
+                .describe("Joint name as listed in server state."),
               origin_meters: z
                 .array(z.number())
                 .min(3)
                 .max(3)
-                .describe("Origin in the station world frame, in metres."),
+                .describe("Origin in the server world frame, in metres."),
             })
             .describe(
-              "A named arm joint origin fixed in the station world frame.",
+              "A named arm joint origin fixed in the server world frame.",
             ),
         )
         .describe(
@@ -1697,7 +1697,7 @@ export const apiSchemas = z.object({
                         })
                         .strict()
                         .describe(
-                          "The target pose or streamed goal in the station world frame.",
+                          "The target pose or streamed goal in the server world frame.",
                         ),
                       kind: z.literal("policy_reach"),
                     })
@@ -1718,7 +1718,7 @@ export const apiSchemas = z.object({
                         })
                         .strict()
                         .describe(
-                          "The target pose or streamed goal in the station world frame.",
+                          "The target pose or streamed goal in the server world frame.",
                         ),
                       kind: z.literal("pose_stream"),
                     })
@@ -1771,7 +1771,7 @@ export const apiSchemas = z.object({
               command_id: z
                 .string()
                 .describe(
-                  "Station identifier for one accepted command and its subsequent records.",
+                  "Server identifier for one accepted command and its subsequent records.",
                 ),
               label: z
                 .string()
@@ -2085,7 +2085,7 @@ export const apiSchemas = z.object({
       sampled_unix_nano: z
         .union([z.string().regex(/^[0-9]+$/), z.null()])
         .describe(
-          "Station receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
+          "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
         )
         .optional(),
       segment: z.union([z.string(), z.null()]).optional(),
@@ -2142,7 +2142,7 @@ export const apiSchemas = z.object({
               quaternion: z.array(z.number()).min(4).max(4),
             })
             .describe(
-              "The tool's pose at some joints, in the station's world frame.",
+              "The tool's pose at some joints, in the server's world frame.",
             ),
           z.null(),
         ])
@@ -2226,7 +2226,7 @@ export const apiSchemas = z.object({
               expected_revisions: z
                 .record(z.string(), z.number().int().gte(0))
                 .describe(
-                  "Revisions fence every participating arm throughout the sequence.",
+                  "Revisions fence every participating arm throughout the job.",
                 )
                 .default({}),
               steps: z.array(
@@ -2647,7 +2647,7 @@ export const apiSchemas = z.object({
                 .string()
                 .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                 .describe(
-                  "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                  "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                 ),
             )
             .describe("Cameras the holder cannot work without.")
@@ -2695,7 +2695,7 @@ export const apiSchemas = z.object({
                 .string()
                 .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                 .describe(
-                  "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                  "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                 ),
             )
             .describe("Cameras the holder cannot work without.")
@@ -3015,7 +3015,7 @@ export const apiSchemas = z.object({
             .string()
             .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
             .describe(
-              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
             ),
           kind: z.literal("report_camera"),
           request_id: z.union([z.string(), z.null()]).default(null),
@@ -3451,7 +3451,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("policy_reach"),
                         })
@@ -3472,7 +3472,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("pose_stream"),
                         })
@@ -3525,7 +3525,7 @@ export const apiSchemas = z.object({
                   command_id: z
                     .string()
                     .describe(
-                      "Station identifier for one accepted command and its subsequent records.",
+                      "Server identifier for one accepted command and its subsequent records.",
                     ),
                   label: z
                     .string()
@@ -4068,7 +4068,7 @@ export const apiSchemas = z.object({
       quaternion: z.array(z.number()).min(4).max(4),
     })
     .strict()
-    .describe("The target pose or streamed goal in the station world frame."),
+    .describe("The target pose or streamed goal in the server world frame."),
   CommandRecord: z
     .object({
       accepted_unix_nano: z.string().regex(/^[0-9]+$/),
@@ -4195,7 +4195,7 @@ export const apiSchemas = z.object({
                 })
                 .strict()
                 .describe(
-                  "The target pose or streamed goal in the station world frame.",
+                  "The target pose or streamed goal in the server world frame.",
                 ),
               kind: z.literal("policy_reach"),
             })
@@ -4216,7 +4216,7 @@ export const apiSchemas = z.object({
                 })
                 .strict()
                 .describe(
-                  "The target pose or streamed goal in the station world frame.",
+                  "The target pose or streamed goal in the server world frame.",
                 ),
               kind: z.literal("pose_stream"),
             })
@@ -4264,7 +4264,7 @@ export const apiSchemas = z.object({
       command_id: z
         .string()
         .describe(
-          "Station identifier for one accepted command and its subsequent records.",
+          "Server identifier for one accepted command and its subsequent records.",
         ),
       label: z
         .string()
@@ -4774,7 +4774,7 @@ export const apiSchemas = z.object({
     })
     .strict()
     .describe(
-      "Submit one arm command with a client-generated operation identifier.\nThe station uses the identifier to recognize retries of the same submission.",
+      "Submit one arm command with a client-generated operation identifier.\nThe server uses the identifier to recognize retries of the same submission.",
     ),
   CompilationDiagnostic: z
     .object({
@@ -5072,7 +5072,7 @@ export const apiSchemas = z.object({
                 expected_revisions: z
                   .record(z.string(), z.number().int().gte(0))
                   .describe(
-                    "Revisions fence every participating arm throughout the sequence.",
+                    "Revisions fence every participating arm throughout the job.",
                   )
                   .default({}),
                 steps: z.array(
@@ -5978,7 +5978,7 @@ export const apiSchemas = z.object({
           expected_revisions: z
             .record(z.string(), z.number().int().gte(0))
             .describe(
-              "Revisions fence every participating arm throughout the sequence.",
+              "Revisions fence every participating arm throughout the job.",
             )
             .default({}),
           steps: z.array(
@@ -6837,7 +6837,7 @@ export const apiSchemas = z.object({
             .string()
             .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
             .describe(
-              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
             ),
         )
         .describe(
@@ -6845,13 +6845,13 @@ export const apiSchemas = z.object({
         )
         .optional(),
       lease_token: z.string(),
-      prior_execution_id: z.string(),
+      prior_job_run_id: z.string(),
       remaining: z
         .object({
           expected_revisions: z
             .record(z.string(), z.number().int().gte(0))
             .describe(
-              "Revisions fence every participating arm throughout the sequence.",
+              "Revisions fence every participating arm throughout the job.",
             )
             .default({}),
           steps: z.array(
@@ -7175,7 +7175,7 @@ export const apiSchemas = z.object({
         })
         .strict()
         .describe(
-          "Replacement steps and fresh revision fences. The station supplies the attempted prefix.",
+          "Replacement steps and fresh revision fences. The server supplies the attempted prefix.",
         ),
       request_id: z.string(),
       server_instance_id: z.string(),
@@ -7624,7 +7624,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("policy_reach"),
                         })
@@ -7645,7 +7645,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("pose_stream"),
                         })
@@ -7698,7 +7698,7 @@ export const apiSchemas = z.object({
                   command_id: z
                     .string()
                     .describe(
-                      "Station identifier for one accepted command and its subsequent records.",
+                      "Server identifier for one accepted command and its subsequent records.",
                     ),
                   label: z
                     .string()
@@ -8285,7 +8285,7 @@ export const apiSchemas = z.object({
                     })
                     .strict()
                     .describe(
-                      "The target pose or streamed goal in the station world frame.",
+                      "The target pose or streamed goal in the server world frame.",
                     ),
                   kind: z.literal("policy_reach"),
                 })
@@ -8306,7 +8306,7 @@ export const apiSchemas = z.object({
                     })
                     .strict()
                     .describe(
-                      "The target pose or streamed goal in the station world frame.",
+                      "The target pose or streamed goal in the server world frame.",
                     ),
                   kind: z.literal("pose_stream"),
                 })
@@ -8357,7 +8357,7 @@ export const apiSchemas = z.object({
           command_id: z
             .string()
             .describe(
-              "Station identifier for one accepted command and its subsequent records.",
+              "Server identifier for one accepted command and its subsequent records.",
             ),
           kind: z.literal("record"),
           label: z
@@ -8647,7 +8647,7 @@ export const apiSchemas = z.object({
           reason: z.string(),
         })
         .describe(
-          "The station lost its motor-controller process; the arm's torque is unknown.",
+          "The server lost its motor-controller process; the arm's torque is unknown.",
         ),
       z
         .object({ kind: z.literal("controller_available") })
@@ -9042,7 +9042,7 @@ export const apiSchemas = z.object({
                   expected_revisions: z
                     .record(z.string(), z.number().int().gte(0))
                     .describe(
-                      "Revisions fence every participating arm throughout the sequence.",
+                      "Revisions fence every participating arm throughout the job.",
                     )
                     .default({}),
                   steps: z.array(
@@ -9437,7 +9437,7 @@ export const apiSchemas = z.object({
                   z
                     .object({
                       next_step: z.number().int().gte(0),
-                      prior_execution_id: z.string(),
+                      prior_job_run_id: z.string(),
                     })
                     .strict()
                     .describe(
@@ -10046,7 +10046,7 @@ export const apiSchemas = z.object({
                                       })
                                       .strict()
                                       .describe(
-                                        "The target pose or streamed goal in the station world frame.",
+                                        "The target pose or streamed goal in the server world frame.",
                                       ),
                                     kind: z.literal("policy_reach"),
                                   })
@@ -10073,7 +10073,7 @@ export const apiSchemas = z.object({
                                       })
                                       .strict()
                                       .describe(
-                                        "The target pose or streamed goal in the station world frame.",
+                                        "The target pose or streamed goal in the server world frame.",
                                       ),
                                     kind: z.literal("pose_stream"),
                                   })
@@ -10126,7 +10126,7 @@ export const apiSchemas = z.object({
                             command_id: z
                               .string()
                               .describe(
-                                "Station identifier for one accepted command and its subsequent records.",
+                                "Server identifier for one accepted command and its subsequent records.",
                               ),
                             label: z
                               .string()
@@ -10421,7 +10421,7 @@ export const apiSchemas = z.object({
                   "Command records for steps that have finished or been interrupted.",
                 ),
             })
-            .describe("The station's retained job state."),
+            .describe("The server's retained job state."),
           z.null(),
         ])
         .optional(),
@@ -10461,7 +10461,7 @@ export const apiSchemas = z.object({
                       expected_revisions: z
                         .record(z.string(), z.number().int().gte(0))
                         .describe(
-                          "Revisions fence every participating arm throughout the sequence.",
+                          "Revisions fence every participating arm throughout the job.",
                         )
                         .default({}),
                       steps: z.array(
@@ -10838,7 +10838,7 @@ export const apiSchemas = z.object({
                       z
                         .object({
                           next_step: z.number().int().gte(0),
-                          prior_execution_id: z.string(),
+                          prior_job_run_id: z.string(),
                         })
                         .strict()
                         .describe(
@@ -10855,13 +10855,13 @@ export const apiSchemas = z.object({
                 }),
                 z.object({
                   kind: z.literal("continuation"),
-                  prior_execution_id: z.string(),
+                  prior_job_run_id: z.string(),
                   remaining: z
                     .object({
                       expected_revisions: z
                         .record(z.string(), z.number().int().gte(0))
                         .describe(
-                          "Revisions fence every participating arm throughout the sequence.",
+                          "Revisions fence every participating arm throughout the job.",
                         )
                         .default({}),
                       steps: z.array(
@@ -11281,14 +11281,14 @@ export const apiSchemas = z.object({
     .describe("Release a live job stream and hold at the braked position."),
   FixedJointOrigin: z
     .object({
-      joint: z.string().describe("Joint name as listed in station state."),
+      joint: z.string().describe("Joint name as listed in server state."),
       origin_meters: z
         .array(z.number())
         .min(3)
         .max(3)
-        .describe("Origin in the station world frame, in metres."),
+        .describe("Origin in the server world frame, in metres."),
     })
-    .describe("A named arm joint origin fixed in the station world frame."),
+    .describe("A named arm joint origin fixed in the server world frame."),
   Frame: z
     .object({
       emitted_unix_nano: z
@@ -11657,7 +11657,7 @@ export const apiSchemas = z.object({
                                 })
                                 .strict()
                                 .describe(
-                                  "The target pose or streamed goal in the station world frame.",
+                                  "The target pose or streamed goal in the server world frame.",
                                 ),
                               kind: z.literal("policy_reach"),
                             })
@@ -11678,7 +11678,7 @@ export const apiSchemas = z.object({
                                 })
                                 .strict()
                                 .describe(
-                                  "The target pose or streamed goal in the station world frame.",
+                                  "The target pose or streamed goal in the server world frame.",
                                 ),
                               kind: z.literal("pose_stream"),
                             })
@@ -11731,7 +11731,7 @@ export const apiSchemas = z.object({
                       command_id: z
                         .string()
                         .describe(
-                          "Station identifier for one accepted command and its subsequent records.",
+                          "Server identifier for one accepted command and its subsequent records.",
                         ),
                       label: z
                         .string()
@@ -12331,7 +12331,7 @@ export const apiSchemas = z.object({
                         })
                         .strict()
                         .describe(
-                          "The target pose or streamed goal in the station world frame.",
+                          "The target pose or streamed goal in the server world frame.",
                         ),
                       kind: z.literal("policy_reach"),
                     })
@@ -12352,7 +12352,7 @@ export const apiSchemas = z.object({
                         })
                         .strict()
                         .describe(
-                          "The target pose or streamed goal in the station world frame.",
+                          "The target pose or streamed goal in the server world frame.",
                         ),
                       kind: z.literal("pose_stream"),
                     })
@@ -12405,7 +12405,7 @@ export const apiSchemas = z.object({
               command_id: z
                 .string()
                 .describe(
-                  "Station identifier for one accepted command and its subsequent records.",
+                  "Server identifier for one accepted command and its subsequent records.",
                 ),
               kind: z.literal("record"),
               label: z
@@ -12700,7 +12700,7 @@ export const apiSchemas = z.object({
               reason: z.string(),
             })
             .describe(
-              "The station lost its motor-controller process; the arm's torque is unknown.",
+              "The server lost its motor-controller process; the arm's torque is unknown.",
             ),
           z
             .object({ kind: z.literal("controller_available") })
@@ -13247,9 +13247,7 @@ export const apiSchemas = z.object({
     .object({
       expected_revisions: z
         .record(z.string(), z.number().int().gte(0))
-        .describe(
-          "Revisions fence every participating arm throughout the sequence.",
-        )
+        .describe("Revisions fence every participating arm throughout the job.")
         .default({}),
       steps: z.array(
         z
@@ -13568,19 +13566,19 @@ export const apiSchemas = z.object({
       expires_in_seconds: z
         .number()
         .describe(
-          "Remaining retention at the time the station prepared this response.",
+          "Remaining retention at the time the server prepared this response.",
         ),
       images: z.array(
         z
           .object({
             boundary: z
               .enum(["start", "motion", "step", "end"])
-              .describe("Why a best-effort sequence image was requested."),
+              .describe("Why a best-effort job image was requested."),
             camera: z
               .string()
               .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
               .describe(
-                "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               ),
             elapsed_seconds: z.number(),
             frame: z
@@ -13618,18 +13616,18 @@ export const apiSchemas = z.object({
       truncated: z.boolean(),
     })
     .describe(
-      "Selected evidence for one execution. Image timing is measured at the station.",
+      "Selected evidence for one execution. Image timing is measured at the server.",
     ),
   JobCameraImage: z
     .object({
       boundary: z
         .enum(["start", "motion", "step", "end"])
-        .describe("Why a best-effort sequence image was requested."),
+        .describe("Why a best-effort job image was requested."),
       camera: z
         .string()
         .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
         .describe(
-          "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+          "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
         ),
       elapsed_seconds: z.number(),
       frame: z
@@ -13662,7 +13660,7 @@ export const apiSchemas = z.object({
   JobContinuation: z
     .object({
       next_step: z.number().int().gte(0),
-      prior_execution_id: z.string(),
+      prior_job_run_id: z.string(),
     })
     .strict()
     .describe(
@@ -13670,7 +13668,7 @@ export const apiSchemas = z.object({
     ),
   JobImageBoundary: z
     .enum(["start", "motion", "step", "end"])
-    .describe("Why a best-effort sequence image was requested."),
+    .describe("Why a best-effort job image was requested."),
   JobMoveGoal: z
     .union([
       z
@@ -13753,7 +13751,7 @@ export const apiSchemas = z.object({
         z
           .object({
             next_step: z.number().int().gte(0),
-            prior_execution_id: z.string(),
+            prior_job_run_id: z.string(),
           })
           .strict()
           .describe(
@@ -14313,7 +14311,7 @@ export const apiSchemas = z.object({
                               })
                               .strict()
                               .describe(
-                                "The target pose or streamed goal in the station world frame.",
+                                "The target pose or streamed goal in the server world frame.",
                               ),
                             kind: z.literal("policy_reach"),
                           })
@@ -14334,7 +14332,7 @@ export const apiSchemas = z.object({
                               })
                               .strict()
                               .describe(
-                                "The target pose or streamed goal in the station world frame.",
+                                "The target pose or streamed goal in the server world frame.",
                               ),
                             kind: z.literal("pose_stream"),
                           })
@@ -14386,7 +14384,7 @@ export const apiSchemas = z.object({
                     command_id: z
                       .string()
                       .describe(
-                        "Station identifier for one accepted command and its subsequent records.",
+                        "Server identifier for one accepted command and its subsequent records.",
                       ),
                     label: z
                       .string()
@@ -14627,7 +14625,7 @@ export const apiSchemas = z.object({
           "Command records for steps that have finished or been interrupted.",
         ),
     })
-    .describe("The station's retained job state."),
+    .describe("The server's retained job state."),
   JobRunPhase: z
     .union([
       z.object({ state: z.literal("running"), step: z.number().int().gte(0) }),
@@ -15051,7 +15049,7 @@ export const apiSchemas = z.object({
               expected_revisions: z
                 .record(z.string(), z.number().int().gte(0))
                 .describe(
-                  "Revisions fence every participating arm throughout the sequence.",
+                  "Revisions fence every participating arm throughout the job.",
                 )
                 .default({}),
               steps: z.array(
@@ -15400,7 +15398,7 @@ export const apiSchemas = z.object({
               z
                 .object({
                   next_step: z.number().int().gte(0),
-                  prior_execution_id: z.string(),
+                  prior_job_run_id: z.string(),
                 })
                 .strict()
                 .describe(
@@ -15414,13 +15412,13 @@ export const apiSchemas = z.object({
         }),
         z.object({
           kind: z.literal("continuation"),
-          prior_execution_id: z.string(),
+          prior_job_run_id: z.string(),
           remaining: z
             .object({
               expected_revisions: z
                 .record(z.string(), z.number().int().gte(0))
                 .describe(
-                  "Revisions fence every participating arm throughout the sequence.",
+                  "Revisions fence every participating arm throughout the job.",
                 )
                 .default({}),
               steps: z.array(
@@ -15977,14 +15975,14 @@ export const apiSchemas = z.object({
                 .string()
                 .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                 .describe(
-                  "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                  "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                 ),
             )
             .default([]),
         })
         .strict()
         .describe(
-          "The requested holder and interruption policy for a station lease.",
+          "The requested holder and interruption policy for a server lease.",
         ),
       request_id: z
         .string()
@@ -15994,13 +15992,13 @@ export const apiSchemas = z.object({
       server_instance_id: z
         .string()
         .describe(
-          "The station process observed before this acquisition was created.",
+          "The server process observed before this acquisition was created.",
         ),
       take: z.boolean().default(false),
     })
     .strict()
     .describe(
-      "Acquire a station lease, optionally taking it from the current holder.",
+      "Acquire a server lease, optionally taking it from the current holder.",
     ),
   LeaseAnswer: z
     .union([
@@ -16048,7 +16046,7 @@ export const apiSchemas = z.object({
                     .string()
                     .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                     .describe(
-                      "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                      "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                     ),
                 )
                 .describe("Cameras the holder cannot work without."),
@@ -16102,7 +16100,7 @@ export const apiSchemas = z.object({
                         .string()
                         .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                         .describe(
-                          "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                          "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                         ),
                     )
                     .describe("Cameras the holder cannot work without."),
@@ -16122,7 +16120,7 @@ export const apiSchemas = z.object({
         .string()
         .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
         .describe(
-          "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+          "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
         ),
       lease_token: z.string(),
     })
@@ -16174,7 +16172,7 @@ export const apiSchemas = z.object({
                 .string()
                 .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                 .describe(
-                  "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                  "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                 ),
             )
             .describe("Cameras the holder cannot work without."),
@@ -16241,14 +16239,14 @@ export const apiSchemas = z.object({
                     .string()
                     .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                     .describe(
-                      "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                      "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                     ),
                 )
                 .describe("Cameras the holder cannot work without."),
             })
             .describe("The current lease, as everyone may see it."),
         })
-        .describe("The holder observed when the station refused the request."),
+        .describe("The holder observed when the server refused the request."),
       z.object({
         detail: z.string(),
         kind: z.literal("denied"),
@@ -16269,7 +16267,7 @@ export const apiSchemas = z.object({
       }),
       z.object({ detail: z.string(), kind: z.literal("unavailable") }),
     ])
-    .describe("Why the station could not acquire or revoke a lease."),
+    .describe("Why the server could not acquire or revoke a lease."),
   LeaseRequest: z
     .object({
       holder: z
@@ -16306,20 +16304,20 @@ export const apiSchemas = z.object({
             .string()
             .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
             .describe(
-              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
             ),
         )
         .default([]),
     })
     .strict()
     .describe(
-      "The requested holder and interruption policy for a station lease.",
+      "The requested holder and interruption policy for a server lease.",
     ),
   LeaseRevokeRequest: z
     .object({ request_id: z.string(), server_instance_id: z.string() })
     .strict()
     .describe(
-      "Revoke the station lease using an identity stable across retries.",
+      "Revoke the server lease using an identity stable across retries.",
     ),
   LeaseStatus: z
     .object({
@@ -16361,7 +16359,7 @@ export const apiSchemas = z.object({
             .string()
             .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
             .describe(
-              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
             ),
         )
         .describe("Cameras the holder cannot work without."),
@@ -16806,7 +16804,7 @@ export const apiSchemas = z.object({
                                   })
                                   .strict()
                                   .describe(
-                                    "The target pose or streamed goal in the station world frame.",
+                                    "The target pose or streamed goal in the server world frame.",
                                   ),
                                 kind: z.literal("policy_reach"),
                               })
@@ -16830,7 +16828,7 @@ export const apiSchemas = z.object({
                                   })
                                   .strict()
                                   .describe(
-                                    "The target pose or streamed goal in the station world frame.",
+                                    "The target pose or streamed goal in the server world frame.",
                                   ),
                                 kind: z.literal("pose_stream"),
                               })
@@ -16883,7 +16881,7 @@ export const apiSchemas = z.object({
                         command_id: z
                           .string()
                           .describe(
-                            "Station identifier for one accepted command and its subsequent records.",
+                            "Server identifier for one accepted command and its subsequent records.",
                           ),
                         label: z
                           .string()
@@ -17190,7 +17188,7 @@ export const apiSchemas = z.object({
                     z.null(),
                   ])
                   .describe(
-                    "The arm's URDF root in the station world frame. None means the world origin.",
+                    "The arm's URDF root in the server world frame. None means the world origin.",
                   )
                   .default(null),
                 commanded_joints: z
@@ -17220,17 +17218,17 @@ export const apiSchemas = z.object({
                       .object({
                         joint: z
                           .string()
-                          .describe("Joint name as listed in station state."),
+                          .describe("Joint name as listed in server state."),
                         origin_meters: z
                           .array(z.number())
                           .min(3)
                           .max(3)
                           .describe(
-                            "Origin in the station world frame, in metres.",
+                            "Origin in the server world frame, in metres.",
                           ),
                       })
                       .describe(
-                        "A named arm joint origin fixed in the station world frame.",
+                        "A named arm joint origin fixed in the server world frame.",
                       ),
                   )
                   .describe(
@@ -17435,7 +17433,7 @@ export const apiSchemas = z.object({
                                   })
                                   .strict()
                                   .describe(
-                                    "The target pose or streamed goal in the station world frame.",
+                                    "The target pose or streamed goal in the server world frame.",
                                   ),
                                 kind: z.literal("policy_reach"),
                               })
@@ -17459,7 +17457,7 @@ export const apiSchemas = z.object({
                                   })
                                   .strict()
                                   .describe(
-                                    "The target pose or streamed goal in the station world frame.",
+                                    "The target pose or streamed goal in the server world frame.",
                                   ),
                                 kind: z.literal("pose_stream"),
                               })
@@ -17512,7 +17510,7 @@ export const apiSchemas = z.object({
                         command_id: z
                           .string()
                           .describe(
-                            "Station identifier for one accepted command and its subsequent records.",
+                            "Server identifier for one accepted command and its subsequent records.",
                           ),
                         label: z
                           .string()
@@ -17868,7 +17866,7 @@ export const apiSchemas = z.object({
                 sampled_unix_nano: z
                   .union([z.string().regex(/^[0-9]+$/), z.null()])
                   .describe(
-                    "Station receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
+                    "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
                   )
                   .optional(),
                 segment: z.union([z.string(), z.null()]).optional(),
@@ -17933,7 +17931,7 @@ export const apiSchemas = z.object({
                         quaternion: z.array(z.number()).min(4).max(4),
                       })
                       .describe(
-                        "The tool's pose at some joints, in the station's world frame.",
+                        "The tool's pose at some joints, in the server's world frame.",
                       ),
                     z.null(),
                   ])
@@ -18007,7 +18005,7 @@ export const apiSchemas = z.object({
                         .string()
                         .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                         .describe(
-                          "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                          "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                         ),
                     )
                     .describe("Cameras the holder cannot work without."),
@@ -18049,7 +18047,7 @@ export const apiSchemas = z.object({
             .optional(),
         })
         .describe(
-          "The whole station, as `GET /state` and the event stream provide it.",
+          "The whole server, as `GET /state` and the event stream provide it.",
         ),
       status: z.literal("observation_captured"),
     }),
@@ -18132,7 +18130,7 @@ export const apiSchemas = z.object({
             .string()
             .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
             .describe(
-              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
             ),
         )
         .default([]),
@@ -18142,7 +18140,7 @@ export const apiSchemas = z.object({
             .string()
             .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
             .describe(
-              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
             ),
         )
         .default([]),
@@ -18325,7 +18323,7 @@ export const apiSchemas = z.object({
                           })
                           .strict()
                           .describe(
-                            "The target pose or streamed goal in the station world frame.",
+                            "The target pose or streamed goal in the server world frame.",
                           ),
                         kind: z.literal("policy_reach"),
                       })
@@ -18346,7 +18344,7 @@ export const apiSchemas = z.object({
                           })
                           .strict()
                           .describe(
-                            "The target pose or streamed goal in the station world frame.",
+                            "The target pose or streamed goal in the server world frame.",
                           ),
                         kind: z.literal("pose_stream"),
                       })
@@ -18399,7 +18397,7 @@ export const apiSchemas = z.object({
                 command_id: z
                   .string()
                   .describe(
-                    "Station identifier for one accepted command and its subsequent records.",
+                    "Server identifier for one accepted command and its subsequent records.",
                   ),
                 label: z
                   .string()
@@ -18642,7 +18640,7 @@ export const apiSchemas = z.object({
           })
           .describe("A command record and the arm it belongs to."),
       ),
-      state_sequence: z.string().describe("Decimal station event sequence."),
+      state_sequence: z.string().describe("Decimal server event sequence."),
     })
     .describe(
       "A terminal operation outcome and the event sequence of the state that reflects it.",
@@ -18789,7 +18787,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("policy_reach"),
                         })
@@ -18810,7 +18808,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("pose_stream"),
                         })
@@ -18863,7 +18861,7 @@ export const apiSchemas = z.object({
                   command_id: z
                     .string()
                     .describe(
-                      "Station identifier for one accepted command and its subsequent records.",
+                      "Server identifier for one accepted command and its subsequent records.",
                     ),
                   label: z
                     .string()
@@ -19252,7 +19250,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("policy_reach"),
                         })
@@ -19273,7 +19271,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("pose_stream"),
                         })
@@ -19326,7 +19324,7 @@ export const apiSchemas = z.object({
                   command_id: z
                     .string()
                     .describe(
-                      "Station identifier for one accepted command and its subsequent records.",
+                      "Server identifier for one accepted command and its subsequent records.",
                     ),
                   label: z
                     .string()
@@ -19715,7 +19713,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("policy_reach"),
                         })
@@ -19736,7 +19734,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("pose_stream"),
                         })
@@ -19789,7 +19787,7 @@ export const apiSchemas = z.object({
                   command_id: z
                     .string()
                     .describe(
-                      "Station identifier for one accepted command and its subsequent records.",
+                      "Server identifier for one accepted command and its subsequent records.",
                     ),
                   label: z
                     .string()
@@ -20060,7 +20058,7 @@ export const apiSchemas = z.object({
       z.object({ state: z.literal("cancelled_before_admission") }),
       z.object({ detail: z.string(), state: z.literal("outcome_unknown") }),
     ])
-    .describe("Station-owned progress of one operation."),
+    .describe("Server-owned progress of one operation."),
   OrientationSummary: z
     .object({
       approach: z.array(z.number()).min(3).max(3),
@@ -20162,7 +20160,7 @@ export const apiSchemas = z.object({
       position: z.array(z.number()).min(3).max(3),
       quaternion: z.array(z.number()).min(4).max(4),
     })
-    .describe("The tool's pose at some joints, in the station's world frame."),
+    .describe("The tool's pose at some joints, in the server's world frame."),
   PoseLimited: z
     .object({
       advice: z
@@ -21430,7 +21428,7 @@ export const apiSchemas = z.object({
             })
             .strict()
             .describe(
-              "The target pose or streamed goal in the station world frame.",
+              "The target pose or streamed goal in the server world frame.",
             ),
           kind: z.literal("policy_reach"),
         })
@@ -21451,7 +21449,7 @@ export const apiSchemas = z.object({
             })
             .strict()
             .describe(
-              "The target pose or streamed goal in the station world frame.",
+              "The target pose or streamed goal in the server world frame.",
             ),
           kind: z.literal("pose_stream"),
         })
@@ -21505,7 +21503,7 @@ export const apiSchemas = z.object({
             expected_revisions: z
               .record(z.string(), z.number().int().gte(0))
               .describe(
-                "Revisions fence every participating arm throughout the sequence.",
+                "Revisions fence every participating arm throughout the job.",
               )
               .default({}),
             steps: z.array(
@@ -21843,7 +21841,7 @@ export const apiSchemas = z.object({
             z
               .object({
                 next_step: z.number().int().gte(0),
-                prior_execution_id: z.string(),
+                prior_job_run_id: z.string(),
               })
               .strict()
               .describe(
@@ -21857,13 +21855,13 @@ export const apiSchemas = z.object({
       }),
       z.object({
         kind: z.literal("continuation"),
-        prior_execution_id: z.string(),
+        prior_job_run_id: z.string(),
         remaining: z
           .object({
             expected_revisions: z
               .record(z.string(), z.number().int().gte(0))
               .describe(
-                "Revisions fence every participating arm throughout the sequence.",
+                "Revisions fence every participating arm throughout the job.",
               )
               .default({}),
             steps: z.array(
@@ -22223,7 +22221,7 @@ export const apiSchemas = z.object({
       }),
     ])
     .describe(
-      "Where the station's recorder is. Recording starts and stops only on request,\nindependent of power and the lease.",
+      "Where the server's recorder is. Recording starts and stops only on request,\nindependent of power and the lease.",
     ),
   RecordingWarning: z.literal("controller_interrupted"),
   Recordings: z.object({
@@ -22676,7 +22674,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("policy_reach"),
                         })
@@ -22697,7 +22695,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("pose_stream"),
                         })
@@ -22749,7 +22747,7 @@ export const apiSchemas = z.object({
                   command_id: z
                     .string()
                     .describe(
-                      "Station identifier for one accepted command and its subsequent records.",
+                      "Server identifier for one accepted command and its subsequent records.",
                     ),
                   label: z
                     .string()
@@ -23014,7 +23012,7 @@ export const apiSchemas = z.object({
                 z.null(),
               ])
               .describe(
-                "The arm's URDF root in the station world frame. None means the world origin.",
+                "The arm's URDF root in the server world frame. None means the world origin.",
               )
               .default(null),
             commanded_joints: z
@@ -23043,17 +23041,15 @@ export const apiSchemas = z.object({
                   .object({
                     joint: z
                       .string()
-                      .describe("Joint name as listed in station state."),
+                      .describe("Joint name as listed in server state."),
                     origin_meters: z
                       .array(z.number())
                       .min(3)
                       .max(3)
-                      .describe(
-                        "Origin in the station world frame, in metres.",
-                      ),
+                      .describe("Origin in the server world frame, in metres."),
                   })
                   .describe(
-                    "A named arm joint origin fixed in the station world frame.",
+                    "A named arm joint origin fixed in the server world frame.",
                   ),
               )
               .describe(
@@ -23237,7 +23233,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("policy_reach"),
                         })
@@ -23258,7 +23254,7 @@ export const apiSchemas = z.object({
                             })
                             .strict()
                             .describe(
-                              "The target pose or streamed goal in the station world frame.",
+                              "The target pose or streamed goal in the server world frame.",
                             ),
                           kind: z.literal("pose_stream"),
                         })
@@ -23310,7 +23306,7 @@ export const apiSchemas = z.object({
                   command_id: z
                     .string()
                     .describe(
-                      "Station identifier for one accepted command and its subsequent records.",
+                      "Server identifier for one accepted command and its subsequent records.",
                     ),
                   label: z
                     .string()
@@ -23619,7 +23615,7 @@ export const apiSchemas = z.object({
             sampled_unix_nano: z
               .union([z.string().regex(/^[0-9]+$/), z.null()])
               .describe(
-                "Station receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
+                "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
               ),
             segment: z.union([z.string(), z.null()]),
             tool: z
@@ -23681,7 +23677,7 @@ export const apiSchemas = z.object({
                     quaternion: z.array(z.number()).min(4).max(4),
                   })
                   .describe(
-                    "The tool's pose at some joints, in the station's world frame.",
+                    "The tool's pose at some joints, in the server's world frame.",
                   ),
                 z.null(),
               ])
@@ -23753,7 +23749,7 @@ export const apiSchemas = z.object({
                     .string()
                     .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                     .describe(
-                      "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                      "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                     ),
                 )
                 .describe("Cameras the holder cannot work without."),
@@ -23792,7 +23788,7 @@ export const apiSchemas = z.object({
         .describe("None when the profile turns the table guard off."),
     })
     .describe(
-      "The whole station, as `GET /state` and the event stream provide it.",
+      "The whole server, as `GET /state` and the event stream provide it.",
     ),
   RoomAccess: z.object({ server_url: z.string(), token: z.string() }),
   RunCompiledJobRequest: z
@@ -23803,7 +23799,7 @@ export const apiSchemas = z.object({
           z
             .object({
               next_step: z.number().int().gte(0),
-              prior_execution_id: z.string(),
+              prior_job_run_id: z.string(),
             })
             .strict()
             .describe(
@@ -23851,7 +23847,7 @@ export const apiSchemas = z.object({
     })
     .strict()
     .describe(
-      "Submit a station-owned compilation under current execution authority.",
+      "Submit a server-owned compilation under current execution authority.",
     ),
   RunEvent: z
     .union([
@@ -24133,7 +24129,7 @@ export const apiSchemas = z.object({
         .optional(),
     })
     .describe(
-      "Identifies one station process for retry and event-cursor fencing.",
+      "Identifies one server process for retry and event-cursor fencing.",
     ),
   ServerMessage: z
     .union([
@@ -24513,7 +24509,7 @@ export const apiSchemas = z.object({
                                         })
                                         .strict()
                                         .describe(
-                                          "The target pose or streamed goal in the station world frame.",
+                                          "The target pose or streamed goal in the server world frame.",
                                         ),
                                       kind: z.literal("policy_reach"),
                                     })
@@ -24540,7 +24536,7 @@ export const apiSchemas = z.object({
                                         })
                                         .strict()
                                         .describe(
-                                          "The target pose or streamed goal in the station world frame.",
+                                          "The target pose or streamed goal in the server world frame.",
                                         ),
                                       kind: z.literal("pose_stream"),
                                     })
@@ -24592,7 +24588,7 @@ export const apiSchemas = z.object({
                               command_id: z
                                 .string()
                                 .describe(
-                                  "Station identifier for one accepted command and its subsequent records.",
+                                  "Server identifier for one accepted command and its subsequent records.",
                                 ),
                               label: z
                                 .string()
@@ -25199,7 +25195,7 @@ export const apiSchemas = z.object({
                                 })
                                 .strict()
                                 .describe(
-                                  "The target pose or streamed goal in the station world frame.",
+                                  "The target pose or streamed goal in the server world frame.",
                                 ),
                               kind: z.literal("policy_reach"),
                             })
@@ -25220,7 +25216,7 @@ export const apiSchemas = z.object({
                                 })
                                 .strict()
                                 .describe(
-                                  "The target pose or streamed goal in the station world frame.",
+                                  "The target pose or streamed goal in the server world frame.",
                                 ),
                               kind: z.literal("pose_stream"),
                             })
@@ -25272,7 +25268,7 @@ export const apiSchemas = z.object({
                       command_id: z
                         .string()
                         .describe(
-                          "Station identifier for one accepted command and its subsequent records.",
+                          "Server identifier for one accepted command and its subsequent records.",
                         ),
                       kind: z.literal("record"),
                       label: z
@@ -25570,7 +25566,7 @@ export const apiSchemas = z.object({
                       reason: z.string(),
                     })
                     .describe(
-                      "The station lost its motor-controller process; the arm's torque is unknown.",
+                      "The server lost its motor-controller process; the arm's torque is unknown.",
                     ),
                   z
                     .object({ kind: z.literal("controller_available") })
@@ -25654,7 +25650,7 @@ export const apiSchemas = z.object({
                             .string()
                             .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                             .describe(
-                              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                              "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                             ),
                         )
                         .describe("Cameras the holder cannot work without."),
@@ -25711,7 +25707,7 @@ export const apiSchemas = z.object({
                               .string()
                               .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                               .describe(
-                                "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                                "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                               ),
                           )
                           .describe("Cameras the holder cannot work without."),
@@ -25872,7 +25868,7 @@ export const apiSchemas = z.object({
                                     })
                                     .strict()
                                     .describe(
-                                      "The target pose or streamed goal in the station world frame.",
+                                      "The target pose or streamed goal in the server world frame.",
                                     ),
                                   kind: z.literal("policy_reach"),
                                 })
@@ -25899,7 +25895,7 @@ export const apiSchemas = z.object({
                                     })
                                     .strict()
                                     .describe(
-                                      "The target pose or streamed goal in the station world frame.",
+                                      "The target pose or streamed goal in the server world frame.",
                                     ),
                                   kind: z.literal("pose_stream"),
                                 })
@@ -25951,7 +25947,7 @@ export const apiSchemas = z.object({
                           command_id: z
                             .string()
                             .describe(
-                              "Station identifier for one accepted command and its subsequent records.",
+                              "Server identifier for one accepted command and its subsequent records.",
                             ),
                           label: z
                             .string()
@@ -26560,7 +26556,7 @@ export const apiSchemas = z.object({
                                     })
                                     .strict()
                                     .describe(
-                                      "The target pose or streamed goal in the station world frame.",
+                                      "The target pose or streamed goal in the server world frame.",
                                     ),
                                   kind: z.literal("policy_reach"),
                                 })
@@ -26587,7 +26583,7 @@ export const apiSchemas = z.object({
                                     })
                                     .strict()
                                     .describe(
-                                      "The target pose or streamed goal in the station world frame.",
+                                      "The target pose or streamed goal in the server world frame.",
                                     ),
                                   kind: z.literal("pose_stream"),
                                 })
@@ -26639,7 +26635,7 @@ export const apiSchemas = z.object({
                           command_id: z
                             .string()
                             .describe(
-                              "Station identifier for one accepted command and its subsequent records.",
+                              "Server identifier for one accepted command and its subsequent records.",
                             ),
                           label: z
                             .string()
@@ -26925,7 +26921,7 @@ export const apiSchemas = z.object({
                         z.null(),
                       ])
                       .describe(
-                        "The arm's URDF root in the station world frame. None means the world origin.",
+                        "The arm's URDF root in the server world frame. None means the world origin.",
                       )
                       .default(null),
                     commanded_joints: z
@@ -26955,18 +26951,18 @@ export const apiSchemas = z.object({
                             joint: z
                               .string()
                               .describe(
-                                "Joint name as listed in station state.",
+                                "Joint name as listed in server state.",
                               ),
                             origin_meters: z
                               .array(z.number())
                               .min(3)
                               .max(3)
                               .describe(
-                                "Origin in the station world frame, in metres.",
+                                "Origin in the server world frame, in metres.",
                               ),
                           })
                           .describe(
-                            "A named arm joint origin fixed in the station world frame.",
+                            "A named arm joint origin fixed in the server world frame.",
                           ),
                       )
                       .describe(
@@ -27158,7 +27154,7 @@ export const apiSchemas = z.object({
                                     })
                                     .strict()
                                     .describe(
-                                      "The target pose or streamed goal in the station world frame.",
+                                      "The target pose or streamed goal in the server world frame.",
                                     ),
                                   kind: z.literal("policy_reach"),
                                 })
@@ -27185,7 +27181,7 @@ export const apiSchemas = z.object({
                                     })
                                     .strict()
                                     .describe(
-                                      "The target pose or streamed goal in the station world frame.",
+                                      "The target pose or streamed goal in the server world frame.",
                                     ),
                                   kind: z.literal("pose_stream"),
                                 })
@@ -27237,7 +27233,7 @@ export const apiSchemas = z.object({
                           command_id: z
                             .string()
                             .describe(
-                              "Station identifier for one accepted command and its subsequent records.",
+                              "Server identifier for one accepted command and its subsequent records.",
                             ),
                           label: z
                             .string()
@@ -27569,7 +27565,7 @@ export const apiSchemas = z.object({
                     sampled_unix_nano: z
                       .union([z.string().regex(/^[0-9]+$/), z.null()])
                       .describe(
-                        "Station receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
+                        "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
                       ),
                     segment: z.union([z.string(), z.null()]),
                     tool: z
@@ -27631,7 +27627,7 @@ export const apiSchemas = z.object({
                             quaternion: z.array(z.number()).min(4).max(4),
                           })
                           .describe(
-                            "The tool's pose at some joints, in the station's world frame.",
+                            "The tool's pose at some joints, in the server's world frame.",
                           ),
                         z.null(),
                       ])
@@ -27705,7 +27701,7 @@ export const apiSchemas = z.object({
                             .string()
                             .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
                             .describe(
-                              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                              "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
                             ),
                         )
                         .describe("Cameras the holder cannot work without."),
@@ -27746,10 +27742,10 @@ export const apiSchemas = z.object({
                 .describe("None when the profile turns the table guard off."),
             })
             .describe(
-              "The whole station, as `GET /state` and the event stream provide it.",
+              "The whole server, as `GET /state` and the event stream provide it.",
             ),
         })
-        .describe("The station, ten times a second."),
+        .describe("The server, ten times a second."),
       z
         .object({
           job_run: z.union([
@@ -27761,7 +27757,7 @@ export const apiSchemas = z.object({
                   z
                     .object({
                       next_step: z.number().int().gte(0),
-                      prior_execution_id: z.string(),
+                      prior_job_run_id: z.string(),
                     })
                     .strict()
                     .describe(
@@ -28360,7 +28356,7 @@ export const apiSchemas = z.object({
                                         })
                                         .strict()
                                         .describe(
-                                          "The target pose or streamed goal in the station world frame.",
+                                          "The target pose or streamed goal in the server world frame.",
                                         ),
                                       kind: z.literal("policy_reach"),
                                     })
@@ -28387,7 +28383,7 @@ export const apiSchemas = z.object({
                                         })
                                         .strict()
                                         .describe(
-                                          "The target pose or streamed goal in the station world frame.",
+                                          "The target pose or streamed goal in the server world frame.",
                                         ),
                                       kind: z.literal("pose_stream"),
                                     })
@@ -28439,7 +28435,7 @@ export const apiSchemas = z.object({
                               command_id: z
                                 .string()
                                 .describe(
-                                  "Station identifier for one accepted command and its subsequent records.",
+                                  "Server identifier for one accepted command and its subsequent records.",
                                 ),
                               label: z
                                 .string()
@@ -28716,7 +28712,7 @@ export const apiSchemas = z.object({
                     "Command records for steps that have finished or been interrupted.",
                   ),
               })
-              .describe("The station's retained job state."),
+              .describe("The server's retained job state."),
             z.null(),
           ]),
           kind: z.literal("job_run_state"),
@@ -28896,7 +28892,7 @@ export const apiSchemas = z.object({
           "A message the server could not act on; the connection stays open.",
         ),
     ])
-    .describe("Station event and result models shared with SDKs."),
+    .describe("Server event and result models shared with SDKs."),
   SpanStatus: z.object({
     code: z
       .enum(["STATUS_CODE_UNSET", "STATUS_CODE_OK", "STATUS_CODE_ERROR"])
@@ -28922,7 +28918,7 @@ export const apiSchemas = z.object({
             .string()
             .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
             .describe(
-              "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
             ),
         )
         .describe(
@@ -28951,7 +28947,7 @@ export const apiSchemas = z.object({
           expected_revisions: z
             .record(z.string(), z.number().int().gte(0))
             .describe(
-              "Revisions fence every participating arm throughout the sequence.",
+              "Revisions fence every participating arm throughout the job.",
             )
             .default({}),
           steps: z.array(
@@ -29312,7 +29308,7 @@ export const apiSchemas = z.object({
         .optional(),
     })
     .strict()
-    .describe("Start a job under an explicit station lease."),
+    .describe("Start a job under an explicit server lease."),
   StreamGoalUpdateRequest: z
     .object({
       expected_revision: z
@@ -29361,7 +29357,7 @@ export const apiSchemas = z.object({
       id: z
         .string()
         .describe(
-          "Opaque identifier for downloading this trace from the station.",
+          "Opaque identifier for downloading this trace from the server.",
         ),
       modifiedUnixSeconds: z.number(),
       name: z.string(),

@@ -1,21 +1,25 @@
 import asyncio
 import io
 import json
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
     Job,
+    JobGripper,
     JobJointsGoal,
     JobMove,
     JobStep,
     JobTraceContext,
     LeaseHolder,
+    RuntimeFailure,
 )
 from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.history_archive import export_history, merge_history, query_history
-from tests.fixture_station import ARM, station_process, wait_until_station_live
+from tests.fixture_server import ARM, server_process, wait_until_server_live
 
 
 def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
@@ -99,9 +103,9 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
     for robot in ("agent", "manual"):
         recordings = tmp_path / f"{robot}-recordings"
         archive = tmp_path / f"{robot}-archive"
-        with station_process(server_binary, recordings_directory=recordings) as station:
-            server = station.http_server()
-            wait_until_station_live(server)
+        with server_process(server_binary, recordings_directory=recordings) as server:
+            server = server.http_server()
+            wait_until_server_live(server)
             run_ids.append(asyncio.run(capture_run(server, manual=robot == "manual")))
             export_history(recordings, archive)
         archives.append(archive)
@@ -148,3 +152,49 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
         """
     ) == [{"run_id": run_ids[1]}]
     assert records("SELECT count(*) AS events FROM agent_events") == [{"events": 3}]
+
+
+def test_a_history_write_failure_stops_the_job_before_its_next_step(
+    server_binary: Path, tmp_path: Path
+) -> None:
+    recordings = tmp_path / "recordings"
+
+    async def exercise(url: str) -> None:
+        async with RuaClient(url) as client:
+            assert (await client.arm(ARM).enable()).completed
+            async with client.holding_lease("history failure") as lease:
+                job = Job(
+                    steps=[
+                        JobStep(arms={ARM: JobGripper(gripper_opening=0.85)}),
+                        JobStep(arms={ARM: JobGripper(gripper_opening=0.1)}),
+                    ]
+                )
+                handle = await lease.start_job_execution(job)
+                run = await handle.wait()
+                assert run.phase.state == "stopped"
+                assert isinstance(run.phase.failure, RuntimeFailure)
+                assert run.phase.failure.detail == "Job history is unavailable"
+                assert len(run.steps) == 1
+                opening = (await client.arm(ARM).state()).gripper_opening
+                assert opening is not None
+                assert opening > 0.5
+
+                history = await client.inspect_execution_trace(run.id)
+                assert history.run == run
+
+    with server_process(server_binary, recordings_directory=recordings) as server:
+        url = server.http_server()
+        wait_until_server_live(url)
+        with closing(sqlite3.connect(recordings / "history.sqlite3")) as history:
+            history.executescript(
+                """
+                CREATE TRIGGER refuse_step_checkpoint BEFORE INSERT ON job_events
+                WHEN NEW.kind = 'run_state'
+                     AND NEW.payload ->> '$.phase.state' = 'running'
+                     AND json_array_length(NEW.payload, '$.steps') > 0
+                BEGIN
+                    SELECT RAISE(ABORT, 'step checkpoint unavailable');
+                END;
+                """
+            )
+        asyncio.run(exercise(url))

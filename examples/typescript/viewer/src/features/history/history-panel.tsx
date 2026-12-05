@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { type ApiSchemas, apiSchemas } from "hebbian-rua";
 import { useEffect, useState } from "react";
-import { stationJson } from "../../api.js";
+import { serverJson } from "../../api.js";
 import {
   errorsForHistory,
   HistoryEvent,
@@ -19,7 +19,7 @@ type Selection = { kind: "task" | "job"; id: string };
 
 async function searchHistory(query: HistoryQuery, signal: AbortSignal) {
   return apiSchemas.shape.HistoryMatches.parse(
-    await stationJson("/api/history/search", {
+    await serverJson("/api/history/search", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(query),
@@ -203,7 +203,7 @@ function TaskTimeline({ taskId, open }: { taskId: string; open: boolean }) {
     initialPageParam: "0",
     queryFn: async ({ pageParam, signal }) =>
       apiSchemas.shape.AgentHistoryPage.parse(
-        await stationJson(
+        await serverJson(
           `/api/history/tasks/${encodeURIComponent(taskId)}/events/${pageParam}`,
           { signal },
         ),

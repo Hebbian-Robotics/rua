@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from hebbian_rua.client.contract.station_api import BasePose
+from hebbian_rua.client.contract.server_api import BasePose
 from hebbian_rua.client.contract.wire_types import FiniteFloat
 
 ArmName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")]
@@ -32,7 +32,7 @@ class PlantTimeouts(BaseModel):
 
 
 class ArmConfig(BaseModel):
-    # The fixture consumes the station's resolved fields alongside other controller settings.
+    # The fixture consumes the server's resolved fields alongside other controller settings.
     model_config = ConfigDict(extra="ignore")
 
     urdf: Path
@@ -45,16 +45,16 @@ class ArmConfig(BaseModel):
     # The servos' reported load per radian of target lead, for arms whose servos report load
     # that way (SO-101 STS3215); such an arm reports load by it instead of actuator force.
     reported_load_percent_per_radian_of_lead: list[FiniteFloat] | None = None
-    station: RobotSetupDescription
+    server: RobotSetupDescription
     simulation_model: SimulationModel
     sim_plant: PlantTimeouts | None = None
 
 
-def load_station_arms(socket_directory: Path) -> dict[str, ArmConfig]:
+def load_server_arms(socket_directory: Path) -> dict[str, ArmConfig]:
     manifest = socket_directory / ".simulator-arms.json"
     if not manifest.is_file():
         raise FileNotFoundError(
-            f"{manifest} is missing. Start the station with a simulator profile first."
+            f"{manifest} is missing. Start the server with a simulator profile first."
         )
     names = ARM_NAMES.validate_json(manifest.read_bytes())
     if not names or len(set(names)) != len(names):

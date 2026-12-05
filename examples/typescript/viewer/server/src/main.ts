@@ -30,8 +30,8 @@ if (values.help) {
   console.log(`Usage: pnpm start:viewer
 
 Add a model key in viewer Settings or set one of ${Object.values(API_KEY_VARIABLES).join(", ")} for agent runs.
-Connect to a station with a real arm whenever available. Reserve simulation for testing without hardware.
-Configure LiveKit on the station for live camera previews.`);
+Connect to a server with a real arm whenever available. Reserve simulation for testing without hardware.
+Configure LiveKit on the server for live camera previews.`);
   process.exit(0);
 }
 const environment = process.env;
@@ -73,21 +73,21 @@ app.post("/api/recording/stop", protectRecordingWrite, async (context) => {
 app.route("/api/manual", manualSessions(serverUrl));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));
-app.get("/api/controller", forwardStationApi);
-app.post("/api/controller/reconnect", forwardStationApi);
-app.get("/api/media/status", forwardStationApi);
+app.get("/api/controller", forwardServerApi);
+app.post("/api/controller/reconnect", forwardServerApi);
+app.get("/api/media/status", forwardServerApi);
 app.get("/api/media/local-cameras", forwardMediaApi);
 app.get("/api/cameras/:name", forwardMediaApi);
-app.get("/api/media/access-token", forwardStationApi);
-app.post("/api/media/phone-invites", forwardStationApi);
-app.get("/api/recording/enabled", forwardStationApi);
-app.get("/api/recording/status", forwardStationApi);
-app.get("/api/recordings", forwardStationApi);
-app.post("/api/history/search", forwardStationApi);
-app.get("/api/history/changes", forwardStationApi);
-app.get("/api/history/tasks/:id/events/:after", forwardStationApi);
-app.get("/api/job-runs/:id/trace", forwardStationApi);
-app.on(["GET", "HEAD", "DELETE"], "/api/recordings/*", forwardStationApi);
+app.get("/api/media/access-token", forwardServerApi);
+app.post("/api/media/phone-invites", forwardServerApi);
+app.get("/api/recording/enabled", forwardServerApi);
+app.get("/api/recording/status", forwardServerApi);
+app.get("/api/recordings", forwardServerApi);
+app.post("/api/history/search", forwardServerApi);
+app.get("/api/history/changes", forwardServerApi);
+app.get("/api/history/tasks/:id/events/:after", forwardServerApi);
+app.get("/api/job-runs/:id/trace", forwardServerApi);
+app.on(["GET", "HEAD", "DELETE"], "/api/recordings/*", forwardServerApi);
 app.use(
   "/viewer/*",
   serveStatic({
@@ -96,20 +96,20 @@ app.use(
   }),
 );
 app.get("/model/*", (context) =>
-  forwardStationRequest(context, new URL(context.req.url).pathname),
+  forwardServerRequest(context, new URL(context.req.url).pathname),
 );
 
-function forwardStationApi(context: Context): Promise<Response> {
+function forwardServerApi(context: Context): Promise<Response> {
   const path = new URL(context.req.url).pathname.slice("/api".length);
-  return forwardStationRequest(context, path);
+  return forwardServerRequest(context, path);
 }
 
 function forwardMediaApi(context: Context): Promise<Response> {
   const path = new URL(context.req.url).pathname.slice("/api".length);
-  return forwardStationRequest(context, path, mediaUrl);
+  return forwardServerRequest(context, path, mediaUrl);
 }
 
-async function forwardStationRequest(
+async function forwardServerRequest(
   context: Context,
   path: string,
   upstreamUrl = serverUrl,
@@ -134,7 +134,7 @@ async function forwardStationRequest(
 }
 
 const server = serve({ fetch: app.fetch, hostname: host, port }, (address) =>
-  console.log(`Viewer on http://${host}:${address.port}, station ${serverUrl}`),
+  console.log(`Viewer on http://${host}:${address.port}, server ${serverUrl}`),
 );
 
 let shuttingDown = false;

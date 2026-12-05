@@ -1,4 +1,4 @@
-"""Async station commands and leases over HTTP."""
+"""Async server commands and leases over HTTP."""
 
 import asyncio
 import logging
@@ -18,7 +18,7 @@ from hebbian_rua.client.contract.arm_commands import (
     ArmMotionCommands,
     ArmPowerCommands,
 )
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
     AgentHistoryPage,
     ArmRecord,
@@ -71,7 +71,7 @@ from hebbian_rua.client.contract.station_api import (
     TraceFile,
 )
 from hebbian_rua.client.contract.trace_spans import TraceSpan
-from hebbian_rua.client.station_types import (
+from hebbian_rua.client.server_types import (
     DEFAULT_SERVER,
     CameraJpeg,
     CameraUnavailable,
@@ -83,19 +83,19 @@ from hebbian_rua.client.station_types import (
     active_command_trace,
     active_job_trace,
 )
-from hebbian_rua.client.station_types import (
+from hebbian_rua.client.server_types import (
     JointSpeedRadiansPerSecond as JointSpeedRadiansPerSecond,
 )
-from hebbian_rua.client.station_types import (
+from hebbian_rua.client.server_types import (
     ResultOutcome as ResultOutcome,
 )
-from hebbian_rua.client.station_types import (
+from hebbian_rua.client.server_types import (
     WorldPositionMeters as WorldPositionMeters,
 )
-from hebbian_rua.client.station_types import (
+from hebbian_rua.client.server_types import (
     command_record_was_limited as command_record_was_limited,
 )
-from hebbian_rua.client.station_types import (
+from hebbian_rua.client.server_types import (
     commands_parented_to as commands_parented_to,
 )
 
@@ -151,7 +151,7 @@ async def _command_result(result: Awaitable[object]) -> CommandResult:
 
 
 class Arm(ArmPowerCommands):
-    """Observations and the commands that need no lease for one station arm:
+    """Observations and the commands that need no lease for one server arm:
     power (`enable`, `disable`), fault recovery (`clear_fault`,
     `approve_recovery`) and `stop`. Motion is on `Lease.arm`."""
 
@@ -160,11 +160,11 @@ class Arm(ArmPowerCommands):
         self.name = name
 
     async def state(self) -> ArmState:
-        station = await self._client.state()
-        for arm in station.arms:
+        server = await self._client.state()
+        for arm in server.arms:
             if arm.arm == self.name:
                 return arm
-        raise LookupError(f"The station has no arm {self.name}")
+        raise LookupError(f"The server has no arm {self.name}")
 
     async def _run_command(
         self,
@@ -235,7 +235,7 @@ class LeasedArm(ArmMotionCommands):
     ) -> JobRun:
         """Execute ordered steps and return their final state.
 
-        The station refuses the job while an interlock is active, stops it
+        The server refuses the job while an interlock is active, stops it
         once one is raised, and stops it if this connection disconnects.
         """
         execution = await self._lease.start_job_execution(
@@ -276,7 +276,7 @@ class LeasedArm(ArmMotionCommands):
 
 @dataclass(frozen=True)
 class JobRunHandle:
-    """An accepted sequence bound to the station instance that started it."""
+    """An accepted sequence bound to the server instance that started it."""
 
     client: "RuaClient"
     server_instance_id: str
@@ -356,7 +356,7 @@ class Lease:
         demonstration_label: str | None = None,
         trace_context: JobTraceContext | None = None,
     ) -> JobRunHandle:
-        """Submit a sequence and bind follow-up requests to the admitting station."""
+        """Submit a sequence and bind follow-up requests to the admitting server."""
         identity = await self._guard.start_job_execution(
             job.model_dump(mode="json"),
             demonstration_label,
@@ -366,14 +366,14 @@ class Lease:
 
     async def continue_job_execution(
         self,
-        prior_execution_id: str,
+        prior_job_run_id: str,
         remaining: Job,
         *,
         trace_context: JobTraceContext | None = None,
     ) -> JobRunHandle:
         """Replace unattempted steps of a retained execution under this lease."""
         identity = await self._guard.continue_job_execution(
-            prior_execution_id,
+            prior_job_run_id,
             remaining.model_dump(mode="json"),
             _job_trace_payload(trace_context),
         )
@@ -387,7 +387,7 @@ class Lease:
         continuation: JobContinuation | None = None,
         trace_context: JobTraceContext | None = None,
     ) -> JobRunHandle:
-        """Submit a retained compilation and return its station-bound handle."""
+        """Submit a retained compilation and return its server-bound handle."""
         identity = await self._guard.start_compiled_job_execution(
             compilation_id,
             expected_revisions or {},
@@ -404,7 +404,7 @@ class Lease:
         expected_revision: int | None = None,
         operation_id: uuid.UUID | None = None,
     ) -> CommandAccepted | CommandRefused:
-        """Submit one arm's command and return the station's answer without
+        """Submit one arm's command and return the server's answer without
         waiting for its outcome."""
         try:
             records = await self._guard.send_operation(
@@ -473,7 +473,7 @@ class Lease:
 
 
 class RuaClient:
-    """Station command client whose lifetime belongs to the calling event loop."""
+    """Server command client whose lifetime belongs to the calling event loop."""
 
     def __init__(
         self,
@@ -482,7 +482,7 @@ class RuaClient:
         media_server: str | None = None,
         run_after: int | None = None,
     ) -> None:
-        """Use the station URL for cameras unless a media URL is passed or set in HEBBIAN_MEDIA_SERVER.
+        """Use the server URL for cameras unless a media URL is passed or set in HEBBIAN_MEDIA_SERVER.
 
         `run_after` resumes `run_telemetry` after that sequence number.
         """
@@ -551,14 +551,14 @@ class RuaClient:
         return Arm(self, name)
 
     async def resolve_arm_name(self, name: str | None = None) -> str:
-        """Select a named arm, or the station's sole arm when no name is given."""
+        """Select a named arm, or the server's sole arm when no name is given."""
         arm_names = [arm.arm for arm in (await self.state()).arms]
         if name is not None and name in arm_names:
             return name
         if name is None and len(arm_names) == 1:
             return arm_names[0]
         if not arm_names:
-            raise ValueError("The station reports no arms")
+            raise ValueError("The server reports no arms")
         available = ", ".join(arm_names)
         if name is None:
             raise ValueError(f"Select an arm from: {available}")
@@ -570,7 +570,7 @@ class RuaClient:
     async def capture_observation(
         self, selection: ObservationRequest
     ) -> ObservationAnswer:
-        """Capture selected arm state and camera frames through the station."""
+        """Capture selected arm state and camera frames through the server."""
         return ObservationAnswer.model_validate(
             await self._native.capture_observation_http(
                 selection.model_dump(mode="json", exclude_none=True)
@@ -802,5 +802,5 @@ class RuaClient:
         )
 
     async def download_trace(self, trace_id: str) -> bytes:
-        """Download gzip bytes by ID from the station trace listing."""
+        """Download gzip bytes by ID from the server trace listing."""
         return await self._native.download_trace(trace_id)

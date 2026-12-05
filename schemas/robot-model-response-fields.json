@@ -18,7 +18,6 @@
     "command_id",
     "group_id",
     "stream_command_id",
-    "sequence_id",
     "job_run_id",
     "checkpoints",
     "trace_context",
@@ -34,14 +33,14 @@
     "pose_limited",
     "path_limited"
   ],
+  "server_context": [
+    "description",
+    "lease"
+  ],
   "state": [
     "robot",
     "joint_names",
     "max_joint_speed",
     "surface_guard"
-  ],
-  "station_context": [
-    "description",
-    "lease"
   ]
 }

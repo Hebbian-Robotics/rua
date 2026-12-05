@@ -91,7 +91,7 @@ export function manualSessions(serverUrl: string) {
         lastHeartbeat: Date.now(),
       };
       sessions.set(id, session);
-      // WHY: Coalesce snapshots when the tab reads more slowly than the station produces them.
+      // WHY: Coalesce snapshots when the tab reads more slowly than the server produces them.
       const pending = new Map<ViewerEvent["kind"], ViewerEvent>();
       let wake = () => {};
       let closed = false;

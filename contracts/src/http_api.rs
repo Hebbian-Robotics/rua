@@ -1,4 +1,4 @@
-//! The JSON bodies of the station's HTTP routes that no other contract defines.
+//! The JSON bodies of the server's HTTP routes that no other contract defines.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TraceFile {
-    /// Opaque identifier for downloading this trace from the station.
+    /// Opaque identifier for downloading this trace from the server.
     pub id: String,
     pub name: String,
     pub size_bytes: u64,
@@ -53,7 +53,7 @@ pub enum RecordedJobRequest {
         continuation: Option<crate::JobContinuation>,
     },
     Continuation {
-        prior_execution_id: String,
+        prior_job_run_id: String,
         remaining: crate::Job,
     },
 }
