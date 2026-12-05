@@ -858,10 +858,10 @@ impl<P: Plant> Runner<'_, P> {
         if matches!(request.session, PolicySession::Reset) {
             runtime.reset();
         }
-        let step = runtime
+        let joint_targets = runtime
             .joint_goal(self.config, feedback, &request.target)
             .map_err(|error| policy_failure(&error))?;
-        self.state.adopt_policy_step(feedback, &step)
+        self.state.adopt_policy_step(feedback, &joint_targets)
     }
 
     fn accept_joint_setpoint(&mut self, interval: f64, repeated_group_setpoint: bool) {

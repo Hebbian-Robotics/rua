@@ -4,7 +4,7 @@ use crate::arm::ReachGoal;
 use crate::config::ControllerConfig;
 use crate::motion_guards::{clamp_setpoint, guard_command, load_shared_robot};
 use crate::plant::Feedback;
-use crate::policy::{ActiveReach, PolicyRuntime, ReachStatus};
+use crate::policy::{ActiveReach, ReachStatus};
 
 fn config() -> ControllerConfig {
     ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap()
@@ -23,6 +23,7 @@ fn feedback(positions: Vec<f64>) -> Feedback {
 }
 fn policy_settings() -> crate::config::PolicyConfig {
     crate::config::PolicyConfig {
+        kind: hebbian_contracts::PolicyKind::So101PoseV1,
         onnx: "unused.onnx".into(),
         stall_seconds: 0.25,
         tool_link: "tool".into(),
@@ -60,20 +61,48 @@ fn a_policy_must_remain_still_for_the_whole_settle_dwell() {
     );
 }
 #[test]
-fn policy_timing_is_checked_before_loading_a_network() {
-    let mut config = config().into_input();
-    config.joint_count = 5;
-    config.lower_limits = vec![-2.0; 5];
-    config.upper_limits = vec![2.0; 5];
-    config.joint_effort_limits = vec![10.0; 5];
-    config.policy = Some(policy_settings());
-    config.frequency_hertz = 60.0;
+fn the_selected_policy_refuses_an_arm_it_was_not_made_for_before_loading_a_network() {
+    let policy_input = |joint_count: usize, frequency_hertz: f64| {
+        let mut config = config().into_input();
+        config.joint_count = joint_count;
+        config.lower_limits = vec![-2.0; joint_count];
+        config.upper_limits = vec![2.0; joint_count];
+        config.joint_effort_limits = vec![10.0; joint_count];
+        config.policy = Some(policy_settings());
+        config.frequency_hertz = frequency_hertz;
+        config.driven_joints = crate::so101::SO101_JOINT_NAMES
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        config
+    };
+    let policy_config =
+        |joint_count, rate| ControllerConfig::try_from(policy_input(joint_count, rate));
+    policy_config(5, 50.0).unwrap();
+    let mut reordered = policy_input(5, 50.0);
+    reordered.driven_joints.swap(0, 1);
+    let wrong_order = ControllerConfig::try_from(reordered).unwrap_err();
     assert!(
-        PolicyRuntime::new(&ControllerConfig::try_from(config.clone()).unwrap(), None)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("50 Hz")
+        wrong_order.to_string().contains("joint order"),
+        "{wrong_order:#}"
+    );
+    let mut transformed = policy_input(5, 50.0);
+    transformed.base_pose = Some(hebbian_contracts::BasePose {
+        position_meters: [0.0, 0.0, 0.1],
+        yaw_radians: 0.0,
+    });
+    let wrong_base = ControllerConfig::try_from(transformed).unwrap_err();
+    assert!(
+        wrong_base.to_string().contains("untransformed base"),
+        "{wrong_base:#}"
+    );
+
+    let wrong_rate = policy_config(5, 60.0).unwrap_err();
+    assert!(wrong_rate.to_string().contains("50 Hz"), "{wrong_rate:#}");
+    let wrong_joint_count = policy_config(6, 50.0).unwrap_err();
+    assert!(
+        wrong_joint_count.to_string().contains("drives 5 joints"),
+        "{wrong_joint_count:#}"
     );
 }
 #[test]

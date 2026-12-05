@@ -1345,6 +1345,7 @@ fn a_feedback_trip_blocks_the_pending_jaw_write_in_the_same_cycle() {
 
 fn test_policy_config() -> crate::config::PolicyConfig {
     crate::config::PolicyConfig {
+        kind: hebbian_contracts::PolicyKind::So101PoseV1,
         onnx: "unused.onnx".into(),
         stall_seconds: 0.25,
         tool_link: "tool".into(),

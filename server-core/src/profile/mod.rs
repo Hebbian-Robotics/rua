@@ -5,14 +5,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use hebbian_contracts::{BasePose, ControllerKind, EffortUnit, JawClosingAxis};
+use hebbian_contracts::{BasePose, ControllerKind, EffortUnit, JawClosingAxis, PolicyKind};
 use serde::Deserialize;
 
 pub use crate::so101::calibration::{
     LerobotMotorCalibration, STS3215_RESOLUTION, calibrated_joint_limits, lerobot_calibration_root,
     load_calibration, so_follower_calibration_path,
 };
-use crate::so101::policy::CONTROL_FREQUENCY_HERTZ as POLICY_CONTROL_HERTZ;
 pub use crate::so101::settings::{FeetechSettings, Sign};
 
 pub use controller_config::{
@@ -130,6 +129,7 @@ fn default_policy_orientation_tolerance() -> f64 {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicySettings {
+    pub kind: PolicyKind,
     pub reach_deadline_seconds: f64,
     pub settle_dwell_seconds: f64,
     pub settled_velocity_radians_per_second: f64,
@@ -652,14 +652,15 @@ fn validated(tables: ProfileTables, repository_root: &Path) -> anyhow::Result<Ro
     let policy = match (tables.controller, tables.policy) {
         (ControllerKind::Ik, _) => None,
         (ControllerKind::Policy, Some(policy)) => {
-            crate::so101::policy::validate_profile(
-                tables.arms.len(),
-                &tables.joint_names,
-                !tables.base_poses.is_empty(),
-            )?;
-            // CONSTRAINT: The policy runs the SO-101's five joints at its own rate and speed.
+            let definition = crate::policy::definition(policy.kind);
+            definition.validate_profile(&crate::policy::ProfileLayout {
+                arm_count: tables.arms.len(),
+                joint_names: &tables.joint_names,
+                has_base_poses: !tables.base_poses.is_empty(),
+            })?;
+            // CONSTRAINT: The selected policy runs at its own rate and speed.
             motion.max_joint_speed = policy.max_joint_speed;
-            control.frequency_hertz = POLICY_CONTROL_HERTZ;
+            control.frequency_hertz = definition.control_frequency_hertz();
             Some(PolicySettings {
                 onnx: policy.onnx.map(|onnx| resolve(repository_root, &onnx)),
                 ..policy

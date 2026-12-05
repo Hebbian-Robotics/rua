@@ -9,17 +9,31 @@ before motion.
 
 ### Learned policies
 
-For a single SO-101 arm, set `controller = "policy"` in the robot profile (or
-pass `--policy-onnx /path/to/policy.onnx` to `rua serve`) to run pose goals
-through the ONNX policy adapter. Supply a compatible model for the configured
-arm geometry, set `[policy].onnx` to its path (or pass `--policy-onnx`), and
-make ONNX Runtime available on the server host. The adapter checks the model's
-observation, action, lead-law and geometry contract.
+Set `controller = "policy"` and select the learned policy with `[policy].kind`
+in the robot profile (or pass `--policy-onnx /path/to/policy.onnx` to `rua serve`,
+which applies the bundled SO-101 settings) to run pose goals through that policy.
+Each kind owns its joint layout, control rate, model format and profile
+restrictions, and the station refuses a profile or arm that does not match the
+selected kind. The only kind today is `so101_pose_v1`, for a single SO-101 arm
+with an untransformed base at 50 Hz. Supply a compatible model for the
+configured arm geometry, set `[policy].onnx` to its path (or pass
+`--policy-onnx`), and make ONNX Runtime available on the station host. The
+adapter checks the model's observation, action, lead-law and geometry contract.
+The shared controller limits the policy's joint targets, derives tracking
+allowances from measured joint speeds, decides when a reach is complete, and
+runs the safety checks before writing to the arm.
+
+Profiles that set `controller = "policy"` must now name `[policy].kind`;
+add `kind = "so101_pose_v1"` to an existing `[policy]` table. Profiles that
+extend the bundled `so101-policy-settings` fragment already include it.
+Regenerate any saved controller JSON from the updated profile so its
+`policy.kind` is populated.
+
 Use the [policy settings profile](../profiles/so101-policy-settings.toml) as a
 starting point and check the policy's behavior on your setup before powered
 operation.
 
-The server loads exported ONNX models. A model takes `goal` (1×21) and
+The `so101_pose_v1` kind loads exported ONNX models. A model takes `goal` (1×21) and
 `history` (1×150) float inputs, returns `action` (1×5), and carries these
 metadata entries:
 

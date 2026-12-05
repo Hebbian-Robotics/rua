@@ -4,8 +4,7 @@ use super::{Activity, Loop, MotionOutput, MotionPlan, PolicyRequest, PolicySessi
 use crate::arm::ReachGoal;
 use crate::limits::Trip;
 use crate::plant::Feedback;
-use crate::policy::{ActiveReach, ReachStatus};
-use crate::so101::policy::{PolicyStep, TargetLeadLaw};
+use crate::policy::{ActiveReach, ReachStatus, TargetLeadLaw};
 use anyhow::Context;
 use hebbian_contracts::CommandOutcome;
 
@@ -91,7 +90,6 @@ impl Loop<'_> {
             return None;
         }
         let limits = self.policy_stall_limit?;
-        let lead_law = TargetLeadLaw::of(self.config);
         let cycle_seconds = elapsed_seconds.max(0.0);
         for (joint, (&was_at_full_lead, stalled)) in self
             .policy_at_full_lead
@@ -105,7 +103,7 @@ impl Loop<'_> {
             // that the joint still sits at full lead now, so a joint that reaches its target during
             // a failed-write glitch clears stall time instead of tripping at zero remaining lead.
             let still_at_full_lead =
-                was_at_full_lead && is_at_full_lead(joint, lead, speed, &lead_law);
+                was_at_full_lead && is_at_full_lead(joint, lead, speed, &self.policy_lead_law);
             *stalled = stalled_seconds_after_cycle(
                 *stalled,
                 still_at_full_lead,
@@ -130,26 +128,30 @@ impl Loop<'_> {
     pub(in crate::control_loop) fn adopt_policy_step(
         &mut self,
         feedback: &Feedback,
-        step: &PolicyStep,
+        joint_targets: &[f64],
     ) -> Result<MotionOutput, Trip> {
         let _ = self
             .config
             .policy
             .as_ref()
             .ok_or_else(|| Trip::Policy("No policy execution settings".into()))?;
-        let lead_law = TargetLeadLaw::of(self.config);
         for (joint, pending_full_lead) in self.pending_policy_at_full_lead.iter_mut().enumerate() {
-            let lead = (step.joint_target[joint] - feedback.positions[joint]).abs();
+            let lead = (joint_targets[joint] - feedback.positions[joint]).abs();
             let speed = feedback.velocities[joint].abs();
-            *pending_full_lead = is_at_full_lead(joint, lead, speed, &lead_law);
+            *pending_full_lead = is_at_full_lead(joint, lead, speed, &self.policy_lead_law);
         }
         if let Activity::Stream(stream) = &mut self.activity {
             stream.policy_session = PolicySession::Continue;
         }
         self.reference
-            .set_at_rest(&step.joint_target, Some(self.config.max_joint_speed));
-        self.pending_policy_issued_speeds
-            .copy_from_slice(&step.allowance_speeds);
+            .set_at_rest(joint_targets, Some(self.config.max_joint_speed));
+        for (allowance_speed, measured_velocity) in self
+            .pending_policy_issued_speeds
+            .iter_mut()
+            .zip(&feedback.velocities)
+        {
+            *allowance_speed = self.policy_lead_law.allowance_speed(*measured_velocity);
+        }
         self.pending_policy_command_issued = true;
         Ok(MotionOutput::None)
     }
@@ -176,18 +178,20 @@ fn stalled_seconds_after_cycle(
 #[cfg(test)]
 mod tests {
     use super::{is_at_full_lead, stalled_seconds_after_cycle};
-    use crate::so101::policy::TargetLeadLaw;
+    use crate::policy::TargetLeadLaw;
 
-    const LAW: TargetLeadLaw = TargetLeadLaw {
-        static_radians: 0.1,
-        following_seconds: 0.11,
-        max_joint_speed: 2.5,
-        load_limited_radians: [f64::INFINITY; 5],
-    };
+    fn law() -> TargetLeadLaw {
+        TargetLeadLaw {
+            static_radians: 0.1,
+            following_seconds: 0.11,
+            max_joint_speed: 2.5,
+            load_limited_radians: vec![f64::INFINITY; 5],
+        }
+    }
 
     fn seconds_held(leads_and_speeds: &[(f64, f64)]) -> f64 {
         leads_and_speeds.iter().fold(0.0, |held, &(lead, speed)| {
-            let at_full = is_at_full_lead(0, lead, speed, &LAW);
+            let at_full = is_at_full_lead(0, lead, speed, &law());
             stalled_seconds_after_cycle(held, at_full, speed, 0.15, 0.02)
         })
     }

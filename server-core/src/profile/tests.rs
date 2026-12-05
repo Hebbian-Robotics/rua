@@ -166,8 +166,69 @@ fn the_policy_controller_runs_at_its_own_rate_and_speed() {
     )
     .unwrap();
     let policy = profile.policy.as_ref().unwrap();
-    assert!((profile.control.frequency_hertz - POLICY_CONTROL_HERTZ).abs() < 1e-12);
+    assert_eq!(policy.kind, PolicyKind::So101PoseV1);
+    assert!((profile.control.frequency_hertz - 50.0).abs() < 1e-12);
     assert!((profile.motion.max_joint_speed - policy.max_joint_speed).abs() < 1e-12);
+}
+
+const POLICY_TABLE_WITHOUT_KIND: &str = r"
+reach_deadline_seconds = 8.0
+settle_dwell_seconds = 0.1
+settled_velocity_radians_per_second = 0.15
+preview_lag_seconds = 0.05
+stall_seconds = 0.25
+";
+
+fn policy_profile(extra: &str) -> anyhow::Result<RobotProfile> {
+    let path = scratch_directory().join("policy.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "extends = [\"so101-sim-only-no-real-arm\", \"so101-soft-gripper-camera-assembly\"]\n\
+             controller = \"policy\"\n{extra}"
+        ),
+    )
+    .unwrap();
+    load_robot_profile(&bundled_profiles(), path.to_str().unwrap())
+}
+
+#[test]
+fn a_learned_profile_selects_its_policy_explicitly() {
+    let selected = policy_profile(&format!(
+        "[policy]\nkind = \"so101_pose_v1\"\n{POLICY_TABLE_WITHOUT_KIND}"
+    ))
+    .unwrap();
+    assert_eq!(selected.policy.unwrap().kind, PolicyKind::So101PoseV1);
+
+    let missing = policy_profile(&format!("[policy]\n{POLICY_TABLE_WITHOUT_KIND}")).unwrap_err();
+    assert!(format!("{missing:#}").contains("kind"), "{missing:#}");
+    let unknown = policy_profile(&format!(
+        "[policy]\nkind = \"no_such_policy\"\n{POLICY_TABLE_WITHOUT_KIND}"
+    ))
+    .unwrap_err();
+    assert!(
+        format!("{unknown:#}").contains("no_such_policy"),
+        "{unknown:#}"
+    );
+}
+
+#[test]
+fn a_learned_profile_must_match_the_layout_its_policy_was_made_for() {
+    let policy = format!("[policy]\nkind = \"so101_pose_v1\"\n{POLICY_TABLE_WITHOUT_KIND}");
+    for (case, layout) in [
+        ("two arms", "arms = [\"left\", \"right\"]\n"),
+        (
+            "a transformed base",
+            "[base_poses.arm]\nposition_meters = [0.0, 0.0, 0.1]\n",
+        ),
+    ] {
+        // WHY: The layout keys must precede the policy table, which would otherwise own them.
+        let error = policy_profile(&format!("{layout}{policy}")).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("so101_pose_v1"),
+            "{case}: {error:#}"
+        );
+    }
 }
 
 #[test]
