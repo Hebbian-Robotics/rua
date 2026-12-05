@@ -32,8 +32,12 @@ By default, RUA starts the controller automatically over loopback and runs
 offline. For a hosted server, configure one RUA server per station. Use an
 explicit robot profile and make the station calibration available when preparing
 its configuration. The station's work directory contains a generated JSON file
-for each arm. Copy those files to the arm computer and verify that the serial
-device paths match that computer.
+for each arm. Copy those files and the robot model directory to the arm
+computer. Preserve the directory layout so the URDF can find its referenced
+assets. If the profile uses a learned policy, copy its ONNX model and any
+associated files as well. In each copied JSON file, update `urdf` and, when
+present, `policy.onnx` to the paths on the arm computer. Verify that the
+configured serial device points to that computer's USB servo adapter.
 
 Provision a distinct random UUID v4 for each station's controller and inject it
 as `RUA_CONTROLLER_CREDENTIAL` on the server and the arm computer. Keep this
