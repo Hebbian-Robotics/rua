@@ -9,6 +9,10 @@ description = "Robot-use server and supervised motor controller, with HTTP, reco
 readme = "../server-core/README.md"
 publish = false
 
+[package.metadata.cargo-machete]
+# WHY: The build script generates the Protobuf types and Tonic codecs.
+ignored = ["prost", "tonic-prost", "tonic-prost-build"]
+
 [[bin]]
 name = "hebbian-rua-server"
 path = "src/main.rs"
