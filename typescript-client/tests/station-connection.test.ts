@@ -7,15 +7,11 @@ import {
 import type { AddressInfo } from "node:net";
 import { setImmediate } from "node:timers/promises";
 import { expect, test, vi } from "vitest";
-import {
-  type ActionSequenceRecord,
-  createStationConnection,
-  StationTimeoutError,
-} from "../src/index.js";
+import { createRuaClient, type JobRun, RuaTimeoutError } from "../src/index.js";
 import { commandRecord, stateMessage } from "./station-fakes.js";
 
 test("a cancelled acceptance-only command rejects with its abort reason", async () => {
-  const connection = createStationConnection("http://127.0.0.1:1", "agent");
+  const connection = createRuaClient("http://127.0.0.1:1", "agent");
   const reason = new Error("Operator cancelled before sending the command");
   try {
     await expect(
@@ -58,11 +54,11 @@ test("a stalled command request times out and cancels its transport", async () =
       });
     });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const connection = createStationConnection("http://127.0.0.1:1", "agent");
+  const connection = createRuaClient("http://127.0.0.1:1", "agent");
   try {
     const result = expect(
       connection.arm("follower", { waitForOutcome: false }).enable(),
-    ).rejects.toBeInstanceOf(StationTimeoutError);
+    ).rejects.toBeInstanceOf(RuaTimeoutError);
     await commandStarted;
     await vi.advanceTimersByTimeAsync(30_000);
     await result;
@@ -91,7 +87,7 @@ test("a silent event stream applies the snapshot on the reconnect request", asyn
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
   );
@@ -124,7 +120,7 @@ test("the event stream keeps the station URL path prefix", async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}/rua/`,
     "agent",
   );
@@ -172,7 +168,7 @@ test("lease refusal reports the holder from the rejection payload", async () => 
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
   );
@@ -219,7 +215,7 @@ test.each(["after receiving state", "inside a state listener"] as const)(
       server.listen(0, "127.0.0.1", resolve),
     );
     const address = server.address() as AddressInfo;
-    const connection = createStationConnection(
+    const connection = createRuaClient(
       `http://127.0.0.1:${address.port}`,
       "agent",
     );
@@ -274,7 +270,7 @@ test("an aborted state wait stops observing later station updates", async () => 
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
   );
@@ -328,7 +324,7 @@ test("delivers the snapshot and deduplicated run replay on one stream", async ()
       "X-RUA-Run-Cursor": instance,
     });
     response.write(
-      `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ station_instance_id: instance, run_sequence: 2, items: [stateMessage([{ revision: 1 }])] })}\n\n`,
+      `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, run_sequence: 2, items: [stateMessage([{ revision: 1 }])] })}\n\n`,
     );
     for (const sequence of [1, 1, 2]) {
       response.write(
@@ -338,7 +334,7 @@ test("delivers the snapshot and deduplicated run replay on one stream", async ()
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
     { runAfter: 0 },
@@ -378,7 +374,7 @@ test("a malformed snapshot never publishes its state before reconnecting", async
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
   );
@@ -441,7 +437,7 @@ test("a handshake timeout backs off even when a listener asks to reconnect", asy
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
   );
@@ -482,19 +478,19 @@ test("a handshake timeout backs off even when a listener asks to reconnect", asy
 });
 
 test("an action-sequence wait can expire or be aborted", async () => {
-  const connection = createStationConnection("http://127.0.0.1:1", "agent");
+  const connection = createRuaClient("http://127.0.0.1:1", "agent");
   const cancellation = new AbortController();
   try {
     const cancelled = expect(
-      connection.waitForActionSequence("sequence", {
+      connection.waitForJobRun("sequence", {
         signal: cancellation.signal,
       }),
     ).rejects.toThrow("Run canceled");
     cancellation.abort(new Error("Run canceled"));
     await cancelled;
     await expect(
-      connection.waitForActionSequence("sequence", { timeoutMilliseconds: 5 }),
-    ).rejects.toThrow("Timed out waiting for action sequence sequence");
+      connection.waitForJobRun("sequence", { timeoutMilliseconds: 5 }),
+    ).rejects.toThrow("Timed out waiting for job sequence");
   } finally {
     connection.close();
   }
@@ -514,10 +510,10 @@ test("aborting an action-sequence wait interrupts a network retry delay", async 
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const cancellation = new AbortController();
   const reason = new Error("Run canceled during retry");
-  const connection = createStationConnection("http://127.0.0.1:1", "agent");
+  const connection = createRuaClient("http://127.0.0.1:1", "agent");
   try {
     const result = connection
-      .waitForActionSequence("sequence", {
+      .waitForJobRun("sequence", {
         signal: cancellation.signal,
       })
       .then(
@@ -545,10 +541,10 @@ test("aborting an action-sequence wait interrupts a network retry delay", async 
 test.each(["before", "after"] as const)(
   "action-sequence waits started %s closing reject instead of hanging",
   async (timing) => {
-    const connection = createStationConnection("http://127.0.0.1:1", "agent");
+    const connection = createRuaClient("http://127.0.0.1:1", "agent");
     if (timing === "after") connection.close();
     const rejected = expect(
-      connection.waitForActionSequence("sequence"),
+      connection.waitForJobRun("sequence"),
     ).rejects.toThrow(/connection.*closed/);
     if (timing === "before") connection.close();
     await rejected;
@@ -558,7 +554,7 @@ test.each(["before", "after"] as const)(
 test.each(["still running", "retained", "close during wait"] as const)(
   "action-sequence waits handle %s results",
   async (delivery) => {
-    const completed: ActionSequenceRecord = {
+    const completed: JobRun = {
       arms: ["follower"],
       id: "sequence",
       phase: { state: "completed" },
@@ -584,7 +580,7 @@ test.each(["still running", "retained", "close during wait"] as const)(
       lookupRequested = resolve;
     });
     const server = createServer((request, response) => {
-      if (request.url === "/action_sequence/sequence/completion") {
+      if (request.url === "/job-runs/sequence/completion") {
         lookupRequested?.();
         if (delivery === "close during wait") return;
         const body =
@@ -599,12 +595,12 @@ test.each(["still running", "retained", "close during wait"] as const)(
       server.listen(0, "127.0.0.1", resolve),
     );
     const address = server.address() as AddressInfo;
-    const connection = createStationConnection(
+    const connection = createRuaClient(
       `http://127.0.0.1:${address.port}`,
       "agent",
     );
     try {
-      const waiting = connection.waitForActionSequence("sequence");
+      const waiting = connection.waitForJobRun("sequence");
       if (delivery === "close during wait") {
         const rejected = expect(waiting).rejects.toThrow(/connection.*closed/);
         await requested;
@@ -644,7 +640,7 @@ test("HTTP completion waits for the station's state cursor to reach the cache", 
       stream = response;
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       publish(1, "snapshot", {
-        station_instance_id: instance,
+        server_instance_id: instance,
         sequence: 1,
         run_sequence: 0,
         items: [stateMessage([{}])],
@@ -668,7 +664,7 @@ test("HTTP completion waits for the station's state cursor to reach the cache", 
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
   );
@@ -729,7 +725,7 @@ test.each(["reconnection", "close", "close before submission"] as const)(
         eventStream = response;
         response.writeHead(200, { "Content-Type": "text/event-stream" });
         response.write(
-          `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ station_instance_id: instance, sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
+          `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
         );
       } else if (request.url === "/instance") {
         if (interruption === "close before submission") {
@@ -760,7 +756,7 @@ test.each(["reconnection", "close", "close before submission"] as const)(
       server.listen(0, "127.0.0.1", resolve),
     );
     const address = server.address() as AddressInfo;
-    const connection = createStationConnection(
+    const connection = createRuaClient(
       `http://127.0.0.1:${address.port}`,
       "agent",
     );
@@ -835,7 +831,7 @@ async function startLeaseStation(
     if (request.url === "/events") {
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       response.write(
-        `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ station_instance_id: instance, sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
+        `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
       );
     } else if (request.url === "/instance") {
       response
@@ -859,7 +855,7 @@ async function startLeaseStation(
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
   );
@@ -936,14 +932,14 @@ test("aborting an accepted command cancels it after a completion request fails",
     assert.ok(acceptedRequest !== null && typeof acceptedRequest === "object");
     assert.ok(
       "operation_id" in acceptedRequest &&
-        "station_instance_id" in acceptedRequest,
+        "server_instance_id" in acceptedRequest,
     );
     await retriedCompletion;
     controller.abort();
     await expect(cancelling).resolves.toEqual({
       path: `/operations/${acceptedRequest.operation_id}/cancel`,
       body: {
-        station_instance_id: acceptedRequest.station_instance_id,
+        server_instance_id: acceptedRequest.server_instance_id,
         lease_token: "token",
       },
     });

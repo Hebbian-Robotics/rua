@@ -9,7 +9,7 @@ use crate::numeric::positive_clock_duration;
 pub use hebbian_contracts::default_trace_directory;
 pub use hebbian_contracts::{
     BasePose, EnableChecks, GripperLimits, GuardConfig, MotionLimits, PolicyConfig,
-    SelfCollisionConfig, SimPlantConfig, StationDescription,
+    RobotSetupDescription, SelfCollisionConfig, SimPlantConfig,
 };
 pub use hebbian_so101::config::{
     FeetechConfig, FeetechGripper, FeetechMotor, Gains, MotorCalibration,

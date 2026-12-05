@@ -1,7 +1,7 @@
 use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use hebbian_contracts::{ArmState, RoomAccess, SnapshotName, StationState};
+use hebbian_contracts::{ArmState, RobotState, RoomAccess, SnapshotName};
 use reqwest::{Client, StatusCode, Url, header};
 use tokio::{io::AsyncWriteExt, process::Command, time::Instant};
 
@@ -58,7 +58,7 @@ fn endpoint(base: &Url, segments: &[&str]) -> Result<Url> {
     Ok(url)
 }
 
-async fn read_state(client: &Client, state_url: &Url) -> Result<StationState> {
+async fn read_state(client: &Client, state_url: &Url) -> Result<RobotState> {
     Ok(client
         .get(state_url.clone())
         .send()
@@ -71,7 +71,7 @@ async fn read_state(client: &Client, state_url: &Url) -> Result<StationState> {
 async fn check_arm_feedback(
     client: &Client,
     state_url: &Url,
-    initial: &StationState,
+    initial: &RobotState,
 ) -> Result<String> {
     if initial.arms.is_empty() {
         anyhow::bail!("No arms reported");

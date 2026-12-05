@@ -1,7 +1,7 @@
 # Release RUA
 
 A release ties the Python distribution and both SDKs to one version and one
-source commit. The Python wheels include the station, media companion,
+source commit. The Python wheels include the server, media companion,
 `hebbian-rua` CLI and the pinned SO-101 setup CLI. Linux ARM64 builds the setup
 CLI from its pinned source revision using Node.js, pnpm and Cargo. Update the
 version, revision and archive checksums in [the CLI manifest](../robots/so101-cli.toml)
@@ -9,10 +9,10 @@ when adopting a new SO-101 release.
 
 | Registry | Package | Purpose |
 | --- | --- | --- |
-| PyPI | `hebbian-rua` | Python SDK and station runtime |
+| PyPI | `hebbian-rua` | Python SDK and server runtime |
 | npm | `hebbian-rua` | TypeScript SDK |
 | crates.io | `hebbian-rua` | Rust SDK and CLI |
-| crates.io | `hebbian-rua-contracts` | Shared station wire types, installed automatically by Cargo |
+| crates.io | `hebbian-rua-contracts` | Shared server wire types, installed automatically by Cargo |
 
 ## Prepare and verify
 
@@ -80,7 +80,7 @@ Registry writes happen independently. If a publish job fails, rerun it using
 the same release commit. The SDK job checks each registry and skips versions
 that are already live.
 After publishing, install the exact release from each registry in a clean
-project and verify the SDK imports, station startup, and a simulator connection.
+project and verify the SDK imports, server startup, and a simulator connection.
 
 Every example installs the published packages, so their pins can only move
 after publication. Once PyPI and npm serve the new version, the workflow opens a

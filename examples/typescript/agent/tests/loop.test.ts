@@ -1,7 +1,5 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { createStationConnection } from "hebbian-rua";
+import { context, TraceFlags, trace } from "@opentelemetry/api";
+import { createRuaClient } from "hebbian-rua";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { drive, type LoopConfig } from "../src/loop.js";
 import { OpenAIResponseError } from "../src/providers/errors.js";
@@ -41,7 +39,7 @@ async function runLoop(
   overrides: Partial<LoopConfig> = {},
   signal?: AbortSignal,
 ) {
-  const connection = createStationConnection("http://station", "agent");
+  const connection = createRuaClient("http://station", "agent");
   connection.start();
   const conversation = new ScriptedConversation(steps);
   const output: { line: string; requestsSent: number }[] = [];
@@ -49,7 +47,7 @@ async function runLoop(
     const outcome = await station.run(
       drive(
         { ...config, ...overrides },
-        { connection, stationUrl: "http://station" },
+        { connection, serverUrl: "http://station" },
         {
           openConversation: () => conversation,
           print: (line) =>
@@ -66,8 +64,6 @@ async function runLoop(
 
 test("Claude request telemetry is parented to the model turn without model content", async () => {
   vi.stubEnv("ANTHROPIC_BASE_URL", "http://claude.test");
-  const modelInputs = await mkdtemp(join(tmpdir(), "rua-model-inputs-test-"));
-  vi.stubEnv("HEBBIAN_RUA_MODEL_INPUTS_DIR", modelInputs);
   let submittedRequest: string | undefined;
   const stationFetch = globalThis.fetch;
   const modelEvents = [
@@ -99,7 +95,10 @@ test("Claude request telemetry is parented to the model turn without model conte
       index: 0,
       delta: {
         type: "input_json_delta",
-        partial_json: JSON.stringify({ reason: "private result" }),
+        partial_json: JSON.stringify({
+          outcome: "succeeded",
+          reason: "private result",
+        }),
       },
     },
     { type: "content_block_stop", index: 0 },
@@ -131,13 +130,13 @@ test("Claude request telemetry is parented to the model turn without model conte
     },
   );
 
-  const connection = createStationConnection("http://station", "agent");
+  const connection = createRuaClient("http://station", "agent");
   connection.start();
   try {
     const outcome = await station.run(
       drive(
         { ...config, task: "private prompt" },
-        { connection, stationUrl: "http://station" },
+        { connection, serverUrl: "http://station" },
         { apiKey: "local-test-key" },
       ),
     );
@@ -148,28 +147,25 @@ test("Claude request telemetry is parented to the model turn without model conte
     const requestSpans = spans.filter(
       (span) => span.parent_span_id === modelSpan?.span_id,
     );
-    const manifest = modelSpan?.attributes["hebbian.model_inputs.path"];
-    expect(typeof manifest).toBe("string");
-    if (typeof manifest !== "string")
-      throw new Error("Missing model input index");
-    expect(manifest).toBe(
-      join(modelInputs, modelSpan?.trace_id ?? "", "turn-0001", "index.json"),
+    expect(submittedRequest).toContain(
+      Buffer.from([1, 2, 3]).toString("base64"),
     );
-    expect(JSON.parse(await readFile(manifest, "utf8"))).toEqual({
-      turn: 1,
-      images: [{ file: "1.jpg", camera: "cam" }],
-    });
-    const jpeg = await readFile(join(dirname(manifest), "1.jpg"));
-    expect(jpeg).toEqual(Buffer.from([1, 2, 3]));
-    expect(submittedRequest).toContain(jpeg.toString("base64"));
     expect(requestSpans).toHaveLength(1);
     expect(requestSpans[0]).toMatchObject({ trace_id: modelSpan?.trace_id });
     expect(JSON.stringify(requestSpans)).not.toMatch(
       /private prompt|private result/,
     );
+    const request = JSON.parse(submittedRequest ?? "{}");
+    expect(station.historyEvents.map((entry) => entry["event"])).toContainEqual(
+      expect.objectContaining({
+        kind: "model_turn",
+        provider_response_id: "msg_1",
+        input: expect.objectContaining({ messages: request.messages }),
+        output: expect.objectContaining({ id: "msg_1" }),
+      }),
+    );
   } finally {
     connection.close();
-    await rm(modelInputs, { recursive: true, force: true });
   }
 });
 
@@ -191,7 +187,7 @@ test("a plan, a motion and a finish run end to end and are reported to the stati
   motionTurn.reasoningSummaries = ["Touch the red block"];
   const { result, conversation, output } = await runLoop([
     motionTurn,
-    turn(["finish", { reason: "Touched the block" }]),
+    turn(["finish", { outcome: "succeeded", reason: "Touched the block" }]),
   ]);
   expect(result).toBe("Touched the block");
   expect(station.returned).toBe(true);
@@ -280,7 +276,7 @@ test("a plan, a motion and a finish run end to end and are reported to the stati
 
   expect(finished.map((span) => span.name)).toEqual(
     expect.arrayContaining([
-      "observe",
+      "observe_robot",
       "chat anthropic",
       "execute_tool stop",
       "execute_tool update_notes",
@@ -322,8 +318,8 @@ test("planning and previews return results without fresh images; observe refresh
       "preview_pose",
       { poses: [{ pose: { position_mm: [200, 0, 100] } }] },
     ]),
-    turn(["observe", { wait_seconds: 0 }]),
-    turn(["finish", { reason: "done" }]),
+    turn(["observe_robot", { wait_seconds: 0 }]),
+    turn(["finish", { outcome: "succeeded", reason: "done" }]),
   ]);
   const memory = resultsOf(conversation.received[0]);
   expect(memory.observation).toBeUndefined();
@@ -348,11 +344,14 @@ test("finish must be alone, so the rest of its turn is refused", async () => {
   const { result, conversation } = await runLoop([
     turn(
       ["update_plan", { steps: [{ text: "inspect", status: "active" }] }],
-      ["finish", { reason: "done" }],
+      ["finish", { outcome: "succeeded", reason: "done" }],
       ["stop", {}],
     ),
-    turn(["finish", { reason: "first" }], ["finish", { reason: "second" }]),
-    turn(["finish", { reason: "really done" }]),
+    turn(
+      ["finish", { outcome: "succeeded", reason: "first" }],
+      ["finish", { outcome: "succeeded", reason: "second" }],
+    ),
+    turn(["finish", { outcome: "succeeded", reason: "really done" }]),
   ]);
   expect(result).toBe("really done");
   expect(station.commands).toHaveLength(0);
@@ -369,27 +368,160 @@ test("finish must be alone, so the rest of its turn is refused", async () => {
 test("a turn without tool calls gets a nudge observation", async () => {
   const { conversation } = await runLoop([
     turn(),
-    turn(["finish", { reason: "ok" }]),
+    turn([
+      "finish",
+      { outcome: "failed", reason: "Could not complete the task" },
+    ]),
   ]);
   const nudge = conversation.received[0];
   expect(nudge?.kind).toBe("observation");
   expect(nudge?.observation?.text).toContain(
-    "Call a tool: action_sequence, preview_pose, update_plan, observe, stop or finish.",
+    "Call a tool: run_job, preview_pose, update_plan, observe_robot, stop or finish.",
   );
+  const taskIds = new Set(
+    station.historyEvents.map((entry) => entry["task_id"]),
+  );
+  expect(taskIds.size).toBe(1);
+  expect(station.historyEvents.map((entry) => entry["event"])).toEqual([
+    expect.objectContaining({ kind: "task_started" }),
+    expect.objectContaining({ kind: "model_turn", tool_calls: [] }),
+    expect.objectContaining({
+      kind: "model_turn",
+      tool_calls: [expect.objectContaining({ name: "finish" })],
+    }),
+    expect.objectContaining({ kind: "tool_result" }),
+    expect.objectContaining({ kind: "task_finished", outcome: "failed" }),
+  ]);
 });
 
 test("a run can finish after more than 20 model turns by default", async () => {
   const { result, incomplete } = await runLoop([
     ...Array.from({ length: 20 }, () => turn()),
-    turn(["finish", { reason: "finished after 20 turns" }]),
+    turn([
+      "finish",
+      { outcome: "succeeded", reason: "finished after 20 turns" },
+    ]),
   ]);
   expect(result).toBe("finished after 20 turns");
   expect(incomplete).toBe(false);
 });
 
+test("jobs from one model turn carry its recorded task and turn IDs", async () => {
+  await runLoop(
+    [
+      turn(
+        ["run_job", { steps: [{ gripper_opening: 0.75 }] }],
+        ["run_job", { steps: [{ gripper_opening: 0.25 }] }],
+      ),
+      turn(["finish", { outcome: "succeeded", reason: "ok" }]),
+    ],
+    { cameras: [] },
+  );
+  const captured = station.historyEvents[1] as {
+    task_id: string;
+    event: { turn_id: string; tool_calls: { tool_call_id: string }[] };
+  };
+  const expected = captured.event.tool_calls.map(({ tool_call_id }) =>
+    expect.objectContaining({
+      task_id: captured.task_id,
+      turn_id: captured.event.turn_id,
+      tool_call_id,
+      trace: expect.objectContaining({ traceparent: expect.any(String) }),
+    }),
+  );
+  expect(
+    [...station.jobSubmissions.values()].map((job) => job["trace_context"]),
+  ).toEqual(expected);
+});
+
+test("TypeScript job dispatches inherit active trace context unless supplied explicitly", async () => {
+  const active = {
+    traceId: "11223344556677889900aabbccddeeff",
+    spanId: "1122334455667788",
+    traceFlags: TraceFlags.SAMPLED,
+  };
+  const inherited = `00-${active.traceId}-${active.spanId}-01`;
+  const explicit = "00-00112233445566778899aabbccddeeff-0011223344556677-01";
+  const connection = createRuaClient("http://station", "agent");
+  connection.start();
+  try {
+    await station.run(
+      context.with(trace.setSpanContext(context.active(), active), async () => {
+        const lease = await connection.acquireLease("trace inheritance");
+        try {
+          const job = {
+            steps: [
+              {
+                arms: {
+                  follower: { gripper_opening: 0.5, max_joint_speed: null },
+                },
+              },
+            ],
+            expected_revisions: {},
+          };
+          const run = await lease.startJobExecution(job);
+          await lease.continueJobExecution(run.id, job);
+          await lease.startCompiledJobExecution("compilation");
+          const explicitContext = {
+            trace: { traceparent: explicit, tracestate: null },
+          };
+          await lease.startJobExecution(job, undefined, {
+            traceContext: explicitContext,
+          });
+          await lease.continueJobExecution(
+            run.id,
+            job,
+            undefined,
+            explicitContext,
+          );
+          await lease.startCompiledJobExecution(
+            "compilation",
+            {},
+            undefined,
+            explicitContext,
+          );
+          await lease.startJobExecution(job, undefined, {
+            traceContext: {
+              task_id: "task",
+              turn_id: "turn",
+              tool_call_id: "call",
+            },
+          });
+        } finally {
+          await lease.return();
+        }
+      }),
+    );
+    expect(
+      [...station.jobSubmissions.values()].map(
+        (submission) => submission["trace_context"],
+      ),
+    ).toEqual([
+      ...[inherited, inherited, inherited, explicit, explicit, explicit].map(
+        (traceparent) =>
+          expect.objectContaining({
+            trace: { traceparent, tracestate: null },
+          }),
+      ),
+      expect.objectContaining({
+        task_id: "task",
+        turn_id: "turn",
+        tool_call_id: "call",
+        trace: { traceparent: inherited, tracestate: null },
+      }),
+    ]);
+  } finally {
+    connection.close();
+  }
+});
+
 test("a model that keeps replying without an outcome ends at an explicit turn limit", async () => {
   const { result, incomplete } = await runLoop(
-    [turn(), turn(), turn(["finish", { reason: "too late" }])],
+    [
+      turn(),
+      turn(),
+      turn(["finish", { outcome: "succeeded", reason: "too late" }]),
+    ],
     { maxModelTurns: 2 },
   );
   expect(incomplete).toBe(true);
@@ -432,7 +564,7 @@ test("an observation that went stale gets error results and a fresh observation,
       station.emitState();
       return turn(["stop", {}]);
     },
-    turn(["finish", { reason: "recovered" }]),
+    turn(["finish", { outcome: "succeeded", reason: "recovered" }]),
   ]);
   expect(result).toBe("recovered");
   expect(station.commands).toHaveLength(0);
@@ -468,7 +600,9 @@ test("losing the lease ends the run without stopping the recording", async () =>
 });
 
 test("a normal finish stops the recording the run started", async () => {
-  await runLoop([turn(["finish", { reason: "ok" }])], { record: true });
+  await runLoop([turn(["finish", { outcome: "succeeded", reason: "ok" }])], {
+    record: true,
+  });
   expect(station.requests).toContain("POST /recording/stop-for-lease");
 });
 
@@ -492,7 +626,7 @@ test("cancelling stops the arm and leaves the recording running", async () => {
 });
 
 test("cancellation returns the lease while a model request is still pending", async () => {
-  const connection = createStationConnection("http://station", "agent");
+  const connection = createRuaClient("http://station", "agent");
   connection.start();
   const abort = new AbortController();
   let completeModelTurn: () => void = () => {};
@@ -504,7 +638,7 @@ test("cancellation returns the lease while a model request is still pending", as
     });
   const running = drive(
     config,
-    { connection, stationUrl: "http://station" },
+    { connection, serverUrl: "http://station" },
     { signal: abort.signal, openConversation: () => conversation },
   );
   try {
@@ -536,7 +670,7 @@ test.each([
 ] as const)(
   "records the requested %s estimate when Claude omits speed",
   async (inferenceMode, estimate) => {
-    const response = turn(["finish", { reason: "done" }]);
+    const response = turn(["finish", { outcome: "succeeded", reason: "done" }]);
     if (response.usage === null) throw new Error("Expected token usage");
     response.usage.model = "claude-fable-5-2";
     response.usage.cachedInputTokens = 0;
@@ -553,12 +687,12 @@ test.each([
 
 test("a history-only observe returns its result without another live capture", async () => {
   const { conversation } = await runLoop([
-    turn(["observe", { source: "last_sequence" }]),
-    turn(["finish", { reason: "no retained sequence" }]),
+    turn(["observe_robot", { source: "last_job_run" }]),
+    turn(["finish", { outcome: "succeeded", reason: "no retained sequence" }]),
   ]);
   const review = resultsOf(conversation.received[0]);
   expect(review.errors).toEqual([true]);
-  expect(review.texts[0]).toContain("No sequence image history is available");
+  expect(review.texts[0]).toContain("No job image history is available");
   expect(review.observation).toBeUndefined();
   expect(
     station.requests.filter((request) => request.includes("/observations")),

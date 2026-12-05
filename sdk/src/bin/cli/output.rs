@@ -11,7 +11,7 @@ pub enum Failure {
         error: Error,
         holder: Option<Box<LeaseStatus>>,
     },
-    ActionSequenceStopped {
+    JobRunStopped {
         detail: String,
         record: Value,
     },
@@ -57,7 +57,7 @@ impl Failure {
     pub fn exit_code(&self) -> ExitCode {
         ExitCode::from(match self {
             Self::Usage(_) => 2,
-            Self::Io(_) | Self::ActionSequenceStopped { .. } | Self::Rejected { .. } => 1,
+            Self::Io(_) | Self::JobRunStopped { .. } | Self::Rejected { .. } => 1,
             Self::Sdk { error, .. } => match error {
                 Error::Connection(_) | Error::Timeout(_) => 3,
                 Error::LeaseHeldElsewhere(_) => 4,
@@ -92,7 +92,7 @@ impl Failure {
                 put("kind", json!("usage"));
                 put("detail", json!(detail));
             }
-            Self::ActionSequenceStopped { detail, record } => {
+            Self::JobRunStopped { detail, record } => {
                 put("kind", json!("incomplete"));
                 put("detail", json!(detail));
                 if let Some(id) = record.get("id") {

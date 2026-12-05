@@ -62,7 +62,7 @@ fn acquire(address: SocketAddr, instance: &str, label: &str, take: bool) -> Valu
         "POST",
         "/leases",
         Some(&json!({
-            "request_id": uuid::Uuid::new_v4().to_string(), "station_instance_id": instance,
+            "request_id": uuid::Uuid::new_v4().to_string(), "server_instance_id": instance,
             "request": {"holder":"agent", "label":label}, "take":take
         })),
     );
@@ -77,7 +77,7 @@ fn submit(address: SocketAddr, instance: &str, token: &str, arm: &str, command: 
         "POST",
         "/commands",
         Some(&json!({
-            "operation_id":operation_id, "station_instance_id":instance,
+            "operation_id":operation_id, "server_instance_id":instance,
             "lease_token":token, "arm":arm, "command":command
         })),
     );

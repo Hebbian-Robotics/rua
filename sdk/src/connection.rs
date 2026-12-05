@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use hebbian_contracts::{
-    ActionSequenceRecord, ArmRecord, Event, Frame, LiveRun, MAX_RUN_REPLAY_RECORDS, RunEvent,
-    ServerMessage, StationEventSnapshot, StationState, TraceSpan, UnixNanos,
+    ArmRecord, Event, Frame, JobRun, LiveRun, MAX_RUN_REPLAY_RECORDS, RobotState, RunEvent,
+    ServerEventSnapshot, ServerMessage, TraceSpan, UnixNanos,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -131,12 +131,12 @@ pub(crate) struct Inner {
     stream_updates: Option<StreamUpdates>,
     connection_generation: u64,
     event_cursor: Option<String>,
-    pub(crate) state: Option<StationState>,
+    pub(crate) state: Option<RobotState>,
     /// State frames received so far, so a waiter can tell a frame that arrived after
     /// some event from the cached one.
     pub(crate) state_count: u64,
-    pub(crate) action_sequence: Option<ActionSequenceRecord>,
-    pub(crate) action_sequence_revision: u64,
+    pub(crate) job_run: Option<JobRun>,
+    pub(crate) job_run_revision: u64,
     records: HashMap<hebbian_contracts::CommandId, ArmRecord>,
     record_order: VecDeque<hebbian_contracts::CommandId>,
     lease_state: LeaseState,
@@ -214,10 +214,10 @@ impl Inner {
     }
 
     fn keep_frame(&mut self, arm: &str, frame: &Frame) {
-        if frame.seq.is_some_and(|action_sequence| {
+        if frame.seq.is_some_and(|frame_sequence| {
             self.resume_after
                 .get(arm)
-                .is_some_and(|previous| action_sequence <= *previous)
+                .is_some_and(|previous| frame_sequence <= *previous)
         }) {
             return;
         }
@@ -259,7 +259,7 @@ impl Inner {
 
 struct StreamUpdates {
     run: broadcast::Sender<RunUpdate>,
-    action_sequence: watch::Sender<Option<ActionSequenceRecord>>,
+    job_run: watch::Sender<Option<JobRun>>,
 }
 
 pub(crate) struct Shared {
@@ -277,7 +277,7 @@ impl Shared {
                 stream_updates: Some(StreamUpdates {
                     // WHY: Leave room for live events that arrive while the caller finishes connecting.
                     run: broadcast::channel(MAX_RUN_REPLAY_RECORDS * 2).0,
-                    action_sequence: watch::channel(None).0,
+                    job_run: watch::channel(None).0,
                 }),
                 run_after,
                 ..Inner::default()
@@ -296,13 +296,11 @@ impl Shared {
         })
     }
 
-    pub(crate) fn subscribe_action_sequence(
-        &self,
-    ) -> watch::Receiver<Option<ActionSequenceRecord>> {
+    pub(crate) fn subscribe_job_run(&self) -> watch::Receiver<Option<JobRun>> {
         self.read(|inner| {
             inner.stream_updates.as_ref().map_or_else(
-                || watch::channel(inner.action_sequence.clone()).1,
-                |updates| updates.action_sequence.subscribe(),
+                || watch::channel(inner.job_run.clone()).1,
+                |updates| updates.job_run.subscribe(),
             )
         })
     }
@@ -547,7 +545,7 @@ impl Shared {
                         if retry_without_cursor == Some(true) {
                             continue 'snapshot;
                         }
-                        return Err("Station event replay requires a snapshot".into());
+                        return Err("Server event replay requires a snapshot".into());
                     }
                 }
             }
@@ -566,12 +564,12 @@ impl Shared {
             return Ok(StreamUpdate::SnapshotRequired);
         }
         if kind == "snapshot" {
-            let snapshot: StationEventSnapshot<Incoming> = serde_json::from_str(data)
+            let snapshot: ServerEventSnapshot<Incoming> = serde_json::from_str(data)
                 .map_err(|error| format!("Invalid station snapshot: {error}"))?;
-            let StationEventSnapshot {
+            let ServerEventSnapshot {
                 items,
                 run_sequence,
-                station_instance_id,
+                server_instance_id,
                 ..
             } = snapshot;
             self.update_stream(|inner| {
@@ -580,7 +578,7 @@ impl Shared {
                 inner.record_order.clear();
                 inner.resume_after.clear();
                 inner.run_after.get_or_insert(run_sequence);
-                inner.run_instance.get_or_insert(station_instance_id);
+                inner.run_instance.get_or_insert(server_instance_id);
             });
             for item in items {
                 self.receive(item);
@@ -626,19 +624,19 @@ impl Shared {
                     inner.state_count += 1;
                 });
             }
-            ServerMessage::ActionSequenceState { action_sequence } => {
+            ServerMessage::JobRunState { job_run } => {
                 let sender = self
                     .update_stream(|inner| {
-                        inner.action_sequence.clone_from(&action_sequence);
-                        inner.action_sequence_revision += 1;
+                        inner.job_run.clone_from(&job_run);
+                        inner.job_run_revision += 1;
                         inner
                             .stream_updates
                             .as_ref()
-                            .map(|updates| updates.action_sequence.clone())
+                            .map(|updates| updates.job_run.clone())
                     })
                     .flatten();
                 if let Some(sender) = sender {
-                    sender.send_replace(action_sequence);
+                    sender.send_replace(job_run);
                 }
             }
             ServerMessage::Frame { arm, frame } => {
@@ -695,7 +693,7 @@ impl Shared {
                 self.publish_run_update(RunUpdate::Snapshot(run));
             }
             ServerMessage::Hello { .. }
-            | ServerMessage::ActionSequenceAccepted { .. }
+            | ServerMessage::JobAccepted { .. }
             | ServerMessage::Lease { .. }
             | ServerMessage::CommandAnswer { .. }
             | ServerMessage::PreviewAnswer { .. }

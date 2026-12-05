@@ -85,7 +85,7 @@ export function decideStart(
       kind: "blocked",
       reason:
         armNames.length === 0
-          ? "Waiting for the station's arms."
+          ? "Waiting for the robot's arms."
           : "Choose an arm.",
     };
   if (!form.provider)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from hebbian_rua import RobotTools, StationClient
+from hebbian_rua import RobotTools, RuaClient
 from hebbian_rua.client.contract.station_api import ObservationRequest
 from hebbian_rua.client.llm.recovery import capture_when_ready
 from hebbian_rua.client.station_types import LeaseLost
@@ -44,7 +44,7 @@ def test_recovery_discards_a_capture_from_an_old_arm_revision(
         ) as station:
             station.grant_lease.set()
             async with (
-                StationClient(station.url) as client,
+                RuaClient(station.url) as client,
                 client.holding_lease("recovery test") as lease,
                 asyncio.timeout(5),
                 asyncio.TaskGroup() as tasks,
@@ -90,7 +90,7 @@ def test_recovery_rejects_capture_for_arm_missing_from_live_state() -> None:
         ) as station:
             station.grant_lease.set()
             async with (
-                StationClient(station.url) as client,
+                RuaClient(station.url) as client,
                 client.holding_lease("recovery test") as lease,
                 asyncio.timeout(5),
             ):
@@ -114,8 +114,8 @@ def test_waiting_for_observation_times_out_and_detects_lease_takeover(
                 arms=[ARM], required_cameras=["unavailable_test_camera"]
             )
             async with (
-                StationClient(station.server) as client,
-                StationClient(station.server) as replacement,
+                RuaClient(station.server) as client,
+                RuaClient(station.server) as replacement,
                 client.holding_lease(
                     "observation wait", required_cameras=["unavailable_test_camera"]
                 ) as lease,

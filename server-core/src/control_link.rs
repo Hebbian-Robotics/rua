@@ -354,6 +354,10 @@ impl LinkHandle {
         self.shared.lease.status(Instant::now())
     }
 
+    pub(crate) fn job_operator(&self, token: &str) -> Option<hebbian_contracts::JobOperator> {
+        self.shared.lease.job_operator(token)
+    }
+
     #[must_use]
     pub(crate) fn fixed_joint_origins(&self) -> &[FixedJointOrigin] {
         &self.shared.fixed_joint_origins
@@ -560,7 +564,7 @@ impl LinkHandle {
         self.shared.lease.retain(Some(token), Instant::now())
     }
 
-    // INVARIANT: Release a current lease and cancel its action sequences under the lease lock.
+    // INVARIANT: Release a current lease and cancel its jobs under the lease lock.
     pub(crate) fn release_lease_with(
         &self,
         token: &str,

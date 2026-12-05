@@ -13,7 +13,7 @@ export interface StationEvent {
 
 const stationMessageEnvelope = z.object({ kind: z.string() });
 const snapshotEnvelope = z.object({
-  station_instance_id: z.string().optional(),
+  server_instance_id: z.string().optional(),
   run_sequence: z.int().nonnegative(),
   items: z.array(z.unknown()),
 });
@@ -55,7 +55,7 @@ export function parseStationEvent(event: StationEvent) {
       return {
         kind: "snapshot",
         runSequence: snapshot.run_sequence,
-        stationInstanceId: snapshot.station_instance_id,
+        stationInstanceId: snapshot.server_instance_id,
         messages: snapshot.items.map(parseStationMessage),
       } as const;
     }

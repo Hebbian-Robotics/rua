@@ -263,7 +263,7 @@ async fn verify_continuation_and_revision(
         &[
             "--expected-revision",
             &format!("{ARM}={different_revision}"),
-            "action-sequence",
+            "job",
             "run",
             source_path.to_str().unwrap(),
         ],
@@ -308,13 +308,7 @@ async fn sequence_camera_history_is_saved_after_a_run() -> TestResult {
     assert_eq!(cli(&station.url, &["enable", ARM]).await.code(), Some(0));
     let run = cli(
         &station.url,
-        &[
-            "action-sequence",
-            "run",
-            source.to_str().unwrap(),
-            "--camera",
-            "front",
-        ],
+        &["job", "run", source.to_str().unwrap(), "--camera", "front"],
     )
     .await;
     assert_eq!(
@@ -330,13 +324,7 @@ async fn sequence_camera_history_is_saved_after_a_run() -> TestResult {
     for _ in 0..50 {
         let fetched = cli(
             &station.url,
-            &[
-                "action-sequence",
-                "images",
-                id,
-                "--output",
-                output.to_str().unwrap(),
-            ],
+            &["job", "images", id, "--output", output.to_str().unwrap()],
         )
         .await;
         assert_eq!(
@@ -535,7 +523,7 @@ async fn preview_poses_answers_every_pose_in_order() -> TestResult {
     );
     let native = cli(
         &station.url,
-        &["preview-poses", ARM, "--input-station", &path],
+        &["preview-poses", ARM, "--input-native", &path],
     )
     .await;
     assert_eq!(native.code(), Some(0));
@@ -560,7 +548,7 @@ async fn preview_poses_answers_every_pose_in_order() -> TestResult {
         )?;
         let rejected = cli(
             &station.url,
-            &["preview-poses", ARM, "--input-station", &path],
+            &["preview-poses", ARM, "--input-native", &path],
         )
         .await;
         assert_eq!(rejected.code(), Some(2));
@@ -599,7 +587,7 @@ async fn a_timed_action_sequence_runs_from_a_model_unit_file() -> TestResult {
     )?;
     let run = cli(
         &station.url,
-        &["--raw", "action-sequence", "run", &file.to_string_lossy()],
+        &["--raw", "job", "run", &file.to_string_lossy()],
     )
     .await;
     assert_eq!(
@@ -608,13 +596,9 @@ async fn a_timed_action_sequence_runs_from_a_model_unit_file() -> TestResult {
         "{}",
         String::from_utf8_lossy(&run.output.stderr)
     );
-    let record: hebbian_rua::contracts::ActionSequenceRecord =
-        serde_json::from_value(run.stdout_json())?;
-    assert_eq!(
-        record.phase,
-        hebbian_rua::contracts::ActionSequencePhase::Completed
-    );
-    let hebbian_rua::contracts::ActionSequenceArmAction::Move {
+    let record: hebbian_rua::contracts::JobRun = serde_json::from_value(run.stdout_json())?;
+    assert_eq!(record.phase, hebbian_rua::contracts::JobRunPhase::Completed);
+    let hebbian_rua::contracts::ArmCommand::Move {
         at_seconds,
         waypoints,
         ..

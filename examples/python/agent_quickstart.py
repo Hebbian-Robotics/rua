@@ -2,13 +2,20 @@ import asyncio
 import json
 import os
 import sys
-from base64 import b64decode
-from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from base64 import b64encode
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Generator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import replace
 from functools import partial
 from itertools import count
-from pathlib import Path
+from time import time_ns
 from typing import Annotated, Literal, TypedDict, cast
 from uuid import uuid4
 
@@ -26,24 +33,26 @@ from hebbian_rua import (
     RobotToolResult,
     RobotTools,
     RobotToolSpec,
-    StationClient,
-    filter_sequence_actions,
+    RuaClient,
+    filter_job_actions,
 )
 from hebbian_rua.client.contract.station_api import (
-    ActionSequenceRecord,
-    ActionSequenceStopped,
+    AgentHistoryEvent,
     ArmMode,
     CommandOutcomeUnknown,
     CommandRefused,
     ExecutionAuthorityLost,
+    JobRun,
+    JobRunStopped,
+    JobTraceContext,
     RejectionReason,
     RuntimeFailure,
     UncertainAdmission,
 )
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.robot_tools import CallWrapper, CapturedObservation
-from hebbian_rua.client.station_client import commands_parented_to
-from hebbian_rua.client.station_types import LeaseLost
+from hebbian_rua.client.rua_client import commands_parented_to
+from hebbian_rua.client.station_types import LeaseLost, jobs_traced_with
 
 CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 
@@ -107,102 +116,9 @@ def agent_span(
             raise
 
 
-PRIVATE_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-
-
-def request_images(
-    messages: Sequence[object],
-) -> Generator[tuple[str | None, str | None, bytes]]:
-    for message in messages:
-        if not isinstance(message, dict) or not isinstance(
-            message.get("content"), list
-        ):
-            continue
-        camera = tool_call_id = None
-        for part in message["content"]:
-            if not isinstance(part, dict):
-                continue
-            kind = part.get("type")
-            text = part.get("text")
-            if kind in ("text", "input_text") and isinstance(text, str):
-                if text.startswith("Camera: "):
-                    camera = text.removeprefix("Camera: ")
-                elif text.startswith("Images requested by tool call "):
-                    tool_call_id = (
-                        text.partition("\n")[0]
-                        .removeprefix("Images requested by tool call ")
-                        .removesuffix(".")
-                    )
-                continue
-            encoded = part.get("image_url") if kind == "input_image" else None
-            if isinstance(encoded, str):
-                prefix = "data:image/jpeg;base64,"
-                if not encoded.startswith(prefix):
-                    continue
-                encoded = encoded.removeprefix(prefix)
-            elif kind == "image":
-                if isinstance(source := part.get("source"), dict):
-                    if source.get("media_type") == "image/jpeg":
-                        encoded = source.get("data")
-                elif part.get("mime_type") == "image/jpeg":
-                    encoded = part.get("data")
-            if isinstance(encoded, str):
-                yield camera, tool_call_id, b64decode(encoded, validate=True)
-                camera = None
-
-
-class ModelInputCapture:
-    def __init__(self, directory: str) -> None:
-        span_context = trace.get_current_span().get_span_context()
-        run_id = (
-            f"{span_context.trace_id:032x}" if span_context.is_valid else uuid4().hex
-        )
-        self.directory = Path(directory).absolute() / run_id
-        self.announced = False
-
-    async def save(
-        self, messages: Sequence[object], turn: int, span: trace.Span
-    ) -> None:
-        try:
-            manifest = await asyncio.to_thread(self._write, messages, turn)
-        except (OSError, ValueError) as error:
-            print(f"Could not save model input images: {error}", file=sys.stderr)
-            return
-        if manifest is None:
-            return
-        span.set_attribute("hebbian.model_inputs.path", str(manifest))
-        if not self.announced:
-            self.announced = True
-            print(f"Model input images: {self.directory}", file=sys.stderr)
-
-    def _write(self, messages: Sequence[object], turn: int) -> Path | None:
-        images = list(request_images(messages))
-        if not images:
-            return None
-        directory = self.directory / f"turn-{turn:04d}"
-        self.directory.parent.mkdir(parents=True, exist_ok=True)
-        self.directory.mkdir(mode=0o700, exist_ok=True)
-        directory.mkdir(mode=0o700)
-        entries: list[dict[str, str | None]] = []
-        for image_index, (camera, tool_call_id, jpeg) in enumerate(images, start=1):
-            filename = f"{image_index}.jpg"
-            with os.fdopen(
-                os.open(directory / filename, PRIVATE_FILE_FLAGS, 0o600), "wb"
-            ) as image:
-                image.write(jpeg)
-            entries.append(
-                {"file": filename, "camera": camera, "tool_call_id": tool_call_id}
-            )
-        manifest = directory / "index.json"
-        with os.fdopen(
-            os.open(manifest, PRIVATE_FILE_FLAGS, 0o600), "w", encoding="utf-8"
-        ) as index:
-            json.dump({"turn": turn, "images": entries}, index, indent=2)
-        return manifest
-
-
 class FinishArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    outcome: Literal["succeeded", "failed", "unknown"]
     reason: str
 
 
@@ -249,18 +165,18 @@ def recoverable_refusal(data: object) -> bool:
 
 def sequence_outcome_requires_stop(result: RobotToolResult) -> bool:
     if (
-        result.call.name != "action_sequence"
+        result.call.name != "run_job"
         or not result.is_error
         or not isinstance(result.data, dict)
         or result.data.get("status") == "refused"
     ):
         return False
     try:
-        sequence = ActionSequenceRecord.model_validate(result.data)
+        sequence = JobRun.model_validate(result.data)
     except ValidationError:
         return True
     return (
-        isinstance(sequence.phase, ActionSequenceStopped)
+        isinstance(sequence.phase, JobRunStopped)
         and isinstance(
             sequence.phase.failure,
             (UncertainAdmission, RuntimeFailure, ExecutionAuthorityLost),
@@ -287,9 +203,9 @@ def needs_live_observation(call: RobotToolCall) -> bool:
     if call.name in MEMORY_TOOLS or call.name == "preview_pose":
         return False
     return not (
-        call.name == "observe"
+        call.name == "observe_robot"
         and isinstance(call.arguments, dict)
-        and call.arguments.get("source") == "last_sequence"
+        and call.arguments.get("source") == "last_job_run"
     )
 
 
@@ -302,17 +218,103 @@ def next_observation_revisions(
     if not live_results:
         return previous
     # CONSTRAINT: A live observe in a concurrent motion batch can precede motion.
-    if len(live_results) == 1 and live_results[0].call.name == "observe":
+    if len(live_results) == 1 and live_results[0].call.name == "observe_robot":
         return live_results[0].observed_revisions
     return None
 
 
+async def save_agent_history(
+    client: RuaClient, task_id: str, event: dict[str, object]
+) -> None:
+    envelope = AgentHistoryEvent.model_validate(
+        {
+            "event_id": str(uuid4()),
+            "task_id": task_id,
+            "occurred_unix_nano": str(time_ns()),
+            "event": event,
+        }
+    )
+    try:
+        await client.record_agent_history_event(envelope)
+    except Exception as error:
+        print(
+            f"Could not save history event {envelope.event_id}: {error}",
+            file=sys.stderr,
+        )
+
+
 class AgentRobotTools(RobotTools):
-    finish_reason: str | None = None
+    task_id: str | None = None
+    finish: FinishArguments | None = None
     plan: UpdatePlanArguments | None = None
     notes: tuple[str, ...] = ()
-    model_inputs: ModelInputCapture | None = None
     tracer_provider: trace.TracerProvider = trace.NoOpTracerProvider()
+
+    async def save_history(self, event: dict[str, object]) -> None:
+        if self.task_id is not None:
+            await save_agent_history(self.station, self.task_id, event)
+
+    @asynccontextmanager
+    async def record_model_turn(
+        self,
+        *,
+        provider: Provider,
+        model: str,
+        response_id: str,
+        model_input: object,
+        output: object,
+        settings: dict[str, object],
+        calls: Sequence[RobotToolCall],
+        reasoning: Sequence[str],
+    ) -> AsyncGenerator[str]:
+        turn_id = str(uuid4())
+        await self.save_history(
+            {
+                "kind": "model_turn",
+                "turn_id": turn_id,
+                "provider": provider,
+                "model": model,
+                "provider_response_id": response_id,
+                "settings": settings,
+                "input": model_input,
+                "output": output,
+                "reasoning_summary": "\n".join(reasoning) if reasoning else None,
+                "tool_calls": [
+                    {
+                        "tool_call_id": call.call_id,
+                        "name": call.name,
+                        "arguments": call.arguments,
+                    }
+                    for call in calls
+                ],
+            }
+        )
+        with jobs_traced_with(JobTraceContext(task_id=self.task_id, turn_id=turn_id)):
+            yield turn_id
+
+    async def save_tool_results(
+        self, turn_id: str, results: Sequence[RobotToolResult]
+    ) -> None:
+        for result in results:
+            await self.save_history(
+                {
+                    "kind": "tool_result",
+                    "turn_id": turn_id,
+                    "tool_call_id": result.call.call_id,
+                    "result": {
+                        "text": result.text,
+                        "data": result.data,
+                        "is_error": result.is_error,
+                        "halt": result.halt,
+                        "interrupted": result.interrupted,
+                        "observed_revisions": result.observed_revisions,
+                        "cameras": {
+                            name: b64encode(jpeg).decode("ascii")
+                            for name, jpeg in result.cameras.items()
+                        },
+                    },
+                }
+            )
 
     @property
     def tracer(self) -> trace.Tracer:
@@ -483,13 +485,13 @@ class AgentRobotTools(RobotTools):
                     RobotToolResult(call, str(error), is_error=True, data=str(error))
                     for call in calls
                 ]
-            self.finish_reason = arguments.reason
+            self.finish = arguments
             return [
                 RobotToolResult(
                     calls[0],
                     arguments.reason,
                     is_error=False,
-                    data={"finished": True, "reason": arguments.reason},
+                    data={"finished": True, **arguments.model_dump()},
                 )
             ]
 
@@ -514,11 +516,7 @@ async def run_openai(
                 observation = await robot_tools.observe(wait_for_recovery=True)
                 pending_input.append(observation.message)
                 revisions = observation.revisions
-            with agent_span(
-                robot.tracer, "model turn", {"hebbian.turn": turn_number}
-            ) as span:
-                if robot.model_inputs is not None:
-                    await robot.model_inputs.save(pending_input, turn_number, span)
+            with agent_span(robot.tracer, "model turn", {"hebbian.turn": turn_number}):
                 response = await client.responses.create(
                     model=model,
                     instructions=instructions,
@@ -529,13 +527,39 @@ async def run_openai(
                     store=True,
                     prompt_cache_key=prompt_cache_key,
                 )
-            turn = await robot_tools.execute(
-                response, expected_revisions=revisions, include_model_output=False
-            )
+            async with robot.record_model_turn(
+                provider="openai",
+                model=response.model,
+                response_id=response.id,
+                model_input={
+                    "input": pending_input,
+                    "instructions": instructions,
+                    "tools": tools,
+                    "previous_response_id": previous_response_id,
+                },
+                output=response.model_dump(mode="json"),
+                settings={
+                    "model": model,
+                    "context_management": [{"type": "compaction"}],
+                    "store": True,
+                    "prompt_cache_key": prompt_cache_key,
+                },
+                calls=robot_tools.tool_calls(response),
+                reasoning=[
+                    summary.text
+                    for item in response.output
+                    if item.type == "reasoning"
+                    for summary in item.summary
+                ],
+            ) as turn_id:
+                turn = await robot_tools.execute(
+                    response, expected_revisions=revisions, include_model_output=False
+                )
+            await robot.save_tool_results(turn_id, turn.results)
             previous_response_id = response.id
             pending_input = turn.messages
-            if robot.finish_reason is not None:
-                print(robot.finish_reason)
+            if robot.finish is not None:
+                print(robot.finish.reason)
                 return
             must_stop = must_stop_after_tools(turn.results)
             if must_stop or not turn.results:
@@ -571,23 +595,36 @@ async def run_anthropic(
             cache_control={"type": "ephemeral"},
         )
         revisions: Mapping[str, int] | None = None
-        for turn_number in count(1):
+        while True:
             if revisions is None or await robot.observation_is_stale(revisions):
                 observation = await robot_tools.observe(wait_for_recovery=True)
                 pending_input.append(observation.message)
                 revisions = observation.revisions
-            if robot.model_inputs is None:
-                response = await thread.send(*pending_input)
-            else:
-                with agent_span(
-                    robot.tracer, "model turn", {"hebbian.turn": turn_number}
-                ) as span:
-                    await robot.model_inputs.save(pending_input, turn_number, span)
-                    response = await thread.send(*pending_input)
-            turn = await robot_tools.execute(response, expected_revisions=revisions)
+            model_input = {
+                **thread.params,
+                "messages": [*thread.messages, *pending_input],
+                "previous_message_id": thread.previous_message_id,
+            }
+            response = await thread.send(*pending_input)
+            async with robot.record_model_turn(
+                provider="anthropic",
+                model=response.model,
+                response_id=response.id,
+                model_input=model_input,
+                output=response.model_dump(mode="json"),
+                settings={"model": model, "max_tokens": 4096},
+                calls=robot_tools.tool_calls(response),
+                reasoning=[
+                    part.thinking
+                    for part in response.content
+                    if part.type == "thinking" and part.thinking
+                ],
+            ) as turn_id:
+                turn = await robot_tools.execute(response, expected_revisions=revisions)
+            await robot.save_tool_results(turn_id, turn.results)
             pending_input = turn.messages
-            if robot.finish_reason is not None:
-                print(robot.finish_reason)
+            if robot.finish is not None:
+                print(robot.finish.reason)
                 return
             must_stop = must_stop_after_tools(turn.results)
             if must_stop or not turn.results:
@@ -625,11 +662,7 @@ async def run_gemini(
                 observation = await robot_tools.observe(wait_for_recovery=True)
                 pending_input.append(observation.message)
                 revisions = observation.revisions
-            with agent_span(
-                robot.tracer, "model turn", {"hebbian.turn": turn_number}
-            ) as span:
-                if robot.model_inputs is not None:
-                    await robot.model_inputs.save(pending_input, turn_number, span)
+            with agent_span(robot.tracer, "model turn", {"hebbian.turn": turn_number}):
                 response = await client.interactions.create(
                     model=cast(ModelParam, model),
                     stream=False,
@@ -641,11 +674,33 @@ async def run_gemini(
                 )
             if not isinstance(response, Interaction) or not response.id:
                 raise ValueError("Expected a stored, non-streaming Gemini interaction")
-            turn = await robot_tools.execute(response, expected_revisions=revisions)
+            async with robot.record_model_turn(
+                provider="gemini",
+                model=response.model or model,
+                response_id=response.id,
+                model_input={
+                    "input": pending_input,
+                    "system_instruction": instructions,
+                    "tools": tools,
+                    **continuation,
+                },
+                output=response.model_dump(mode="json", by_alias=True),
+                settings={"model": model, "stream": False, "store": True},
+                calls=robot_tools.tool_calls(response),
+                reasoning=[
+                    summary.text
+                    for step in response.steps or ()
+                    if step.type == "thought"
+                    for summary in step.summary or ()
+                    if summary.type == "text" and summary.text
+                ],
+            ) as turn_id:
+                turn = await robot_tools.execute(response, expected_revisions=revisions)
+            await robot.save_tool_results(turn_id, turn.results)
             continuation = {"previous_interaction_id": response.id}
             pending_input = turn.messages
-            if robot.finish_reason is not None:
-                print(robot.finish_reason)
+            if robot.finish is not None:
+                print(robot.finish.reason)
                 return
             must_stop = must_stop_after_tools(turn.results)
             if must_stop or not turn.results:
@@ -661,7 +716,7 @@ def report_stop(should_stop: bool) -> None:
 
 
 async def run_task(
-    station: StationClient,
+    station: RuaClient,
     provider: Provider,
     model: str,
     task: str,
@@ -671,45 +726,70 @@ async def run_task(
     optional_cameras: Sequence[str] = (),
     tracer_provider: trace.TracerProvider,
 ) -> None:
-    async with station.holding_lease(task, required_cameras=cameras) as lease:
-        robot = AgentRobotTools(
-            station, lease, arm_name, cameras, optional_cameras=optional_cameras
-        ).map_tools(filter_sequence_actions(lambda action: action != "joints"))
-        robot.tracer_provider = tracer_provider
-        if directory := os.environ.get("HEBBIAN_RUA_MODEL_INPUTS_DIR"):
-            robot.model_inputs = ModelInputCapture(directory)
-        instructions = (
-            "Use the robot tools to carry out the task. You are operating in a "
-            "supervised development workspace. Operate the configured SO-101 using "
-            "Cartesian targets and gripper actions. Pose targets are in the station "
-            "world frame. In the standard SO-101 layout, +X is forward, +Y is left "
-            "when facing +X, and +Z is up. Camera image directions depend on the camera "
-            "pose. Choose the next useful action for the task. Preview "
-            "answers a specific feasibility question without moving the arm. The loop "
-            "supplies arm state and available camera images after action batches when "
-            "the run continues. Observe can supply an additional view or wait for a "
-            "scene change. For a limited move, pose_limited.advice, when present, "
-            "describes the shortfall, where the arm went, and a reachable alternative. "
-            "A stopped_short move settled outside tolerance. Its completion detail "
-            "describes the remaining error, which does not identify the cause on its "
-            "own. Use the outcome and observations to decide whether to revise the "
-            "target or finish. Use update_plan to replace the task plan and update_notes "
-            "to replace the run's notes. Both may accompany robot tools in the same turn. "
-            "Call finish alone to report the task outcome. "
-            "Robot context: " + json.dumps(await robot.context())
+    task_id = str(uuid4())
+    await save_agent_history(
+        station, task_id, {"kind": "task_started", "description": task}
+    )
+    try:
+        async with station.holding_lease(task, required_cameras=cameras) as lease:
+            robot = AgentRobotTools(
+                station, lease, arm_name, cameras, optional_cameras=optional_cameras
+            ).map_tools(filter_job_actions(lambda action: action != "joints"))
+            robot.tracer_provider = tracer_provider
+            robot.task_id = task_id
+            instructions = (
+                "Use the robot tools to carry out the task. You are operating in a "
+                "supervised development workspace. Operate the configured SO-101 using "
+                "Cartesian targets and gripper actions. Pose targets are in the station "
+                "world frame. In the standard SO-101 layout, +X is forward, +Y is left "
+                "when facing +X, and +Z is up. Camera image directions depend on the camera "
+                "pose. Choose the next useful action for the task. Preview "
+                "answers a specific feasibility question without moving the arm. The loop "
+                "supplies arm state and available camera images after action batches when "
+                "the run continues. Observe can supply an additional view or wait for a "
+                "scene change. For a limited move, pose_limited.advice, when present, "
+                "describes the shortfall, where the arm went, and a reachable alternative. "
+                "A stopped_short move settled outside tolerance. Its completion detail "
+                "describes the remaining error, which does not identify the cause on its "
+                "own. Use the outcome and observations to decide whether to revise the "
+                "target or finish. Use update_plan to replace the task plan and update_notes "
+                "to replace the run's notes. Both may accompany robot tools in the same turn. "
+                "Call finish alone to report the task outcome. "
+                "Robot context: " + json.dumps(await robot.context())
+            )
+            arm = station.arm(arm_name)
+            if (await arm.state()).mode != ArmMode.holding:
+                enabled = await arm.enable()
+                if not enabled.completed:
+                    raise RuntimeError(f"Could not enable the arm: {enabled}")
+            match provider:
+                case "openai":
+                    await run_openai(robot, task, model, instructions)
+                case "anthropic":
+                    await run_anthropic(robot, task, model, instructions)
+                case "gemini":
+                    await run_gemini(robot, task, model, instructions)
+    except asyncio.CancelledError:
+        await save_agent_history(
+            station, task_id, {"kind": "task_finished", "outcome": "abandoned"}
         )
-        arm = station.arm(arm_name)
-        if (await arm.state()).mode != ArmMode.holding:
-            enabled = await arm.enable()
-            if not enabled.completed:
-                raise SystemExit(f"Could not enable the arm: {enabled}")
-        match provider:
-            case "openai":
-                await run_openai(robot, task, model, instructions)
-            case "anthropic":
-                await run_anthropic(robot, task, model, instructions)
-            case "gemini":
-                await run_gemini(robot, task, model, instructions)
+        raise
+    except Exception as error:
+        await save_agent_history(
+            station,
+            task_id,
+            {"kind": "task_finished", "outcome": "failed", "detail": str(error)},
+        )
+        raise
+    await save_agent_history(
+        station,
+        task_id,
+        {
+            "kind": "task_finished",
+            "outcome": robot.finish.outcome if robot.finish is not None else "unknown",
+            "detail": robot.finish.reason if robot.finish is not None else None,
+        },
+    )
 
 
 def configured_api_key(
@@ -751,7 +831,7 @@ async def main(
         ),
     ] = (),
     server: Annotated[
-        str | None, Parameter(help="Station URL. Overrides HEBBIAN_STATION_URL.")
+        str | None, Parameter(help="RUA server URL. Overrides HEBBIAN_RUA_SERVER_URL.")
     ] = None,
     media_server: Annotated[
         str | None, Parameter(help="Media URL. Overrides HEBBIAN_MEDIA_SERVER.")
@@ -788,7 +868,7 @@ async def main(
         span_context = span.get_span_context()
         if span_context.is_valid:
             print(f"Trace ID: {span_context.trace_id:032x}", file=sys.stderr)
-        async with StationClient(server, media_server=media_server) as station:
+        async with RuaClient(server, media_server=media_server) as station:
             try:
                 arm_name = await station.resolve_arm_name(arm)
             except ValueError as error:

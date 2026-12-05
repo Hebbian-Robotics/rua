@@ -1,4 +1,4 @@
-import type { StationState, TraceContext } from "./station-types.js";
+import type { RobotState, TraceContext } from "./station-types.js";
 
 export interface RobotToolCall {
   id: string;
@@ -18,12 +18,12 @@ export interface RobotToolResult {
   interrupted: boolean;
   /** Images explicitly requested by an observe call, labelled for model messages. */
   cameras?: Record<string, Uint8Array>;
-  sequenceImages?: SequenceImageHistory;
+  jobImages?: JobImageHistory;
 }
 
 export interface RobotObservation {
   /** Complete station state in original units and precision. */
-  data: StationState;
+  data: RobotState;
   text: string;
   cameras: Record<string, Uint8Array>;
   /** Each arm's revision when observed; commands carry it as `expected_revision`. */
@@ -42,11 +42,17 @@ export interface ObservationText {
  */
 export type ToolCallWrapper = (
   call: RobotToolCall,
-  run: (traceContext?: TraceContext) => Promise<RobotToolResult>,
+  run: (
+    traceContext?: TraceContext,
+    historyContext?: Pick<
+      import("./rua-client.js").JobTraceContext,
+      "task_id" | "turn_id"
+    >,
+  ) => Promise<RobotToolResult>,
 ) => Promise<RobotToolResult>;
 
-/** A camera sample retrieved during a model action sequence; timing is measured at the station. */
-export interface SequenceImage {
+/** A camera sample retrieved during a model job; timing is measured at the station. */
+export interface JobImage {
   camera: string;
   jpeg: Uint8Array;
   retrievedBetweenUnixSeconds: readonly [number, number];
@@ -55,9 +61,9 @@ export interface SequenceImage {
 }
 
 /** Bounded visual evidence, independent of station recording and motion outcomes. */
-export interface SequenceImageHistory {
+export interface JobImageHistory {
   callId: string;
-  images: readonly SequenceImage[];
+  images: readonly JobImage[];
   missedSamples: number;
   truncated: boolean;
 }

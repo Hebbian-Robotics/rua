@@ -16,7 +16,7 @@ from hebbian_rua import (
     RobotToolConfiguration,
     RobotToolResult,
     RobotTools,
-    StationClient,
+    RuaClient,
     default_formatter,
 )
 from hebbian_rua.client.llm.anthropic import (
@@ -52,13 +52,13 @@ def openai_response(*, incomplete: bool = False) -> Response:
                 {
                     "type": "function_call",
                     "call_id": "first",
-                    "name": "observe",
+                    "name": "observe_robot",
                     "arguments": "{}",
                 },
                 {
                     "type": "function_call",
                     "call_id": "second",
-                    "name": "observe",
+                    "name": "observe_robot",
                     "arguments": "{}",
                 },
                 {
@@ -87,8 +87,18 @@ def anthropic_response(*, incomplete: bool = False) -> Message:
                     "thinking": "Inspect the robot",
                     "signature": "thinking-signature",
                 },
-                {"type": "tool_use", "id": "first", "name": "observe", "input": {}},
-                {"type": "tool_use", "id": "second", "name": "observe", "input": {}},
+                {
+                    "type": "tool_use",
+                    "id": "first",
+                    "name": "observe_robot",
+                    "input": {},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "second",
+                    "name": "observe_robot",
+                    "input": {},
+                },
                 {
                     "type": "tool_use",
                     "id": "invalid",
@@ -117,12 +127,14 @@ def gemini_response(*, incomplete: bool = False) -> types.GenerateContentRespons
                         ),
                         types.Part(
                             function_call=types.FunctionCall(
-                                id="first", name="observe", args={}
+                                id="first", name="observe_robot", args={}
                             )
                         ),
                         # CONSTRAINT: Older Gemini models can omit IDs, even for repeated tool names.
                         types.Part(
-                            function_call=types.FunctionCall(name="observe", args={})
+                            function_call=types.FunctionCall(
+                                name="observe_robot", args={}
+                            )
                         ),
                         types.Part(
                             function_call=types.FunctionCall(
@@ -144,7 +156,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
         async with scripted_http_station() as station:
             station.grant_lease.set()
             async with (
-                StationClient(station.url) as client,
+                RuaClient(station.url) as client,
                 client.holding_lease("provider adapter test") as lease,
             ):
                 selected_images = {
@@ -176,13 +188,13 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                     "follower",
                     configuration=RobotToolConfiguration(
                         tools=(
-                            "action_sequence",
+                            "run_job",
                             "preview_pose",
                             "move_arms",
                             "set_arm_gripper",
                             "rehome",
                             "stop",
-                            "observe",
+                            "observe_robot",
                         )
                     ),
                 ).with_output_formatter(custom_formatter)
@@ -323,7 +335,9 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                             None,
                             "invalid",
                         ]
-                        assert outputs[0]["name"] == outputs[1]["name"] == "observe"
+                        assert (
+                            outputs[0]["name"] == outputs[1]["name"] == "observe_robot"
+                        )
                         assert "error" in outputs[-1]["response"]
                         assert (
                             messages[-1]["parts"][1]["text"]
@@ -357,7 +371,7 @@ def test_stored_provider_turn_sends_only_new_results_and_camera_frames(
         async with scripted_http_station() as station:
             station.grant_lease.set()
             async with (
-                StationClient(station.url) as client,
+                RuaClient(station.url) as client,
                 client.holding_lease("stored provider adapter test") as lease,
             ):
 
@@ -422,8 +436,8 @@ def test_stored_provider_turn_sends_only_new_results_and_camera_frames(
                                             "arguments": {},
                                         }
                                         for call_id, name in (
-                                            ("first", "observe"),
-                                            ("second", "observe"),
+                                            ("first", "observe_robot"),
+                                            ("second", "observe_robot"),
                                             ("invalid", "set_arm_gripper"),
                                         )
                                     ],
@@ -466,7 +480,7 @@ def test_turn_stops_for_faults_and_uncertain_execution(
     halt: bool, interrupted: bool, should_stop: bool
 ) -> None:
     result = RobotToolResult(
-        RobotToolCall("call", "observe", {}),
+        RobotToolCall("call", "observe_robot", {}),
         "error",
         data="error",
         is_error=True,

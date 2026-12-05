@@ -16,7 +16,13 @@ const planStepSchema = z.object({
 });
 type PlanStep = z.infer<typeof planStepSchema>;
 
-export const finishInputSchema = z.object({ reason: z.string() }).strict();
+export const finishInputSchema = z
+  .object({
+    outcome: z.enum(["succeeded", "failed", "unknown"]),
+    reason: z.string(),
+  })
+  .strict();
+export type FinishInput = z.infer<typeof finishInputSchema>;
 
 export const updatePlanInputSchema = z
   .object({
@@ -102,7 +108,8 @@ export const AGENT_TOOLS: ToolSpec[] = [
   },
   {
     name: FINISH_TOOL,
-    description: "End the run.",
+    description:
+      "End the run and report the task outcome. Use unknown when you cannot verify it.",
     parametersSchema: jsonSchema(finishInputSchema),
   },
 ];

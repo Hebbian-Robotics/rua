@@ -249,6 +249,8 @@ pub enum Command {
         joint_speed: Option<JointSpeed>,
         stream_command_id: Option<crate::CommandId>,
     },
+    /// Brake and hold at the end of an explicitly released stream.
+    FinishStream { stream_command_id: crate::CommandId },
     /// Reach this tool pose with the learned policy; later goals carry the id.
     #[schemars(title = "StreamPoseCommand")]
     StreamPose {

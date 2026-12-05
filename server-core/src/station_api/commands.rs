@@ -7,9 +7,9 @@ use crate::control_link::LinkHandle;
 use crate::corner_path::StopRequiredWaypoints;
 use crate::planning::Planner;
 use hebbian_contracts::{
-    ArmMode, Command, CompiledArmAction, CompiledGoal, CompiledSequenceWaypoint, GripperOpening,
+    ArmMode, Command, CompiledArmCommand, CompiledGoal, CompiledWaypoint, GripperOpening,
     JointSpeed, MoveArmsCommand, PlannedMotion, PoseOrientation, PoseProjection, PreviewPose,
-    RejectionReason, Sample, StationCommand, Waypoint,
+    RejectionReason, RobotCommand, Sample, Waypoint,
 };
 
 use crate::arm::{Rejection, rejection};
@@ -283,16 +283,16 @@ fn prepare_gripper(
 pub(crate) fn arm_command(
     link: &LinkHandle,
     arm: &str,
-    command: StationCommand,
+    command: RobotCommand,
 ) -> Result<Command, Rejection> {
     let movement = match command {
-        StationCommand::Enable => return Ok(Command::Enable),
-        StationCommand::ApproveRecovery => return Ok(Command::ApproveRecovery),
-        StationCommand::Disable => return Ok(Command::Disable),
-        StationCommand::Stop => return Ok(Command::Stop),
-        StationCommand::ClearFault => return Ok(Command::ClearFault),
-        StationCommand::Rehome => StationMovement::Rehome,
-        StationCommand::MoveToJoints {
+        RobotCommand::Enable => return Ok(Command::Enable),
+        RobotCommand::ApproveRecovery => return Ok(Command::ApproveRecovery),
+        RobotCommand::Disable => return Ok(Command::Disable),
+        RobotCommand::Stop => return Ok(Command::Stop),
+        RobotCommand::ClearFault => return Ok(Command::ClearFault),
+        RobotCommand::Rehome => StationMovement::Rehome,
+        RobotCommand::MoveToJoints {
             joints,
             max_joint_speed,
             max_joint_acceleration,
@@ -306,7 +306,7 @@ pub(crate) fn arm_command(
             )
             .map(PreparedMovement::into_command);
         }
-        StationCommand::MoveToPose {
+        RobotCommand::MoveToPose {
             position,
             orientation,
             max_joint_speed,
@@ -325,7 +325,7 @@ pub(crate) fn arm_command(
             )
             .map(PreparedMovement::into_command);
         }
-        StationCommand::StreamJoints {
+        RobotCommand::StreamJoints {
             joints,
             max_joint_speed,
             gripper_opening,
@@ -338,7 +338,7 @@ pub(crate) fn arm_command(
                 StreamAdmission::Start { max_joint_speed },
             );
         }
-        StationCommand::SetGripper {
+        RobotCommand::SetGripper {
             opening,
             max_joint_speed,
         } => {
@@ -364,7 +364,7 @@ fn prepare_waypoint_crossings(
     link: &LinkHandle,
     arm: &str,
     movement: &mut PreparedMovement,
-    waypoints: &[CompiledSequenceWaypoint],
+    waypoints: &[CompiledWaypoint],
     gripper_opening: Option<GripperOpening>,
 ) -> Result<(), ActionPreparationError> {
     let PreparedMovement::Trajectory {
@@ -422,10 +422,19 @@ fn prepare_waypoint_crossings(
 pub(super) fn prepare_compiled_action(
     link: &LinkHandle,
     arm: &str,
-    action: &CompiledArmAction,
+    action: &CompiledArmCommand,
 ) -> Result<PreparedArmAction, ActionPreparationError> {
     match action {
-        CompiledArmAction::Move {
+        CompiledArmCommand::JointStream { .. } => Err(rejection(
+            RejectionReason::InvalidTarget,
+            "A joint stream must be admitted as its own step",
+        )
+        .into()),
+        CompiledArmCommand::Rehome => {
+            let movement = prepare_movement(link, StationMovement::Rehome)?;
+            Ok(PreparedArmAction::movement(arm.to_owned(), movement))
+        }
+        CompiledArmCommand::Move {
             waypoints,
             goal,
             minimum_duration_seconds,
@@ -501,7 +510,7 @@ pub(super) fn prepare_compiled_action(
             };
             Ok(action)
         }
-        CompiledArmAction::Gripper {
+        CompiledArmCommand::Gripper {
             opening,
             max_joint_speed,
         } => {

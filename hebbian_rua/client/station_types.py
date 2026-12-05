@@ -7,12 +7,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import NewType, assert_never
 
-from hebbian_rua.client.contract.arm_commands import StationCommand as StationCommand
+from hebbian_rua.client.contract.arm_commands import RobotCommand as RobotCommand
 from hebbian_rua.client.contract.station_api import (
     CameraListing,
     CommandOutcome,
     CommandRecord,
     CommandRefused,
+    JobTraceContext,
     LeaseStatus,
     TraceContext,
 )
@@ -31,8 +32,51 @@ JointSpeedRadiansPerSecond = NewType("JointSpeedRadiansPerSecond", float)
 # record names the tool call that sent it. The client does not depend on a
 # tracing library: whoever opens the span (a tool call) sets this for its block.
 trace_context_for_commands: ContextVar[TraceContext | None] = ContextVar(
-    "trace_context_for_commands", default=None
+    "trace_context_for_commands"
 )
+
+_job_trace_context: ContextVar[JobTraceContext | None] = ContextVar(
+    "job_trace_context", default=None
+)
+
+
+@contextmanager
+def jobs_traced_with(context: JobTraceContext) -> Generator[None]:
+    """Associate jobs dispatched inside this block with the given task and turn."""
+    token = _job_trace_context.set(context)
+    try:
+        yield
+    finally:
+        _job_trace_context.reset(token)
+
+
+def active_command_trace() -> TraceContext | None:
+    try:
+        return trace_context_for_commands.get()
+    except LookupError:
+        pass
+    try:
+        from opentelemetry.trace.propagation.tracecontext import (
+            TraceContextTextMapPropagator,
+        )
+    except ImportError:
+        return None
+    headers: dict[str, str] = {}
+    TraceContextTextMapPropagator().inject(headers)
+    traceparent = headers.get("traceparent")
+    if traceparent is None:
+        return None
+    return TraceContext(traceparent=traceparent, tracestate=headers.get("tracestate"))
+
+
+def active_job_trace(explicit: JobTraceContext | None = None) -> JobTraceContext | None:
+    metadata = explicit if explicit is not None else _job_trace_context.get()
+    if metadata is not None and metadata.trace is not None:
+        return metadata
+    trace = active_command_trace()
+    if metadata is not None:
+        return metadata.model_copy(update={"trace": trace})
+    return JobTraceContext(trace=trace) if trace is not None else None
 
 
 @contextmanager
@@ -225,14 +269,12 @@ class CameraUnavailable(Exception):
         self.last_error = last_error
 
 
-class ActionSequenceUnavailable(LookupError):
+class JobUnavailable(LookupError):
     """The sequence identifier is unknown or its outcome has expired."""
 
-    def __init__(self, action_sequence_id: str) -> None:
-        self.action_sequence_id = action_sequence_id
-        super().__init__(
-            f"Action sequence {action_sequence_id} is unknown or its result expired"
-        )
+    def __init__(self, job_run_id: str) -> None:
+        self.job_run_id = job_run_id
+        super().__init__(f"Job {job_run_id} is unknown or its result expired")
 
 
 class LeaseLost(Exception):

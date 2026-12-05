@@ -8,12 +8,12 @@ import { type ApiSchemas, apiSchemas } from "./generated/api-schemas.js";
 /** What the viewer sends: fields with defaults may be left out. */
 export type ClientMessage = z.input<typeof apiSchemas>["ClientMessage"];
 export type ServerMessage = ApiSchemas["ServerMessage"];
-export type StationState = ApiSchemas["StationState"];
-export type ArmState = StationState["arms"][number];
+export type RobotState = ApiSchemas["RobotState"];
+export type ArmState = RobotState["arms"][number];
 export type LiveRun = ApiSchemas["LiveRun"];
 export type Interlock = ArmState["interlocks"][number];
 
-export type StationCommand = Extract<
+export type RobotCommand = Extract<
   ClientMessage,
   { kind: "command" }
 >["command"];
@@ -22,11 +22,13 @@ export type MoveArmsCommand = Extract<
   { kind: "move_arms" }
 >["command"];
 export type PreviewPose = Extract<ClientMessage, { kind: "preview" }>["pose"];
-export type ActionSequenceRequest = Extract<
-  ClientMessage,
-  { kind: "start_action_sequence" }
->["action_sequence"];
-export type ActionSequenceRecord = ApiSchemas["ActionSequenceRecord"];
+export type Job = Extract<ClientMessage, { kind: "start_job" }>["job"];
+export type JobStep = Job["steps"][number];
+export type ArmCommand = JobStep["arms"][string];
+export type CompiledJob = ApiSchemas["CompiledJob"];
+export type JobRun = ApiSchemas["JobRun"];
+export type JobContinuation = ApiSchemas["JobContinuation"];
+export type ExecutionTrace = ApiSchemas["ExecutionTrace"];
 export type PoseOrientation = NonNullable<PreviewPose["orientation"]>;
 
 export type CommandAnswer = Extract<
@@ -44,7 +46,7 @@ export type PoseProjection = Extract<
 >["projection"];
 /** A command's record, as the state and the answers carry it. */
 export type CommandRecord = NonNullable<ArmState["last_command"]>;
-export type LeaseStatus = NonNullable<StationState["lease"]>;
+export type LeaseStatus = NonNullable<RobotState["lease"]>;
 export type LeaseHolder = LeaseStatus["holder"];
 export type OnInterruption = LeaseStatus["on_interruption"];
 

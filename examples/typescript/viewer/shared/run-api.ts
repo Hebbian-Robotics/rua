@@ -96,7 +96,6 @@ export const runSchema = z.object({
   request: storedRunRequestSchema,
   phase: runPhaseSchema,
   output: z.array(z.string()),
-  persistenceError: z.string().optional(),
   usage: z
     .object({
       run_id: z.string(),
@@ -128,10 +127,6 @@ export const runEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("snapshot"), run: runSchema }),
   z.object({ type: z.literal("phase"), phase: runPhaseSchema }),
   z.object({ type: z.literal("output"), line: z.string() }),
-  z.object({
-    type: z.literal("persistence_error"),
-    detail: z.string().nullable(),
-  }),
 ]);
 export type RunEvent = z.infer<typeof runEventSchema>;
 

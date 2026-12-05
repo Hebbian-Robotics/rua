@@ -1,6 +1,6 @@
 # Choose what the model sees
 
-The SDK separates the full station payload from the concise text and camera
+The SDK separates the full server payload from the concise text and camera
 images sent to the model. Start with the
 [Python agent example](../examples/python/README.md#run-an-agent).
 
@@ -8,38 +8,38 @@ images sent to the model. Start with the
 
 The concise view keeps measured arm state, command outcomes and limit details.
 A `limited` result can mean the arm reached an endpoint adjusted by the planner.
-Model views use millimetres and degrees. Direct station calls and full payloads
+Model views use millimetres and degrees. Direct server calls and full payloads
 use metres and radians. See the
 [tool input units](../schemas/robot-tool-input-units.json) for argument conversion.
 Motion JSON in the [CLI](../cli/README.md) uses the same unit fields. The
 CLI exposes state and camera snapshots as separate commands. The example
-agent loops can attach observations to tool results and retain sequence
+agent loops can attach observations to tool results and retain job
 images across calls.
 
 When preparing a continuous move fails because of stops or reversals, both
-views keep the station's `stop_required_waypoint_indices` and its guidance for
+views keep the server's `stop_required_waypoint_indices` and its guidance for
 [splitting and revalidating the move](control-model.md#optional-move-timing).
 
 
-## Images during action sequences
+## Images during jobs
 
-When a model tool starts an action sequence with cameras configured, the
-station samples its media companion alongside motion. Slow or unavailable
-cameras can leave gaps. Retrieval times are measured at the station.
+When a model tool starts a job with cameras configured, the
+server samples its media companion alongside motion. Slow or unavailable
+cameras can leave gaps. Retrieval times are measured at the server.
 Capture is independent of recording and does not delay motion.
 
-Use `observe` with `source: "last_sequence"` for the latest captured sequence
+Use `observe_robot` with `source: "last_job_run"` for the latest captured job run
 or `source: "current"` for a fresh observation. Provider adapters attach
 labelled images to their tool replies. The SDKs expose the last retrieved
-history through `sequence_images()` in Python and Rust or `sequenceImages()`
-in TypeScript. The most recently started model sequence submission owns the
+history through `job_images()` in Python and Rust or `jobImages()`
+in TypeScript. The most recently started model job submission owns the
 history selection, even when submission replies arrive out of order.
 
 An HTTP client can opt in by including `capture_cameras` when starting
-`POST /action_sequence`. Read `GET /action_sequence/{id}/images` with the
+`POST /jobs`. Read `GET /job-runs/{id}/images` with the
 returned execution ID, including after reconnecting. The route returns
 `null` when capture is still pending or the history is unavailable.
-The station keeps up to eight active or completed histories. A completed
+The server keeps up to eight active or completed histories. A completed
 history expires after five minutes or when evicted to make room. Each
 response includes up to eight images and 2 MiB of JPEG data.
 
@@ -94,7 +94,7 @@ command.
 
 ## Application data and logging
 
-Log `result.data` or `observation.data` when you need full station payloads.
+Log `result.data` or `observation.data` when you need full server payloads.
 Use `text` and `cameras` to inspect the model-facing view.
 In Python, `capture()` includes the original camera capture metadata.
 

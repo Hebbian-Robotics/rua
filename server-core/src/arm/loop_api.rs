@@ -315,4 +315,10 @@ impl ArmCore {
             .filter(|stream| stream.command_id.as_str() == command_id)
             .is_some_and(|stream| now.duration_since(stream.last_goal_at) > timeout)
     }
+
+    pub(crate) fn stream_finish_requested(&self, command_id: &str) -> bool {
+        self.stream.as_ref().is_some_and(|stream| {
+            stream.command_id.as_str() == command_id && stream.finish_requested
+        })
+    }
 }

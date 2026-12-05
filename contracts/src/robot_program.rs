@@ -9,14 +9,14 @@ use crate::{ArmRecord, GripperOpening, JointSpeed, PoseOrientation};
 /// The final pose or joint configuration where this move settles.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ActionSequenceGoal {
-    #[schemars(title = "ActionSequenceJointsMovement")]
+pub enum JobMoveGoal {
+    #[schemars(title = "JobJointsGoal")]
     Joints {
         joints: Vec<f64>,
         #[serde(default)]
         max_joint_speed: Option<f64>,
     },
-    #[schemars(title = "ActionSequencePoseMovement")]
+    #[schemars(title = "JobPoseGoal")]
     Pose {
         position: [f64; 3],
         orientation: PoseOrientation,
@@ -28,7 +28,7 @@ pub enum ActionSequenceGoal {
 /// An intermediate configuration along one continuous move.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ActionSequenceWaypoint {
+pub struct JobWaypoint {
     pub at: CompiledGoal,
     /// Earliest reference crossing in seconds from the start of this move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,17 +40,29 @@ pub struct ActionSequenceWaypoint {
     pub gripper_opening: Option<GripperOpening>,
 }
 
-/// An arm action must name a goal or gripper opening. When both are present they start together.
+/// An arm command can move, set a gripper opening, or return to the saved home pose.
+/// A move with a gripper opening starts both resources together.
 /// The compiler validates the opening and motion limits with step and arm context.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
-pub enum ActionSequenceArmAction {
-    #[schemars(title = "ActionSequenceMove")]
+pub enum ArmCommand {
+    #[schemars(title = "JobRehome")]
+    Rehome { kind: RehomeKind },
+    #[schemars(title = "JobJointStream")]
+    JointStream {
+        kind: JointStreamKind,
+        joints: Vec<f64>,
+        #[serde(default)]
+        gripper_opening: Option<GripperOpening>,
+        #[serde(default)]
+        max_joint_speed: Option<JointSpeed>,
+    },
+    #[schemars(title = "JobMove")]
     Move {
-        goal: ActionSequenceGoal,
+        goal: JobMoveGoal,
         /// Pass through these intermediate configurations before settling at the goal.
         #[serde(default)]
-        waypoints: Vec<ActionSequenceWaypoint>,
+        waypoints: Vec<JobWaypoint>,
         /// Earliest reference arrival in seconds from the start of this move.
         /// For one planned arm per step. Time every waypoint and the goal in increasing order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,7 +83,7 @@ pub enum ActionSequenceArmAction {
         #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
         max_joint_jerk: Option<f64>,
     },
-    #[schemars(title = "ActionSequenceGripper")]
+    #[schemars(title = "JobGripper")]
     Gripper {
         #[schemars(range(min = 0.0, max = 1.0))]
         gripper_opening: f64,
@@ -81,12 +93,24 @@ pub enum ActionSequenceArmAction {
     },
 }
 
-impl ActionSequenceArmAction {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RehomeKind {
+    Rehome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JointStreamKind {
+    JointStream,
+}
+
+impl ArmCommand {
     #[must_use]
-    pub fn goal(&self) -> Option<&ActionSequenceGoal> {
+    pub fn goal(&self) -> Option<&JobMoveGoal> {
         match self {
             Self::Move { goal, .. } => Some(goal),
-            Self::Gripper { .. } => None,
+            Self::Gripper { .. } | Self::Rehome { .. } | Self::JointStream { .. } => None,
         }
     }
 
@@ -99,6 +123,7 @@ impl ActionSequenceArmAction {
             Self::Gripper {
                 gripper_opening, ..
             } => Some(*gripper_opening),
+            Self::Rehome { .. } | Self::JointStream { .. } => None,
         }
     }
 }
@@ -106,13 +131,13 @@ impl ActionSequenceArmAction {
 /// One synchronized step; a single-arm action is a map with one entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ActionSequenceStep {
-    pub arms: BTreeMap<String, ActionSequenceArmAction>,
+pub struct JobStep {
+    pub arms: BTreeMap<String, ArmCommand>,
 }
 
-impl ActionSequenceStep {
+impl JobStep {
     #[must_use]
-    pub fn single(arm: impl Into<String>, action: ActionSequenceArmAction) -> Self {
+    pub fn single(arm: impl Into<String>, action: ArmCommand) -> Self {
         Self {
             arms: BTreeMap::from([(arm.into(), action)]),
         }
@@ -122,8 +147,8 @@ impl ActionSequenceStep {
 /// An ordered set of steps to execute under the caller's lease.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ActionSequenceRequest {
-    pub steps: Vec<ActionSequenceStep>,
+pub struct Job {
+    pub steps: Vec<JobStep>,
     /// Revisions fence every participating arm throughout the sequence.
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
@@ -135,7 +160,7 @@ pub type CompiledStep = BTreeMap<String, CompiledOperation>;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CompiledOperation {
     pub source_operation_id: String,
-    pub action: CompiledArmAction,
+    pub action: CompiledArmCommand,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -197,7 +222,7 @@ impl JsonSchema for MinimumSectionDuration {
 /// A pass-through configuration with the lower bound for the section ending there.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CompiledSequenceWaypoint {
+pub struct CompiledWaypoint {
     pub at: CompiledGoal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-omit-when-none" = true))]
@@ -209,12 +234,18 @@ pub struct CompiledSequenceWaypoint {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CompiledArmAction {
+pub enum CompiledArmCommand {
+    Rehome,
+    JointStream {
+        joints: Vec<f64>,
+        gripper_opening: Option<GripperOpening>,
+        max_joint_speed: Option<JointSpeed>,
+    },
     Move {
         goal: CompiledGoal,
         /// Pass through these intermediate configurations before settling at the goal.
         #[serde(default)]
-        waypoints: Vec<CompiledSequenceWaypoint>,
+        waypoints: Vec<CompiledWaypoint>,
         /// Lower bound for the final section, from the preceding configuration to the goal.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("x-omit-when-none" = true))]
@@ -237,7 +268,7 @@ pub enum CompiledArmAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct CompiledProgram {
+pub struct CompiledJobPlan {
     pub steps: Vec<CompiledStep>,
     pub arms: Vec<String>,
     pub reused_operations: usize,
@@ -276,15 +307,15 @@ impl std::fmt::Display for CompilationDiagnostic {
 
 /// Structural operations still require preparation from live measured state.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct CompilationArtifact {
+pub struct CompiledJob {
     pub schema_version: u32,
     pub compiler_version: String,
     pub structural_compilation_seconds: f64,
     pub compilation_id: String,
-    pub station_instance_id: String,
+    pub server_instance_id: String,
     pub targets: BTreeMap<String, CompilationTarget>,
-    pub source: ActionSequenceRequest,
-    pub compiled: CompiledProgram,
+    pub source: Job,
+    pub compiled: CompiledJobPlan,
     pub diagnostics: Vec<CompilationDiagnostic>,
 }
 
@@ -292,10 +323,10 @@ pub struct CompilationArtifact {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[schemars(rename = "CompilationOutcome")]
-pub enum CompilationOutcome<Artifact = Box<CompilationArtifact>> {
-    #[schemars(title = "ProgramCompiled")]
+pub enum CompilationOutcome<Artifact = Box<CompiledJob>> {
+    #[schemars(title = "JobCompiled")]
     Compiled { artifact: Artifact },
-    #[schemars(title = "ProgramRejected")]
+    #[schemars(title = "JobCompilationRejected")]
     Rejected {
         diagnostics: Vec<CompilationDiagnostic>,
     },
@@ -304,7 +335,7 @@ pub enum CompilationOutcome<Artifact = Box<CompilationArtifact>> {
 /// Explicitly select the unattempted suffix of a finished execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ProgramContinuation {
+pub struct JobContinuation {
     pub prior_execution_id: String,
     pub next_step: usize,
 }
@@ -358,28 +389,28 @@ impl ExecutionFailure {
     }
 }
 
-/// Progress of an action sequence, including the records of each finished step.
+/// Progress of a job, including the records of each finished step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum ActionSequencePhase {
-    #[schemars(title = "ActionSequenceRunning")]
+pub enum JobRunPhase {
+    #[schemars(title = "JobRunRunning")]
     Running { step: usize },
-    #[schemars(title = "ActionSequenceCompleted")]
+    #[schemars(title = "JobRunCompleted")]
     Completed,
-    #[schemars(title = "ActionSequenceStopped")]
+    #[schemars(title = "JobRunStopped")]
     Stopped { failure: ExecutionFailure },
 }
 
-/// The station's retained action sequence state.
+/// The station's retained job state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ActionSequenceRecord {
-    pub continuation: Option<ProgramContinuation>,
+pub struct JobRun {
+    pub continuation: Option<JobContinuation>,
     pub id: String,
     pub compilation_id: String,
     pub arms: Vec<String>,
     /// The submitted steps, including those not yet executed.
-    pub requested_steps: Vec<ActionSequenceStep>,
-    pub phase: ActionSequencePhase,
+    pub requested_steps: Vec<JobStep>,
+    pub phase: JobRunPhase,
     /// Command records for steps that have finished or been interrupted.
     pub steps: Vec<Vec<ArmRecord>>,
 }

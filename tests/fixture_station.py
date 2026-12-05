@@ -13,9 +13,9 @@ import httpx2
 
 from examples.mujoco_sim.arm_config import ArmConfig
 from hebbian_rua.client.contract.station_api import (
-    StationState,
+    RobotState,
 )
-from hebbian_rua.client.station_client import StationClient
+from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_wait import wait_until
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -107,7 +107,7 @@ def wait_until_station_live(server: str, seconds: float = 30.0) -> None:
         response = httpx2.get(f"{server}/state", timeout=10)
         if response.status_code != 200:
             return False
-        arms = StationState.model_validate_json(response.content).arms
+        arms = RobotState.model_validate_json(response.content).arms
         return bool(arms) and all(arm.sampled_unix_nano is not None for arm in arms)
 
     wait_until(
@@ -125,6 +125,7 @@ def station_process(
     profile: Path = MUJOCO_PROFILE,
     http_address: str = "127.0.0.1:0",
     work_directory: Path | None = None,
+    recordings_directory: Path | None = None,
     local_cameras_only: bool = True,
 ) -> Generator[StationProcess]:
     with tempfile.TemporaryDirectory(prefix="hebbian-test-") as scratch:
@@ -148,7 +149,11 @@ def station_process(
                     else Path(scratch) / "work"
                 ),
                 "--recordings-directory",
-                str(Path(scratch) / "recordings"),
+                str(
+                    recordings_directory
+                    if recordings_directory is not None
+                    else Path(scratch) / "recordings"
+                ),
                 *extra_arguments,
             ],
             executable,
@@ -170,7 +175,7 @@ def running_station(
         if enabled:
 
             async def enable() -> None:
-                async with StationClient(server) as client:
+                async with RuaClient(server) as client:
                     enabled_result = await client.arm(ARM).enable()
                     assert enabled_result.completed, enabled_result
 

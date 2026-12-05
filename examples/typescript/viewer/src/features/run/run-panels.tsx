@@ -1,7 +1,7 @@
 import {
-  type ActionSequenceRecord,
   commandPlan,
   commandResult,
+  type JobRun,
   type LiveRun,
 } from "hebbian-rua";
 import { memo, useEffect, useId, useMemo, useState } from "react";
@@ -30,24 +30,23 @@ import {
 import { spanEnd, spanStart, type TraceSpan } from "../../span-time.js";
 import { stationConnection } from "../../viewer-connection.js";
 
-function LiveActionSequence() {
-  const [action_sequence, setActionSequence] =
-    useState<ActionSequenceRecord | null>(null);
-  useEffect(() => stationConnection.onActionSequence(setActionSequence), []);
-  if (!action_sequence) return null;
+function LiveJobRun() {
+  const [jobRun, setJobRun] = useState<JobRun | null>(null);
+  useEffect(() => stationConnection.onJobRun(setJobRun), []);
+  if (!jobRun) return null;
   return (
-    <section aria-label="ActionSequence progress">
-      <h3>Action sequence · {action_sequence.arms.join(", ")}</h3>
+    <section aria-label="Job progress">
+      <h3>Job run · {jobRun.arms.join(", ")}</h3>
       <p>
-        {action_sequence.phase.state === "stopped"
-          ? `Stopped: ${action_sequence.phase.failure.detail}`
-          : action_sequence.phase.state === "completed"
+        {jobRun.phase.state === "stopped"
+          ? `Stopped: ${jobRun.phase.failure.detail}`
+          : jobRun.phase.state === "completed"
             ? "Completed"
             : "Running"}
       </p>
       <ol>
-        {action_sequence.requested_steps.map((step, index) => {
-          const records = action_sequence.steps[index];
+        {jobRun.requested_steps.map((step, index) => {
+          const records = jobRun.steps[index];
           const status = records
             ? records
                 .map(({ arm, record }) => {
@@ -62,14 +61,15 @@ function LiveActionSequence() {
                   }`;
                 })
                 .join(", ")
-            : action_sequence.phase.state === "running" &&
-                action_sequence.phase.step === index
+            : jobRun.phase.state === "running" && jobRun.phase.step === index
               ? "running"
-              : action_sequence.phase.state === "stopped"
+              : jobRun.phase.state === "stopped"
                 ? "not executed"
                 : "pending";
           const action = Object.entries(step.arms)
             .map(([arm, armAction]) => {
+              if ("kind" in armAction)
+                return `${arm}: ${armAction.kind === "rehome" ? "Return home" : "Stream joints"}`;
               const move =
                 "goal" in armAction
                   ? armAction.goal.kind === "pose"
@@ -87,7 +87,7 @@ function LiveActionSequence() {
             })
             .join("; ");
           return (
-            // biome-ignore lint/suspicious/noArrayIndexKey: ActionSequence steps have stable order and no separate IDs.
+            // biome-ignore lint/suspicious/noArrayIndexKey: Job steps have stable order and no separate IDs.
             <li key={`${index}-${action}`}>
               {action} — {status}
             </li>
@@ -273,14 +273,7 @@ function RunCompletion({ run }: { run: Run }) {
           ))
           .exhaustive()
       : null;
-  return (
-    <>
-      {completion}
-      {run.persistenceError && (
-        <RunError title="Run storage failed" detail={run.persistenceError} />
-      )}
-    </>
-  );
+  return completion;
 }
 
 function ActivityTiming({ span }: { span: TraceSpan }) {
@@ -437,10 +430,7 @@ export const RunPanels = memo(function RunPanels({
         span.attributes["hebbian.kind"] === "tool",
     )
     .sort((a, b) => spanStart(a) - spanStart(b));
-  const visibleRun =
-    agentRun && (agentRun.phase.state === "ended" || agentRun.persistenceError)
-      ? agentRun
-      : null;
+  const visibleRun = agentRun?.phase.state === "ended" ? agentRun : null;
   function inspect(timeToInspect: number, span: TraceSpan): void {
     setSelectedSpan(span.span_id);
     setInspectedTime(timeToInspect);
@@ -475,7 +465,7 @@ export const RunPanels = memo(function RunPanels({
       {showRunDetails && (
         <div className="run-content">
           <section aria-label="Plan and arm actions">
-            {live && hasRunContents && <LiveActionSequence />}
+            {live && hasRunContents && <LiveJobRun />}
             {memory && <RunMemory memory={memory} showTask={false} />}
           </section>
         </div>
@@ -505,7 +495,7 @@ export const RunPanels = memo(function RunPanels({
           <TabsContent value="activity" className="run-content">
             <section aria-label="Agent activity">
               {agentRun && <RunRequestDetails run={agentRun} />}
-              {live && hasRunContents && <LiveActionSequence />}
+              {live && hasRunContents && <LiveJobRun />}
               {memory && <RunMemory memory={memory} showTask={!agentRun} />}
               <div className="agent-feed">
                 <h3>Activity</h3>

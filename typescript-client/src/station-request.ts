@@ -10,7 +10,7 @@ import {
 import { z } from "zod";
 
 import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
-import { StationHttpError, StationTimeoutError } from "./station-errors.js";
+import { RuaHttpError, RuaTimeoutError } from "./station-errors.js";
 
 const errorBodySchema = z.object({ detail: z.string() });
 
@@ -52,13 +52,13 @@ function stationHttpError(
   status: number,
   body: string,
   contentType: string | undefined,
-): StationHttpError {
+): RuaHttpError {
   const detail = errorBodySchema.safeParse(parseJsonOrNull(body));
   const plainText =
     contentType?.split(";")[0] === "text/plain"
       ? body.trim().slice(0, MAX_PLAIN_TEXT_ERROR_LENGTH)
       : "";
-  return new StationHttpError(
+  return new RuaHttpError(
     status,
     body,
     detail.success ? detail.data.detail : plainText || `HTTP ${status}`,
@@ -193,7 +193,7 @@ function withHttpTimeout<Value, Failure, Requirements>(
     Effect.timeoutOrElse({
       duration: HTTP_TIMEOUT_MILLISECONDS,
       orElse: () =>
-        Effect.fail(new StationTimeoutError("Station request timed out")),
+        Effect.fail(new RuaTimeoutError("Station request timed out")),
     }),
   );
 }
@@ -206,7 +206,7 @@ export function runStationEffect<Value>(
 }
 
 /** Fetch JSON using browser-relative URLs and standard Fetch options. */
-export function stationRequest(
+export function ruaRequest(
   url: string | URL,
   init?: RequestInit,
 ): Promise<unknown> {

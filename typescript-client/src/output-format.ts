@@ -1,8 +1,5 @@
 import { conciseOutput, modelResponse } from "./response-format.js";
-import type {
-  RobotToolCall,
-  SequenceImageHistory,
-} from "./robot-tool-types.js";
+import type { JobImageHistory, RobotToolCall } from "./robot-tool-types.js";
 
 /** Station data and context; transforms preserve SI units until final rendering. */
 export type RobotOutput =
@@ -11,7 +8,7 @@ export type RobotOutput =
       readonly data: unknown;
       readonly call: RobotToolCall;
       readonly cameras?: Record<string, Uint8Array>;
-      readonly sequenceImages?: SequenceImageHistory;
+      readonly jobImages?: JobImageHistory;
     }
   | {
       readonly kind: "observation";
@@ -19,7 +16,7 @@ export type RobotOutput =
       readonly selectedArm: string;
       readonly notes: readonly string[];
       readonly cameras: Record<string, Uint8Array>;
-      readonly sequenceImages?: SequenceImageHistory;
+      readonly jobImages?: JobImageHistory;
       readonly missingOptionalCameras: readonly string[];
     };
 
@@ -44,11 +41,11 @@ export function selectOutputCameras(
   const selectedNames = new Set(names);
   return {
     ...output,
-    ...(output.sequenceImages
+    ...(output.jobImages
       ? {
-          sequenceImages: {
-            ...output.sequenceImages,
-            images: output.sequenceImages.images.filter((image) =>
+          jobImages: {
+            ...output.jobImages,
+            images: output.jobImages.images.filter((image) =>
               selectedNames.has(image.camera),
             ),
           },
@@ -71,8 +68,8 @@ export function renderOutput(
     options.units === "si" ? output.data : modelResponse(output.data);
   const text = typeof data === "string" ? data : JSON.stringify(data);
   const historicalCameras = Object.fromEntries(
-    (output.sequenceImages?.images ?? []).map((image, index) => [
-      `Sequence ${output.sequenceImages?.callId} image ${index + 1}: ${image.camera}, +${image.elapsedSeconds.toFixed(3)}s, ${image.boundary}; retrieved ${image.retrievedBetweenUnixSeconds.join("–")} Unix seconds`,
+    (output.jobImages?.images ?? []).map((image, index) => [
+      `Sequence ${output.jobImages?.callId} image ${index + 1}: ${image.camera}, +${image.elapsedSeconds.toFixed(3)}s, ${image.boundary}; retrieved ${image.retrievedBetweenUnixSeconds.join("–")} Unix seconds`,
       image.jpeg,
     ]),
   );
@@ -80,9 +77,9 @@ export function renderOutput(
     return { text, cameras: { ...output.cameras, ...historicalCameras } };
   return {
     text: [
-      ...(output.sequenceImages
+      ...(output.jobImages
         ? [
-            `Visual history for action_sequence call ${output.sequenceImages.callId}: sampled images, not synchronized robot state. Missing samples: ${output.sequenceImages.missedSamples}; retention truncated: ${output.sequenceImages.truncated}. Images named for the sequence are historical; plain camera names are current.`,
+            `Visual history for run_job call ${output.jobImages.callId}: sampled images, not synchronized robot state. Missing samples: ${output.jobImages.missedSamples}; retention truncated: ${output.jobImages.truncated}. Images named for the sequence are historical; plain camera names are current.`,
           ]
         : []),
       ...output.notes,

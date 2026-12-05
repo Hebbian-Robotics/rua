@@ -1,11 +1,11 @@
 use hebbian_contracts::{
-    ActionSequenceRequest, MoveArmsCommand, ObservationSource, PosePreviewCandidateResult,
-    PreviewPose, StationState,
+    Job, MoveArmsCommand, ObservationSource, PosePreviewCandidateResult, PreviewPose, RobotState,
 };
 
 pub(crate) enum ToolOperation {
-    ActionSequence {
-        action_sequence: ActionSequenceRequest,
+    DescribeRobot,
+    Job {
+        job: Job,
     },
     PosePreviews {
         poses: Vec<PreviewPose>,
@@ -38,10 +38,10 @@ pub(crate) enum ToolOperationAnswer {
     PosePreviews {
         results: Vec<PosePreviewCandidateResult>,
     },
-    ActionSequence {
-        execution: crate::SequenceExecution,
+    Job {
+        execution: crate::JobRunHandle,
     },
     Observation {
-        state: Box<StationState>,
+        state: Box<RobotState>,
     },
 }

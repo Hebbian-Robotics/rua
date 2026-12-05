@@ -117,6 +117,7 @@ class ScriptedHttpStation:
         self.lease_released = asyncio.Event()
         self.refuse_lease = False
         self.retained_run_records: list[dict[str, object]] = []
+        self.history_events: list[dict[str, Any]] = []
         self.capture_observation = capture_observation
 
     async def handle(
@@ -133,8 +134,7 @@ class ScriptedHttpStation:
                 for name, value in [line.split(": ", 1)]
             }
             content_length = int(headers.get("content-length", "0"))
-            if content_length:
-                await reader.readexactly(content_length)
+            request_body = await reader.readexactly(content_length)
             if path == "/events":
                 writer.write(
                     (
@@ -151,7 +151,7 @@ class ScriptedHttpStation:
                     await self.event(
                         "snapshot",
                         {
-                            "station_instance_id": STATION_ID,
+                            "server_instance_id": STATION_ID,
                             "sequence": 0,
                             "run_sequence": 0,
                             "items": [state_message()],
@@ -184,6 +184,9 @@ class ScriptedHttpStation:
                         "cameras": {},
                         "missing_optional_cameras": [],
                     }
+            elif method == "POST" and path == "/history/events":
+                self.history_events.append(json.loads(request_body))
+                result = None
             elif method == "POST" and path == "/leases":
                 if self.refuse_lease:
                     body = json.dumps(

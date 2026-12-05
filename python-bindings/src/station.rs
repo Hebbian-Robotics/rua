@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use hebbian_rua::{ConnectOptions, RunUpdate, Station, contracts::ServerMessage};
+use hebbian_rua::{ConnectOptions, RuaClient, RunUpdate, contracts::ServerMessage};
 use pyo3::{
     exceptions::{PyConnectionError, PyRuntimeError},
     prelude::*,
@@ -13,17 +13,17 @@ use tokio::sync::{Mutex, broadcast, watch};
 use crate::error::station_error;
 
 #[pyclass(module = "hebbian_rua.bindings._native")]
-pub struct NativeStation {
-    station: Option<Station>,
+pub struct NativeRuaClient {
+    station: Option<RuaClient>,
     closed: watch::Sender<bool>,
     initial_telemetry: Option<broadcast::Receiver<RunUpdate>>,
 }
 
-impl NativeStation {
-    fn current(&self) -> PyResult<Station> {
+impl NativeRuaClient {
+    fn current(&self) -> PyResult<RuaClient> {
         self.station
             .clone()
-            .ok_or_else(|| PyConnectionError::new_err("Station closed"))
+            .ok_or_else(|| PyConnectionError::new_err("Server connection closed"))
     }
 
     fn operation<'py, T, F, Fut>(
@@ -33,7 +33,7 @@ impl NativeStation {
     ) -> PyResult<Bound<'py, PyAny>>
     where
         T: Serialize + Send,
-        F: FnOnce(Station) -> Fut + Send + 'static,
+        F: FnOnce(RuaClient) -> Fut + Send + 'static,
         Fut: Future<Output = hebbian_rua::Result<T>> + Send,
     {
         let station = self.current()?;
@@ -44,19 +44,19 @@ impl NativeStation {
                     let value = result.map_err(station_error)?;
                     Python::attach(|py| Ok(pythonize(py, &value)?.unbind()))
                 }
-                _ = closed.changed() => Err(PyConnectionError::new_err("Station closed")),
+                _ = closed.changed() => Err(PyConnectionError::new_err("Server connection closed")),
             }
         })
     }
 }
 
 #[pymethods]
-impl NativeStation {
+impl NativeRuaClient {
     #[new]
     #[pyo3(signature = (server, media_server, run_after=None))]
     fn new(server: String, media_server: String, run_after: Option<u64>) -> PyResult<Self> {
         let _runtime = get_runtime().enter();
-        let (station, initial_telemetry) = Station::open(ConnectOptions {
+        let (station, initial_telemetry) = RuaClient::open(ConnectOptions {
             server,
             media_server,
             run_after,
@@ -99,6 +99,13 @@ impl NativeStation {
         self.operation(
             py,
             move |station| async move { station.revoke_lease().await },
+        )
+    }
+
+    fn describe_robot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(
+            py,
+            move |station| async move { station.describe_robot().await },
         )
     }
 
@@ -152,65 +159,104 @@ impl NativeStation {
         })
     }
 
-    fn get_action_sequence<'py>(
+    fn inspect_run<'py>(&self, py: Python<'py>, identifier: String) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |station| async move {
+            station.inspect_run(&identifier).await
+        })
+    }
+
+    fn inspect_execution_trace<'py>(
+        &self,
+        py: Python<'py>,
+        id: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |station| async move {
+            station.inspect_execution_trace(&id).await
+        })
+    }
+
+    fn record_agent_history_event<'py>(
+        &self,
+        py: Python<'py>,
+        event: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let event = depythonize(event)?;
+        self.operation(py, move |station| async move {
+            station.record_agent_history_event(&event).await
+        })
+    }
+
+    fn read_task_history_events<'py>(
+        &self,
+        py: Python<'py>,
+        task_id: String,
+        after: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |station| async move {
+            station.read_task_history_events(&task_id, &after).await
+        })
+    }
+
+    fn search_history<'py>(
+        &self,
+        py: Python<'py>,
+        query: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let query = depythonize(query)?;
+        self.operation(py, move |station| async move {
+            station.search_history(&query).await
+        })
+    }
+
+    fn wait_for_job_run<'py>(
         &self,
         py: Python<'py>,
         identifier: String,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.operation(py, move |station| async move {
-            station.get_action_sequence(&identifier).await
+            station.wait_for_job_run(&identifier).await
         })
     }
 
-    fn wait_for_action_sequence<'py>(
+    fn cancel_job_run<'py>(
         &self,
         py: Python<'py>,
         identifier: String,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.operation(py, move |station| async move {
-            station.wait_for_action_sequence(&identifier).await
+            station.cancel_job_run(&identifier).await
         })
     }
 
-    fn cancel_action_sequence<'py>(
+    fn inspect_compiled_job<'py>(
         &self,
         py: Python<'py>,
         identifier: String,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.operation(py, move |station| async move {
-            station.cancel_action_sequence(&identifier).await
+            station.inspect_compiled_job(&identifier).await
         })
     }
 
-    fn inspect_compilation<'py>(
-        &self,
-        py: Python<'py>,
-        identifier: String,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, move |station| async move {
-            station.inspect_compilation(&identifier).await
-        })
-    }
-
-    fn compile_action_sequence<'py>(
+    fn compile_job<'py>(
         &self,
         py: Python<'py>,
         request: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let request = depythonize(request)?;
         self.operation(py, move |station| async move {
-            station.compile_action_sequence(&request).await
+            station.compile_job(&request).await
         })
     }
 
-    fn import_compilation<'py>(
+    fn import_compiled_job<'py>(
         &self,
         py: Python<'py>,
         request: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let request = depythonize(request)?;
         self.operation(py, move |station| async move {
-            station.import_compilation(&request).await
+            station.import_compiled_job(&request).await
         })
     }
 
@@ -299,7 +345,7 @@ impl NativeStation {
             };
             tokio::select! {
                 result = acquire => Ok(crate::lease::NativeLease::new(result.map_err(station_error)?)),
-                _ = closed.changed() => Err(PyConnectionError::new_err("Station closed")),
+                _ = closed.changed() => Err(PyConnectionError::new_err("Server connection closed")),
             }
         })
     }
@@ -332,9 +378,9 @@ impl NativeStation {
         })
     }
 
-    fn next_sequence<'py>(&self, py: Python<'py>, revision: u64) -> PyResult<Bound<'py, PyAny>> {
+    fn next_job_run<'py>(&self, py: Python<'py>, revision: u64) -> PyResult<Bound<'py, PyAny>> {
         self.operation(py, move |station| async move {
-            station.next_sequence(revision).await
+            station.next_job_run(revision).await
         })
     }
 

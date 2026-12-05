@@ -21,7 +21,7 @@ from hebbian_rua.client.contract.station_api import (
     EnableCommand,
     MoveToJointsCommand,
 )
-from hebbian_rua.client.station_client import StationClient
+from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_station import (
     ARM,
     MUJOCO_PROFILE,
@@ -50,7 +50,7 @@ def test_station_termination_waits_for_clean_controller_exit(
         wait_until_station_live(server)
 
         async def enable() -> None:
-            async with StationClient(server) as client:
+            async with RuaClient(server) as client:
                 assert (await client.arm(ARM).enable()).completed
 
         asyncio.run(enable())
@@ -76,28 +76,26 @@ def test_draining_station_rejects_new_work_and_keeps_program_outcomes(
         child = wait_for_value(lambda: controller_pid(station.process.pid))
         with httpx2.Client(base_url=server, timeout=3) as client:
             request = {
-                "station_instance_id": client.get("/instance").json()["id"],
+                "server_instance_id": client.get("/instance").json()["id"],
                 "request_id": str(uuid4()),
                 "compilation_id": str(uuid4()),
                 "lease_token": "unused",
             }
-            original = client.post("/compilations/run", json=request)
+            original = client.post("/jobs/compiled/run", json=request)
             assert original.status_code == 404, original.text
 
             os.kill(child, signal.SIGSTOP)
             try:
                 station.process.terminate()
                 wait_until(
-                    lambda: (
-                        client.post("/compilations/compile", json={}).status_code == 503
-                    ),
+                    lambda: client.post("/jobs/compile", json={}).status_code == 503,
                     timeout=3,
                     message="station kept accepting compilation requests during shutdown",
                 )
                 new_request = {**request, "request_id": str(uuid4())}
-                new_submission = client.post("/compilations/run", json=new_request)
+                new_submission = client.post("/jobs/compiled/run", json=new_request)
                 assert new_submission.status_code == 503, new_submission.text
-                replayed = client.post("/compilations/run", json=request)
+                replayed = client.post("/jobs/compiled/run", json=request)
                 assert (replayed.status_code, replayed.text) == (404, original.text)
                 assert client.get("/health").status_code == 200
             finally:
@@ -171,7 +169,7 @@ def test_station_reconnects_disabled_using_its_running_binary(
 
         async def exercise() -> None:
             async with (
-                StationClient(server) as client,
+                RuaClient(server) as client,
                 client.holding_lease("recovery test") as lease,
             ):
                 assert (await client.arm(ARM).enable()).completed
@@ -267,7 +265,7 @@ def test_station_reconnects_disabled_using_its_running_binary(
                     CommandRefused,
                 )
 
-            async with StationClient(server) as operator:
+            async with RuaClient(server) as operator:
                 assert (await operator.arm(ARM).enable()).completed
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=45))

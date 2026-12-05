@@ -4,6 +4,13 @@ import { z } from "zod";
 const leaseId = z.uuid();
 const operationId = z.uuid();
 const arm = z.string();
+export const DEMONSTRATION_LABEL_LIMIT = 200;
+const demonstrationLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(DEMONSTRATION_LABEL_LIMIT)
+  .optional();
 const goal = z.object({
   sequence: z.int().nonnegative(),
   joints: z.array(z.number()),
@@ -16,14 +23,22 @@ export const manualRequest = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("acquire"), label: z.string() }),
   z.object({ kind: z.literal("return"), leaseId }),
   z.object({ kind: z.literal("cancel"), leaseId, operationId }),
+  z.object({ kind: z.literal("finishStream"), leaseId, operationId }),
   z.object({
     kind: z.literal("send"),
     leaseId,
     arm,
     operationId,
-    command: apiSchemas.shape.StationCommand,
+    command: apiSchemas.shape.RobotCommand,
+    demonstrationLabel,
   }),
-  z.object({ kind: z.literal("rehome"), leaseId, arm, operationId }),
+  z.object({
+    kind: z.literal("rehome"),
+    leaseId,
+    arm,
+    operationId,
+    demonstrationLabel,
+  }),
   z.object({ kind: z.literal("goal"), leaseId, operationId, goal }),
   z.object({
     kind: z.literal("power"),
@@ -50,11 +65,11 @@ export const viewerEvent = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("heartbeat") }),
   z.object({ kind: z.literal("connected"), connected: z.boolean() }),
   z.object({ kind: z.literal("leaseLost"), leaseId }),
-  z.object({ kind: z.literal("state"), state: apiSchemas.shape.StationState }),
+  z.object({ kind: z.literal("state"), state: apiSchemas.shape.RobotState }),
   z.object({ kind: z.literal("run"), run: apiSchemas.shape.LiveRun }),
   z.object({
     kind: z.literal("sequence"),
-    sequence: apiSchemas.shape.ActionSequenceRecord.nullable(),
+    sequence: apiSchemas.shape.JobRun.nullable(),
   }),
 ]);
 export type ViewerEvent = z.output<typeof viewerEvent>;

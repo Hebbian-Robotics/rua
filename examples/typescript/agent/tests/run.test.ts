@@ -25,7 +25,7 @@ const loopConfig: LoopConfig = {
 };
 const config: AgentConfig = {
   ...loopConfig,
-  stationUrl: "http://station",
+  serverUrl: "http://station",
   apiKey: "unused",
 };
 
@@ -58,12 +58,14 @@ test("a task with no arm name uses the station's sole arm", async () => {
     runAgent(
       {
         ...commandLine.config,
-        stationUrl: commandLine.server,
+        serverUrl: commandLine.server,
         apiKey: config.apiKey,
       },
       {
         openConversation: () =>
-          new ScriptedConversation([turn(["finish", { reason: "done" }])]),
+          new ScriptedConversation([
+            turn(["finish", { outcome: "succeeded", reason: "done" }]),
+          ]),
         onEvent: (event) => lines.push(event.line),
       },
     ),

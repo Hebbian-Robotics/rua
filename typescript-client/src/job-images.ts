@@ -1,25 +1,25 @@
 import { Effect, type Fiber } from "effect";
 import type { ApiSchemas } from "./generated/api-schemas.js";
-import type { SequenceImageHistory } from "./robot-tool-types.js";
+import type { JobImageHistory } from "./robot-tool-types.js";
 import { withUnrefTimers } from "./sdk-effect.js";
 
-export type SequenceImageSelection = { readonly executionId: string };
+export type JobImageSelection = { readonly executionId: string };
 
 type LatestSequence =
   | { kind: "empty" }
   | { kind: "submitting"; submission: symbol; callId: string }
   | {
       kind: "selected";
-      selection: SequenceImageSelection;
+      selection: JobImageSelection;
       callId: string;
       cached?: {
-        history: SequenceImageHistory;
+        history: JobImageHistory;
         expiresAt: number;
         expiry: Fiber.Fiber<void>;
       };
     };
 
-export class SequenceImages {
+export class JobImages {
   private latest: LatestSequence = { kind: "empty" };
 
   clear(): void {
@@ -38,7 +38,7 @@ export class SequenceImages {
   finishSubmission(
     submission: symbol,
     executionId?: string,
-  ): SequenceImageSelection | undefined {
+  ): JobImageSelection | undefined {
     const latest = this.latest;
     if (latest.kind !== "submitting" || latest.submission !== submission)
       return undefined;
@@ -51,17 +51,17 @@ export class SequenceImages {
     return selection;
   }
 
-  selection(): SequenceImageSelection | undefined {
+  selection(): JobImageSelection | undefined {
     return this.latest.kind === "selected" ? this.latest.selection : undefined;
   }
 
   cache(
-    selection: SequenceImageSelection,
-    history: ApiSchemas["SequenceCameraHistory"],
+    selection: JobImageSelection,
+    history: ApiSchemas["JobCameraHistory"],
   ): void {
     const latest = this.latest;
     if (latest.kind !== "selected" || latest.selection !== selection) return;
-    const decoded: SequenceImageHistory = {
+    const decoded: JobImageHistory = {
       callId: latest.callId,
       missedSamples: history.missed_samples,
       truncated: history.truncated,
@@ -104,7 +104,7 @@ export class SequenceImages {
     };
   }
 
-  snapshot(): SequenceImageHistory | undefined {
+  snapshot(): JobImageHistory | undefined {
     const latest = this.latest;
     if (latest.kind !== "selected") return undefined;
     if (latest.cached && latest.cached.expiresAt <= performance.now()) {

@@ -2,7 +2,7 @@ from typing import Annotated
 
 from cyclopts import App, Parameter
 
-from hebbian_rua import StationClient
+from hebbian_rua import RuaClient
 from hebbian_rua.client.contract.station_api import (
     ArmMode,
     PreviewRefused,
@@ -11,7 +11,7 @@ from hebbian_rua.client.contract.station_api import (
     UnavailableProjection,
 )
 from hebbian_rua.client.environment import load_environment
-from hebbian_rua.client.station_client import (
+from hebbian_rua.client.rua_client import (
     JointSpeedRadiansPerSecond,
     WorldPositionMeters,
 )
@@ -34,7 +34,7 @@ async def main(
     ] = None,
 ) -> int | None:
     load_environment()
-    async with StationClient() as station:
+    async with RuaClient() as station:
         try:
             arm_name = await station.resolve_arm_name(requested_arm)
         except ValueError as error:

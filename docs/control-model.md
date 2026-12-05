@@ -1,6 +1,6 @@
 # Control model
 
-The station manages robot state and accepts commands through its API. A client
+The server manages robot state and accepts commands through its API. A client
 acquires a control lease before sending motion commands. Other clients can
 continue reading state and camera snapshots.
 
@@ -13,18 +13,18 @@ Commands return outcomes; check them before proceeding to another action.
 
 ## Control leases
 
-A control lease expires if the holding client stops renewing it. The station
+A control lease expires if the holding client stops renewing it. The server
 stops the arms and releases the expired lease after they confirm the stop.
 If the stop cannot be confirmed, control stays fenced for explicit recovery.
 Changing the holder of an active lease requires an explicit handoff. Revoking
 a lease stops the current holder’s work and leaves control available once the
-station confirms the arms have stopped.
+server confirms the arms have stopped.
 
 After losing a lease, inspect the command outcome and reacquire control before
-sending motion. If the connection drops before the station confirms
+sending motion. If the connection drops before the server confirms
 cancellation, check the command and arm state when the connection returns.
 
-The station enforces configured joint limits and protective stops. These checks
+The server enforces configured joint limits and protective stops. These checks
 require per-arm calibration and do not establish physical workspace clearance.
 See [SO-101 calibration](so101-calibration.md) before operating a physical arm, and the
 [Python example](../examples/python/hello_robot.py) for a small control program.
@@ -57,7 +57,7 @@ one record per resource, so each has its own outcome.
 
 A gripper that stops short may have contacted something. Use camera and state
 feedback to assess the grasp. `stop` brakes motion and holds with torque
-enabled. `disable` removes torque. A stop ends an affected action sequence
+enabled. `disable` removes torque. A stop ends an affected job
 while the application still owns its agent loop.
 
 Planned IK motion allows time for the trajectory and tracking speed reductions
@@ -67,9 +67,9 @@ allows two seconds for settling once the reference stops. When that deadline
 expires before the dwell completes, the arm holds at the measured pose and
 reports `stopped_short`.
 
-## Action sequences
+## Jobs
 
-An action sequence contains ordered steps with actions for one or more arms.
+A job contains ordered steps with actions for one or more arms.
 The runtime prepares the whole step from current feedback before submitting it
 for coordinated admission. It waits for outcomes before starting the next step.
 A stop, failed or limited action, or interruption can end execution early.
@@ -95,14 +95,14 @@ pan angles than the waypoint. Model joint angles are in degrees.
 }
 ```
 
-The station resolves Cartesian poses to joints and checks the generated
+The server resolves Cartesian poses to joints and checks the generated
 joint-space trajectory before execution. Continuous moves currently support
 one IK-controlled arm per step. If the solver needs to stop at a waypoint,
 use two steps so the arm can settle there. A direct move needs only `goal`.
 
-Use separate goal steps for a sequence of stops. The station prepares each
+Use separate goal steps for a sequence of stops. The server prepares each
 step from current feedback, so an earlier step can complete before a later
-step is refused. Station move records report the admitted `destination_joints`
+step is refused. Server move records report the admitted `destination_joints`
 and, when available, `destination_position` and `destination_quaternion`.
 The model view reports `destination_joints_degrees` and
 `destination_position_mm`. A policy reach records its requested `goal_pose`.
@@ -123,7 +123,7 @@ must be finite and non-negative and increase strictly from waypoint to goal.
 Omit all times for the default motion.
 
 This example uses the single-arm model tool. For a JSON file you can pass to
-`hebbian-rua action-sequence run`, see the [CLI example](../cli/README.md#timed-action-sequences).
+`hebbian-rua job run`, see the [CLI example](../cli/README.md#timed-jobs).
 
 ```json
 {
@@ -154,7 +154,7 @@ each arrival relative to the start of its new step. Move a gripper command
 at a split waypoint to the start of the following step, or give it a
 separate step if it must finish before that move.
 
-Resubmit the revised steps for validation. The station replans and checks
+Resubmit the revised steps for validation. The server replans and checks
 each step from measured state before admitting it. If earlier steps already
 ran, [continue the execution](#continue-a-finished-execution) from the failed
 step. A positive duration on a direct move requires joint travel. Timing is
@@ -163,16 +163,16 @@ available for planned moves in single-arm steps.
 ### Per-move trajectory caps
 
 Single-arm IK moves accept optional joint speed, acceleration, and jerk caps.
-In an action sequence, put these fields on the arm's move alongside `goal`
+In a job, put these fields on the arm's move alongside `goal`
 and `waypoints`.
 
-| Cap | Model tools and default CLI JSON | Station JSON (`--input-station`) |
+| Cap | Model tools and default CLI JSON | Native RUA JSON (`--input-native`) |
 | --- | --- | --- |
 | Speed | `max_joint_speed_degrees_per_second` | `max_joint_speed` (rad/s) |
 | Acceleration | `max_joint_acceleration_degrees_per_second_squared` | `max_joint_acceleration` (rad/s²) |
 | Jerk | `max_joint_jerk_degrees_per_second_cubed` | `max_joint_jerk` (rad/s³) |
 
-Omitted caps use the arm profile. The station clamps a speed
+Omitted caps use the arm profile. The server clamps a speed
 request to the profile ceiling and refuses acceleration or jerk above the
 profile ceiling. Pose previews and completed move records report
 `effective_motion_limits`. The acceleration and jerk overrides apply to planned
@@ -189,7 +189,7 @@ saved speed cap, or the arm profile default when the field is blank.
 
 ## Coordinated arm clearance
 
-Before admitting a step with two or more arms, the station checks the
+Before admitting a step with two or more arms, the server checks the
 synchronized joint paths of its participating arms. Each needs a configured
 base pose, collision geometry and jaw feedback if it has a modeled gripper.
 Use planned trajectories for multi-arm steps and move each jaw in a separate
@@ -199,27 +199,25 @@ workspace.
 
 ## Compile before running
 
-Normal action-sequence submissions compile automatically. To inspect a
-sequence before acquiring control, call `station.compile_action_sequence(source)`.
+Normal job submissions compile automatically. To inspect a
+job before acquiring control, call `station.compile_job(source)`.
 Compilation checks structure and configured capabilities for up to 1,024
 ordered steps. The runtime prepares each step from measured state.
 
 ```python
 from hebbian_rua.client.contract.station_api import (
-    ActionSequenceGripper,
-    ActionSequenceRequest,
-    ActionSequenceStep,
-    ProgramCompiled,
+    JobGripper,
+    Job,
+    JobStep,
+    JobCompiled,
 )
 
-source = ActionSequenceRequest(
-    steps=[ActionSequenceStep(arms={"arm": ActionSequenceGripper(gripper_opening=0.8)})]
-)
-outcome = await station.compile_action_sequence(source)
-if isinstance(outcome, ProgramCompiled):
+source = Job(steps=[JobStep(arms={"arm": JobGripper(gripper_opening=0.8)})])
+outcome = await station.compile_job(source)
+if isinstance(outcome, JobCompiled):
     print(outcome.artifact.compiled)
-    async with station.holding_lease("inspected sequence") as lease:
-        execution = await lease.start_compiled_execution(
+    async with station.holding_lease("inspected job") as lease:
+        execution = await lease.start_compiled_job_execution(
             outcome.artifact.compilation_id
         )
         result = await execution.wait()
@@ -228,26 +226,26 @@ else:
     print(outcome.diagnostics)
 ```
 
-The `SequenceExecution` handle binds status, wait and cancel requests to the
-station instance that accepted the sequence.
+The `JobRunHandle` handle binds status, wait and cancel requests to the
+server instance that accepted the job.
 
 Enable the arm with `station.arm("arm").enable()` and check its outcome
 before running. Compilation can succeed
 while an arm is disabled; execution still requires enablement, a current lease
-and live admission checks. `inspect_compilation(compilation_id)` retrieves a retained
-artifact; an unknown or expired artifact returns HTTP 404. The station retains
+and live admission checks. `inspect_compiled_job(compilation_id)` retrieves a retained
+artifact; an unknown or expired artifact returns HTTP 404. The server retains
 up to 128 compilations in memory, preserving those used by active executions.
-Compilation IDs are scoped to the running station.
+Compilation IDs are scoped to the running server.
 
 A completed or stopped execution includes its `compilation_id`, requested steps
-and actual command records. Starting the compiled program again creates a new
+and actual command records. Starting the compiled job again creates a new
 execution beginning at its first step. Inspecting an artifact never moves
 hardware.
 
 A stopped result carries `phase.failure` with a source step and a typed `stage`:
 `preparation`, `admission`, `admission_unknown`, `execution`, `cancellation`,
 `authority` or `runtime`. Preparation failures also identify the arm; preparation
-and known admission refusals preserve the station rejection reason.
+and known admission refusals preserve the server rejection reason.
 `admission_unknown` means the controller may have acted without returning its
 receipts. Continuation treats that step as attempted and will not repeat it.
 Structural compilation rejection remains separate in compilation diagnostics.
@@ -258,40 +256,40 @@ contract:
 
 ```python
 from pathlib import Path
-from hebbian_rua.client.contract.station_api import CompilationArtifact
+from hebbian_rua.client.contract.station_api import CompiledJob
 
 artifact_path = Path("compilation.json")
 artifact_path.write_text(outcome.artifact.model_dump_json(indent=2))
-saved = CompilationArtifact.model_validate_json(artifact_path.read_text())
-imported = await station.import_compilation(saved)
+saved = CompiledJob.model_validate_json(artifact_path.read_text())
+imported = await station.import_compiled_job(saved)
 ```
 
 Run this after the successful-compilation branch above. Import accepts schema
-version 3 and always recompiles the saved source against this station.
+version 3 and always recompiles the saved source against this server.
 Saved operations,
 configuration identities and compiler versions grant no authority. The imported
 result has a new compilation ID and still requires explicit execution.
 
 ### Continue a finished execution
 
-Use `lease.continue_sequence_execution(prior_execution_id, remaining)` in
-Python or `lease.continueSequenceExecution(priorExecutionId, remaining)` in
-TypeScript. Pass an action-sequence request with the replacement steps and
-any fresh revision fences. The station supplies the earlier steps from the
+Use `lease.continue_job_execution(prior_execution_id, remaining)` in
+Python or `lease.continueJobExecution(priorExecutionId, remaining)` in
+TypeScript. Pass a job request with the replacement steps and
+any fresh revision fences. The server supplies the earlier steps from the
 retained execution and validates and prepares the new steps through the
-normal execution path. In Rust, `continue_sequence_execution` also takes a
-list of cameras to capture. The HTTP route is `POST /action_sequence/continue`.
+normal execution path. In Rust, `continue_job_execution` also takes a
+list of cameras to capture. The HTTP route is `POST /jobs/continue`.
 
-The station starts at the first unattempted step. A step with recorded
+The server starts at the first unattempted step. A step with recorded
 command outcomes or uncertain admission counts as attempted. Inspect the
-station state before expressing any recovery as new steps. At least one
+server state before expressing any recovery as new steps. At least one
 replacement step is required. The returned execution reports step numbers
-relative to the full sequence and contains only its own command records.
+relative to the original job and contains only its own command records.
 
 To choose a later starting step explicitly, compile the revised full action
-sequence and pass an
-explicit `ProgramContinuation(prior_execution_id=execution.id, next_step=N)` to
-`lease.start_compiled_execution(..., continuation=...)`. `next_step` is zero-based,
+job and pass an
+explicit `JobContinuation(prior_execution_id=execution.id, next_step=N)` to
+`lease.start_compiled_job_execution(..., continuation=...)`. `next_step` is zero-based,
 and the preceding source prefix must match the prior execution. The runtime rejects
 starts that repeat an attempted step, including a partially executed coordinated
 step. Inspect those partial outcomes and express any deliberate recovery as new

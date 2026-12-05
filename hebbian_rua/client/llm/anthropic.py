@@ -138,6 +138,14 @@ class AnthropicThreadRobotTools:
         }
         return ModelObservation(message, observation.revisions)
 
+    @staticmethod
+    def tool_calls(response: BetaMessage) -> list[RobotToolCall]:
+        return [
+            RobotToolCall(call_id=block.id, name=block.name, arguments=block.input)
+            for block in response.content
+            if block.type == "tool_use"
+        ]
+
     async def execute(
         self, response: BetaMessage, *, expected_revisions: Mapping[str, int]
     ) -> RobotToolTurn[BetaMessageParam]:
@@ -148,11 +156,7 @@ class AnthropicThreadRobotTools:
             raise ValueError(
                 f"Cannot execute an incomplete model response: {response.stop_reason}"
             )
-        calls = [
-            RobotToolCall(call_id=block.id, name=block.name, arguments=block.input)
-            for block in response.content
-            if block.type == "tool_use"
-        ]
+        calls = self.tool_calls(response)
         results = await self.robot.execute(calls, expected_revisions=expected_revisions)
         content: list[BetaContentBlockParam] = [
             {

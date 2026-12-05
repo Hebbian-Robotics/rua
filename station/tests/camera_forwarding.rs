@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::routing::get;
-use hebbian_contracts::{CameraListing, CommandAnswer, MediaState, StationInstance};
+use hebbian_contracts::{CameraListing, CommandAnswer, MediaState, ServerInstance};
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::lease::{LEASE, Lease};
@@ -204,7 +204,7 @@ async fn assert_forwarding(
     assert_eq!(frame.headers()["content-type"], "image/jpeg");
     assert_eq!(frame.headers()["x-captured-at-unix-ns"], "12345");
     assert_eq!(frame.bytes().await.unwrap(), "jpeg");
-    let instance: StationInstance = client
+    let instance: ServerInstance = client
         .get(format!("{base}/instance"))
         .send()
         .await
@@ -244,7 +244,7 @@ async fn assert_forwarding(
             .post(format!("{base}/commands"))
             .json(&json!({
                 "operation_id": uuid::Uuid::new_v4().to_string(),
-                "station_instance_id": instance.id,
+                "server_instance_id": instance.id,
                 "arm": "follower",
                 "command": {"kind": "stop"}
             }))

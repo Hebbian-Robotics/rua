@@ -17,16 +17,16 @@ import time
 import tomllib
 from pathlib import Path
 
-from hebbian_rua import StationClient
+from hebbian_rua import RuaClient
 from hebbian_rua.client.contract.station_api import (
-    ActionSequenceJointsMovement,
-    ActionSequenceMove,
-    ActionSequenceRequest,
-    ActionSequenceStep,
-    ActionSequenceStopped,
-    CompilationArtifact,
+    CompiledJob,
+    Job,
+    JobCompiled,
+    JobJointsGoal,
+    JobMove,
+    JobRunStopped,
+    JobStep,
     PreparationFailure,
-    ProgramCompiled,
     RejectionReason,
 )
 
@@ -71,36 +71,24 @@ def simulator_peer(socket_path: Path, stopped: threading.Event) -> None:
                     return
 
 
-async def check_compiler(station: StationClient, joints: list[float]) -> None:
-    source = ActionSequenceRequest(
-        steps=[
-            ActionSequenceStep(
-                arms={
-                    "arm": ActionSequenceMove(
-                        goal=ActionSequenceJointsMovement(joints=joints)
-                    )
-                }
-            )
-        ],
+async def check_compiler(station: RuaClient, joints: list[float]) -> None:
+    source = Job(
+        steps=[JobStep(arms={"arm": JobMove(goal=JobJointsGoal(joints=joints))})],
     )
-    outcome = await station.compile_action_sequence(source)
-    if not isinstance(outcome, ProgramCompiled):
+    outcome = await station.compile_job(source)
+    if not isinstance(outcome, JobCompiled):
         raise RuntimeError(f"Installed compiler rejected valid source: {outcome}")
-    exported = CompilationArtifact.model_validate_json(
-        outcome.artifact.model_dump_json()
-    )
-    imported = await station.import_compilation(exported)
-    if not isinstance(imported, ProgramCompiled):
+    exported = CompiledJob.model_validate_json(outcome.artifact.model_dump_json())
+    imported = await station.import_compiled_job(exported)
+    if not isinstance(imported, JobCompiled):
         raise RuntimeError(f"Installed compiler rejected its export: {imported}")
     if imported.artifact.compilation_id == exported.compilation_id:
         raise RuntimeError("Imported source reused a foreign compilation identity")
     async with station.holding_lease("installed compiler check") as lease:
-        execution_id = await lease.start_compiled_sequence(
-            imported.artifact.compilation_id
-        )
-        execution = await station.wait_for_action_sequence(execution_id)
+        execution_id = await lease.start_compiled_job(imported.artifact.compilation_id)
+        execution = await station.wait_for_job_run(execution_id)
         if not (
-            isinstance(execution.phase, ActionSequenceStopped)
+            isinstance(execution.phase, JobRunStopped)
             and isinstance(execution.phase.failure, PreparationFailure)
             and execution.phase.failure.reason == RejectionReason.not_enabled
         ):
@@ -111,7 +99,7 @@ async def check_compiler(station: StationClient, joints: list[float]) -> None:
 
 
 async def check_client(address: str) -> None:
-    async with StationClient(address) as station:
+    async with RuaClient(address) as station:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             state = await station.arm("arm").state()

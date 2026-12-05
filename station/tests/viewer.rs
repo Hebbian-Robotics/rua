@@ -189,7 +189,7 @@ fn acquire_lease(address: SocketAddr, holder: &str, cameras: &[&str]) -> Value {
         "/leases",
         &json!({
             "request_id": uuid::Uuid::new_v4().to_string(),
-            "station_instance_id": instance["id"],
+            "server_instance_id": instance["id"],
             "request": {"holder": holder, "label": "test", "required_cameras": cameras},
             "take": false
         }),
@@ -211,7 +211,7 @@ fn submit_command(
         "/commands",
         &json!({
             "operation_id": operation_id,
-            "station_instance_id": instance["id"],
+            "server_instance_id": instance["id"],
             "arm": "follower", "command": command,
             "lease_token": token, "expected_revision": expected_revision
         }),

@@ -3,7 +3,7 @@ import {
   type CommandRecord,
   commandResult,
   commandWasLimited,
-  type StationState,
+  type RobotState,
 } from "hebbian-rua";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button.js";
@@ -30,7 +30,7 @@ function completedArmCommand(
   if (answer.status === "refused") throw new Error(answer.detail);
   const record = answer.records.find((entry) => entry.arm === armName)?.record;
   if (!record)
-    throw new Error("The station did not return an arm command record.");
+    throw new Error("The server did not return an arm command record.");
   const completion = commandResult(record);
   if (completion?.outcome !== "completed")
     throw new Error(completion?.detail ?? "The command did not complete.");
@@ -40,7 +40,7 @@ function completedArmCommand(
 }
 
 async function waitForStationState(
-  predicate: (state: StationState) => boolean,
+  predicate: (state: RobotState) => boolean,
 ): Promise<void> {
   const current = stationConnection.getState();
   if (current && predicate(current)) return;
@@ -74,7 +74,7 @@ export function ArmControl({
   stopControl,
   stopFeedback,
 }: {
-  stationState: StationState | null;
+  stationState: RobotState | null;
   armName: string;
   onSelectArm: (name: string) => void;
   runActive: boolean;
@@ -211,7 +211,7 @@ export function ArmControl({
       const commandId = answer.records.find((item) => item.arm === arm.arm)
         ?.record.command_id;
       if (!commandId)
-        throw new Error("The station did not return an arm command record.");
+        throw new Error("The server did not return an arm command record.");
       await waitForStationState((state) =>
         state.arms.some(
           (item) =>

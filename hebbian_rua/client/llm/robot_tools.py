@@ -15,7 +15,7 @@ from hebbian_rua.client.contract.station_api import (
     ObservationAnswer2,
     ObservationAnswer3,
     ObservationRequest,
-    StationState,
+    RobotState,
 )
 from hebbian_rua.client.llm.response_format import (
     default_formatter,
@@ -32,18 +32,18 @@ from hebbian_rua.client.llm.tool_catalog import (
     native_configuration,
 )
 from hebbian_rua.client.llm.types import (
+    JobImageHistory,
     OutputFormatter,
     RobotObservation,
     RobotOutput,
     RobotToolCall,
     RobotToolResult,
     RobotToolSpec,
-    SequenceImageHistory,
 )
-from hebbian_rua.client.station_client import (
+from hebbian_rua.client.rua_client import (
     CameraJpeg,
     Lease,
-    StationClient,
+    RuaClient,
     _command_options,
 )
 
@@ -77,7 +77,7 @@ class CapturedObservation:
     captures: dict[str, CameraJpeg] = field(default_factory=dict)
 
 
-_history = TypeAdapter(SequenceImageHistory | None)
+_history = TypeAdapter(JobImageHistory | None)
 
 
 class RobotTools:
@@ -85,7 +85,7 @@ class RobotTools:
 
     def __init__(
         self,
-        station: StationClient,
+        station: RuaClient,
         lease: Lease,
         arm: str,
         cameras: Sequence[str] = (),
@@ -155,7 +155,7 @@ class RobotTools:
             for tool in self._catalog
         ]
 
-    def sequence_images(self) -> SequenceImageHistory | None:
+    def job_images(self) -> JobImageHistory | None:
         """Selected images from the latest sequence, available for five minutes."""
         return _history.validate_python(self._native.history())
 
@@ -271,22 +271,22 @@ class RobotTools:
                     current_call.arguments,
                     _command_options(revisions),
                 )
-                history = _history.validate_python(outcome["sequence_images"])
+                history = _history.validate_python(outcome["job_images"])
                 data = outcome["data"]
                 observed_revisions = None
                 if (
-                    current_call.name == "observe"
+                    current_call.name == "observe_robot"
                     and isinstance(data, dict)
                     and "arms" in data
                 ):
-                    state = StationState.model_validate(data)
+                    state = RobotState.model_validate(data)
                     observed_revisions = {arm.arm: arm.revision for arm in state.arms}
                 return result_from_data(
                     current_call,
                     data,
                     disposition=outcome["disposition"],
                     cameras=outcome["cameras"] if history is None else None,
-                    sequence_images=history,
+                    job_images=history,
                     observed_revisions=observed_revisions,
                 )
 
@@ -329,9 +329,9 @@ class RobotTools:
                     deepcopy(raw_data),
                     call=result.call,
                     cameras=deepcopy(result.cameras)
-                    if result.sequence_images is None
+                    if result.job_images is None
                     else {},
-                    sequence_images=deepcopy(result.sequence_images),
+                    job_images=deepcopy(result.job_images),
                 )
             )
             formatted_results.append(

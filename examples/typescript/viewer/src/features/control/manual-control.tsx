@@ -4,8 +4,8 @@ import {
   angularRadians,
   commandPlan,
   type PreviewPose,
-  type StationCommand,
-  type StationState,
+  type RobotCommand,
+  type RobotState,
 } from "hebbian-rua";
 import {
   type RefObject,
@@ -24,6 +24,7 @@ import {
   NativeSelectOption,
 } from "@/components/ui/native-select.js";
 import { Switch } from "@/components/ui/switch.js";
+import { DEMONSTRATION_LABEL_LIMIT } from "../../../shared/manual-session.js";
 import type { MotionLimits } from "../../../shared/run-api.js";
 import {
   type CommandResult,
@@ -67,7 +68,7 @@ import {
 
 type Position = [number, number, number];
 type ManualProps = {
-  stationState: StationState | null;
+  stationState: RobotState | null;
   motionLimits: MotionLimits;
   armName: string;
   changingArmPower: boolean;
@@ -87,7 +88,7 @@ type ProjectionController = ReturnType<typeof createProjectionController>;
 
 async function requestManualCommand(
   arm: string,
-  command: StationCommand,
+  command: RobotCommand,
 ): Promise<CommandResult> {
   try {
     const answer = await sendArmCommand(arm, command);
@@ -388,7 +389,7 @@ export function ManualControl({
   }, [globalStopHandler, stopFollowing]);
 
   const submit = useCallback(
-    async (armToCommand: string, command: StationCommand): Promise<boolean> => {
+    async (armToCommand: string, command: RobotCommand): Promise<boolean> => {
       if (command.kind === "stop" || command.kind === "disable") {
         const result = await requestManualCommand(armToCommand, command);
         setMessage(commandMessage(result));
@@ -443,7 +444,7 @@ export function ManualControl({
             setOrientation(null);
             setApproach("solver");
             setMessage(
-              "The station could not read the arm's current orientation.",
+              "The server could not read the arm's current orientation.",
             );
           }
         })
@@ -485,7 +486,7 @@ export function ManualControl({
     );
     if (!command) {
       setMessage(
-        "Command not sent: the station gave no orientation for this goal.",
+        "Command not sent: the server gave no orientation for this goal.",
       );
       return;
     }
@@ -531,6 +532,20 @@ export function ManualControl({
           )}
         </p>
       )}
+      <div className="mb-3 grid gap-1">
+        <label htmlFor="demonstration-label">
+          Demonstration label (optional)
+        </label>
+        <Input
+          id="demonstration-label"
+          type="text"
+          maxLength={DEMONSTRATION_LABEL_LIMIT}
+          defaultValue={manualLease.demonstrationLabel}
+          onChange={(event) =>
+            manualLease.setDemonstrationLabel(event.currentTarget.value)
+          }
+        />
+      </div>
       <fieldset
         className="grid gap-3 border-0 p-0"
         disabled={!held || !armCanBeManuallyControlled || changingArmPower}

@@ -4,20 +4,22 @@ mod command_service;
 mod commands;
 mod events;
 mod executions;
+mod history_http;
 mod http;
 mod http_state;
 mod interlocks;
+mod job_history;
+mod job_images;
 mod model_assets;
 mod program_http;
 mod programs;
 mod runtime;
-mod sequence_images;
 mod state;
 mod submissions;
 mod telemetry;
 
 pub use http::{HttpServer, controller_trace_directories, trace_directories};
-pub use sequence_images::SequenceCameraSource;
+pub use job_images::JobCameraSource;
 pub use state::station_state;
 pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};
 

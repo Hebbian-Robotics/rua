@@ -15,23 +15,7 @@ import {
   RunConflictError,
   RunManager,
   type RunManagerOptions,
-  type RunStore,
 } from "../src/run-manager.js";
-
-function memoryStore(
-  initial: Run[] = [],
-): RunStore & { saved: Map<string, Run> } {
-  const saved = new Map(initial.map((run) => [run.id, run]));
-  return {
-    saved,
-    appendOutput: async () => {},
-    readOutput: async () => "",
-    loadAll: async () => [...saved.values()],
-    save: async (run) => {
-      saved.set(run.id, run);
-    },
-  };
-}
 
 const request = runRequestSchema.parse({
   arm: "follower",
@@ -39,7 +23,6 @@ const request = runRequestSchema.parse({
   settings: { provider: "openai", model: "gpt-6.2-astra" },
 });
 let station: ScriptedStation;
-let store: ReturnType<typeof memoryStore>;
 let time: number;
 
 let conversations: ModelConversation[];
@@ -47,15 +30,14 @@ let conversations: ModelConversation[];
 function manager(
   options: Pick<
     Partial<RunManagerOptions>,
-    "environment" | "store" | "openConversation"
+    "environment" | "openConversation"
   > = {},
 ) {
   let count = 0;
   return new RunManager({
-    stationUrl: "http://station",
+    serverUrl: "http://station",
     environment: options.environment ?? { OPENAI_API_KEY: "key" },
     now: () => (time += 1),
-    store: options.store ?? store,
     newId: () => `run-${++count}`,
     openConversation:
       options.openConversation ??
@@ -84,7 +66,6 @@ async function untilEnded(runs: RunManager, id: string): Promise<Run> {
 beforeEach(() => {
   station = new ScriptedStation();
   station.install();
-  store = memoryStore();
   time = 1000;
   conversations = [];
 });
@@ -93,7 +74,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("attached references reach the first model turn and history keeps only filenames", async () => {
+test("attached references reach the model and the live summary keeps their filenames", async () => {
   const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
   const jpegBase64 = imageBytes.toString("base64");
   const imageNames = [
@@ -108,7 +89,9 @@ test("attached references reach the first model turn and history keeps only file
       expect(firstObservation.referenceImagesJpeg).toEqual(
         imageNames.map(() => imageBytes),
       );
-      return new ScriptedConversation([turn(["finish", { reason: "seen" }])]);
+      return new ScriptedConversation([
+        turn(["finish", { outcome: "succeeded", reason: "seen" }]),
+      ]);
     },
   });
   const started = runs.start(
@@ -122,15 +105,17 @@ test("attached references reach the first model turn and history keeps only file
     state: "ended",
     outcome: { kind: "completed" },
   });
-  expect(store.saved.get(started.id)?.request).toMatchObject({
+  expect(ended.request).toMatchObject({
     attachmentFilenames: imageNames,
   });
-  expect(JSON.stringify(store.saved.get(started.id))).not.toContain(jpegBase64);
+  expect(JSON.stringify(ended)).not.toContain(jpegBase64);
 });
 
-test("a completed run is recorded with its output", async () => {
+test("completed output is available in the live session and the station captures the outcome", async () => {
   conversations.push(
-    new ScriptedConversation([turn(["finish", { reason: "all done" }])]),
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "all done" }]),
+    ]),
   );
   const runs = manager();
   const started = runs.start(request);
@@ -145,49 +130,23 @@ test("a completed run is recorded with its output", async () => {
   });
   expect(ended.output).toContain("all done");
   expect(events).toContainEqual({ type: "phase", phase: ended.phase });
-  expect(store.saved.get(started.id)?.phase).toMatchObject({
-    state: "ended",
-    response: "all done",
-  });
-  expect(store.saved.get(started.id)?.request).toEqual(started.request);
-});
-
-test("a successful metadata save clears a transient disk error", async () => {
-  const loggedError = vi.spyOn(console, "error").mockImplementation(() => {});
-  try {
-    let saveAttempts = 0;
-    const recoveringStore: RunStore = {
-      ...store,
-      async save(run) {
-        if (saveAttempts++ === 0)
-          throw new Error("disk temporarily unavailable");
-        await store.save(run);
+  expect(station.historyEvents).toContainEqual(
+    expect.objectContaining({
+      task_id: started.id,
+      event: {
+        kind: "task_finished",
+        outcome: "succeeded",
+        detail: "all done",
       },
-    };
-    conversations.push(
-      new ScriptedConversation([turn(["finish", { reason: "done" }])]),
-    );
-    const runs = manager({ store: recoveringStore });
-    const started = runs.start(request);
-    const events: RunEvent[] = [];
-    runs.subscribe(started.id, (event) => events.push(event));
-    const ended = await untilEnded(runs, started.id);
-    expect(
-      events.filter((event) => event.type === "persistence_error"),
-    ).toEqual([
-      { type: "persistence_error", detail: "disk temporarily unavailable" },
-      { type: "persistence_error", detail: null },
-    ]);
-    expect(ended.persistenceError).toBeUndefined();
-    expect(store.saved.get(started.id)?.persistenceError).toBeUndefined();
-  } finally {
-    loggedError.mockRestore();
-  }
+    }),
+  );
 });
 
 test("explicit model settings are preserved in the run record", async () => {
   conversations.push(
-    new ScriptedConversation([turn(["finish", { reason: "done" }])]),
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "done" }]),
+    ]),
   );
   const runs = manager();
   const explicitRequest = runRequestSchema.parse({
@@ -223,13 +182,25 @@ test("stop aborts the loop, stops the arm and records the run stopped", async ()
 test("a loop that throws is a failed run and the manager keeps working", async () => {
   conversations.push(new ScriptedConversation([new Error("model exploded")]));
   conversations.push(
-    new ScriptedConversation([turn(["finish", { reason: "ok" }])]),
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "ok" }]),
+    ]),
   );
   const runs = manager();
   const failed = await untilEnded(runs, runs.start(request).id);
   expect(failed.phase).toMatchObject({
     outcome: { kind: "failed", detail: "model exploded" },
   });
+  expect(station.historyEvents).toContainEqual(
+    expect.objectContaining({
+      task_id: failed.id,
+      event: {
+        kind: "task_finished",
+        outcome: "failed",
+        detail: "model exploded",
+      },
+    }),
+  );
   const next = await untilEnded(runs, runs.start(request).id);
   expect(next.phase).toMatchObject({ outcome: { kind: "completed" } });
 });
@@ -261,10 +232,14 @@ test("a missing API key fails the run without touching the station", () => {
 
 test("only one run is active at a time", async () => {
   conversations.push(
-    new ScriptedConversation([turn(["finish", { reason: "ok" }])]),
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "ok" }]),
+    ]),
   );
   conversations.push(
-    new ScriptedConversation([turn(["finish", { reason: "ok" }])]),
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "ok" }]),
+    ]),
   );
   const runs = manager();
   const first = runs.start(request);
@@ -285,7 +260,7 @@ test("output keeps the last lines and reaches subscribers", async () => {
   conversations.push(
     new ScriptedConversation([
       turn(...noteUpdates),
-      turn(["finish", { reason: "Done keeping output" }]),
+      turn(["finish", { outcome: "succeeded", reason: "Done keeping output" }]),
     ]),
   );
   const runs = manager();
@@ -304,31 +279,6 @@ test("output keeps the last lines and reaches subscribers", async () => {
   );
   expect(delivered.at(-1)).toBe("Done keeping output");
   expect(ended.output).toEqual(delivered.slice(-RUN_OUTPUT_LINE_LIMIT));
-});
-
-test("a run left running by a dead server is interrupted on open", async () => {
-  const stale: Run = {
-    id: "old",
-    createdAt: 1,
-    request: {
-      ...request,
-      settings: {
-        ...request.settings,
-        reasoningEffort: "high",
-        inferenceMode: "standard",
-      },
-    },
-    phase: { state: "running", startedAt: 5 },
-    output: [],
-  };
-  const reopened = manager({ store: memoryStore([stale]) });
-  await reopened.open();
-  expect(reopened.get("old").phase).toMatchObject({
-    state: "ended",
-    startedAt: 5,
-    outcome: { kind: "interrupted" },
-  });
-  expect(reopened.current()?.id).toBe("old");
 });
 
 test("shutdown aborts the active loop and records it interrupted", async () => {
@@ -363,18 +313,22 @@ test("shutdown while stopping records the run as interrupted", async () => {
   expect(station.returned).toBe(true);
 });
 
-test("history lists newest first and current prefers the active run", async () => {
+test("the viewer retains only the most recent session", async () => {
   conversations.push(
-    new ScriptedConversation([turn(["finish", { reason: "a" }])]),
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "a" }]),
+    ]),
   );
   conversations.push(
-    new ScriptedConversation([turn(["finish", { reason: "b" }])]),
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "b" }]),
+    ]),
   );
   const runs = manager();
   const first = runs.start(request);
   await untilEnded(runs, first.id);
   const second = runs.start(request);
-  expect(runs.history().map((run) => run.id)).toEqual([second.id, first.id]);
+  expect(() => runs.get(first.id)).toThrow("No run");
   expect(runs.current()?.id).toBe(second.id);
   await untilEnded(runs, second.id);
 });

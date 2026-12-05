@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hebbian_rua::{Error, Station};
+use hebbian_rua::{Error, RuaClient};
 use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::control_loop::{ArmSetup, run_arms};
 use hebbian_rua_core::lease::{LEASE, Lease};
@@ -132,7 +132,7 @@ impl SimulatedStation {
             .map(|(name, _, link, _)| (name.clone(), link.handle()))
             .collect();
         if let Some(mounted) = mounted {
-            mounted.attach_sequence_cameras(&server);
+            mounted.attach_job_cameras(&server);
             mounted.attach_arms(&server.runtime_handle(), &handles);
         }
         server.attach_arms(handles);
@@ -179,8 +179,8 @@ impl SimulatedStation {
     }
 
     // CONSTRAINT: The station refuses commands until every arm has reported feedback.
-    pub async fn connect(&self) -> Result<Station, Error> {
-        let station = Station::connect(&self.url).await?;
+    pub async fn connect(&self) -> Result<RuaClient, Error> {
+        let station = RuaClient::connect(&self.url).await?;
         station
             .wait_for_state(|state| state.arms.iter().all(|arm| arm.sampled_unix_nano.is_some()))
             .await?;

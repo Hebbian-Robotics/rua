@@ -4,10 +4,10 @@ import OpenAI from "openai";
 import type {
   FunctionTool,
   Response,
+  ResponseCreateParamsNonStreaming,
   ResponseInputContent,
   ResponseInputItem,
 } from "openai/resources/responses/responses";
-import { PendingModelImages } from "../model-inputs.js";
 import { OpenAIResponseError } from "./errors.js";
 import {
   type ConversationSettings,
@@ -98,7 +98,6 @@ function observationMessage(observation: Observation): ResponseInputItem {
 // CONSTRAINT: Responses history is chained by response ID; dropping old observation images
 // would require resending the history.
 export class OpenAIConversation implements ModelConversation {
-  private readonly modelInputs = new PendingModelImages();
   private readonly client: OpenAI;
   private readonly settings: ConversationSettings;
   private readonly tools: FunctionTool[];
@@ -124,39 +123,38 @@ export class OpenAIConversation implements ModelConversation {
       // CONSTRAINT: Strict mode needs every property required; the loop validates.
       strict: false,
     }));
-    this.modelInputs.add(settings.firstObservation.cameras);
     this.pendingInput = [observationMessage(settings.firstObservation)];
   }
 
   async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
-    await this.modelInputs.save();
-    const response = await this.client.responses.create(
-      {
-        model: this.settings.model,
-        // CONSTRAINT: Instructions do not carry over a previous_response_id chain.
-        instructions: this.settings.systemPrompt,
-        input: this.pendingInput,
-        tools: this.tools,
-        ...(this.previousResponseId === null
-          ? {}
-          : { previous_response_id: this.previousResponseId }),
-        // CONSTRAINT: The server keeps the history and its reasoning items for previous_response_id.
-        store: true,
-        context_management: [{ type: "compaction" }],
-        prompt_cache_key: this.promptCacheKey,
-        reasoning: { effort: this.settings.reasoningEffort, summary: "auto" },
-        // CONSTRAINT: Standard omits the field, leaving the project's default tier.
-        ...(this.settings.inferenceMode === "fast" ||
-        this.settings.inferenceMode === "ultrafast"
-          ? { service_tier: this.settings.inferenceMode }
-          : {}),
-      },
-      { signal },
-    );
+    const request: ResponseCreateParamsNonStreaming = {
+      model: this.settings.model,
+      // CONSTRAINT: Instructions do not carry over a previous_response_id chain.
+      instructions: this.settings.systemPrompt,
+      input: this.pendingInput,
+      tools: this.tools,
+      ...(this.previousResponseId === null
+        ? {}
+        : { previous_response_id: this.previousResponseId }),
+      // CONSTRAINT: The server keeps the history and its reasoning items for previous_response_id.
+      store: true,
+      context_management: [{ type: "compaction" }],
+      prompt_cache_key: this.promptCacheKey,
+      reasoning: { effort: this.settings.reasoningEffort, summary: "auto" },
+      // CONSTRAINT: Standard omits the field, leaving the project's default tier.
+      ...(this.settings.inferenceMode === "fast" ||
+      this.settings.inferenceMode === "ultrafast"
+        ? { service_tier: this.settings.inferenceMode }
+        : {}),
+    };
+    const response = await this.client.responses.create(request, { signal });
     const turn = openaiTurn(response);
     this.previousResponseId = response.id;
     this.pendingInput = [];
-    return turn;
+    return {
+      ...turn,
+      exchange: { responseId: response.id, input: request, output: response },
+    };
   }
 
   addToolResults(results: RobotToolResult[], observation?: Observation): void {
@@ -169,19 +167,15 @@ export class OpenAIConversation implements ModelConversation {
       });
     for (const result of results) {
       if (result.cameras && Object.keys(result.cameras).length > 0)
-        this.addObservation(
-          {
-            text: `Images requested by tool call ${result.call.id}.\n${result.text}`,
-            cameras: result.cameras,
-          },
-          result.call.id,
-        );
+        this.addObservation({
+          text: `Images requested by tool call ${result.call.id}.\n${result.text}`,
+          cameras: result.cameras,
+        });
     }
     if (observation) this.addObservation(observation);
   }
 
-  addObservation(observation: Observation, toolCallId?: string): void {
-    this.modelInputs.add(observation.cameras, toolCallId);
+  addObservation(observation: Observation): void {
     this.pendingInput.push(observationMessage(observation));
   }
 }

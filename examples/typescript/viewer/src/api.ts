@@ -1,8 +1,8 @@
-import { stationRequest } from "hebbian-rua";
+import { ruaRequest } from "hebbian-rua";
 
 export async function stationJson(
   path: string,
   init?: RequestInit,
 ): Promise<unknown> {
-  return stationRequest(path, { cache: "no-store", ...init });
+  return ruaRequest(path, { cache: "no-store", ...init });
 }

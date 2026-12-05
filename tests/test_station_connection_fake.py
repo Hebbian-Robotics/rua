@@ -5,7 +5,7 @@ from contextlib import aclosing
 import pytest
 
 from hebbian_rua.client.contract.station_api import RunEventRecord
-from hebbian_rua.client.station_client import LeaseHeldElsewhere, StationClient
+from hebbian_rua.client.rua_client import LeaseHeldElsewhere, RuaClient
 from tests.fixture_station_http import (
     STATION_ID,
     command_record,
@@ -25,7 +25,7 @@ def test_http_stream_resumes_and_command_outcome_waits_for_state() -> None:
     async def exercise() -> None:
         async with (
             scripted_http_station() as station,
-            StationClient(station.url) as client,
+            RuaClient(station.url) as client,
         ):
             await client.connect()
             await station.event(
@@ -64,7 +64,7 @@ def test_overlapping_acquisitions_are_rejected_and_disconnect_loses_the_lease() 
     async def exercise() -> None:
         async with (
             scripted_http_station() as station,
-            StationClient(station.url) as client,
+            RuaClient(station.url) as client,
         ):
             acquired = asyncio.Event()
 
@@ -94,7 +94,7 @@ def test_lease_granted_after_stream_disconnect_is_released() -> None:
     async def exercise() -> None:
         async with (
             scripted_http_station() as station,
-            StationClient(station.url) as client,
+            RuaClient(station.url) as client,
         ):
 
             async def acquire() -> None:
@@ -119,7 +119,7 @@ def test_refused_lease_reports_the_holder_at_refusal() -> None:
     async def exercise() -> None:
         async with (
             scripted_http_station() as station,
-            StationClient(station.url) as client,
+            RuaClient(station.url) as client,
         ):
             station.refuse_lease = True
             with pytest.raises(LeaseHeldElsewhere, match="agent 'x'"):
@@ -133,7 +133,7 @@ def test_resumed_telemetry_delivers_retained_records_after_connect() -> None:
     async def exercise() -> None:
         async with (
             scripted_http_station() as station,
-            StationClient(station.url, run_after=0) as client,
+            RuaClient(station.url, run_after=0) as client,
         ):
             expected_sequences = list(range(1, 4097))
             station.retained_run_records = [

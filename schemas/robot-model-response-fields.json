@@ -19,7 +19,7 @@
     "group_id",
     "stream_command_id",
     "sequence_id",
-    "action_sequence_id",
+    "job_run_id",
     "checkpoints",
     "trace_context",
     "model_points",

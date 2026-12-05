@@ -46,7 +46,7 @@ export function PhoneCameraSetup() {
       );
       const cameraPage = new URL(invite.url);
       if (cameraPage.protocol !== "https:" && cameraPage.protocol !== "http:") {
-        throw new Error("The station returned an invalid camera page URL.");
+        throw new Error("The server returned an invalid camera page URL.");
       }
       const connection = new URLSearchParams(cameraPage.hash.slice(1));
       cameraPage.hash = "";

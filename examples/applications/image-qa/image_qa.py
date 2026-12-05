@@ -9,9 +9,9 @@ from typing import Annotated
 from cyclopts import App, Parameter
 from openai import AsyncOpenAI
 
-from hebbian_rua import StationClient
+from hebbian_rua import RuaClient
 from hebbian_rua.client.environment import load_environment
-from hebbian_rua.client.station_client import LeasedArm
+from hebbian_rua.client.rua_client import LeasedArm
 from hebbian_rua.client.station_types import CommandResult
 
 CLI_HELP = """Image Q&A: yes/no questions about whatever is on a display in front of the arm.
@@ -103,7 +103,7 @@ async def main(
 ) -> None:
     load_environment()
     async with (
-        StationClient() as station,
+        RuaClient() as station,
         AsyncOpenAI() as client,
         station.holding_lease("image q&a", required_cameras=[camera]) as lease,
     ):

@@ -24,7 +24,7 @@ VIEWER_COMMAND = [
 def viewer_backend(station_url: str, run_directory: Path) -> Generator[str]:
     environment = {
         **os.environ,
-        "HEBBIAN_STATION_URL": station_url,
+        "HEBBIAN_RUA_SERVER_URL": station_url,
         "AGENT_HOST": "127.0.0.1",
         "AGENT_PORT": "0",
         "AGENT_RUNS_DIR": str(run_directory),

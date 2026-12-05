@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
-use hebbian_contracts::{ActionSequenceRequest, CompilationArtifact, CompilationDiagnostic};
+use hebbian_contracts::{CompilationDiagnostic, CompiledJob, Job};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -16,7 +16,7 @@ const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
 
 pub(crate) struct ProgramArtifact {
-    pub compilation: CompilationArtifact,
+    pub compilation: CompiledJob,
     files: Option<ArtifactFiles>,
 }
 
@@ -82,7 +82,7 @@ impl ProgramStore {
         &self,
         instance_id: &str,
         targets: &BTreeMap<String, CompilationTarget>,
-        source: ActionSequenceRequest,
+        source: Job,
         retention: CompilationRetention,
     ) -> anyhow::Result<ProgramCompilation> {
         let (program, structural_compilation_seconds) = {
@@ -121,12 +121,12 @@ impl ProgramStore {
             None
         };
         let artifact = Arc::new(ProgramArtifact {
-            compilation: CompilationArtifact {
+            compilation: CompiledJob {
                 schema_version: COMPILATION_SCHEMA_VERSION,
                 compiler_version: env!("CARGO_PKG_VERSION").into(),
                 structural_compilation_seconds,
                 compilation_id: id,
-                station_instance_id: instance_id.to_owned(),
+                server_instance_id: instance_id.to_owned(),
                 targets: targets.clone(),
                 source,
                 compiled: program,
@@ -234,7 +234,7 @@ impl ProgramArtifact {
 
     pub fn persist_execution_updates(
         self: &Arc<Self>,
-        mut updates: tokio::sync::watch::Receiver<hebbian_contracts::ActionSequenceRecord>,
+        mut updates: tokio::sync::watch::Receiver<hebbian_contracts::JobRun>,
     ) {
         if self.files.is_none() {
             return;
@@ -245,7 +245,7 @@ impl ProgramArtifact {
                 let execution = updates.borrow_and_update().clone();
                 let finished = !matches!(
                     execution.phase,
-                    hebbian_contracts::ActionSequencePhase::Running { .. }
+                    hebbian_contracts::JobRunPhase::Running { .. }
                 );
                 let artifact = Arc::clone(&artifact);
                 match tokio::task::spawn_blocking(move || artifact.save_execution(&execution)).await
@@ -349,15 +349,12 @@ impl ProgramArtifact {
         });
     }
 
-    pub fn save_execution(
-        &self,
-        execution: &hebbian_contracts::ActionSequenceRecord,
-    ) -> anyhow::Result<()> {
+    pub fn save_execution(&self, execution: &hebbian_contracts::JobRun) -> anyhow::Result<()> {
         #[derive(Serialize)]
         struct ExecutionManifest<'a> {
             schema_version: u32,
             compilation_id: &'a str,
-            execution: &'a hebbian_contracts::ActionSequenceRecord,
+            execution: &'a hebbian_contracts::JobRun,
         }
         let Some(directory) = self.directory() else {
             return Ok(());
@@ -380,16 +377,14 @@ impl ProgramArtifact {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_contracts::{
-        ActionSequenceArmAction, ActionSequencePhase, ActionSequenceRecord, ActionSequenceStep,
-    };
+    use hebbian_contracts::{ArmCommand, JobRun, JobRunPhase, JobStep};
 
-    fn inputs() -> (ActionSequenceRequest, BTreeMap<String, CompilationTarget>) {
+    fn inputs() -> (Job, BTreeMap<String, CompilationTarget>) {
         (
-            ActionSequenceRequest {
-                steps: vec![ActionSequenceStep::single(
+            Job {
+                steps: vec![JobStep::single(
                     "left",
-                    ActionSequenceArmAction::Gripper {
+                    ArmCommand::Gripper {
                         gripper_opening: 0.8,
                         max_joint_speed: None,
                     },
@@ -442,13 +437,13 @@ mod tests {
             manifest["targets"]["left"]["configuration_identity"],
             "configuration-a"
         );
-        let execution = ActionSequenceRecord {
+        let execution = JobRun {
             continuation: None,
             compilation_id: artifact.compilation.compilation_id.clone(),
             id: "execution-a".into(),
             arms: vec!["left".into()],
             requested_steps: artifact.compilation.source.steps.clone(),
-            phase: ActionSequencePhase::Stopped {
+            phase: JobRunPhase::Stopped {
                 failure: hebbian_contracts::ExecutionFailure::Cancellation {
                     step: 0,
                     detail: "Canceled before admission".into(),

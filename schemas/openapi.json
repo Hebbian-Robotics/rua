@@ -93,8 +93,259 @@
         ],
         "type": "object"
       },
-      "ActionSequenceArmAction": {
+      "AgentHistoryEvent": {
+        "additionalProperties": false,
+        "description": "One durable event reported by an agent harness.",
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/AgentHistoryPayload"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "occurred_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "task_id",
+          "occurred_unix_nano",
+          "event"
+        ],
+        "type": "object"
+      },
+      "AgentHistoryPage": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/AgentHistoryEvent"
+            },
+            "type": "array"
+          },
+          "next_after": {
+            "description": "Pass this cursor as the next page's after value.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "AgentHistoryPayload": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "task_started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "description"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "input": true,
+              "kind": {
+                "const": "model_turn",
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "output": true,
+              "provider": {
+                "type": "string"
+              },
+              "provider_response_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reasoning_summary": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "settings": true,
+              "tool_calls": {
+                "default": [],
+                "items": {
+                  "$ref": "#/components/schemas/AgentToolCall"
+                },
+                "type": "array"
+              },
+              "turn_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "turn_id",
+              "provider",
+              "model",
+              "settings",
+              "input",
+              "output"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "tool_result",
+                "type": "string"
+              },
+              "result": true,
+              "tool_call_id": {
+                "type": "string"
+              },
+              "turn_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "turn_id",
+              "tool_call_id",
+              "result"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "detail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "task_finished",
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/TaskOutcome"
+              }
+            },
+            "required": [
+              "kind",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AgentToolCall": {
+        "properties": {
+          "arguments": true,
+          "name": {
+            "type": "string"
+          },
+          "tool_call_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool_call_id",
+          "name",
+          "arguments"
+        ],
+        "type": "object"
+      },
+      "Approach": {
         "anyOf": [
+          {
+            "$ref": "#/components/schemas/NamedApproach"
+          },
+          {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "ApproachDirection",
+            "type": "array"
+          }
+        ],
+        "description": "The direction the jaws point along: a named one, or a nonzero world direction."
+      },
+      "ArmCommand": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "$ref": "#/components/schemas/RehomeKind"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "JobRehome",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "gripper_opening": {
+                "default": null,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "joints": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/JointStreamKind"
+              },
+              "max_joint_speed": {
+                "default": null,
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "joints"
+            ],
+            "title": "JobJointStream",
+            "type": "object"
+          },
           {
             "additionalProperties": false,
             "properties": {
@@ -109,7 +360,7 @@
                 "x-omit-when-none": true
               },
               "goal": {
-                "$ref": "#/components/schemas/ActionSequenceGoal"
+                "$ref": "#/components/schemas/JobMoveGoal"
               },
               "gripper_opening": {
                 "default": null,
@@ -154,7 +405,7 @@
                 "default": [],
                 "description": "Pass through these intermediate configurations before settling at the goal.",
                 "items": {
-                  "$ref": "#/components/schemas/ActionSequenceWaypoint"
+                  "$ref": "#/components/schemas/JobWaypoint"
                 },
                 "type": "array"
               }
@@ -162,7 +413,7 @@
             "required": [
               "goal"
             ],
-            "title": "ActionSequenceMove",
+            "title": "JobMove",
             "type": "object"
           },
           {
@@ -187,359 +438,11 @@
             "required": [
               "gripper_opening"
             ],
-            "title": "ActionSequenceGripper",
+            "title": "JobGripper",
             "type": "object"
           }
         ],
-        "description": "An arm action must name a goal or gripper opening. When both are present they start together.\nThe compiler validates the opening and motion limits with step and arm context."
-      },
-      "ActionSequenceContinueRequest": {
-        "additionalProperties": false,
-        "description": "Continue a retained terminal execution with replacement steps for its unattempted suffix.",
-        "properties": {
-          "capture_cameras": {
-            "description": "Best-effort image capture for this execution. Empty disables capture.",
-            "items": {
-              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "lease_token": {
-            "type": "string"
-          },
-          "prior_execution_id": {
-            "type": "string"
-          },
-          "remaining": {
-            "$ref": "#/components/schemas/ActionSequenceRequest",
-            "description": "Replacement steps and fresh revision fences. The station supplies the attempted prefix."
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "station_instance_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "request_id",
-          "station_instance_id",
-          "lease_token",
-          "prior_execution_id",
-          "remaining"
-        ],
-        "type": "object"
-      },
-      "ActionSequenceGoal": {
-        "description": "The final pose or joint configuration where this move settles.",
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "joints": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "const": "joints",
-                "type": "string"
-              },
-              "max_joint_speed": {
-                "default": null,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "joints"
-            ],
-            "title": "ActionSequenceJointsMovement",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "const": "pose",
-                "type": "string"
-              },
-              "max_joint_speed": {
-                "default": null,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "orientation": {
-                "$ref": "#/components/schemas/PoseOrientation"
-              },
-              "position": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "maxItems": 3,
-                "minItems": 3,
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "position",
-              "orientation"
-            ],
-            "title": "ActionSequencePoseMovement",
-            "type": "object"
-          }
-        ]
-      },
-      "ActionSequencePhase": {
-        "description": "Progress of an action sequence, including the records of each finished step.",
-        "oneOf": [
-          {
-            "properties": {
-              "state": {
-                "const": "running",
-                "type": "string"
-              },
-              "step": {
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "state",
-              "step"
-            ],
-            "title": "ActionSequenceRunning",
-            "type": "object"
-          },
-          {
-            "properties": {
-              "state": {
-                "const": "completed",
-                "type": "string"
-              }
-            },
-            "required": [
-              "state"
-            ],
-            "title": "ActionSequenceCompleted",
-            "type": "object"
-          },
-          {
-            "properties": {
-              "failure": {
-                "$ref": "#/components/schemas/ExecutionFailure"
-              },
-              "state": {
-                "const": "stopped",
-                "type": "string"
-              }
-            },
-            "required": [
-              "state",
-              "failure"
-            ],
-            "title": "ActionSequenceStopped",
-            "type": "object"
-          }
-        ]
-      },
-      "ActionSequenceRecord": {
-        "description": "The station's retained action sequence state.",
-        "properties": {
-          "arms": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "compilation_id": {
-            "type": "string"
-          },
-          "continuation": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProgramContinuation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "id": {
-            "type": "string"
-          },
-          "phase": {
-            "$ref": "#/components/schemas/ActionSequencePhase"
-          },
-          "requested_steps": {
-            "description": "The submitted steps, including those not yet executed.",
-            "items": {
-              "$ref": "#/components/schemas/ActionSequenceStep"
-            },
-            "type": "array"
-          },
-          "steps": {
-            "description": "Command records for steps that have finished or been interrupted.",
-            "items": {
-              "items": {
-                "$ref": "#/components/schemas/ArmRecord"
-              },
-              "type": "array"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "id",
-          "compilation_id",
-          "arms",
-          "requested_steps",
-          "phase",
-          "steps"
-        ],
-        "type": "object"
-      },
-      "ActionSequenceRequest": {
-        "additionalProperties": false,
-        "description": "An ordered set of steps to execute under the caller's lease.",
-        "properties": {
-          "expected_revisions": {
-            "additionalProperties": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "default": {},
-            "description": "Revisions fence every participating arm throughout the sequence.",
-            "type": "object"
-          },
-          "steps": {
-            "items": {
-              "$ref": "#/components/schemas/ActionSequenceStep"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "steps"
-        ],
-        "type": "object"
-      },
-      "ActionSequenceStartRequest": {
-        "additionalProperties": false,
-        "description": "Start an action sequence under an explicit station lease.",
-        "properties": {
-          "action_sequence": {
-            "$ref": "#/components/schemas/ActionSequenceRequest"
-          },
-          "capture_cameras": {
-            "description": "Best-effort image capture for this execution. Empty disables capture.",
-            "items": {
-              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "lease_token": {
-            "type": "string"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "station_instance_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "request_id",
-          "station_instance_id",
-          "lease_token",
-          "action_sequence"
-        ],
-        "type": "object"
-      },
-      "ActionSequenceStep": {
-        "additionalProperties": false,
-        "description": "One synchronized step; a single-arm action is a map with one entry.",
-        "properties": {
-          "arms": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/ActionSequenceArmAction"
-            },
-            "type": "object"
-          }
-        },
-        "required": [
-          "arms"
-        ],
-        "type": "object"
-      },
-      "ActionSequenceWaypoint": {
-        "additionalProperties": false,
-        "description": "An intermediate configuration along one continuous move.",
-        "properties": {
-          "at": {
-            "$ref": "#/components/schemas/CompiledGoal"
-          },
-          "at_seconds": {
-            "description": "Earliest reference crossing in seconds from the start of this move.",
-            "format": "double",
-            "minimum": 0.0,
-            "type": [
-              "number",
-              "null"
-            ],
-            "x-omit-when-none": true
-          },
-          "gripper_opening": {
-            "description": "Start moving the gripper when passing this waypoint.",
-            "maximum": 1.0,
-            "minimum": 0.0,
-            "title": "GripperOpening",
-            "type": [
-              "number",
-              "null"
-            ],
-            "x-omit-when-none": true
-          }
-        },
-        "required": [
-          "at"
-        ],
-        "type": "object"
-      },
-      "Approach": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/NamedApproach"
-          },
-          {
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "maxItems": 3,
-            "minItems": 3,
-            "title": "ApproachDirection",
-            "type": "array"
-          }
-        ],
-        "description": "The direction the jaws point along: a named one, or a nonzero world direction."
+        "description": "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context."
       },
       "ArmMode": {
         "description": "Where the arm stands.",
@@ -1043,13 +946,13 @@
         "oneOf": [
           {
             "additionalProperties": false,
-            "description": "Submit an ordered action sequence under this connection's lease.",
+            "description": "Submit an ordered job under this connection's lease.",
             "properties": {
-              "action_sequence": {
-                "$ref": "#/components/schemas/ActionSequenceRequest"
+              "job": {
+                "$ref": "#/components/schemas/Job"
               },
               "kind": {
-                "const": "start_action_sequence",
+                "const": "start_job",
                 "type": "string"
               },
               "request_id": {
@@ -1061,20 +964,20 @@
             },
             "required": [
               "kind",
-              "action_sequence"
+              "job"
             ],
-            "title": "StartActionSequence",
+            "title": "StartJob",
             "type": "object"
           },
           {
             "additionalProperties": false,
-            "description": "Cancel an action sequence by its identifier.",
+            "description": "Cancel a job by its identifier.",
             "properties": {
-              "action_sequence_id": {
+              "job_run_id": {
                 "type": "string"
               },
               "kind": {
-                "const": "cancel_action_sequence",
+                "const": "cancel_job_run",
                 "type": "string"
               },
               "request_id": {
@@ -1086,9 +989,9 @@
             },
             "required": [
               "kind",
-              "action_sequence_id"
+              "job_run_id"
             ],
-            "title": "CancelActionSequence",
+            "title": "CancelJobRun",
             "type": "object"
           },
           {
@@ -1236,7 +1139,7 @@
                 "type": "string"
               },
               "command": {
-                "$ref": "#/components/schemas/StationCommand"
+                "$ref": "#/components/schemas/RobotCommand"
               },
               "expected_revision": {
                 "default": null,
@@ -1277,7 +1180,7 @@
               "arm",
               "command"
             ],
-            "title": "ArmCommand",
+            "title": "ControllerArmCommand",
             "type": "object"
           },
           {
@@ -1512,12 +1415,12 @@
           "lease_token": {
             "type": "string"
           },
-          "station_instance_id": {
+          "server_instance_id": {
             "type": "string"
           }
         },
         "required": [
-          "station_instance_id",
+          "server_instance_id",
           "lease_token"
         ],
         "type": "object"
@@ -1756,7 +1659,7 @@
             "type": "string"
           },
           "command": {
-            "$ref": "#/components/schemas/StationCommand"
+            "$ref": "#/components/schemas/RobotCommand"
           },
           "expected_revision": {
             "default": null,
@@ -1779,7 +1682,7 @@
             "description": "A caller-generated UUID v4 identifying this operation.",
             "type": "string"
           },
-          "station_instance_id": {
+          "server_instance_id": {
             "description": "The server instance the caller observed when creating this request.",
             "type": "string"
           },
@@ -1797,62 +1700,9 @@
         },
         "required": [
           "operation_id",
-          "station_instance_id",
+          "server_instance_id",
           "arm",
           "command"
-        ],
-        "type": "object"
-      },
-      "CompilationArtifact": {
-        "description": "Structural operations still require preparation from live measured state.",
-        "properties": {
-          "compilation_id": {
-            "type": "string"
-          },
-          "compiled": {
-            "$ref": "#/components/schemas/CompiledProgram"
-          },
-          "compiler_version": {
-            "type": "string"
-          },
-          "diagnostics": {
-            "items": {
-              "$ref": "#/components/schemas/CompilationDiagnostic"
-            },
-            "type": "array"
-          },
-          "schema_version": {
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "source": {
-            "$ref": "#/components/schemas/ActionSequenceRequest"
-          },
-          "station_instance_id": {
-            "type": "string"
-          },
-          "structural_compilation_seconds": {
-            "format": "double",
-            "type": "number"
-          },
-          "targets": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/CompilationTarget"
-            },
-            "type": "object"
-          }
-        },
-        "required": [
-          "schema_version",
-          "compiler_version",
-          "structural_compilation_seconds",
-          "compilation_id",
-          "station_instance_id",
-          "targets",
-          "source",
-          "compiled",
-          "diagnostics"
         ],
         "type": "object"
       },
@@ -1888,7 +1738,7 @@
           {
             "properties": {
               "artifact": {
-                "$ref": "#/components/schemas/CompilationArtifact"
+                "$ref": "#/components/schemas/CompiledJob"
               },
               "kind": {
                 "const": "compiled",
@@ -1899,7 +1749,7 @@
               "kind",
               "artifact"
             ],
-            "title": "ProgramCompiled",
+            "title": "JobCompiled",
             "type": "object"
           },
           {
@@ -1919,7 +1769,7 @@
               "kind",
               "diagnostics"
             ],
-            "title": "ProgramRejected",
+            "title": "JobCompilationRejected",
             "type": "object"
           }
         ]
@@ -1957,8 +1807,59 @@
         ],
         "type": "object"
       },
-      "CompiledArmAction": {
+      "CompiledArmCommand": {
         "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "rehome",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "gripper_opening": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "joints": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "joint_stream",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "joints"
+            ],
+            "type": "object"
+          },
           {
             "additionalProperties": false,
             "properties": {
@@ -2019,7 +1920,7 @@
                 "default": [],
                 "description": "Pass through these intermediate configurations before settling at the goal.",
                 "items": {
-                  "$ref": "#/components/schemas/CompiledSequenceWaypoint"
+                  "$ref": "#/components/schemas/CompiledWaypoint"
                 },
                 "type": "array"
               }
@@ -2112,23 +2013,60 @@
           }
         ]
       },
-      "CompiledOperation": {
-        "description": "A source identity remains stable while this step, arm and requested action are unchanged.",
+      "CompiledJob": {
+        "description": "Structural operations still require preparation from live measured state.",
         "properties": {
-          "action": {
-            "$ref": "#/components/schemas/CompiledArmAction"
-          },
-          "source_operation_id": {
+          "compilation_id": {
             "type": "string"
+          },
+          "compiled": {
+            "$ref": "#/components/schemas/CompiledJobPlan"
+          },
+          "compiler_version": {
+            "type": "string"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/CompilationDiagnostic"
+            },
+            "type": "array"
+          },
+          "schema_version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "server_instance_id": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Job"
+          },
+          "structural_compilation_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "targets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CompilationTarget"
+            },
+            "type": "object"
           }
         },
         "required": [
-          "source_operation_id",
-          "action"
+          "schema_version",
+          "compiler_version",
+          "structural_compilation_seconds",
+          "compilation_id",
+          "server_instance_id",
+          "targets",
+          "source",
+          "compiled",
+          "diagnostics"
         ],
         "type": "object"
       },
-      "CompiledProgram": {
+      "CompiledJobPlan": {
         "properties": {
           "arms": {
             "items": {
@@ -2158,7 +2096,23 @@
         ],
         "type": "object"
       },
-      "CompiledSequenceWaypoint": {
+      "CompiledOperation": {
+        "description": "A source identity remains stable while this step, arm and requested action are unchanged.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/CompiledArmCommand"
+          },
+          "source_operation_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_operation_id",
+          "action"
+        ],
+        "type": "object"
+      },
+      "CompiledWaypoint": {
         "additionalProperties": false,
         "description": "A pass-through configuration with the lower bound for the section ending there.",
         "properties": {
@@ -2186,6 +2140,55 @@
         },
         "required": [
           "at"
+        ],
+        "type": "object"
+      },
+      "ContinueJobRequest": {
+        "additionalProperties": false,
+        "description": "Continue a retained terminal execution with replacement steps for its unattempted suffix.",
+        "properties": {
+          "capture_cameras": {
+            "description": "Best-effort image capture for this execution. Empty disables capture.",
+            "items": {
+              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lease_token": {
+            "type": "string"
+          },
+          "prior_execution_id": {
+            "type": "string"
+          },
+          "remaining": {
+            "$ref": "#/components/schemas/Job",
+            "description": "Replacement steps and fresh revision fences. The station supplies the attempted prefix."
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "server_instance_id": {
+            "type": "string"
+          },
+          "trace_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobTraceContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "server_instance_id",
+          "lease_token",
+          "prior_execution_id",
+          "remaining"
         ],
         "type": "object"
       },
@@ -2777,6 +2780,86 @@
           }
         ]
       },
+      "ExecutionTrace": {
+        "description": "Durable submission, compilation, execution outcome, and recording references for one job run.",
+        "properties": {
+          "compilation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompiledJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recordings": {
+            "items": {
+              "$ref": "#/components/schemas/JobRecordingReference"
+            },
+            "type": "array"
+          },
+          "rejection": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "server_instance_id": {
+            "type": "string"
+          },
+          "submission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobSubmissionRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "submitted_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          }
+        },
+        "required": [
+          "run_id",
+          "server_instance_id",
+          "submitted_unix_nano",
+          "recordings"
+        ],
+        "type": "object"
+      },
+      "FinishStreamRequest": {
+        "additionalProperties": false,
+        "description": "Release a live job stream and hold at the braked position.",
+        "properties": {
+          "lease_token": {
+            "type": "string"
+          },
+          "server_instance_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_instance_id",
+          "lease_token"
+        ],
+        "type": "object"
+      },
       "FixedJointOrigin": {
         "description": "A named arm joint origin fixed in the station world frame.",
         "properties": {
@@ -2933,7 +3016,7 @@
             "description": "A caller-generated UUID v4 identifying this operation.",
             "type": "string"
           },
-          "station_instance_id": {
+          "server_instance_id": {
             "type": "string"
           },
           "trace_context": {
@@ -2950,8 +3033,153 @@
         },
         "required": [
           "operation_id",
-          "station_instance_id",
+          "server_instance_id",
           "command"
+        ],
+        "type": "object"
+      },
+      "HistoryJobMatch": {
+        "properties": {
+          "demonstration_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobOperator"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobRunPhase"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rejection": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "submitted_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "run_id",
+          "submitted_unix_nano"
+        ],
+        "type": "object"
+      },
+      "HistoryMatches": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryJobMatch"
+            },
+            "type": "array"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryTaskMatch"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "Further matches exist. Narrow the filters to retrieve a different set.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tasks",
+          "jobs",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "HistoryQuery": {
+        "additionalProperties": false,
+        "description": "Search durable task and job history. Text searches task descriptions,\nreasoning summaries, operator labels, demonstration labels, and diagnostics.",
+        "properties": {
+          "failures_only": {
+            "default": false,
+            "type": "boolean"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LeaseHolder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "HistoryTaskMatch": {
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_event_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "last_event_unix_nano"
         ],
         "type": "object"
       },
@@ -3086,6 +3314,460 @@
         ],
         "type": "string"
       },
+      "Job": {
+        "additionalProperties": false,
+        "description": "An ordered set of steps to execute under the caller's lease.",
+        "properties": {
+          "expected_revisions": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "description": "Revisions fence every participating arm throughout the sequence.",
+            "type": "object"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/JobStep"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "type": "object"
+      },
+      "JobCameraHistory": {
+        "description": "Selected evidence for one execution. Image timing is measured at the station.",
+        "properties": {
+          "expires_in_seconds": {
+            "description": "Remaining retention at the time the station prepared this response.",
+            "format": "double",
+            "type": "number"
+          },
+          "images": {
+            "items": {
+              "$ref": "#/components/schemas/JobCameraImage"
+            },
+            "type": "array"
+          },
+          "missed_samples": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expires_in_seconds",
+          "images",
+          "missed_samples",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "JobCameraImage": {
+        "description": "One image requested during a job.",
+        "properties": {
+          "boundary": {
+            "$ref": "#/components/schemas/JobImageBoundary"
+          },
+          "camera": {
+            "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+            "type": "string"
+          },
+          "elapsed_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "frame": {
+            "$ref": "#/components/schemas/ObservationFrame"
+          }
+        },
+        "required": [
+          "camera",
+          "frame",
+          "elapsed_seconds",
+          "boundary"
+        ],
+        "type": "object"
+      },
+      "JobContinuation": {
+        "additionalProperties": false,
+        "description": "Explicitly select the unattempted suffix of a finished execution.",
+        "properties": {
+          "next_step": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prior_execution_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prior_execution_id",
+          "next_step"
+        ],
+        "type": "object"
+      },
+      "JobImageBoundary": {
+        "description": "Why a best-effort sequence image was requested.",
+        "enum": [
+          "start",
+          "motion",
+          "step",
+          "end"
+        ],
+        "type": "string"
+      },
+      "JobMoveGoal": {
+        "description": "The final pose or joint configuration where this move settles.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "joints": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "joints",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "default": null,
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "joints"
+            ],
+            "title": "JobJointsGoal",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "pose",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "default": null,
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "orientation": {
+                "$ref": "#/components/schemas/PoseOrientation"
+              },
+              "position": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "position",
+              "orientation"
+            ],
+            "title": "JobPoseGoal",
+            "type": "object"
+          }
+        ]
+      },
+      "JobOperator": {
+        "properties": {
+          "holder": {
+            "$ref": "#/components/schemas/LeaseHolder"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder",
+          "label"
+        ],
+        "type": "object"
+      },
+      "JobRecordingReference": {
+        "description": "A reference to the recording active when a run entered a saved state.",
+        "properties": {
+          "captured_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "captured_unix_nano"
+        ],
+        "type": "object"
+      },
+      "JobRun": {
+        "description": "The station's retained job state.",
+        "properties": {
+          "arms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "compilation_id": {
+            "type": "string"
+          },
+          "continuation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobContinuation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/JobRunPhase"
+          },
+          "requested_steps": {
+            "description": "The submitted steps, including those not yet executed.",
+            "items": {
+              "$ref": "#/components/schemas/JobStep"
+            },
+            "type": "array"
+          },
+          "steps": {
+            "description": "Command records for steps that have finished or been interrupted.",
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/ArmRecord"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "compilation_id",
+          "arms",
+          "requested_steps",
+          "phase",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "JobRunPhase": {
+        "description": "Progress of a job, including the records of each finished step.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "const": "running",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "step"
+            ],
+            "title": "JobRunRunning",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "const": "completed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "title": "JobRunCompleted",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "failure": {
+                "$ref": "#/components/schemas/ExecutionFailure"
+              },
+              "state": {
+                "const": "stopped",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "failure"
+            ],
+            "title": "JobRunStopped",
+            "type": "object"
+          }
+        ]
+      },
+      "JobStep": {
+        "additionalProperties": false,
+        "description": "One synchronized step; a single-arm action is a map with one entry.",
+        "properties": {
+          "arms": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ArmCommand"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "arms"
+        ],
+        "type": "object"
+      },
+      "JobSubmissionRecord": {
+        "properties": {
+          "demonstration_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobOperator"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request": {
+            "$ref": "#/components/schemas/RecordedJobRequest"
+          },
+          "trace_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobTraceContext"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "type": "object"
+      },
+      "JobTraceContext": {
+        "additionalProperties": false,
+        "description": "Context supplied by the harness alongside a job dispatch.",
+        "properties": {
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_call_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "JobWaypoint": {
+        "additionalProperties": false,
+        "description": "An intermediate configuration along one continuous move.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/CompiledGoal"
+          },
+          "at_seconds": {
+            "description": "Earliest reference crossing in seconds from the start of this move.",
+            "format": "double",
+            "minimum": 0.0,
+            "type": [
+              "number",
+              "null"
+            ],
+            "x-omit-when-none": true
+          },
+          "gripper_opening": {
+            "description": "Start moving the gripper when passing this waypoint.",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "GripperOpening",
+            "type": [
+              "number",
+              "null"
+            ],
+            "x-omit-when-none": true
+          }
+        },
+        "required": [
+          "at"
+        ],
+        "type": "object"
+      },
+      "JointStreamKind": {
+        "enum": [
+          "joint_stream"
+        ],
+        "type": "string"
+      },
       "KnownCommandOutcome": {
         "description": "A command outcome established by the controller.",
         "enum": [
@@ -3193,7 +3875,7 @@
             "description": "Caller-generated UUID v4, reused when retrying this acquisition.",
             "type": "string"
           },
-          "station_instance_id": {
+          "server_instance_id": {
             "description": "The station process observed before this acquisition was created.",
             "type": "string"
           },
@@ -3204,7 +3886,7 @@
         },
         "required": [
           "request_id",
-          "station_instance_id",
+          "server_instance_id",
           "request"
         ],
         "type": "object"
@@ -3407,13 +4089,13 @@
           "request_id": {
             "type": "string"
           },
-          "station_instance_id": {
+          "server_instance_id": {
             "type": "string"
           }
         },
         "required": [
           "request_id",
-          "station_instance_id"
+          "server_instance_id"
         ],
         "type": "object"
       },
@@ -3639,7 +4321,7 @@
                 "type": "array"
               },
               "state": {
-                "$ref": "#/components/schemas/StationState"
+                "$ref": "#/components/schemas/RobotState"
               },
               "status": {
                 "const": "observation_captured",
@@ -4479,25 +5161,6 @@
         ],
         "type": "object"
       },
-      "ProgramContinuation": {
-        "additionalProperties": false,
-        "description": "Explicitly select the unattempted suffix of a finished execution.",
-        "properties": {
-          "next_step": {
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "prior_execution_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "prior_execution_id",
-          "next_step"
-        ],
-        "type": "object"
-      },
       "ProjectedPose": {
         "description": "Where the arm would put the tool.",
         "properties": {
@@ -4823,6 +5486,82 @@
           }
         ]
       },
+      "RecordedJobRequest": {
+        "description": "Submission fields retained in job history.",
+        "oneOf": [
+          {
+            "properties": {
+              "job": {
+                "$ref": "#/components/schemas/Job"
+              },
+              "kind": {
+                "const": "source",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "job"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "compilation_id": {
+                "type": "string"
+              },
+              "continuation": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/JobContinuation"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "expected_revisions": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              "kind": {
+                "const": "compiled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "compilation_id",
+              "expected_revisions"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "continuation",
+                "type": "string"
+              },
+              "prior_execution_id": {
+                "type": "string"
+              },
+              "remaining": {
+                "$ref": "#/components/schemas/Job"
+              }
+            },
+            "required": [
+              "kind",
+              "prior_execution_id",
+              "remaining"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Recording": {
         "description": "One recording directory. Its data, video included, is `recording.mcap`.",
         "properties": {
@@ -4968,6 +5707,12 @@
         ],
         "type": "object"
       },
+      "RehomeKind": {
+        "enum": [
+          "rehome"
+        ],
+        "type": "string"
+      },
       "RejectionReason": {
         "description": "Why a command was not accepted.",
         "enum": [
@@ -5006,728 +5751,39 @@
         ],
         "type": "object"
       },
-      "RoomAccess": {
+      "RobotArmCapabilities": {
         "properties": {
-          "server_url": {
-            "type": "string"
+          "has_gripper": {
+            "type": "boolean"
           },
-          "token": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "server_url",
-          "token"
-        ],
-        "type": "object"
-      },
-      "RunCompiledProgramRequest": {
-        "additionalProperties": false,
-        "description": "Submit a station-owned compilation under current execution authority.",
-        "properties": {
-          "compilation_id": {
-            "type": "string"
+          "joint_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
           },
-          "continuation": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProgramContinuation"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "expected_revisions": {
-            "additionalProperties": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "default": {},
-            "type": "object"
-          },
-          "lease_token": {
-            "type": "string"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "station_instance_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "request_id",
-          "station_instance_id",
-          "compilation_id",
-          "lease_token"
-        ],
-        "type": "object"
-      },
-      "RunEvent": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/KnownRunEvent"
-          },
-          true
-        ],
-        "description": "An event a model loop reports: one the server acts on, or any other kept\nas it came."
-      },
-      "RunMemory": {
-        "description": "What the model keeps in mind: its task, its plan and its notes.",
-        "properties": {
-          "notes": {
+          "joint_names": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "plan": {
-            "items": {
-              "$ref": "#/components/schemas/PlanStep"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
+          "supports_joint_moves": {
+            "type": "boolean"
           },
-          "task": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "notes"
-        ],
-        "type": "object"
-      },
-      "RunSpansRequest": {
-        "additionalProperties": false,
-        "description": "A set of model-loop trace span updates.",
-        "properties": {
-          "spans": {
-            "items": {
-              "$ref": "#/components/schemas/TraceSpan"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "spans"
-        ],
-        "type": "object"
-      },
-      "RunUsage": {
-        "description": "A model run's token use so far.",
-        "properties": {
-          "cached_input_tokens": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "input_tokens": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "output_tokens": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "reasoning_tokens": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "run_id": {
-            "type": "string"
-          },
-          "turns": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "run_id",
-          "turns",
-          "input_tokens",
-          "cached_input_tokens",
-          "output_tokens",
-          "reasoning_tokens"
-        ],
-        "type": "object"
-      },
-      "Sample": {
-        "description": "One control cycle's state; a sample, so a slow client may miss some.",
-        "properties": {
-          "active_command": {
-            "description": "The command being carried out, when one is.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "active_trip": {
-            "default": null,
-            "description": "The protective check currently preventing new motion, if any.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "commanded_positions": {
-            "description": "Joint setpoint successfully sent this cycle, if any.",
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "cycle": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "cycle_seconds": {
-            "format": "double",
-            "type": "number"
-          },
-          "efforts": {
-            "description": "Each arm joint's load, in percent of the servo's rated load.",
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "type": "array"
-          },
-          "fault": {
-            "description": "A fault the hardware reports this cycle, tripped or not.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "gripper_angle": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "hold_pose": {
-            "description": "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "mode": {
-            "$ref": "#/components/schemas/ArmMode"
-          },
-          "positions": {
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "type": "array"
-          },
-          "recovery_issue": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ArmRecoveryIssue"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "rest_pose": {
-            "description": "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "segment": {
-            "description": "The segment of the active motion being followed.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "temperatures_celsius": {
-            "description": "The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows.",
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "type": "array"
-          },
-          "velocities": {
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "type": "array"
-          },
-          "voltages_volts": {
-            "description": "The supply voltage each driven motor last reported, as the temperatures.",
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "cycle",
-          "mode",
-          "positions",
-          "velocities",
-          "efforts",
-          "temperatures_celsius",
-          "voltages_volts",
-          "cycle_seconds"
-        ],
-        "type": "object"
-      },
-      "SequenceCameraHistory": {
-        "description": "Selected evidence for one execution. Image timing is measured at the station.",
-        "properties": {
-          "expires_in_seconds": {
-            "description": "Remaining retention at the time the station prepared this response.",
-            "format": "double",
-            "type": "number"
-          },
-          "images": {
-            "items": {
-              "$ref": "#/components/schemas/SequenceCameraImage"
-            },
-            "type": "array"
-          },
-          "missed_samples": {
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "truncated": {
+          "supports_pose_moves": {
             "type": "boolean"
           }
         },
         "required": [
-          "expires_in_seconds",
-          "images",
-          "missed_samples",
-          "truncated"
+          "joint_names",
+          "joint_count",
+          "supports_joint_moves",
+          "supports_pose_moves",
+          "has_gripper"
         ],
         "type": "object"
       },
-      "SequenceCameraImage": {
-        "description": "One image requested during an action sequence.",
-        "properties": {
-          "boundary": {
-            "$ref": "#/components/schemas/SequenceImageBoundary"
-          },
-          "camera": {
-            "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-            "type": "string"
-          },
-          "elapsed_seconds": {
-            "format": "double",
-            "type": "number"
-          },
-          "frame": {
-            "$ref": "#/components/schemas/ObservationFrame"
-          }
-        },
-        "required": [
-          "camera",
-          "frame",
-          "elapsed_seconds",
-          "boundary"
-        ],
-        "type": "object"
-      },
-      "SequenceImageBoundary": {
-        "description": "Why a best-effort sequence image was requested.",
-        "enum": [
-          "start",
-          "motion",
-          "step",
-          "end"
-        ],
-        "type": "string"
-      },
-      "ServerMessage": {
-        "description": "Station event and result models shared with SDKs.",
-        "oneOf": [
-          {
-            "properties": {
-              "action_sequence_id": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "action_sequence_accepted",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "action_sequence_id"
-            ],
-            "title": "ActionSequenceAccepted",
-            "type": "object"
-          },
-          {
-            "description": "The first message: the arms this controller serves.",
-            "properties": {
-              "arms": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "const": "hello",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "arms"
-            ],
-            "title": "ServerHello",
-            "type": "object"
-          },
-          {
-            "description": "One frame from one arm's link.",
-            "properties": {
-              "arm": {
-                "type": "string"
-              },
-              "frame": {
-                "$ref": "#/components/schemas/Frame"
-              },
-              "kind": {
-                "const": "frame",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "arm",
-              "frame"
-            ],
-            "title": "ArmFrame",
-            "type": "object"
-          },
-          {
-            "description": "The answer to `acquire_lease` and `take_lease`.",
-            "properties": {
-              "answer": {
-                "$ref": "#/components/schemas/LeaseAnswer"
-              },
-              "kind": {
-                "const": "lease",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "answer"
-            ],
-            "title": "LeaseReply",
-            "type": "object"
-          },
-          {
-            "description": "The answer to `command` or `move_arms`.",
-            "properties": {
-              "answer": {
-                "$ref": "#/components/schemas/CommandAnswer"
-              },
-              "kind": {
-                "const": "command_answer",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "answer"
-            ],
-            "title": "CommandAnswerMessage",
-            "type": "object"
-          },
-          {
-            "description": "The answer to `preview`.",
-            "properties": {
-              "answer": {
-                "$ref": "#/components/schemas/PreviewAnswer"
-              },
-              "kind": {
-                "const": "preview_answer",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "answer"
-            ],
-            "title": "PreviewAnswerMessage",
-            "type": "object"
-          },
-          {
-            "description": "This connection no longer holds the lease: taken, revoked, returned\nfor an interruption, or lapsed.",
-            "properties": {
-              "detail": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "lease_lost",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "detail"
-            ],
-            "title": "LeaseLost",
-            "type": "object"
-          },
-          {
-            "description": "The station, ten times a second.",
-            "properties": {
-              "kind": {
-                "const": "state",
-                "type": "string"
-              },
-              "state": {
-                "$ref": "#/components/schemas/StationState"
-              }
-            },
-            "required": [
-              "kind",
-              "state"
-            ],
-            "title": "StateMessage",
-            "type": "object"
-          },
-          {
-            "description": "Current or most recent action sequence, sent on connection and when it changes.",
-            "properties": {
-              "action_sequence": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/ActionSequenceRecord"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "kind": {
-                "const": "action_sequence_state",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "title": "ActionSequenceState",
-            "type": "object"
-          },
-          {
-            "description": "An event a model loop reported, as the server received it.",
-            "properties": {
-              "event": {
-                "$ref": "#/components/schemas/RunEvent"
-              },
-              "kind": {
-                "const": "run_event",
-                "type": "string"
-              },
-              "received_unix_nano": {
-                "$ref": "#/components/schemas/UnixNanos"
-              },
-              "seq": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "kind",
-              "seq",
-              "received_unix_nano",
-              "event"
-            ],
-            "title": "RunEventRecord",
-            "type": "object"
-          },
-          {
-            "description": "A span as a model loop reported it; every revision arrives, unlike the\nretained spans in `run`.",
-            "properties": {
-              "kind": {
-                "const": "run_span",
-                "type": "string"
-              },
-              "received_unix_nano": {
-                "$ref": "#/components/schemas/UnixNanos"
-              },
-              "seq": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "span": {
-                "$ref": "#/components/schemas/TraceSpan"
-              }
-            },
-            "required": [
-              "kind",
-              "seq",
-              "received_unix_nano",
-              "span"
-            ],
-            "title": "RunSpanRecord",
-            "type": "object"
-          },
-          {
-            "description": "The run cursor fell out of the retained records, or is ahead of them:\nrecords after it up to `oldest_retained` are lost. The stream continues\nafter `newest`.",
-            "properties": {
-              "kind": {
-                "const": "run_resync",
-                "type": "string"
-              },
-              "newest": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "oldest_retained": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "kind",
-              "oldest_retained",
-              "newest"
-            ],
-            "title": "RunResync",
-            "type": "object"
-          },
-          {
-            "description": "The model loop's telemetry, whenever it changed.",
-            "properties": {
-              "kind": {
-                "const": "run",
-                "type": "string"
-              },
-              "run": {
-                "$ref": "#/components/schemas/LiveRun"
-              }
-            },
-            "required": [
-              "kind",
-              "run"
-            ],
-            "title": "RunMessage",
-            "type": "object"
-          },
-          {
-            "description": "A message the server could not act on; the connection stays open.",
-            "properties": {
-              "detail": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "refused",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "detail"
-            ],
-            "title": "Refused",
-            "type": "object"
-          }
-        ]
-      },
-      "SpanStatus": {
-        "properties": {
-          "code": {
-            "$ref": "#/components/schemas/SpanStatusCode",
-            "default": "STATUS_CODE_UNSET"
-          },
-          "message": {
-            "default": null,
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "SpanStatusCode": {
-        "enum": [
-          "STATUS_CODE_UNSET",
-          "STATUS_CODE_OK",
-          "STATUS_CODE_ERROR"
-        ],
-        "type": "string"
-      },
-      "StationCommand": {
+      "RobotCommand": {
         "description": "A command for one arm.",
         "oneOf": [
           {
@@ -6008,26 +6064,44 @@
           }
         ]
       },
-      "StationInstance": {
-        "description": "Identifies one station process for retry and event-cursor fencing.",
+      "RobotDescription": {
+        "description": "Configured robot and camera capabilities, independent of live arm feedback.",
         "properties": {
-          "id": {
-            "type": "string"
+          "arms": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RobotArmCapabilities"
+            },
+            "type": "object"
           },
-          "supports_operation_completion": {
-            "description": "Supports awaiting command outcomes with a state event sequence.",
+          "cameras": {
+            "description": "An empty list means there are no cameras. Null means the inventory is unavailable.",
+            "items": {
+              "$ref": "#/components/schemas/CameraListing"
+            },
             "type": [
-              "boolean",
+              "array",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "robot": {
+            "type": [
+              "string",
               "null"
             ]
           }
         },
         "required": [
-          "id"
+          "arms"
         ],
         "type": "object"
       },
-      "StationState": {
+      "RobotState": {
         "description": "The whole station, as `GET /state` and the event stream provide it.",
         "properties": {
           "arms": {
@@ -6095,6 +6169,744 @@
         ],
         "type": "object"
       },
+      "RoomAccess": {
+        "properties": {
+          "server_url": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_url",
+          "token"
+        ],
+        "type": "object"
+      },
+      "RunCompiledJobRequest": {
+        "additionalProperties": false,
+        "description": "Submit a station-owned compilation under current execution authority.",
+        "properties": {
+          "compilation_id": {
+            "type": "string"
+          },
+          "continuation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobContinuation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "expected_revisions": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "lease_token": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "server_instance_id": {
+            "type": "string"
+          },
+          "trace_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobTraceContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "server_instance_id",
+          "compilation_id",
+          "lease_token"
+        ],
+        "type": "object"
+      },
+      "RunEvent": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/KnownRunEvent"
+          },
+          true
+        ],
+        "description": "An event a model loop reports: one the server acts on, or any other kept\nas it came."
+      },
+      "RunMemory": {
+        "description": "What the model keeps in mind: its task, its plan and its notes.",
+        "properties": {
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "plan": {
+            "items": {
+              "$ref": "#/components/schemas/PlanStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "task": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "notes"
+        ],
+        "type": "object"
+      },
+      "RunSpansRequest": {
+        "additionalProperties": false,
+        "description": "A set of model-loop trace span updates.",
+        "properties": {
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/TraceSpan"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "spans"
+        ],
+        "type": "object"
+      },
+      "RunUsage": {
+        "description": "A model run's token use so far.",
+        "properties": {
+          "cached_input_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasoning_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "turns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "turns",
+          "input_tokens",
+          "cached_input_tokens",
+          "output_tokens",
+          "reasoning_tokens"
+        ],
+        "type": "object"
+      },
+      "Sample": {
+        "description": "One control cycle's state; a sample, so a slow client may miss some.",
+        "properties": {
+          "active_command": {
+            "description": "The command being carried out, when one is.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "active_trip": {
+            "default": null,
+            "description": "The protective check currently preventing new motion, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commanded_positions": {
+            "description": "Joint setpoint successfully sent this cycle, if any.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "cycle": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cycle_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "efforts": {
+            "description": "Each arm joint's load, in percent of the servo's rated load.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "fault": {
+            "description": "A fault the hardware reports this cycle, tripped or not.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gripper_angle": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "hold_pose": {
+            "description": "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ArmMode"
+          },
+          "positions": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "recovery_issue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArmRecoveryIssue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rest_pose": {
+            "description": "Where the arm rested unpowered when it was enabled; shutdown returns there.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "segment": {
+            "description": "The segment of the active motion being followed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "temperatures_celsius": {
+            "description": "The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "velocities": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "voltages_volts": {
+            "description": "The supply voltage each driven motor last reported, as the temperatures.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cycle",
+          "mode",
+          "positions",
+          "velocities",
+          "efforts",
+          "temperatures_celsius",
+          "voltages_volts",
+          "cycle_seconds"
+        ],
+        "type": "object"
+      },
+      "ServerInstance": {
+        "description": "Identifies one station process for retry and event-cursor fencing.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "supports_operation_completion": {
+            "description": "Supports awaiting command outcomes with a state event sequence.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "ServerMessage": {
+        "description": "Station event and result models shared with SDKs.",
+        "oneOf": [
+          {
+            "properties": {
+              "job_run_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "job_accepted",
+                "type": "string"
+              },
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "job_run_id"
+            ],
+            "title": "JobAccepted",
+            "type": "object"
+          },
+          {
+            "description": "The first message: the arms this controller serves.",
+            "properties": {
+              "arms": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "hello",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "arms"
+            ],
+            "title": "ServerHello",
+            "type": "object"
+          },
+          {
+            "description": "One frame from one arm's link.",
+            "properties": {
+              "arm": {
+                "type": "string"
+              },
+              "frame": {
+                "$ref": "#/components/schemas/Frame"
+              },
+              "kind": {
+                "const": "frame",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "arm",
+              "frame"
+            ],
+            "title": "ArmFrame",
+            "type": "object"
+          },
+          {
+            "description": "The answer to `acquire_lease` and `take_lease`.",
+            "properties": {
+              "answer": {
+                "$ref": "#/components/schemas/LeaseAnswer"
+              },
+              "kind": {
+                "const": "lease",
+                "type": "string"
+              },
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "answer"
+            ],
+            "title": "LeaseReply",
+            "type": "object"
+          },
+          {
+            "description": "The answer to `command` or `move_arms`.",
+            "properties": {
+              "answer": {
+                "$ref": "#/components/schemas/CommandAnswer"
+              },
+              "kind": {
+                "const": "command_answer",
+                "type": "string"
+              },
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "answer"
+            ],
+            "title": "CommandAnswerMessage",
+            "type": "object"
+          },
+          {
+            "description": "The answer to `preview`.",
+            "properties": {
+              "answer": {
+                "$ref": "#/components/schemas/PreviewAnswer"
+              },
+              "kind": {
+                "const": "preview_answer",
+                "type": "string"
+              },
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "answer"
+            ],
+            "title": "PreviewAnswerMessage",
+            "type": "object"
+          },
+          {
+            "description": "This connection no longer holds the lease: taken, revoked, returned\nfor an interruption, or lapsed.",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "lease_lost",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "detail"
+            ],
+            "title": "LeaseLost",
+            "type": "object"
+          },
+          {
+            "description": "The station, ten times a second.",
+            "properties": {
+              "kind": {
+                "const": "state",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/RobotState"
+              }
+            },
+            "required": [
+              "kind",
+              "state"
+            ],
+            "title": "StateMessage",
+            "type": "object"
+          },
+          {
+            "description": "Current or most recent job, sent on connection and when it changes.",
+            "properties": {
+              "job_run": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/JobRun"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "const": "job_run_state",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "JobRunState",
+            "type": "object"
+          },
+          {
+            "description": "An event a model loop reported, as the server received it.",
+            "properties": {
+              "event": {
+                "$ref": "#/components/schemas/RunEvent"
+              },
+              "kind": {
+                "const": "run_event",
+                "type": "string"
+              },
+              "received_unix_nano": {
+                "$ref": "#/components/schemas/UnixNanos"
+              },
+              "seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "seq",
+              "received_unix_nano",
+              "event"
+            ],
+            "title": "RunEventRecord",
+            "type": "object"
+          },
+          {
+            "description": "A span as a model loop reported it; every revision arrives, unlike the\nretained spans in `run`.",
+            "properties": {
+              "kind": {
+                "const": "run_span",
+                "type": "string"
+              },
+              "received_unix_nano": {
+                "$ref": "#/components/schemas/UnixNanos"
+              },
+              "seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "span": {
+                "$ref": "#/components/schemas/TraceSpan"
+              }
+            },
+            "required": [
+              "kind",
+              "seq",
+              "received_unix_nano",
+              "span"
+            ],
+            "title": "RunSpanRecord",
+            "type": "object"
+          },
+          {
+            "description": "The run cursor fell out of the retained records, or is ahead of them:\nrecords after it up to `oldest_retained` are lost. The stream continues\nafter `newest`.",
+            "properties": {
+              "kind": {
+                "const": "run_resync",
+                "type": "string"
+              },
+              "newest": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "oldest_retained": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "oldest_retained",
+              "newest"
+            ],
+            "title": "RunResync",
+            "type": "object"
+          },
+          {
+            "description": "The model loop's telemetry, whenever it changed.",
+            "properties": {
+              "kind": {
+                "const": "run",
+                "type": "string"
+              },
+              "run": {
+                "$ref": "#/components/schemas/LiveRun"
+              }
+            },
+            "required": [
+              "kind",
+              "run"
+            ],
+            "title": "RunMessage",
+            "type": "object"
+          },
+          {
+            "description": "A message the server could not act on; the connection stays open.",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "refused",
+                "type": "string"
+              },
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "detail"
+            ],
+            "title": "Refused",
+            "type": "object"
+          }
+        ]
+      },
+      "SpanStatus": {
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/SpanStatusCode",
+            "default": "STATUS_CODE_UNSET"
+          },
+          "message": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SpanStatusCode": {
+        "enum": [
+          "STATUS_CODE_UNSET",
+          "STATUS_CODE_OK",
+          "STATUS_CODE_ERROR"
+        ],
+        "type": "string"
+      },
+      "StartJobRequest": {
+        "additionalProperties": false,
+        "description": "Start a job under an explicit station lease.",
+        "properties": {
+          "await_first_admission": {
+            "default": false,
+            "description": "Wait for the first controller admission or a terminal run failure.",
+            "type": "boolean"
+          },
+          "capture_cameras": {
+            "description": "Best-effort image capture for this execution. Empty disables capture.",
+            "items": {
+              "description": "Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "demonstration_label": {
+            "description": "Explicit label for a human demonstration submitted under a manual lease.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job": {
+            "$ref": "#/components/schemas/Job"
+          },
+          "lease_token": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "server_instance_id": {
+            "type": "string"
+          },
+          "trace_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobTraceContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "server_instance_id",
+          "lease_token",
+          "job"
+        ],
+        "type": "object"
+      },
       "StreamGoalUpdateRequest": {
         "additionalProperties": false,
         "description": "Update a live joint stream at its original speed.",
@@ -6134,12 +6946,12 @@
             "minimum": 0,
             "type": "integer"
           },
-          "station_instance_id": {
+          "server_instance_id": {
             "type": "string"
           }
         },
         "required": [
-          "station_instance_id",
+          "server_instance_id",
           "lease_token",
           "sequence",
           "joints"
@@ -6163,6 +6975,15 @@
           "leeway_meters"
         ],
         "type": "object"
+      },
+      "TaskOutcome": {
+        "enum": [
+          "succeeded",
+          "failed",
+          "abandoned",
+          "unknown"
+        ],
+        "type": "string"
       },
       "ToolOrientation": {
         "description": "An orientation in the terms a pose takes it: the approach and the jaw yaw\nabout it, at full precision, in radians from 0 up to but excluding 2π, so\nsending them back reproduces the rotation.",
@@ -6350,347 +7171,6 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/action_sequence": {
-      "get": {
-        "operationId": "get_current_action_sequence",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ActionSequenceRecord"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "The newest action sequence, if any.",
-        "x-sdk": false,
-        "x-server": "station"
-      },
-      "post": {
-        "operationId": "start_action_sequence_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActionSequenceStartRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start an action sequence under a lease.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/action_sequence/continue": {
-      "post": {
-        "operationId": "continue_action_sequence_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActionSequenceContinueRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Continue a retained execution with replacement steps for its unattempted suffix.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/action_sequence/{id}": {
-      "get": {
-        "operationId": "get_action_sequence",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Execution ID or {station_instance_id}~{execution_id}. A mismatched station instance returns HTTP 409.",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ActionSequenceRecord"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "A running or recently finished action sequence by identifier.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/action_sequence/{id}/cancel": {
-      "post": {
-        "operationId": "cancel_action_sequence_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Execution ID or {station_instance_id}~{execution_id}. A mismatched station instance returns HTTP 409.",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Cancel an action sequence.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/action_sequence/{id}/completion": {
-      "get": {
-        "operationId": "wait_action_sequence_completion",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Execution ID or {station_instance_id}~{execution_id}. A mismatched station instance returns HTTP 409.",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ActionSequenceRecord"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Wait for one retained execution to finish. Returns null if still running after twenty seconds.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/action_sequence/{id}/images": {
-      "get": {
-        "operationId": "get_sequence_camera_history",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/SequenceCameraHistory"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Read the station's retained camera images for one execution.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
     "/arms/{arm}/stop": {
       "post": {
         "operationId": "stop_leased_arm_http",
@@ -6879,198 +7359,6 @@
           }
         },
         "summary": "Submit an individual arm command.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/compilations/compile": {
-      "post": {
-        "operationId": "compile_action_sequence",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActionSequenceRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CompilationOutcome"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Compile an action sequence without acquiring control or moving hardware.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/compilations/import": {
-      "post": {
-        "operationId": "import_compilation",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CompilationArtifact"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CompilationOutcome"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Load an exported compilation by recompiling its source against this station.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/compilations/run": {
-      "post": {
-        "operationId": "run_compiled_sequence_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RunCompiledProgramRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Run a retained compilation under a current lease.",
-        "x-sdk": true,
-        "x-server": "station"
-      }
-    },
-    "/compilations/{id}": {
-      "get": {
-        "operationId": "inspect_compilation",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CompilationArtifact"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Inspect a retained station-owned compilation.",
         "x-sdk": true,
         "x-server": "station"
       }
@@ -7289,6 +7577,190 @@
         "x-server": "station"
       }
     },
+    "/history/changes": {
+      "get": {
+        "operationId": "stream_history_changes",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Stream a history refresh notice on connection and after durable changes.",
+        "x-sdk": false,
+        "x-server": "station"
+      }
+    },
+    "/history/events": {
+      "post": {
+        "operationId": "record_agent_history_event_http",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentHistoryEvent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Record an agent history event idempotently.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/history/search": {
+      "post": {
+        "operationId": "search_history",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryMatches"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Search saved tasks and job runs by text, task, model, operator, or failure.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/history/tasks/{id}/events/{after}": {
+      "get": {
+        "operationId": "read_task_history_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "after",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentHistoryPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Read a page of durable agent events for a task. Start at cursor 0.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
     "/instance": {
       "get": {
         "operationId": "get_station_instance",
@@ -7297,7 +7769,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StationInstance"
+                  "$ref": "#/components/schemas/ServerInstance"
                 }
               }
             },
@@ -7323,6 +7795,589 @@
           }
         },
         "summary": "Identify the current station process.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/job-runs/latest": {
+      "get": {
+        "operationId": "get_latest_job_run",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/JobRun"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "The newest job, if any.",
+        "x-sdk": false,
+        "x-server": "station"
+      }
+    },
+    "/job-runs/{id}": {
+      "get": {
+        "operationId": "inspect_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Execution ID or {server_instance_id}~{execution_id}. A mismatched station instance returns HTTP 409.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRun"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "A running or recently finished job by identifier.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/job-runs/{id}/cancel": {
+      "post": {
+        "operationId": "cancel_job_run_http",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Execution ID or {server_instance_id}~{execution_id}. A mismatched station instance returns HTTP 409.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Cancel a job.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/job-runs/{id}/completion": {
+      "get": {
+        "operationId": "wait_job_run_completion",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Execution ID or {server_instance_id}~{execution_id}. A mismatched station instance returns HTTP 409.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/JobRun"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Wait for one retained execution to finish. Returns null if still running after twenty seconds.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/job-runs/{id}/images": {
+      "get": {
+        "operationId": "get_job_camera_history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/JobCameraHistory"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Read the station's retained camera images for one execution.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/job-runs/{id}/trace": {
+      "get": {
+        "operationId": "inspect_execution_trace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionTrace"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Inspect a saved job submission, compilation, outcome, and recording references.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/jobs": {
+      "post": {
+        "operationId": "start_job_http",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Start a job under a lease.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/jobs/compile": {
+      "post": {
+        "operationId": "compile_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Job"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompilationOutcome"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Compile a job without acquiring control or moving hardware.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/jobs/compiled/import": {
+      "post": {
+        "operationId": "import_compiled_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompiledJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompilationOutcome"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Load an exported compilation by recompiling its source against this station.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/jobs/compiled/run": {
+      "post": {
+        "operationId": "run_compiled_job_http",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunCompiledJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Run a retained compilation under a current lease.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/jobs/compiled/{id}": {
+      "get": {
+        "operationId": "inspect_compiled_job",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompiledJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Inspect a retained station-owned compilation.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/jobs/continue": {
+      "post": {
+        "operationId": "continue_job_http",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContinueJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Continue a retained execution with replacement steps for its unattempted suffix.",
         "x-sdk": true,
         "x-server": "station"
       }
@@ -7973,7 +9028,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/StationInstance"
+                "$ref": "#/components/schemas/ServerInstance"
               }
             }
           },
@@ -8017,6 +9072,64 @@
           }
         },
         "summary": "Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
+    "/operations/{id}/finish-stream": {
+      "post": {
+        "operationId": "finish_stream_http",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinishStreamRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandAnswer"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Release a live job stream and hold at the braked position.",
         "x-sdk": true,
         "x-server": "station"
       }
@@ -8491,6 +9604,44 @@
         "x-server": "station"
       }
     },
+    "/robot": {
+      "get": {
+        "operationId": "describe_robot",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RobotDescription"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Describe configured arms, supported motions, grippers, and cameras.",
+        "x-sdk": true,
+        "x-server": "station"
+      }
+    },
     "/run": {
       "get": {
         "operationId": "get_live_run",
@@ -8619,7 +9770,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StationState"
+                  "$ref": "#/components/schemas/RobotState"
                 }
               }
             },

@@ -7,18 +7,18 @@ import type { LeaseAnswer } from "./station-types.js";
  * when submitting the command so you can look up its outcome with `getOperation()`
  * after reconnecting.
  */
-export class StationConnectionError extends Error {
-  override name = "StationConnectionError";
+export class RuaConnectionError extends Error {
+  override name = "RuaConnectionError";
 }
 
 /** The station did not answer in time. */
-export class StationTimeoutError extends Error {
-  override name = "StationTimeoutError";
+export class RuaTimeoutError extends Error {
+  override name = "RuaTimeoutError";
 }
 
 /** The station refused a message it could not act on; nothing moved. */
-export class StationRefusedError extends Error {
-  override name = "StationRefusedError";
+export class CommandRefusedError extends Error {
+  override name = "CommandRefusedError";
   constructor(readonly detail: string) {
     super(detail);
   }
@@ -37,8 +37,8 @@ export class LeaseHeldElsewhereError extends Error {
 }
 
 /** An HTTP route answered with an error status. */
-export class StationHttpError extends Error {
-  override name = "StationHttpError";
+export class RuaHttpError extends Error {
+  override name = "RuaHttpError";
   constructor(
     readonly status: number,
     readonly body: string,

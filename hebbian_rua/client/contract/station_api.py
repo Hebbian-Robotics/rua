@@ -16,58 +16,34 @@ from pydantic import (
 )
 
 
-class ActionSequenceGripper(BaseModel):
+class AgentHistoryPayload1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    gripper_opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0)]
-    max_joint_speed: Annotated[
-        StrictFloat | None, Field(description="Gripper speed in rad/s.")
-    ] = None
+    description: str
+    kind: Literal["task_started"] = "task_started"
 
 
-class CaptureCamera(RootModel[str]):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        str,
-        Field(
-            description="Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-        ),
-    ]
-
-
-class ActionSequenceJointsMovement(BaseModel):
+class AgentHistoryPayload3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    joints: list[StrictFloat]
-    kind: Literal["joints"] = "joints"
-    max_joint_speed: StrictFloat | None = None
+    kind: Literal["tool_result"] = "tool_result"
+    result: Any
+    tool_call_id: str
+    turn_id: str
 
 
-class ActionSequenceRunning(BaseModel):
+class AgentToolCall(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    state: Literal["running"] = "running"
-    step: Annotated[int, Field(ge=0)]
-
-
-class ActionSequenceCompleted(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    state: Literal["completed"] = "completed"
-
-
-type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
+    arguments: Any
+    name: str
+    tool_call_id: str
 
 
 class ApproachDirection(RootModel[list[StrictFloat]]):
@@ -83,6 +59,17 @@ class ApproachDirection(RootModel[list[StrictFloat]]):
             title="ApproachDirection",
         ),
     ]
+
+
+class JobGripper(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    gripper_opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0)]
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(description="Gripper speed in rad/s.")
+    ] = None
 
 
 class ArmMode(StrEnum):
@@ -242,13 +229,13 @@ class Checkpoint(BaseModel):
     measured_joints: list[StrictFloat]
 
 
-class CancelActionSequence(BaseModel):
+class CancelJobRun(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    action_sequence_id: str
-    kind: Literal["cancel_action_sequence"] = "cancel_action_sequence"
+    job_run_id: str
+    kind: Literal["cancel_job_run"] = "cancel_job_run"
     request_id: str | None = None
 
 
@@ -319,13 +306,16 @@ class ReportCamera(BaseModel):
     request_id: str | None = None
 
 
+type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
+
+
 class CommandCancellationRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
     lease_token: str
-    station_instance_id: str
+    server_instance_id: str
 
 
 class CommandOutcome(StrEnum):
@@ -367,7 +357,7 @@ class CompilationDiagnostic(BaseModel):
     step: Annotated[int | None, Field(ge=0)] = None
 
 
-class ProgramRejected(BaseModel):
+class JobCompilationRejected(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -376,7 +366,30 @@ class ProgramRejected(BaseModel):
     kind: Literal["rejected"] = "rejected"
 
 
-class CompiledArmAction2(BaseModel):
+class CompiledArmCommand1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["rehome"] = "rehome"
+
+
+class CompiledArmCommand2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    gripper_opening: Annotated[
+        StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
+    ] = None
+    joints: list[StrictFloat]
+    kind: Literal["joint_stream"] = "joint_stream"
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
+
+
+class CompiledArmCommand4(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -395,6 +408,19 @@ class CompiledGoal1(BaseModel):
     )
     joints: list[StrictFloat]
     kind: Literal["joints"] = "joints"
+
+
+class CaptureCamera(RootModel[str]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        str,
+        Field(
+            description="Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+        ),
+    ]
 
 
 class ControlAction(StrEnum):
@@ -676,6 +702,15 @@ class RuntimeFailure(BaseModel):
     step: Annotated[int, Field(ge=0)]
 
 
+class FinishStreamRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    lease_token: str
+    server_instance_id: str
+
+
 class FixedJointOrigin(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -765,6 +800,53 @@ class JawYawReference(StrEnum):
     world_y = "world_y"
 
 
+class JobContinuation(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    next_step: Annotated[int, Field(ge=0)]
+    prior_execution_id: str
+
+
+class JobImageBoundary(StrEnum):
+    start = "start"
+    motion = "motion"
+    step = "step"
+    end = "end"
+
+
+class JobJointsGoal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    joints: list[StrictFloat]
+    kind: Literal["joints"] = "joints"
+    max_joint_speed: StrictFloat | None = None
+
+
+class JobRunRunning(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["running"] = "running"
+    step: Annotated[int, Field(ge=0)]
+
+
+class JobRunCompleted(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["completed"] = "completed"
+
+
+class JointStreamKind(StrEnum):
+    joint_stream = "joint_stream"
+
+
 class KnownCommandOutcome(StrEnum):
     completed = "completed"
     stopped = "stopped"
@@ -830,7 +912,7 @@ class LeaseRevokeRequest(BaseModel):
         frozen=True,
     )
     request_id: str
-    station_instance_id: str
+    server_instance_id: str
 
 
 class LeaseToken(BaseModel):
@@ -1103,15 +1185,6 @@ class QuaternionOrientation(BaseModel):
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
 
 
-class ProgramContinuation(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    next_step: Annotated[int, Field(ge=0)]
-    prior_execution_id: str
-
-
 class UnavailableProjection(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1205,6 +1278,17 @@ class RecordedControl(BaseModel):
     kind: Literal["control"] = "control"
 
 
+class RecordedJobRequest2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    compilation_id: str
+    continuation: JobContinuation | None = None
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
+    kind: Literal["compiled"] = "compiled"
+
+
 class Recording(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1264,6 +1348,10 @@ class Recordings(BaseModel):
     recordings: list[Recording]
 
 
+class RehomeKind(StrEnum):
+    rehome = "rehome"
+
+
 class RejectionReason(StrEnum):
     arm_busy = "arm_busy"
     not_enabled = "not_enabled"
@@ -1277,165 +1365,16 @@ class RejectionReason(StrEnum):
     malformed = "malformed"
 
 
-class RoomAccess(BaseModel):
+class RobotArmCapabilities(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    server_url: str
-    token: str
-
-
-class RunCompiledProgramRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    compilation_id: str
-    continuation: ProgramContinuation | None = None
-    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
-    lease_token: str
-    request_id: str
-    station_instance_id: str
-
-
-class RunUsage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    cached_input_tokens: Annotated[int, Field(ge=0)]
-    input_tokens: Annotated[int, Field(ge=0)]
-    output_tokens: Annotated[int, Field(ge=0)]
-    reasoning_tokens: Annotated[int, Field(ge=0)]
-    run_id: str
-    turns: Annotated[int, Field(ge=0)]
-
-
-class Sample(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    active_command: Annotated[
-        str | None, Field(description="The command being carried out, when one is.")
-    ] = None
-    active_trip: Annotated[
-        str | None,
-        Field(
-            description="The protective check currently preventing new motion, if any."
-        ),
-    ] = None
-    commanded_positions: Annotated[
-        list[StrictFloat] | None,
-        Field(description="Joint setpoint successfully sent this cycle, if any."),
-    ] = None
-    cycle: Annotated[int, Field(ge=0)]
-    cycle_seconds: StrictFloat
-    efforts: Annotated[
-        list[StrictFloat],
-        Field(
-            description="Each arm joint's load, in percent of the servo's rated load."
-        ),
-    ]
-    fault: Annotated[
-        str | None,
-        Field(description="A fault the hardware reports this cycle, tripped or not."),
-    ] = None
-    gripper_angle: StrictFloat | None = None
-    hold_pose: Annotated[
-        list[StrictFloat] | None,
-        Field(
-            description="Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled."
-        ),
-    ] = None
-    mode: ArmMode
-    positions: list[StrictFloat]
-    recovery_issue: ArmRecoveryIssue | None = None
-    rest_pose: Annotated[
-        list[StrictFloat] | None,
-        Field(
-            description="Where the arm rested unpowered when it was enabled; shutdown returns there."
-        ),
-    ] = None
-    segment: Annotated[
-        str | None,
-        Field(description="The segment of the active motion being followed."),
-    ] = None
-    temperatures_celsius: Annotated[
-        list[StrictFloat],
-        Field(
-            description="The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows."
-        ),
-    ]
-    velocities: list[StrictFloat]
-    voltages_volts: Annotated[
-        list[StrictFloat],
-        Field(
-            description="The supply voltage each driven motor last reported, as the temperatures."
-        ),
-    ]
-
-
-class SequenceImageBoundary(StrEnum):
-    start = "start"
-    motion = "motion"
-    step = "step"
-    end = "end"
-
-
-class ActionSequenceAccepted(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    action_sequence_id: str
-    kind: Literal["action_sequence_accepted"] = "action_sequence_accepted"
-    request_id: str | None = None
-
-
-class ServerHello(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arms: list[str]
-    kind: Literal["hello"] = "hello"
-
-
-class LeaseLost(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    detail: str
-    kind: Literal["lease_lost"] = "lease_lost"
-
-
-class RunResync(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["run_resync"] = "run_resync"
-    newest: Annotated[int, Field(ge=0)]
-    oldest_retained: Annotated[int, Field(ge=0)]
-
-
-class Refused(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    detail: str
-    kind: Literal["refused"] = "refused"
-    request_id: str | None = None
-
-
-class SpanStatusCode(StrEnum):
-    STATUS_CODE_UNSET = "STATUS_CODE_UNSET"
-    STATUS_CODE_OK = "STATUS_CODE_OK"
-    STATUS_CODE_ERROR = "STATUS_CODE_ERROR"
+    has_gripper: bool
+    joint_count: Annotated[int, Field(ge=0)]
+    joint_names: list[str]
+    supports_joint_moves: bool
+    supports_pose_moves: bool
 
 
 class EnableCommand(BaseModel):
@@ -1554,7 +1493,110 @@ class StationSetGripperCommand(BaseModel):
     opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0, title="GripperOpening")]
 
 
-class StationInstance(BaseModel):
+class RobotDescription(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: dict[str, RobotArmCapabilities]
+    cameras: Annotated[
+        list[CameraListing] | None,
+        Field(
+            description="An empty list means there are no cameras. Null means the inventory is unavailable."
+        ),
+    ] = None
+    description: str | None = None
+    robot: str | None = None
+
+
+class RoomAccess(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    server_url: str
+    token: str
+
+
+class RunUsage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    cached_input_tokens: Annotated[int, Field(ge=0)]
+    input_tokens: Annotated[int, Field(ge=0)]
+    output_tokens: Annotated[int, Field(ge=0)]
+    reasoning_tokens: Annotated[int, Field(ge=0)]
+    run_id: str
+    turns: Annotated[int, Field(ge=0)]
+
+
+class Sample(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    active_command: Annotated[
+        str | None, Field(description="The command being carried out, when one is.")
+    ] = None
+    active_trip: Annotated[
+        str | None,
+        Field(
+            description="The protective check currently preventing new motion, if any."
+        ),
+    ] = None
+    commanded_positions: Annotated[
+        list[StrictFloat] | None,
+        Field(description="Joint setpoint successfully sent this cycle, if any."),
+    ] = None
+    cycle: Annotated[int, Field(ge=0)]
+    cycle_seconds: StrictFloat
+    efforts: Annotated[
+        list[StrictFloat],
+        Field(
+            description="Each arm joint's load, in percent of the servo's rated load."
+        ),
+    ]
+    fault: Annotated[
+        str | None,
+        Field(description="A fault the hardware reports this cycle, tripped or not."),
+    ] = None
+    gripper_angle: StrictFloat | None = None
+    hold_pose: Annotated[
+        list[StrictFloat] | None,
+        Field(
+            description="Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled."
+        ),
+    ] = None
+    mode: ArmMode
+    positions: list[StrictFloat]
+    recovery_issue: ArmRecoveryIssue | None = None
+    rest_pose: Annotated[
+        list[StrictFloat] | None,
+        Field(
+            description="Where the arm rested unpowered when it was enabled; shutdown returns there."
+        ),
+    ] = None
+    segment: Annotated[
+        str | None,
+        Field(description="The segment of the active motion being followed."),
+    ] = None
+    temperatures_celsius: Annotated[
+        list[StrictFloat],
+        Field(
+            description="The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows."
+        ),
+    ]
+    velocities: list[StrictFloat]
+    voltages_volts: Annotated[
+        list[StrictFloat],
+        Field(
+            description="The supply voltage each driven motor last reported, as the temperatures."
+        ),
+    ]
+
+
+class ServerInstance(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -1566,6 +1608,60 @@ class StationInstance(BaseModel):
             description="Supports awaiting command outcomes with a state event sequence."
         ),
     ] = None
+
+
+class JobAccepted(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    job_run_id: str
+    kind: Literal["job_accepted"] = "job_accepted"
+    request_id: str | None = None
+
+
+class ServerHello(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: list[str]
+    kind: Literal["hello"] = "hello"
+
+
+class LeaseLost(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    detail: str
+    kind: Literal["lease_lost"] = "lease_lost"
+
+
+class RunResync(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["run_resync"] = "run_resync"
+    newest: Annotated[int, Field(ge=0)]
+    oldest_retained: Annotated[int, Field(ge=0)]
+
+
+class Refused(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    detail: str
+    kind: Literal["refused"] = "refused"
+    request_id: str | None = None
+
+
+class SpanStatusCode(StrEnum):
+    STATUS_CODE_UNSET = "STATUS_CODE_UNSET"
+    STATUS_CODE_OK = "STATUS_CODE_OK"
+    STATUS_CODE_ERROR = "STATUS_CODE_ERROR"
 
 
 class StreamGoalUpdateRequest(BaseModel):
@@ -1586,7 +1682,7 @@ class StreamGoalUpdateRequest(BaseModel):
             ge=0,
         ),
     ]
-    station_instance_id: str
+    server_instance_id: str
 
 
 class SurfaceGuardConfig(BaseModel):
@@ -1596,6 +1692,13 @@ class SurfaceGuardConfig(BaseModel):
     )
     leeway_meters: StrictFloat
     surface_height_meters: StrictFloat
+
+
+class TaskOutcome(StrEnum):
+    succeeded = "succeeded"
+    failed = "failed"
+    abandoned = "abandoned"
+    unknown = "unknown"
 
 
 class ToolOrientation(BaseModel):
@@ -1648,6 +1751,56 @@ class JointsWaypoint(BaseModel):
     )
     joints: list[StrictFloat]
     kind: Literal["joints"] = "joints"
+
+
+class AgentHistoryPayload2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    input: Any
+    kind: Literal["model_turn"] = "model_turn"
+    model: str
+    output: Any
+    provider: str
+    provider_response_id: str | None = None
+    reasoning_summary: str | None = None
+    settings: Any
+    tool_calls: Annotated[list[AgentToolCall], Field(validate_default=True)] = []
+    turn_id: str
+
+
+class AgentHistoryPayload4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    detail: str | None = None
+    kind: Literal["task_finished"] = "task_finished"
+    outcome: TaskOutcome
+
+
+class JobRehome(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: RehomeKind
+
+
+class JobJointStream(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    gripper_opening: Annotated[
+        StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
+    ] = None
+    joints: list[StrictFloat]
+    kind: JointStreamKind
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
 
 
 class AcquireLease(BaseModel):
@@ -1786,6 +1939,95 @@ class GoalComparison(BaseModel):
     orientation_error_radians: Annotated[
         StrictFloat, Field(ge=0.0, le=3.141592653589793)
     ]
+
+
+class HistoryQuery(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    failures_only: bool = False
+    model: str | None = None
+    operator: LeaseHolder | None = None
+    task_id: str | None = None
+    text: str | None = None
+
+
+class HistoryTaskMatch(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    description: str | None = None
+    last_event_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    model: str | None = None
+    task_id: str
+
+
+class JobCameraImage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    boundary: JobImageBoundary
+    camera: Annotated[
+        str,
+        Field(
+            description="Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+        ),
+    ]
+    elapsed_seconds: StrictFloat
+    frame: ObservationFrame
+
+
+class JobOperator(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    holder: LeaseHolder
+    label: str
+
+
+class JobRecordingReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    captured_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    name: str
+
+
+class JobRunStopped(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    failure: Annotated[
+        PreparationFailure
+        | AdmissionFailure
+        | UncertainAdmission
+        | MotionFailure
+        | ExecutionCanceled
+        | ExecutionAuthorityLost
+        | RuntimeFailure,
+        Field(
+            description="The boundary where an execution stopped; uncertain admission may already have acted."
+        ),
+    ]
+    state: Literal["stopped"] = "stopped"
+
+
+class JobTraceContext(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    task_id: str | None = None
+    tool_call_id: str | None = None
+    trace: TraceContext | None = None
+    turn_id: str | None = None
 
 
 class UsageUpdateEvent(BaseModel):
@@ -2044,42 +2286,6 @@ class RequestedOrientation(BaseModel):
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
 
 
-class RunMemory(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    notes: list[str]
-    plan: list[PlanStep] | None = None
-    task: str | None = None
-
-
-class SequenceCameraImage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    boundary: SequenceImageBoundary
-    camera: Annotated[
-        str,
-        Field(
-            description="Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-        ),
-    ]
-    elapsed_seconds: StrictFloat
-    frame: ObservationFrame
-
-
-class SpanStatus(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    code: SpanStatusCode = SpanStatusCode.STATUS_CODE_UNSET
-    message: str | None = None
-
-
 class MoveToPoseCommand(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2107,6 +2313,39 @@ class MoveToPoseCommand(BaseModel):
         Field(description="A tool orientation as a client gives it."),
     ]
     position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
+
+
+class RunCompiledJobRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    compilation_id: str
+    continuation: JobContinuation | None = None
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
+    lease_token: str
+    request_id: str
+    server_instance_id: str
+    trace_context: JobTraceContext | None = None
+
+
+class RunMemory(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    notes: list[str]
+    plan: list[PlanStep] | None = None
+    task: str | None = None
+
+
+class SpanStatus(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    code: SpanStatusCode = SpanStatusCode.STATUS_CODE_UNSET
+    message: str | None = None
 
 
 class TraceSpan(BaseModel):
@@ -2172,41 +2411,35 @@ class Achieved(BaseModel):
     sampled_at: StrictFloat
 
 
-class ActionSequencePoseMovement(BaseModel):
+class AgentHistoryEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    kind: Literal["pose"] = "pose"
-    max_joint_speed: StrictFloat | None = None
-    orientation: Annotated[
-        GraspOrientation | QuaternionOrientation,
-        Field(description="A tool orientation as a client gives it."),
-    ]
-    position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
+    event: (
+        AgentHistoryPayload1
+        | AgentHistoryPayload2
+        | AgentHistoryPayload3
+        | AgentHistoryPayload4
+    )
+    event_id: str
+    occurred_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    task_id: str
 
 
-class ActionSequenceStopped(BaseModel):
+class AgentHistoryPage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    failure: Annotated[
-        PreparationFailure
-        | AdmissionFailure
-        | UncertainAdmission
-        | MotionFailure
-        | ExecutionCanceled
-        | ExecutionAuthorityLost
-        | RuntimeFailure,
-        Field(
-            description="The boundary where an execution stopped; uncertain admission may already have acted."
-        ),
-    ]
-    state: Literal["stopped"] = "stopped"
+    events: list[AgentHistoryEvent]
+    next_after: Annotated[
+        str | None,
+        Field(description="Pass this cursor as the next page's after value."),
+    ] = None
 
 
-class ArmCommand(BaseModel):
+class ControllerArmCommand(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -2336,7 +2569,7 @@ class CommandSubmissionRequest(BaseModel):
     operation_id: Annotated[
         str, Field(description="A caller-generated UUID v4 identifying this operation.")
     ]
-    station_instance_id: Annotated[
+    server_instance_id: Annotated[
         str,
         Field(
             description="The server instance the caller observed when creating this request."
@@ -2358,7 +2591,7 @@ class CompiledGoal2(BaseModel):
     position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
 
 
-class CompiledSequenceWaypoint(BaseModel):
+class CompiledWaypoint(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -2406,6 +2639,89 @@ class Record(BaseModel):
     trace_context: TraceContext | None = None
 
 
+class HistoryJobMatch(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    demonstration_label: str | None = None
+    operator: JobOperator | None = None
+    phase: JobRunRunning | JobRunCompleted | JobRunStopped | None = None
+    rejection: str | None = None
+    run_id: str
+    submitted_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    task_id: str | None = None
+
+
+class HistoryMatches(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    jobs: list[HistoryJobMatch]
+    tasks: list[HistoryTaskMatch]
+    truncated: Annotated[
+        bool,
+        Field(
+            description="Further matches exist. Narrow the filters to retrieve a different set."
+        ),
+    ]
+
+
+class JobCameraHistory(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    expires_in_seconds: Annotated[
+        StrictFloat,
+        Field(
+            description="Remaining retention at the time the station prepared this response."
+        ),
+    ]
+    images: list[JobCameraImage]
+    missed_samples: Annotated[int, Field(ge=0)]
+    truncated: bool
+
+
+class JobPoseGoal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["pose"] = "pose"
+    max_joint_speed: StrictFloat | None = None
+    orientation: Annotated[
+        GraspOrientation | QuaternionOrientation,
+        Field(description="A tool orientation as a client gives it."),
+    ]
+    position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
+
+
+class JobWaypoint(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    at: CompiledGoal1 | CompiledGoal2
+    at_seconds: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Earliest reference crossing in seconds from the start of this move.",
+            ge=0.0,
+        ),
+    ] = None
+    gripper_opening: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Start moving the gripper when passing this waypoint.",
+            ge=0.0,
+            le=1.0,
+            title="GripperOpening",
+        ),
+    ] = None
+
+
 class PlanUpdateEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2427,7 +2743,7 @@ class LeaseAcquireRequest(BaseModel):
             description="Caller-generated UUID v4, reused when retrying this acquisition."
         ),
     ]
-    station_instance_id: Annotated[
+    server_instance_id: Annotated[
         str,
         Field(
             description="The station process observed before this acquisition was created."
@@ -2569,22 +2885,6 @@ class RunSpansRequest(BaseModel):
     spans: list[TraceSpan]
 
 
-class SequenceCameraHistory(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    expires_in_seconds: Annotated[
-        StrictFloat,
-        Field(
-            description="Remaining retention at the time the station prepared this response."
-        ),
-    ]
-    images: list[SequenceCameraImage]
-    missed_samples: Annotated[int, Field(ge=0)]
-    truncated: bool
-
-
 class LeaseReply(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2647,28 +2947,51 @@ class RunMessage(BaseModel):
     run: LiveRun
 
 
-class ActionSequenceWaypoint(BaseModel):
+class JobMove(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    at: CompiledGoal1 | CompiledGoal2
     at_seconds: Annotated[
         StrictFloat | None,
         Field(
-            description="Earliest reference crossing in seconds from the start of this move.",
+            description="Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
             ge=0.0,
         ),
     ] = None
-    gripper_opening: Annotated[
+    goal: Annotated[
+        JobJointsGoal | JobPoseGoal,
+        Field(
+            description="The final pose or joint configuration where this move settles."
+        ),
+    ]
+    gripper_opening: Annotated[StrictFloat | None, Field(ge=0.0, le=1.0)] = None
+    max_joint_acceleration: Annotated[
         StrictFloat | None,
         Field(
-            description="Start moving the gripper when passing this waypoint.",
-            ge=0.0,
-            le=1.0,
-            title="GripperOpening",
+            description="Joint acceleration cap in rad/s²; defaults to the arm profile.",
+            gt=0.0,
         ),
     ] = None
+    max_joint_jerk: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Joint jerk cap in rad/s³; defaults to the arm profile.", gt=0.0
+        ),
+    ] = None
+    max_joint_speed: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Speed for both resources in rad/s; overrides the goal speed when provided."
+        ),
+    ] = None
+    waypoints: Annotated[
+        list[JobWaypoint],
+        Field(
+            description="Pass through these intermediate configurations before settling at the goal.",
+            validate_default=True,
+        ),
+    ] = []
 
 
 class ArmRecord(BaseModel):
@@ -2817,7 +3140,7 @@ class CommandAccepted(BaseModel):
     status: Literal["accepted"] = "accepted"
 
 
-class CompiledArmAction1(BaseModel):
+class CompiledArmCommand3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -2851,7 +3174,7 @@ class CompiledArmAction1(BaseModel):
         ),
     ] = None
     waypoints: Annotated[
-        list[CompiledSequenceWaypoint],
+        list[CompiledWaypoint],
         Field(
             description="Pass through these intermediate configurations before settling at the goal.",
             validate_default=True,
@@ -2864,18 +3187,13 @@ class CompiledOperation(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    action: CompiledArmAction1 | CompiledArmAction2
-    source_operation_id: str
-
-
-class CompiledProgram(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
+    action: (
+        CompiledArmCommand1
+        | CompiledArmCommand2
+        | CompiledArmCommand3
+        | CompiledArmCommand4
     )
-    arms: list[str]
-    reused_operations: Annotated[int, Field(ge=0)]
-    steps: list[dict[str, CompiledOperation]]
+    source_operation_id: str
 
 
 class GroupCommandSubmissionRequest(BaseModel):
@@ -2889,8 +3207,16 @@ class GroupCommandSubmissionRequest(BaseModel):
     operation_id: Annotated[
         str, Field(description="A caller-generated UUID v4 identifying this operation.")
     ]
-    station_instance_id: str
+    server_instance_id: str
     trace_context: TraceContext | None = None
+
+
+class JobStep(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: dict[str, JobRehome | JobJointStream | JobMove | JobGripper]
 
 
 class OperationCompletion(BaseModel):
@@ -2980,22 +3306,7 @@ class PosePreviewCandidateResult(BaseModel):
     label: str | None = None
 
 
-class CommandAnswerMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    answer: Annotated[
-        CommandAccepted | CommandRefused,
-        Field(
-            description="How a command was answered: accepted with its records (one per arm for\n`move_arms`), or refused, in which case nothing moved."
-        ),
-    ]
-    kind: Literal["command_answer"] = "command_answer"
-    request_id: str | None = None
-
-
-class StationState(BaseModel):
+class RobotState(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3028,59 +3339,79 @@ class StationState(BaseModel):
     ] = None
 
 
-class ActionSequenceMove(BaseModel):
+class CommandAnswerMessage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    at_seconds: Annotated[
-        StrictFloat | None,
+    answer: Annotated[
+        CommandAccepted | CommandRefused,
         Field(
-            description="Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
-            ge=0.0,
-        ),
-    ] = None
-    goal: Annotated[
-        ActionSequenceJointsMovement | ActionSequencePoseMovement,
-        Field(
-            description="The final pose or joint configuration where this move settles."
+            description="How a command was answered: accepted with its records (one per arm for\n`move_arms`), or refused, in which case nothing moved."
         ),
     ]
-    gripper_opening: Annotated[StrictFloat | None, Field(ge=0.0, le=1.0)] = None
-    max_joint_acceleration: Annotated[
-        StrictFloat | None,
-        Field(
-            description="Joint acceleration cap in rad/s²; defaults to the arm profile.",
-            gt=0.0,
-        ),
-    ] = None
-    max_joint_jerk: Annotated[
-        StrictFloat | None,
-        Field(
-            description="Joint jerk cap in rad/s³; defaults to the arm profile.", gt=0.0
-        ),
-    ] = None
-    max_joint_speed: Annotated[
-        StrictFloat | None,
-        Field(
-            description="Speed for both resources in rad/s; overrides the goal speed when provided."
-        ),
-    ] = None
-    waypoints: Annotated[
-        list[ActionSequenceWaypoint],
-        Field(
-            description="Pass through these intermediate configurations before settling at the goal.",
-            validate_default=True,
-        ),
-    ] = []
+    kind: Literal["command_answer"] = "command_answer"
+    request_id: str | None = None
 
 
-class ActionSequenceStep(BaseModel):
+class StateMessage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    arms: dict[str, ActionSequenceMove | ActionSequenceGripper]
+    kind: Literal["state"] = "state"
+    state: RobotState
+
+
+class CompiledJobPlan(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: list[str]
+    reused_operations: Annotated[int, Field(ge=0)]
+    steps: list[dict[str, CompiledOperation]]
+
+
+class Job(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    expected_revisions: Annotated[
+        dict[str, ExpectedRevisionsAdditionalProperty],
+        Field(
+            description="Revisions fence every participating arm throughout the sequence."
+        ),
+    ] = {}
+    steps: list[JobStep]
+
+
+class JobRun(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: list[str]
+    compilation_id: str
+    continuation: JobContinuation | None = None
+    id: str
+    phase: Annotated[
+        JobRunRunning | JobRunCompleted | JobRunStopped,
+        Field(
+            description="Progress of a job, including the records of each finished step."
+        ),
+    ]
+    requested_steps: Annotated[
+        list[JobStep],
+        Field(description="The submitted steps, including those not yet executed."),
+    ]
+    steps: Annotated[
+        list[list[ArmRecord]],
+        Field(
+            description="Command records for steps that have finished or been interrupted."
+        ),
+    ]
 
 
 class ObservationAnswer1(BaseModel):
@@ -3090,7 +3421,7 @@ class ObservationAnswer1(BaseModel):
     )
     cameras: dict[str, ObservationFrame]
     missing_optional_cameras: list[str]
-    state: StationState
+    state: RobotState
     status: Literal["observation_captured"] = "observation_captured"
 
 
@@ -3128,92 +3459,83 @@ class PosePreviewBatchResponse(BaseModel):
     ]
 
 
-class StateMessage(BaseModel):
+class RecordedJobRequest1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    kind: Literal["state"] = "state"
-    state: StationState
+    job: Job
+    kind: Literal["source"] = "source"
 
 
-class ActionSequenceRecord(BaseModel):
+class RecordedJobRequest3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    arms: list[str]
-    compilation_id: str
-    continuation: ProgramContinuation | None = None
-    id: str
-    phase: Annotated[
-        ActionSequenceRunning | ActionSequenceCompleted | ActionSequenceStopped,
+    kind: Literal["continuation"] = "continuation"
+    prior_execution_id: str
+    remaining: Job
+
+
+class JobRunState(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    job_run: JobRun | None = None
+    kind: Literal["job_run_state"] = "job_run_state"
+
+
+class StartJobRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    await_first_admission: Annotated[
+        bool,
         Field(
-            description="Progress of an action sequence, including the records of each finished step."
+            description="Wait for the first controller admission or a terminal run failure."
         ),
-    ]
-    requested_steps: Annotated[
-        list[ActionSequenceStep],
-        Field(description="The submitted steps, including those not yet executed."),
-    ]
-    steps: Annotated[
-        list[list[ArmRecord]],
-        Field(
-            description="Command records for steps that have finished or been interrupted."
-        ),
-    ]
-
-
-class ActionSequenceRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    expected_revisions: Annotated[
-        dict[str, ExpectedRevisionsAdditionalProperty],
-        Field(
-            description="Revisions fence every participating arm throughout the sequence."
-        ),
-    ] = {}
-    steps: list[ActionSequenceStep]
-
-
-class ActionSequenceStartRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    action_sequence: ActionSequenceRequest
+    ] = False
     capture_cameras: Annotated[
         list[CaptureCamera] | None,
         Field(
             description="Best-effort image capture for this execution. Empty disables capture."
         ),
     ] = None
+    demonstration_label: Annotated[
+        str | None,
+        Field(
+            description="Explicit label for a human demonstration submitted under a manual lease."
+        ),
+    ] = None
+    job: Job
     lease_token: str
     request_id: str
-    station_instance_id: str
+    server_instance_id: str
+    trace_context: JobTraceContext | None = None
 
 
-class StartActionSequence(BaseModel):
+class StartJob(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    action_sequence: ActionSequenceRequest
-    kind: Literal["start_action_sequence"] = "start_action_sequence"
+    job: Job
+    kind: Literal["start_job"] = "start_job"
     request_id: str | None = None
 
 
 class ClientMessage(
     RootModel[
-        StartActionSequence
-        | CancelActionSequence
+        StartJob
+        | CancelJobRun
         | ClientHello
         | AcquireLease
         | TakeLease
         | ReturnLease
-        | ArmCommand
+        | ControllerArmCommand
         | StopWhileLeased
         | ReportCamera
         | MoveArms
@@ -3226,13 +3548,13 @@ class ClientMessage(
         frozen=True,
     )
     root: Annotated[
-        StartActionSequence
-        | CancelActionSequence
+        StartJob
+        | CancelJobRun
         | ClientHello
         | AcquireLease
         | TakeLease
         | ReturnLease
-        | ArmCommand
+        | ControllerArmCommand
         | StopWhileLeased
         | ReportCamera
         | MoveArms
@@ -3245,51 +3567,23 @@ class ClientMessage(
     ]
 
 
-class CompilationArtifact(BaseModel):
+class CompiledJob(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
     compilation_id: str
-    compiled: CompiledProgram
+    compiled: CompiledJobPlan
     compiler_version: str
     diagnostics: list[CompilationDiagnostic]
     schema_version: Annotated[int, Field(ge=0)]
-    source: ActionSequenceRequest
-    station_instance_id: str
+    server_instance_id: str
+    source: Job
     structural_compilation_seconds: StrictFloat
     targets: dict[str, CompilationTarget]
 
 
-class ProgramCompiled(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    artifact: CompilationArtifact
-    kind: Literal["compiled"] = "compiled"
-
-
-class CompilationOutcome(RootModel[ProgramCompiled | ProgramRejected]):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        ProgramCompiled | ProgramRejected,
-        Field(description="Compilation does not acquire a lease or command hardware."),
-    ]
-
-
-class ActionSequenceState(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    action_sequence: ActionSequenceRecord | None = None
-    kind: Literal["action_sequence_state"] = "action_sequence_state"
-
-
-class ActionSequenceContinueRequest(BaseModel):
+class ContinueJobRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3303,13 +3597,62 @@ class ActionSequenceContinueRequest(BaseModel):
     lease_token: str
     prior_execution_id: str
     remaining: Annotated[
-        ActionSequenceRequest,
+        Job,
         Field(
             description="Replacement steps and fresh revision fences. The station supplies the attempted prefix."
         ),
     ]
     request_id: str
-    station_instance_id: str
+    server_instance_id: str
+    trace_context: JobTraceContext | None = None
+
+
+class JobSubmissionRecord(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    demonstration_label: str | None = None
+    operator: JobOperator | None = None
+    request: Annotated[
+        RecordedJobRequest1 | RecordedJobRequest2 | RecordedJobRequest3,
+        Field(description="Submission fields retained in job history."),
+    ]
+    trace_context: JobTraceContext | None = None
+
+
+class JobCompiled(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    artifact: CompiledJob
+    kind: Literal["compiled"] = "compiled"
+
+
+class CompilationOutcome(RootModel[JobCompiled | JobCompilationRejected]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        JobCompiled | JobCompilationRejected,
+        Field(description="Compilation does not acquire a lease or command hardware."),
+    ]
+
+
+class ExecutionTrace(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    compilation: CompiledJob | None = None
+    recordings: list[JobRecordingReference]
+    rejection: str | None = None
+    run: JobRun | None = None
+    run_id: str
+    server_instance_id: str
+    submission: JobSubmissionRecord | None = None
+    submitted_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
 
 
 class SnapshotTaken(BaseModel):
@@ -3382,7 +3725,7 @@ class ArmFrame(BaseModel):
 
 class ServerMessage(
     RootModel[
-        ActionSequenceAccepted
+        JobAccepted
         | ServerHello
         | ArmFrame
         | LeaseReply
@@ -3390,7 +3733,7 @@ class ServerMessage(
         | PreviewAnswerMessage
         | LeaseLost
         | StateMessage
-        | ActionSequenceState
+        | JobRunState
         | RunEventRecord
         | RunSpanRecord
         | RunResync
@@ -3402,7 +3745,7 @@ class ServerMessage(
         frozen=True,
     )
     root: Annotated[
-        ActionSequenceAccepted
+        JobAccepted
         | ServerHello
         | ArmFrame
         | LeaseReply
@@ -3410,7 +3753,7 @@ class ServerMessage(
         | PreviewAnswerMessage
         | LeaseLost
         | StateMessage
-        | ActionSequenceState
+        | JobRunState
         | RunEventRecord
         | RunSpanRecord
         | RunResync

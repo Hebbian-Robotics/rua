@@ -2,7 +2,7 @@ import {
   type ArmState,
   angularDegrees,
   type PreviewPose,
-  type StationCommand,
+  type RobotCommand,
 } from "hebbian-rua";
 import { MathUtils } from "three";
 import type { Approach, JawYawRange, ProposedPose } from "./pose-projection.js";
@@ -34,7 +34,7 @@ export function moveCommandForPreview(
   pose: ProposedPose,
   maxJointSpeed: number | null | undefined,
   preview?: PreviewPose,
-): Extract<StationCommand, { kind: "move_to_joints" | "move_to_pose" }> | null {
+): Extract<RobotCommand, { kind: "move_to_joints" | "move_to_pose" }> | null {
   if (controller === "ik")
     return {
       kind: "move_to_joints",

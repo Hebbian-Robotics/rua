@@ -10,84 +10,15 @@ import { type ApiSchemas, apiSchemas } from "./api-schemas.js";
 
 /** Effect-native station routes; the caller supplies the HTTP client service. */
 export function createStationEffectApi(
-  stationUrl: string | URL,
+  serverUrl: string | URL,
   mediaUrl: string | URL,
 ) {
   return {
-    /** Start an action sequence under a lease. */
-    startActionSequenceHttp(body: ApiSchemas["ActionSequenceStartRequest"]) {
-      return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/action_sequence`),
-        "POST",
-        (payload) => z.string().parse(payload),
-        body,
-      );
-    },
-    /** Continue a retained execution with replacement steps for its unattempted suffix. */
-    continueActionSequenceHttp(
-      body: ApiSchemas["ActionSequenceContinueRequest"],
-    ) {
-      return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/action_sequence/continue`),
-        "POST",
-        (payload) => z.string().parse(payload),
-        body,
-      );
-    },
-    /** A running or recently finished action sequence by identifier. */
-    getActionSequence(id: string) {
-      return stationParsedJsonEffect(
-        () =>
-          stationRouteUrl(
-            stationUrl,
-            `/action_sequence/${encodeURIComponent(id)}`,
-          ),
-        "GET",
-        (payload) => apiSchemas.shape.ActionSequenceRecord.parse(payload),
-      );
-    },
-    /** Cancel an action sequence. */
-    cancelActionSequenceHttp(id: string) {
-      return stationVoidEffect(
-        () =>
-          stationRouteUrl(
-            stationUrl,
-            `/action_sequence/${encodeURIComponent(id)}/cancel`,
-          ),
-        "POST",
-      );
-    },
-    /** Wait for one retained execution to finish. Returns null if still running after twenty seconds. */
-    waitActionSequenceCompletion(id: string) {
-      return stationParsedJsonEffect(
-        () =>
-          stationRouteUrl(
-            stationUrl,
-            `/action_sequence/${encodeURIComponent(id)}/completion`,
-          ),
-        "GET",
-        (payload) =>
-          apiSchemas.shape.ActionSequenceRecord.nullable().parse(payload),
-      );
-    },
-    /** Read the station's retained camera images for one execution. */
-    getSequenceCameraHistory(id: string) {
-      return stationParsedJsonEffect(
-        () =>
-          stationRouteUrl(
-            stationUrl,
-            `/action_sequence/${encodeURIComponent(id)}/images`,
-          ),
-        "GET",
-        (payload) =>
-          apiSchemas.shape.SequenceCameraHistory.nullable().parse(payload),
-      );
-    },
     /** Stop one arm while holding the lease. */
     stopLeasedArmHttp(arm: string, body: ApiSchemas["LeaseToken"]) {
       return stationVoidEffect(
         () =>
-          stationRouteUrl(stationUrl, `/arms/${encodeURIComponent(arm)}/stop`),
+          stationRouteUrl(serverUrl, `/arms/${encodeURIComponent(arm)}/stop`),
         "POST",
         body,
       );
@@ -110,72 +41,175 @@ export function createStationEffectApi(
     /** Submit an individual arm command. */
     submitCommandHttp(body: ApiSchemas["CommandSubmissionRequest"]) {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/commands`),
+        () => stationRouteUrl(serverUrl, `/commands`),
         "POST",
         (payload) => apiSchemas.shape.CommandAnswer.parse(payload),
         body,
       );
     },
-    /** Compile an action sequence without acquiring control or moving hardware. */
-    compileActionSequence(body: ApiSchemas["ActionSequenceRequest"]) {
+    /** Submit a coordinated arm command. */
+    submitGroupCommandHttp(body: ApiSchemas["GroupCommandSubmissionRequest"]) {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/compilations/compile`),
+        () => stationRouteUrl(serverUrl, `/group_commands`),
+        "POST",
+        (payload) => apiSchemas.shape.CommandAnswer.parse(payload),
+        body,
+      );
+    },
+    /** Record an agent history event idempotently. */
+    recordAgentHistoryEventHttp(body: ApiSchemas["AgentHistoryEvent"]) {
+      return stationVoidEffect(
+        () => stationRouteUrl(serverUrl, `/history/events`),
+        "POST",
+        body,
+      );
+    },
+    /** Search saved tasks and job runs by text, task, model, operator, or failure. */
+    searchHistory(body: ApiSchemas["HistoryQuery"]) {
+      return stationParsedJsonEffect(
+        () => stationRouteUrl(serverUrl, `/history/search`),
+        "POST",
+        (payload) => apiSchemas.shape.HistoryMatches.parse(payload),
+        body,
+      );
+    },
+    /** Read a page of durable agent events for a task. Start at cursor 0. */
+    readTaskHistoryEvents(id: string, after: string) {
+      return stationParsedJsonEffect(
+        () =>
+          stationRouteUrl(
+            serverUrl,
+            `/history/tasks/${encodeURIComponent(id)}/events/${encodeURIComponent(after)}`,
+          ),
+        "GET",
+        (payload) => apiSchemas.shape.AgentHistoryPage.parse(payload),
+      );
+    },
+    /** Identify the current station process. */
+    getStationInstance() {
+      return stationParsedJsonEffect(
+        () => stationRouteUrl(serverUrl, `/instance`),
+        "GET",
+        (payload) => apiSchemas.shape.ServerInstance.parse(payload),
+      );
+    },
+    /** A running or recently finished job by identifier. */
+    inspectRun(id: string) {
+      return stationParsedJsonEffect(
+        () => stationRouteUrl(serverUrl, `/job-runs/${encodeURIComponent(id)}`),
+        "GET",
+        (payload) => apiSchemas.shape.JobRun.parse(payload),
+      );
+    },
+    /** Cancel a job. */
+    cancelJobRunHttp(id: string) {
+      return stationVoidEffect(
+        () =>
+          stationRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(id)}/cancel`,
+          ),
+        "POST",
+      );
+    },
+    /** Wait for one retained execution to finish. Returns null if still running after twenty seconds. */
+    waitJobRunCompletion(id: string) {
+      return stationParsedJsonEffect(
+        () =>
+          stationRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(id)}/completion`,
+          ),
+        "GET",
+        (payload) => apiSchemas.shape.JobRun.nullable().parse(payload),
+      );
+    },
+    /** Read the station's retained camera images for one execution. */
+    getJobCameraHistory(id: string) {
+      return stationParsedJsonEffect(
+        () =>
+          stationRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(id)}/images`,
+          ),
+        "GET",
+        (payload) =>
+          apiSchemas.shape.JobCameraHistory.nullable().parse(payload),
+      );
+    },
+    /** Inspect a saved job submission, compilation, outcome, and recording references. */
+    inspectExecutionTrace(id: string) {
+      return stationParsedJsonEffect(
+        () =>
+          stationRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(id)}/trace`,
+          ),
+        "GET",
+        (payload) => apiSchemas.shape.ExecutionTrace.parse(payload),
+      );
+    },
+    /** Start a job under a lease. */
+    startJobHttp(body: ApiSchemas["StartJobRequest"]) {
+      return stationParsedJsonEffect(
+        () => stationRouteUrl(serverUrl, `/jobs`),
+        "POST",
+        (payload) => z.string().parse(payload),
+        body,
+      );
+    },
+    /** Compile a job without acquiring control or moving hardware. */
+    compileJob(body: ApiSchemas["Job"]) {
+      return stationParsedJsonEffect(
+        () => stationRouteUrl(serverUrl, `/jobs/compile`),
         "POST",
         (payload) => apiSchemas.shape.CompilationOutcome.parse(payload),
         body,
       );
     },
     /** Load an exported compilation by recompiling its source against this station. */
-    importCompilation(body: ApiSchemas["CompilationArtifact"]) {
+    importCompiledJob(body: ApiSchemas["CompiledJob"]) {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/compilations/import`),
+        () => stationRouteUrl(serverUrl, `/jobs/compiled/import`),
         "POST",
         (payload) => apiSchemas.shape.CompilationOutcome.parse(payload),
         body,
       );
     },
     /** Run a retained compilation under a current lease. */
-    runCompiledSequenceHttp(body: ApiSchemas["RunCompiledProgramRequest"]) {
+    runCompiledJobHttp(body: ApiSchemas["RunCompiledJobRequest"]) {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/compilations/run`),
+        () => stationRouteUrl(serverUrl, `/jobs/compiled/run`),
         "POST",
         (payload) => z.string().parse(payload),
         body,
       );
     },
     /** Inspect a retained station-owned compilation. */
-    inspectCompilation(id: string) {
+    inspectCompiledJob(id: string) {
       return stationParsedJsonEffect(
         () =>
           stationRouteUrl(
-            stationUrl,
-            `/compilations/${encodeURIComponent(id)}`,
+            serverUrl,
+            `/jobs/compiled/${encodeURIComponent(id)}`,
           ),
         "GET",
-        (payload) => apiSchemas.shape.CompilationArtifact.parse(payload),
+        (payload) => apiSchemas.shape.CompiledJob.parse(payload),
       );
     },
-    /** Submit a coordinated arm command. */
-    submitGroupCommandHttp(body: ApiSchemas["GroupCommandSubmissionRequest"]) {
+    /** Continue a retained execution with replacement steps for its unattempted suffix. */
+    continueJobHttp(body: ApiSchemas["ContinueJobRequest"]) {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/group_commands`),
+        () => stationRouteUrl(serverUrl, `/jobs/continue`),
         "POST",
-        (payload) => apiSchemas.shape.CommandAnswer.parse(payload),
+        (payload) => z.string().parse(payload),
         body,
-      );
-    },
-    /** Identify the current station process. */
-    getStationInstance() {
-      return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/instance`),
-        "GET",
-        (payload) => apiSchemas.shape.StationInstance.parse(payload),
       );
     },
     /** Acquire or take the station lease. */
     acquireLeaseHttp(body: ApiSchemas["LeaseAcquireRequest"]) {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/leases`),
+        () => stationRouteUrl(serverUrl, `/leases`),
         "POST",
         (payload) => apiSchemas.shape.LeaseGrant.parse(payload),
         body,
@@ -184,7 +218,7 @@ export function createStationEffectApi(
     /** Report a required camera's availability. */
     reportLeaseCameraHttp(body: ApiSchemas["LeaseCameraReport"]) {
       return stationVoidEffect(
-        () => stationRouteUrl(stationUrl, `/leases/camera`),
+        () => stationRouteUrl(serverUrl, `/leases/camera`),
         "POST",
         body,
       );
@@ -192,7 +226,7 @@ export function createStationEffectApi(
     /** Release a current station lease. */
     releaseLeaseHttp(body: ApiSchemas["LeaseToken"]) {
       return stationVoidEffect(
-        () => stationRouteUrl(stationUrl, `/leases/release`),
+        () => stationRouteUrl(serverUrl, `/leases/release`),
         "POST",
         body,
       );
@@ -200,7 +234,7 @@ export function createStationEffectApi(
     /** Renew a current station lease. */
     renewLeaseHttp(body: ApiSchemas["LeaseToken"]) {
       return stationVoidEffect(
-        () => stationRouteUrl(stationUrl, `/leases/renew`),
+        () => stationRouteUrl(serverUrl, `/leases/renew`),
         "POST",
         body,
       );
@@ -208,7 +242,7 @@ export function createStationEffectApi(
     /** Stop the current lease holder and revoke the station lease. */
     revokeLeaseHttp(body: ApiSchemas["LeaseRevokeRequest"]) {
       return stationVoidEffect(
-        () => stationRouteUrl(stationUrl, `/leases/revoke`),
+        () => stationRouteUrl(serverUrl, `/leases/revoke`),
         "POST",
         body,
       );
@@ -216,7 +250,7 @@ export function createStationEffectApi(
     /** Create an invite from a loopback connection to stream a phone as camera `phone_<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address a phone can reach. */
     phoneInvite(body: ApiSchemas["PhoneInviteRequest"]) {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/media/phone-invites`),
+        () => stationRouteUrl(serverUrl, `/media/phone-invites`),
         "POST",
         (payload) => apiSchemas.shape.PhoneInvite.parse(payload),
         body,
@@ -225,7 +259,7 @@ export function createStationEffectApi(
     /** Capture selected arm state and camera frames under the same observation revisions. */
     captureObservationHttp(body: ApiSchemas["ObservationRequest"]) {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/observations`),
+        () => stationRouteUrl(serverUrl, `/observations`),
         "POST",
         (payload) => apiSchemas.shape.ObservationAnswer.parse(payload),
         body,
@@ -235,7 +269,7 @@ export function createStationEffectApi(
     getOperation(id: string) {
       return stationParsedJsonEffect(
         () =>
-          stationRouteUrl(stationUrl, `/operations/${encodeURIComponent(id)}`),
+          stationRouteUrl(serverUrl, `/operations/${encodeURIComponent(id)}`),
         "GET",
         (payload) => apiSchemas.shape.OperationStatus.parse(payload),
       );
@@ -248,7 +282,7 @@ export function createStationEffectApi(
       return stationVoidEffect(
         () =>
           stationRouteUrl(
-            stationUrl,
+            serverUrl,
             `/operations/${encodeURIComponent(id)}/cancel`,
           ),
         "POST",
@@ -256,16 +290,29 @@ export function createStationEffectApi(
       );
     },
     /** Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting. */
-    waitOperationHttp(id: string, body: ApiSchemas["StationInstance"]) {
+    waitOperationHttp(id: string, body: ApiSchemas["ServerInstance"]) {
       return stationParsedJsonEffect(
         () =>
           stationRouteUrl(
-            stationUrl,
+            serverUrl,
             `/operations/${encodeURIComponent(id)}/completion`,
           ),
         "POST",
         (payload) =>
           apiSchemas.shape.OperationCompletion.nullable().parse(payload),
+        body,
+      );
+    },
+    /** Release a live job stream and hold at the braked position. */
+    finishStreamHttp(id: string, body: ApiSchemas["FinishStreamRequest"]) {
+      return stationParsedJsonEffect(
+        () =>
+          stationRouteUrl(
+            serverUrl,
+            `/operations/${encodeURIComponent(id)}/finish-stream`,
+          ),
+        "POST",
+        (payload) => apiSchemas.shape.CommandAnswer.parse(payload),
         body,
       );
     },
@@ -277,7 +324,7 @@ export function createStationEffectApi(
       return stationParsedJsonEffect(
         () =>
           stationRouteUrl(
-            stationUrl,
+            serverUrl,
             `/operations/${encodeURIComponent(id)}/goal`,
           ),
         "POST",
@@ -288,7 +335,7 @@ export function createStationEffectApi(
     /** Preview independent pose candidates for one arm in input order. */
     previewPoses(body: ApiSchemas["PosePreviewBatchRequest"]) {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/pose_previews`),
+        () => stationRouteUrl(serverUrl, `/pose_previews`),
         "POST",
         (payload) => apiSchemas.shape.PosePreviewBatchResponse.parse(payload),
         body,
@@ -297,7 +344,7 @@ export function createStationEffectApi(
     /** Start or join a recording and return its name. Refuse while a recording is stopping. */
     ensureRecording() {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/recording/ensure`),
+        () => stationRouteUrl(serverUrl, `/recording/ensure`),
         "POST",
         (payload) => z.string().parse(payload),
       );
@@ -305,7 +352,7 @@ export function createStationEffectApi(
     /** Start recording and return the recording's name. */
     startRecording() {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/recording/start`),
+        () => stationRouteUrl(serverUrl, `/recording/start`),
         "POST",
         (payload) => z.string().parse(payload),
       );
@@ -313,7 +360,7 @@ export function createStationEffectApi(
     /** Whether the station is recording. */
     recordingStatus() {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/recording/status`),
+        () => stationRouteUrl(serverUrl, `/recording/status`),
         "GET",
         (payload) => apiSchemas.shape.RecordingStatus.parse(payload),
       );
@@ -321,22 +368,30 @@ export function createStationEffectApi(
     /** Stop recording. */
     stopRecording() {
       return stationVoidEffect(
-        () => stationRouteUrl(stationUrl, `/recording/stop`),
+        () => stationRouteUrl(serverUrl, `/recording/stop`),
         "POST",
       );
     },
     /** Stop recording only while the token still holds the lease. */
     stopRecordingForLease(body: ApiSchemas["LeaseToken"]) {
       return stationVoidEffect(
-        () => stationRouteUrl(stationUrl, `/recording/stop-for-lease`),
+        () => stationRouteUrl(serverUrl, `/recording/stop-for-lease`),
         "POST",
         body,
+      );
+    },
+    /** Describe configured arms, supported motions, grippers, and cameras. */
+    describeRobot() {
+      return stationParsedJsonEffect(
+        () => stationRouteUrl(serverUrl, `/robot`),
+        "GET",
+        (payload) => apiSchemas.shape.RobotDescription.parse(payload),
       );
     },
     /** Record a model-loop event. */
     recordRunEventHttp(body: ApiSchemas["RunEvent"]) {
       return stationVoidEffect(
-        () => stationRouteUrl(stationUrl, `/run/events`),
+        () => stationRouteUrl(serverUrl, `/run/events`),
         "POST",
         body,
       );
@@ -344,7 +399,7 @@ export function createStationEffectApi(
     /** Record model-loop span updates. */
     recordRunSpansHttp(body: ApiSchemas["RunSpansRequest"]) {
       return stationVoidEffect(
-        () => stationRouteUrl(stationUrl, `/run/spans`),
+        () => stationRouteUrl(serverUrl, `/run/spans`),
         "POST",
         body,
       );
@@ -352,15 +407,15 @@ export function createStationEffectApi(
     /** The whole station. */
     getState() {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/state`),
+        () => stationRouteUrl(serverUrl, `/state`),
         "GET",
-        (payload) => apiSchemas.shape.StationState.parse(payload),
+        (payload) => apiSchemas.shape.RobotState.parse(payload),
       );
     },
     /** The controller's trace files, newest first. */
     listTraces() {
       return stationParsedJsonEffect(
-        () => stationRouteUrl(stationUrl, `/traces`),
+        () => stationRouteUrl(serverUrl, `/traces`),
         "GET",
         (payload) => z.array(apiSchemas.shape.TraceFile).parse(payload),
       );
@@ -368,7 +423,7 @@ export function createStationEffectApi(
     /** Download a trace by its listed ID as gzip-compressed bytes. */
     getTraceFile(id: string) {
       return stationBinaryEffect(
-        () => stationRouteUrl(stationUrl, `/traces/${encodeURIComponent(id)}`),
+        () => stationRouteUrl(serverUrl, `/traces/${encodeURIComponent(id)}`),
         "GET",
       );
     },

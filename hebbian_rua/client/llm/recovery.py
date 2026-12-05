@@ -17,14 +17,14 @@ from hebbian_rua.client.llm.robot_tools import (
     ObservationWaitTimedOut,
     RobotTools,
 )
-from hebbian_rua.client.station_client import StationClient
+from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.client.station_types import LeaseLost
 
 ARM_INTERLOCKS = frozenset({"arm_disconnected", "recovery_approval_required"})
 
 
 async def _wait_for_change_or_lease_loss(
-    client: StationClient, observed: tuple[int, int]
+    client: RuaClient, observed: tuple[int, int]
 ) -> None:
     change = asyncio.create_task(client.wait_for_change(observed))
     lost = asyncio.create_task(client.lease_lost.wait())
@@ -39,7 +39,7 @@ async def _wait_for_change_or_lease_loss(
         raise error
 
 
-async def _arm_state(client: StationClient, arm: str) -> ArmState:
+async def _arm_state(client: RuaClient, arm: str) -> ArmState:
     for snapshot in (await client.state()).arms:
         if snapshot.arm == arm:
             return snapshot
@@ -50,7 +50,7 @@ def _arm_interlocked(arm_state: ArmState) -> bool:
     return any(interlock.kind in ARM_INTERLOCKS for interlock in arm_state.interlocks)
 
 
-async def wait_for_arm_recovery(client: StationClient, arm: str) -> bool:
+async def wait_for_arm_recovery(client: RuaClient, arm: str) -> bool:
     """Wait until the arm holds with no arm interlock; false once it is disabled
     or faulted instead. The next observation replaces the old state."""
     while True:

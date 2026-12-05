@@ -24,45 +24,46 @@ export {
   modelResponse,
 } from "./response-format.js";
 export type {
+  JobImage,
+  JobImageHistory,
   ObservationText,
   RobotObservation,
   RobotToolCall,
   RobotToolResult,
-  SequenceImage,
-  SequenceImageHistory,
   ToolCallWrapper,
 } from "./robot-tool-types.js";
 export { createRobotTools, type RobotToolsOptions } from "./robot-tools.js";
 export type {
   ArmCommandOptions,
+  JobRunHandle,
+  JobTraceContext,
   Lease,
   LeaseOptions,
+  RuaClient,
+  RuaClientOptions,
   RunRecord,
-  SequenceExecution,
-  StationConnection,
-  StationConnectionOptions,
-} from "./station-connection.js";
+} from "./rua-client.js";
 export {
-  createStationConnection,
+  createRuaClient,
   newOperationId,
-} from "./station-connection.js";
+} from "./rua-client.js";
 export {
   ArmRecoveryEndedError,
   CameraUnavailableError,
+  CommandRefusedError,
   LeaseHeldElsewhereError,
   LeaseLostError,
-  StationConnectionError,
-  StationHttpError,
-  StationRefusedError,
-  StationTimeoutError,
+  RuaConnectionError,
+  RuaHttpError,
+  RuaTimeoutError,
 } from "./station-errors.js";
 export type { CameraJpeg, PhoneInvite, TraceFile } from "./station-http.js";
 export {
-  createStationHttpClient,
+  createRuaHttpClient,
   DEFAULT_MEDIA_URL,
-  DEFAULT_STATION_URL,
+  DEFAULT_RUA_URL,
 } from "./station-http.js";
-export { stationRequest } from "./station-request.js";
+export { ruaRequest } from "./station-request.js";
 export type * from "./station-types.js";
 export {
   commandPlan,
@@ -70,18 +71,18 @@ export {
   commandWasLimited,
 } from "./station-types.js";
 export type {
+  JobAction,
+  JobScope,
   RobotToolCapability,
   RobotToolCatalogConfiguration,
   RobotToolName,
-  SequenceAction,
-  SequenceScope,
   ToolTransformation,
 } from "./tool-catalog.js";
 export {
   allRobotToolCapabilities,
   createRobotToolCatalog,
   defaultRobotToolMapping,
-  filterSequenceActions,
+  filterJobActions,
 } from "./tool-catalog.js";
 export {
   type AngleUnit,

@@ -6,14 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hebbian_contracts::{
-    ActionSequencePhase, ActionSequenceRequest, ArmRecord, CommandOutcome, ModelOutcome,
-    ObservationSource, ObserveArguments, PreviewPoseArguments, RobotToolDefinition,
-    RobotToolOperation, SequenceToolConfiguration, StationCommand, StopArguments,
-    parse_sequence_tool_arguments, robot_tool_context,
+    ArmRecord, CommandOutcome, Job, JobRunPhase, JobToolConfiguration, ModelOutcome,
+    ObservationSource, ObserveArguments, PreviewPoseArguments, RobotCommand, RobotToolDefinition,
+    RobotToolOperation, StopArguments, parse_job_tool_arguments, robot_tool_context,
 };
 use serde_json::Value;
 
-use crate::sequence_images::{SequenceImageSelection, SequenceImages};
+use crate::job_images::{JobImageSelection, JobImages};
 use crate::tool_operations::{ToolOperation, ToolOperationAnswer};
 use crate::{CommandOptions, Error, LeaseGuard};
 
@@ -52,7 +51,7 @@ pub struct RobotToolResult {
     pub outcome: RobotToolOutcome,
     /// Explicitly requested observation images, labelled for application-owned model messages.
     pub cameras: BTreeMap<String, Arc<[u8]>>,
-    pub sequence_images: Option<crate::SequenceImageHistory>,
+    pub job_images: Option<crate::JobImageHistory>,
 }
 
 impl RobotToolResult {
@@ -60,7 +59,7 @@ impl RobotToolResult {
         Self {
             call_id,
             outcome,
-            sequence_images: None,
+            job_images: None,
             cameras: BTreeMap::new(),
         }
     }
@@ -104,11 +103,11 @@ pub struct RobotTools<Guard> {
     lease: Guard,
     arm: String,
     descriptions: BTreeMap<String, String>,
-    sequence: SequenceToolConfiguration,
+    sequence: JobToolConfiguration,
     capabilities: Vec<hebbian_contracts::RobotToolCapability>,
     cameras: Vec<String>,
     optional_cameras: Vec<String>,
-    sequence_images: SequenceImages,
+    job_images: JobImages,
 }
 
 impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
@@ -120,15 +119,15 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             descriptions: BTreeMap::new(),
             cameras: Vec::new(),
             optional_cameras: Vec::new(),
-            sequence_images: SequenceImages::default(),
-            sequence: SequenceToolConfiguration::default(),
+            job_images: JobImages::default(),
+            sequence: JobToolConfiguration::default(),
             capabilities: hebbian_contracts::default_robot_tool_mapping(
                 hebbian_contracts::all_robot_tool_capabilities(),
             ),
         }
     }
 
-    /// Select cameras sampled during model action sequences, independently of recording.
+    /// Select cameras sampled during model jobs, independently of recording.
     #[must_use]
     pub fn with_cameras(mut self, cameras: Vec<String>) -> Self {
         self.cameras = cameras
@@ -148,21 +147,16 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
 
     /// Selected historical images for the application's next model observation.
     #[must_use]
-    pub fn sequence_images(&self) -> Option<crate::SequenceImageHistory> {
-        self.sequence_images.snapshot()
+    pub fn job_images(&self) -> Option<crate::JobImageHistory> {
+        self.job_images.snapshot()
     }
 
     /// # Errors
     /// The sequence configuration enables no actions or has invalid arm names.
-    pub fn with_sequence(
-        mut self,
-        sequence: SequenceToolConfiguration,
-    ) -> std::result::Result<Self, String> {
+    pub fn with_job(mut self, sequence: JobToolConfiguration) -> std::result::Result<Self, String> {
         sequence.validate()?;
         for capability in &mut self.capabilities {
-            if let hebbian_contracts::RobotToolCapability::ActionSequence(configuration) =
-                capability
-            {
+            if let hebbian_contracts::RobotToolCapability::Job(configuration) = capability {
                 configuration.clone_from(&sequence);
             }
         }
@@ -177,8 +171,8 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             .into_iter()
             .filter(|capability| operations.contains(&capability.operation()))
             .map(|capability| match capability {
-                hebbian_contracts::RobotToolCapability::ActionSequence(_) => {
-                    hebbian_contracts::RobotToolCapability::ActionSequence(self.sequence.clone())
+                hebbian_contracts::RobotToolCapability::Job(_) => {
+                    hebbian_contracts::RobotToolCapability::Job(self.sequence.clone())
                 }
                 other => other,
             })
@@ -204,7 +198,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             if !seen_operations.insert(operation) {
                 return Err("A tool appears more than once".into());
             }
-            if let RobotToolCapability::ActionSequence(sequence) = capability {
+            if let RobotToolCapability::Job(sequence) = capability {
                 sequence.validate()?;
                 self.sequence.clone_from(sequence);
             }
@@ -250,7 +244,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         Ok(RobotContext {
             conventions: robot_tool_context(),
             station: crate::response_format::concise_response(
-                serde_json::to_value(self.lease.station().state().await?)
+                serde_json::to_value(self.lease.client().state().await?)
                     .map_err(|error| Error::Connection(error.to_string()))?,
             ),
         })
@@ -271,14 +265,14 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             Ok(operation) => operation,
             Err(detail) => {
                 return Ok(RobotToolResult {
-                    sequence_images: None,
+                    job_images: None,
                     cameras: std::collections::BTreeMap::new(),
                     call_id: call.id,
                     outcome: RobotToolOutcome::InvalidInput(detail),
                 });
             }
         };
-        let station = self.lease.station();
+        let station = self.lease.client();
         let answer = match operation {
             ToolOperation::PosePreviews { poses } => ToolOperationAnswer::PosePreviews {
                 results: station
@@ -292,7 +286,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                 match self.lease.run_arms_records(command, options.clone()).await {
                     Ok(records) => {
                         return Ok(RobotToolResult {
-                            sequence_images: None,
+                            job_images: None,
                             cameras: std::collections::BTreeMap::new(),
                             call_id: call.id,
                             outcome: command_records_outcome(&records, true)?,
@@ -312,7 +306,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                 let outcome = self
                     .run_single_command(
                         &arm,
-                        StationCommand::SetGripper {
+                        RobotCommand::SetGripper {
                             opening,
                             max_joint_speed,
                         },
@@ -321,18 +315,14 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                     .await?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
-            ToolOperation::ActionSequence { action_sequence } => {
-                return Ok(RobotToolResult {
-                    sequence_images: None,
-                    cameras: std::collections::BTreeMap::new(),
-                    call_id: call.id.clone(),
-                    outcome: self.run_sequence(&call.id, action_sequence).await?,
-                });
+            ToolOperation::Job { job } => {
+                let outcome = self.run_sequence(&call.id, job, options).await?;
+                return Ok(RobotToolResult::new(call.id, outcome));
             }
             ToolOperation::Stop { arm } => {
                 let outcome = single_command_outcome(
                     &arm,
-                    station.run_with(&arm, StationCommand::Stop, options).await,
+                    station.run_with(&arm, RobotCommand::Stop, options).await,
                 )?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
@@ -346,10 +336,18 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             } => {
                 return self.observe_tool(call.id, source, wait_seconds).await;
             }
+            ToolOperation::DescribeRobot => {
+                let data = serde_json::to_value(station.describe_robot().await?)
+                    .map_err(|error| Error::Connection(error.to_string()))?;
+                return Ok(RobotToolResult::new(
+                    call.id,
+                    RobotToolOutcome::Returned(data),
+                ));
+            }
         };
         let outcome = self.operation_outcome(answer).await?;
         Ok(RobotToolResult {
-            sequence_images: None,
+            job_images: None,
             cameras: std::collections::BTreeMap::new(),
             call_id: call.id,
             outcome,
@@ -363,15 +361,15 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         wait_seconds: f64,
     ) -> crate::Result<RobotToolResult> {
         tokio::time::sleep(std::time::Duration::from_secs_f64(wait_seconds)).await;
-        if source == ObservationSource::LastSequence {
-            if self.sequence_images().is_none()
-                && let Some(selection) = self.sequence_images.selection()
+        if source == ObservationSource::LastJobRun {
+            if self.job_images().is_none()
+                && let Some(selection) = self.job_images.selection()
             {
-                self.refresh_sequence_images(&selection).await;
+                self.refresh_job_images(&selection).await;
             }
             return Ok(self.history_observation(call_id));
         }
-        let station = self.lease.station();
+        let station = self.lease.client();
         let (state, frames) = match station
             .capture_observation_http(&ObservationRequest {
                 arms: Vec::new(),
@@ -432,7 +430,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
 
         Ok(RobotToolResult {
             call_id,
-            sequence_images: None,
+            job_images: None,
             cameras,
             outcome: self
                 .operation_outcome(ToolOperationAnswer::Observation { state })
@@ -441,14 +439,13 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
     }
 
     fn history_observation(&self, call_id: String) -> RobotToolResult {
-        let Some(history) = self.sequence_images() else {
+        let Some(history) = self.job_images() else {
             return RobotToolResult {
                 call_id,
-                sequence_images: None,
+                job_images: None,
                 cameras: std::collections::BTreeMap::new(),
                 outcome: RobotToolOutcome::InvalidInput(
-                    "No sequence image history is available; none was captured or it expired."
-                        .into(),
+                    "No job image history is available; none was captured or it expired.".into(),
                 ),
             };
         };
@@ -472,7 +469,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             })
             .collect();
         let data = serde_json::json!({
-            "source": "last_sequence", "sequence_call_id": history.call_id,
+            "source": "last_job_run", "job_call_id": history.call_id,
             "missed_samples": history.missed_samples, "truncated": history.truncated,
             "images": history.images.iter().map(|image| serde_json::json!({
                 "camera": image.camera, "elapsed_seconds": image.elapsed_seconds,
@@ -482,7 +479,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         });
         RobotToolResult {
             call_id,
-            sequence_images: Some(history),
+            job_images: Some(history),
             cameras,
             outcome: RobotToolOutcome::Returned(data),
         }
@@ -491,8 +488,20 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
     async fn run_sequence(
         &self,
         call_id: &str,
-        request: ActionSequenceRequest,
+        request: Job,
+        options: CommandOptions,
     ) -> crate::Result<RobotToolOutcome> {
+        let mut trace_context =
+            options
+                .job_trace_context
+                .unwrap_or(hebbian_contracts::JobTraceContext {
+                    task_id: None,
+                    turn_id: None,
+                    tool_call_id: None,
+                    trace: None,
+                });
+        trace_context.tool_call_id = Some(call_id.to_owned());
+        trace_context.trace = trace_context.trace.or(options.trace_context);
         let cameras = self
             .cameras
             .iter()
@@ -501,8 +510,19 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             .map(hebbian_contracts::SnapshotName::try_from)
             .collect::<Result<Vec<_>, _>>()?;
         let capture = !cameras.is_empty();
-        let submission = self.sequence_images.begin_submission(call_id);
-        let execution = match self.lease.start_sequence_execution(request, cameras).await {
+        let submission = self.job_images.begin_submission(call_id);
+        let execution = match self
+            .lease
+            .start_job_execution_with(
+                request,
+                crate::JobSubmissionOptions {
+                    capture_cameras: cameras,
+                    trace_context: Some(trace_context),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
             Ok(id) => id,
             Err(Error::Refused { reason, detail }) => {
                 return self
@@ -513,25 +533,25 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         };
         let selection = submission.complete(capture.then(|| execution.id()));
         let outcome = self
-            .operation_outcome(ToolOperationAnswer::ActionSequence { execution })
+            .operation_outcome(ToolOperationAnswer::Job { execution })
             .await;
         if let Some(selection) = selection
             && outcome.is_ok()
         {
-            self.refresh_sequence_images(&selection).await;
+            self.refresh_job_images(&selection).await;
         }
         outcome
     }
 
-    async fn refresh_sequence_images(&self, selection: &SequenceImageSelection) {
+    async fn refresh_job_images(&self, selection: &JobImageSelection) {
         let history = self
             .lease
-            .station()
-            .get_sequence_camera_history(selection.execution_id());
+            .client()
+            .get_job_camera_history(selection.execution_id());
         if let Ok(Ok(Some(history))) =
             tokio::time::timeout(std::time::Duration::from_secs(2), history).await
         {
-            self.sequence_images.cache(selection, history);
+            self.job_images.cache(selection, history);
         }
     }
 
@@ -542,7 +562,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
     async fn run_single_command(
         &self,
         arm: &str,
-        command: StationCommand,
+        command: RobotCommand,
         options: CommandOptions,
     ) -> crate::Result<RobotToolOutcome> {
         single_command_outcome(arm, self.lease.run_with_lease(arm, command, options).await)
@@ -562,7 +582,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                 self.execute(call, options)
                     .await
                     .unwrap_or_else(|error| RobotToolResult {
-                        sequence_images: None,
+                        job_images: None,
                         cameras: std::collections::BTreeMap::new(),
                         call_id,
                         outcome: RobotToolOutcome::Failed(error),
@@ -588,6 +608,10 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             .find(|capability| capability.name() == name)
             .ok_or_else(|| format!("Tool {name} is not available"))?;
         Ok(match capability {
+            RobotToolCapability::DescribeRobot => {
+                let _: StopArguments = parse(arguments)?;
+                ToolOperation::DescribeRobot
+            }
             RobotToolCapability::PreviewPose => ToolOperation::PosePreviews {
                 poses: parse::<PreviewPoseArguments>(arguments)?
                     .poses
@@ -607,7 +631,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                     return Err("kind is supplied by the tool name".into());
                 }
                 fields.insert("kind".into(), Value::String("set_gripper".into()));
-                let StationCommand::SetGripper {
+                let RobotCommand::SetGripper {
                     opening,
                     max_joint_speed,
                 } = parse(Value::Object(fields))
@@ -621,10 +645,10 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                     max_joint_speed,
                 }
             }
-            RobotToolCapability::ActionSequence(configuration) => {
-                let steps = parse_sequence_tool_arguments(arguments, configuration, &self.arm)?;
-                ToolOperation::ActionSequence {
-                    action_sequence: ActionSequenceRequest {
+            RobotToolCapability::Job(configuration) => {
+                let steps = parse_job_tool_arguments(arguments, configuration, &self.arm)?;
+                ToolOperation::Job {
+                    job: Job {
                         steps,
                         expected_revisions: options.expected_revisions.clone(),
                     },
@@ -671,9 +695,9 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                     Error::Connection(format!("cannot serialize tool result: {error}"))
                 })?
             }
-            ToolOperationAnswer::ActionSequence { execution } => {
+            ToolOperationAnswer::Job { execution } => {
                 let sequence = execution.wait().await?;
-                let incomplete = !matches!(sequence.phase, ActionSequencePhase::Completed);
+                let incomplete = !matches!(sequence.phase, JobRunPhase::Completed);
                 let value = serde_json::to_value(&sequence).map_err(|error| {
                     Error::Connection(format!("cannot serialize tool result: {error}"))
                 })?;

@@ -230,9 +230,9 @@ def generate_rust(operations: list[Operation]) -> str:
         "use hebbian_contracts::{" + ", ".join(sorted(names)) + "};",
         "use reqwest::{Method, Response};",
         "",
-        "use crate::{Result, Station};",
+        "use crate::{Result, RuaClient};",
         "",
-        "impl Station {",
+        "impl RuaClient {",
     ]
     for operation in operations:
         parameters = ["&self"]
@@ -255,10 +255,11 @@ def generate_rust(operations: list[Operation]) -> str:
             f"self.request(Method::{operation.method}, {base}, "
             f"&[{rust_segments(operation)}], {body}).await"
         )
-        # INVARIANT: The lease token never leaves the SDK: `LeaseGuard` sends these routes.
+        # Lease routes and the retrying history writer have dedicated SDK entry points.
         visibility = (
             "pub(crate) "
-            if operation.body and operation.body.sends_lease_token
+            if operation.name == "record_agent_history_event_http"
+            or (operation.body and operation.body.sends_lease_token)
             else "pub "
         )
         lines += [
@@ -306,7 +307,7 @@ def generate_typescript(operations: list[Operation]) -> str:
         'import { stationBinaryEffect, stationParsedJsonEffect, stationRouteUrl, stationVoidEffect } from "../station-request.js";',
         "",
         "/** Effect-native station routes; the caller supplies the HTTP client service. */",
-        "export function createStationEffectApi(stationUrl: string | URL, mediaUrl: string | URL) {",
+        "export function createStationEffectApi(serverUrl: string | URL, mediaUrl: string | URL) {",
         "  return {",
     ]
     for operation in operations:
@@ -321,7 +322,7 @@ def generate_typescript(operations: list[Operation]) -> str:
             else segment
             for segment in operation.segments
         )
-        base = "mediaUrl" if operation.direct_media else "stationUrl"
+        base = "mediaUrl" if operation.direct_media else "serverUrl"
         url = f"() => stationRouteUrl({base}, `/{path}`)"
         body = ", body" if operation.body else ""
         lines += [

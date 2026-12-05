@@ -4,14 +4,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hebbian_rua::contracts::{
-    ActionSequenceArmAction, ActionSequenceGoal, ActionSequencePhase, ActionSequenceRequest,
-    ActionSequenceStep, CommandOutcome, CompilationOutcome, ExecutionFailure, GripperResult,
-    LeaseHolder, PoseOrientation, PosePreviewBatchRequest, PosePreviewCandidate, PreviewAnswer,
-    PreviewPose, ProjectionOutcome, RejectionReason, RunEvent, TraceContext,
+    ArmCommand, CommandOutcome, CompilationOutcome, ExecutionFailure, GripperResult, Job,
+    JobMoveGoal, JobRunPhase, JobStep, LeaseHolder, PoseOrientation, PosePreviewBatchRequest,
+    PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent,
+    TraceContext,
 };
 use hebbian_rua::{
     CommandOptions, ConnectOptions, Error, LeaseRequest, RobotToolCall, RobotToolOutcome,
-    RobotTools, RunUpdate, Station,
+    RobotTools, RuaClient, RunUpdate,
 };
 use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 use serde_json::json;
@@ -148,13 +148,19 @@ async fn state_lists_the_arm_and_no_holder() -> TestResult {
         [ARM]
     );
     assert!(state.lease.is_none());
+    let description = within(client.describe_robot()).await??;
+    let configured_arm = &description.arms[ARM];
+    assert_eq!(configured_arm.joint_count, 5);
+    assert!(configured_arm.supports_joint_moves);
+    assert!(configured_arm.supports_pose_moves);
+    assert!(configured_arm.has_gripper);
     drop(client);
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connecting_to_nothing_is_a_connection_error() -> TestResult {
-    let result = Station::connect("http://127.0.0.1:1").await;
+    let result = RuaClient::connect("http://127.0.0.1:1").await;
     assert!(matches!(result, Err(Error::Connection(_))));
     Ok(())
 }
@@ -242,7 +248,7 @@ async fn retrying_revocation_does_not_revoke_a_replacement_lease() -> TestResult
         .await?;
     let revocation = json!({
         "request_id": uuid::Uuid::new_v4().to_string(),
-        "station_instance_id": instance["id"],
+        "server_instance_id": instance["id"],
     });
     let revoke_url = format!("{}/leases/revoke", station.url);
     http.post(&revoke_url)
@@ -403,15 +409,15 @@ async fn a_refused_command_does_not_stop_the_holders_motion() -> TestResult {
     Ok(())
 }
 
-fn joint_sequence_step(joints: Vec<f64>, at_seconds: Option<f64>) -> ActionSequenceStep {
-    ActionSequenceStep::single(
+fn joint_sequence_step(joints: Vec<f64>, at_seconds: Option<f64>) -> JobStep {
+    JobStep::single(
         ARM,
-        ActionSequenceArmAction::Move {
+        ArmCommand::Move {
             at_seconds,
             max_joint_acceleration: None,
             max_joint_jerk: None,
             waypoints: vec![],
-            goal: ActionSequenceGoal::Joints {
+            goal: JobMoveGoal::Joints {
                 joints,
                 max_joint_speed: None,
             },
@@ -425,30 +431,31 @@ fn joint_sequence_step(joints: Vec<f64>, at_seconds: Option<f64>) -> ActionSeque
 async fn compiled_sequence_can_run_and_continue_under_a_live_lease() -> TestResult {
     let station = TestStation::start().await?;
     let client = station.connect().await?;
-    let source = ActionSequenceRequest {
+    let source = Job {
         steps: vec![
             joint_sequence_step(vec![0.2, -0.5, 0.5, 0.0, 0.0], None),
             joint_sequence_step(vec![-0.2, -0.5, 0.5, 0.0, 0.0], None),
         ],
         expected_revisions: BTreeMap::default(),
     };
-    let CompilationOutcome::Compiled { artifact } =
-        within(client.compile_action_sequence(&source)).await??
+    let CompilationOutcome::Compiled { artifact } = within(client.compile_job(&source)).await??
     else {
         return Err("valid source failed compilation".into());
     };
     let state = client.get_state().await?;
     assert!(state.lease.is_none());
     assert!(state.arms.iter().all(|arm| arm.active_command.is_none()));
-    let inspection = client.inspect_compilation(&artifact.compilation_id).await?;
+    let inspection = client
+        .inspect_compiled_job(&artifact.compilation_id)
+        .await?;
     assert_eq!(inspection.source, source);
 
     let lease = within(client.acquire_lease(agent("test"))).await??;
     let disabled =
-        within(lease.run_compiled_sequence(&artifact.compilation_id, BTreeMap::new())).await??;
+        within(lease.run_compiled_job(&artifact.compilation_id, BTreeMap::new())).await??;
     assert!(matches!(
         disabled.phase,
-        ActionSequencePhase::Stopped {
+        JobRunPhase::Stopped {
             failure: hebbian_rua::contracts::ExecutionFailure::Preparation {
                 step: 0,
                 reason: RejectionReason::NotEnabled,
@@ -459,8 +466,8 @@ async fn compiled_sequence_can_run_and_continue_under_a_live_lease() -> TestResu
     assert_eq!(disabled.steps.len(), 0);
     within(client.enable(ARM)).await??;
     let explicit =
-        within(lease.run_compiled_sequence(&artifact.compilation_id, BTreeMap::new())).await??;
-    assert_eq!(explicit.phase, ActionSequencePhase::Completed);
+        within(lease.run_compiled_job(&artifact.compilation_id, BTreeMap::new())).await??;
+    assert_eq!(explicit.phase, JobRunPhase::Completed);
     assert_eq!(explicit.steps.len(), 2);
     assert_eq!(
         explicit.steps[1][0].record.destination_joints(),
@@ -471,23 +478,23 @@ async fn compiled_sequence_can_run_and_continue_under_a_live_lease() -> TestResu
         .steps
         .push(joint_sequence_step(vec![0.1, -0.5, 0.5, 0.0, 0.0], None));
     let CompilationOutcome::Compiled { artifact: revised } =
-        client.compile_action_sequence(&revised_source).await?
+        client.compile_job(&revised_source).await?
     else {
         return Err("appended program failed compilation".into());
     };
-    let continuation = hebbian_rua::contracts::ProgramContinuation {
+    let continuation = hebbian_rua::contracts::JobContinuation {
         prior_execution_id: explicit.id.clone(),
         next_step: 2,
     };
     let continuation_id = lease
-        .continue_compiled_sequence(
+        .continue_compiled_job(
             &revised.compilation_id,
             BTreeMap::new(),
             continuation.clone(),
         )
         .await?;
-    let continued = within(client.wait_for_action_sequence(&continuation_id)).await??;
-    assert_eq!(continued.phase, ActionSequencePhase::Completed);
+    let continued = within(client.wait_for_job_run(&continuation_id)).await??;
+    assert_eq!(continued.phase, JobRunPhase::Completed);
     assert_eq!(continued.continuation, Some(continuation));
     assert_eq!(continued.steps.len(), 1);
     assert_eq!(
@@ -495,10 +502,10 @@ async fn compiled_sequence_can_run_and_continue_under_a_live_lease() -> TestResu
         Some([0.1, -0.5, 0.5, 0.0, 0.0].as_slice())
     );
     let repeated = lease
-        .continue_compiled_sequence(
+        .continue_compiled_job(
             &revised.compilation_id,
             BTreeMap::new(),
-            hebbian_rua::contracts::ProgramContinuation {
+            hebbian_rua::contracts::JobContinuation {
                 prior_execution_id: explicit.id.clone(),
                 next_step: 1,
             },
@@ -511,6 +518,168 @@ async fn compiled_sequence_can_run_and_continue_under_a_live_lease() -> TestResu
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult {
+    let station = TestStation::start().await?;
+    let client = station.connect().await?;
+    let lease = within(client.acquire_lease(agent("rehome job"))).await??;
+    within(client.enable(ARM)).await??;
+    let saved_home = client.state().await?.arms.remove(0).measured_joints;
+    within(lease.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
+    let rehomed = within(lease.run_job(Job {
+        steps: vec![JobStep::single(
+            ARM,
+            ArmCommand::Rehome {
+                kind: hebbian_rua::contracts::RehomeKind::Rehome,
+            },
+        )],
+        expected_revisions: BTreeMap::new(),
+    }))
+    .await??;
+    assert_eq!(rehomed.phase, JobRunPhase::Completed);
+    let [home_step] = rehomed.steps.as_slice() else {
+        return Err("expected one completed home step".into());
+    };
+    assert_eq!(
+        home_step[0].record.destination_joints(),
+        Some(saved_home.as_slice())
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn joint_stream_job_accepts_live_targets_and_cancels_under_its_lease() -> TestResult {
+    let station = TestStation::start().await?;
+    let client = station.connect().await?;
+    let lease = within(client.acquire_lease(agent("manual stream job"))).await??;
+    within(client.enable(ARM)).await??;
+    let source = Job {
+        steps: vec![JobStep::single(
+            ARM,
+            ArmCommand::JointStream {
+                kind: hebbian_rua::contracts::JointStreamKind::JointStream,
+                joints: REST.to_vec(),
+                gripper_opening: None,
+                max_joint_speed: None,
+            },
+        )],
+        expected_revisions: BTreeMap::new(),
+    };
+    let execution = within(lease.start_job_execution(source.clone(), Vec::new())).await??;
+    let run_id = uuid::Uuid::parse_str(execution.id())?;
+    let goal = vec![0.2, -0.5, 0.5, 0.0, 0.0];
+    let update = within(lease.update_stream_goal(run_id, 1, goal.clone(), None, None)).await??;
+    let [entry] = update.as_slice() else {
+        return Err("expected one stream command record".into());
+    };
+    assert!(matches!(
+        &entry.record.command,
+        hebbian_rua::contracts::RecordedCommand::JointStream { goal_joints, .. }
+            if *goal_joints == goal
+    ));
+    let stale = lease
+        .update_stream_goal(run_id, 1, REST.to_vec(), None, None)
+        .await;
+    assert!(matches!(
+        stale,
+        Err(Error::Refused {
+            reason: RejectionReason::InvalidTarget,
+            ..
+        })
+    ));
+    within(lease.cancel_operation(run_id)).await??;
+    let run = within(execution.wait()).await??;
+    assert!(matches!(
+        run.phase,
+        JobRunPhase::Stopped {
+            failure: ExecutionFailure::Cancellation { .. }
+        }
+    ));
+    let released = within(lease.start_job_execution(source.clone(), Vec::new())).await??;
+    let released_id = uuid::Uuid::parse_str(released.id())?;
+    within(lease.update_stream_goal(released_id, 1, goal, None, None)).await??;
+    within(lease.finish_stream(released_id)).await??;
+    let run = within(released.wait()).await??;
+    assert_eq!(run.phase, JobRunPhase::Completed);
+    assert_eq!(run.steps[0][0].record.detail(), Some("Stream released"));
+    let handed_off = within(lease.start_job_execution(source, Vec::new())).await??;
+    let handed_off_id = uuid::Uuid::parse_str(handed_off.id())?;
+    let other_client = station.connect().await?;
+    let replacement = within(other_client.take_lease(agent("replacement"))).await??;
+    let rejected = replacement
+        .update_stream_goal(handed_off_id, 1, REST.to_vec(), None, None)
+        .await;
+    assert!(matches!(
+        rejected,
+        Err(Error::Refused {
+            reason: RejectionReason::StreamEnded | RejectionReason::LeaseHeldElsewhere,
+            ..
+        })
+    ));
+    let run = within(handed_off.wait()).await??;
+    assert!(matches!(run.phase, JobRunPhase::Stopped { .. }));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_job_can_acknowledge_controller_admission_before_motion_finishes() -> TestResult {
+    let station = TestStation::start().await?;
+    let client = station.connect().await?;
+    within(client.enable(ARM)).await??;
+    let transport = reqwest::Client::new();
+    let instance = client.get_station_instance().await?;
+    let grant: hebbian_rua::contracts::LeaseGrant = transport
+        .post(format!("{}/leases", station.url))
+        .json(&json!({
+            "request_id": uuid::Uuid::new_v4(),
+            "server_instance_id": instance.id,
+            "take": false,
+            "request": { "holder": "manual", "label": "manual job" },
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let target = vec![0.8, -0.5, 0.5, 0.0, 0.0];
+    let id = uuid::Uuid::new_v4();
+    transport
+        .post(format!("{}/jobs", station.url))
+        .json(&hebbian_rua::contracts::StartJobRequest {
+            trace_context: None,
+            request_id: id.to_string(),
+            server_instance_id: instance.id,
+            lease_token: grant.lease_token,
+            job: Job {
+                steps: vec![joint_sequence_step(target.clone(), Some(2.0))],
+                expected_revisions: BTreeMap::new(),
+            },
+            capture_cameras: Vec::new(),
+            await_first_admission: true,
+            demonstration_label: None,
+        })
+        .send()
+        .await?
+        .error_for_status()?;
+    let active: hebbian_rua::contracts::OperationStatus = transport
+        .get(format!("{}/operations/{id}", station.url))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let hebbian_rua::contracts::OperationStatus::Active { records } = active else {
+        return Err("job response preceded controller admission".into());
+    };
+    assert_eq!(
+        records[0].record.destination_joints(),
+        Some(target.as_slice())
+    );
+    client.cancel_job_run(&id.to_string()).await?;
+    within(client.wait_for_job_run(&id.to_string())).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix() -> TestResult {
     let prefix_arm = "prefix_arm";
     let station = TestStation::start_with_arms(&[prefix_arm, ARM], None).await?;
@@ -518,57 +687,56 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
     let lease = within(client.acquire_lease(agent("revise remaining steps"))).await??;
     within(client.enable(prefix_arm)).await??;
     within(client.enable(ARM)).await??;
-    let first = ActionSequenceStep::single(
+    let first = JobStep::single(
         prefix_arm,
-        ActionSequenceArmAction::Gripper {
+        ArmCommand::Gripper {
             gripper_opening: 0.3,
             max_joint_speed: None,
         },
     );
     let invalid = joint_sequence_step(vec![100.0, -0.5, 0.5, 0.0, 0.0], None);
-    let program = |steps| ActionSequenceRequest {
+    let program = |steps| Job {
         steps,
         expected_revisions: BTreeMap::new(),
     };
-    let stopped =
-        within(lease.run_action_sequence(program(vec![first.clone(), invalid.clone()]))).await??;
+    let stopped = within(lease.run_job(program(vec![first.clone(), invalid.clone()]))).await??;
     assert_eq!(stopped.steps.len(), 1);
     assert_eq!(stopped.steps[0][0].arm, prefix_arm);
     assert!(matches!(
         stopped.phase,
-        ActionSequencePhase::Stopped {
+        JobRunPhase::Stopped {
             failure: ExecutionFailure::Preparation { step: 1, .. }
         }
     ));
     within(lease.set_gripper(prefix_arm, 0.75.try_into()?, None)).await??;
 
     let invalid_revision =
-        within(lease.continue_sequence_execution(&stopped.id, program(vec![invalid]), Vec::new()))
+        within(lease.continue_job_execution(&stopped.id, program(vec![invalid]), Vec::new()))
             .await??;
     let rejected = within(invalid_revision.wait()).await??;
     assert_eq!(rejected.steps.len(), 0, "{rejected:?}");
     assert!(matches!(
         rejected.phase,
-        ActionSequencePhase::Stopped {
+        JobRunPhase::Stopped {
             failure: ExecutionFailure::Preparation { step: 1, .. }
         }
     ));
 
     let replacement = joint_sequence_step(vec![-0.2, -0.5, 0.5, 0.0, 0.0], None);
-    let prior_reference = format!("{}~{}", invalid_revision.station_instance_id(), rejected.id);
-    let execution = within(lease.continue_sequence_execution(
+    let prior_reference = format!("{}~{}", invalid_revision.server_instance_id(), rejected.id);
+    let execution = within(lease.continue_job_execution(
         &prior_reference,
         program(vec![replacement.clone()]),
         Vec::new(),
     ))
     .await??;
     let completed = within(execution.wait()).await??;
-    assert_eq!(completed.phase, ActionSequencePhase::Completed);
+    assert_eq!(completed.phase, JobRunPhase::Completed);
     assert_eq!(completed.arms, vec![ARM]);
     assert_eq!(completed.requested_steps, vec![first, replacement]);
     assert_eq!(
         completed.continuation,
-        Some(hebbian_contracts::ProgramContinuation {
+        Some(hebbian_contracts::JobContinuation {
             prior_execution_id: rejected.id,
             next_step: 1,
         })
@@ -592,27 +760,26 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
 async fn imported_compilations_rebuild_source_without_trusting_saved_operations() -> TestResult {
     let station = TestStation::start().await?;
     let client = station.connect().await?;
-    let source = ActionSequenceRequest {
-        steps: vec![ActionSequenceStep::single(
+    let source = Job {
+        steps: vec![JobStep::single(
             ARM,
-            ActionSequenceArmAction::Gripper {
+            ArmCommand::Gripper {
                 gripper_opening: 0.8,
                 max_joint_speed: None,
             },
         )],
         expected_revisions: BTreeMap::new(),
     };
-    let CompilationOutcome::Compiled { artifact } = client.compile_action_sequence(&source).await?
-    else {
+    let CompilationOutcome::Compiled { artifact } = client.compile_job(&source).await? else {
         return Err("valid source failed compilation".into());
     };
     let mut exported = *artifact;
     exported.compiler_version = "previous-compiler".into();
-    exported.station_instance_id = "another-station".into();
+    exported.server_instance_id = "another-station".into();
     exported.compiled.steps.clear();
     exported.targets.clear();
     let CompilationOutcome::Compiled { artifact: imported } =
-        client.import_compilation(&exported).await?
+        client.import_compiled_job(&exported).await?
     else {
         return Err("valid exported source failed import".into());
     };
@@ -621,7 +788,7 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     assert_eq!(imported.compiled.steps.len(), 1);
     assert_eq!(
         imported.compiled.steps[0][ARM].action,
-        hebbian_rua::contracts::CompiledArmAction::Gripper {
+        hebbian_rua::contracts::CompiledArmCommand::Gripper {
             opening: 0.8.try_into().unwrap(),
             max_joint_speed: None,
         }
@@ -632,7 +799,7 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     legacy["schema_version"] = json!(1);
     legacy["source"]["steps"][0]["arms"][ARM]["goal"] = serde_json::Value::Null;
     let rejected = reqwest::Client::new()
-        .post(format!("{}/compilations/import", station.url))
+        .post(format!("{}/jobs/compiled/import", station.url))
         .json(&legacy)
         .send()
         .await?;
@@ -650,18 +817,17 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
 async fn compiled_submission_retries_share_one_physical_execution() -> TestResult {
     let station = TestStation::start().await?;
     let client = station.connect().await?;
-    let source = ActionSequenceRequest {
-        steps: vec![ActionSequenceStep::single(
+    let source = Job {
+        steps: vec![JobStep::single(
             ARM,
-            ActionSequenceArmAction::Gripper {
+            ArmCommand::Gripper {
                 gripper_opening: 0.8,
                 max_joint_speed: None,
             },
         )],
         expected_revisions: BTreeMap::new(),
     };
-    let CompilationOutcome::Compiled { artifact } = client.compile_action_sequence(&source).await?
-    else {
+    let CompilationOutcome::Compiled { artifact } = client.compile_job(&source).await? else {
         return Err("valid source failed compilation".into());
     };
     within(client.enable(ARM)).await??;
@@ -671,7 +837,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         .post(format!("{}/leases", station.url))
         .json(&json!({
             "request_id": uuid::Uuid::new_v4().to_string(),
-            "station_instance_id": instance.id,
+            "server_instance_id": instance.id,
             "take": false,
             "request": {
                 "holder": "agent",
@@ -685,17 +851,18 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         .error_for_status()?
         .json()
         .await?;
-    let submission = hebbian_rua::contracts::RunCompiledProgramRequest {
+    let submission = hebbian_rua::contracts::RunCompiledJobRequest {
+        trace_context: None,
         continuation: None,
         request_id: uuid::Uuid::new_v4().to_string(),
-        station_instance_id: instance.id,
+        server_instance_id: instance.id,
         compilation_id: artifact.compilation_id,
         lease_token: grant.lease_token,
         expected_revisions: BTreeMap::new(),
     };
     let submit = || {
         transport
-            .post(format!("{}/compilations/run", station.url))
+            .post(format!("{}/jobs/compiled/run", station.url))
             .json(&submission)
             .send()
     };
@@ -704,21 +871,21 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     let retry_id: String = retry?.error_for_status()?.json().await?;
     assert_eq!(first_id, submission.request_id);
     assert_eq!(first_id, retry_id);
-    let completed = within(client.wait_for_action_sequence(&first_id)).await??;
-    assert_eq!(completed.phase, ActionSequencePhase::Completed);
+    let completed = within(client.wait_for_job_run(&first_id)).await??;
+    assert_eq!(completed.phase, JobRunPhase::Completed);
     assert_eq!(completed.steps.len(), 1);
     let command_id = completed.steps[0][0].record.command_id.clone();
 
     let retried_id: String = submit().await?.error_for_status()?.json().await?;
     assert_eq!(retried_id, first_id);
-    let after_retry = client.get_action_sequence(&retried_id).await?;
+    let after_retry = client.inspect_run(&retried_id).await?;
     assert_eq!(after_retry.steps[0][0].record.command_id, command_id);
 
     let reused_for_command = transport
         .post(format!("{}/commands", station.url))
         .json(&json!({
             "operation_id": submission.request_id,
-            "station_instance_id": submission.station_instance_id,
+            "server_instance_id": submission.server_instance_id,
             "lease_token": submission.lease_token,
             "arm": ARM,
             "command": { "kind": "disable" },
@@ -732,7 +899,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     let mut conflicting = submission;
     conflicting.compilation_id = uuid::Uuid::new_v4().to_string();
     let refused = transport
-        .post(format!("{}/compilations/run", station.url))
+        .post(format!("{}/jobs/compiled/run", station.url))
         .json(&conflicting)
         .send()
         .await?;
@@ -740,7 +907,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     assert!(refused.text().await?.contains("different work"));
     let missing = transport
         .get(format!(
-            "{}/compilations/{}",
+            "{}/jobs/compiled/{}",
             station.url, conflicting.compilation_id
         ))
         .send()
@@ -752,8 +919,8 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
 async fn assert_cancelled_program_cannot_start(
     transport: &reqwest::Client,
     station_url: &str,
-    client: &Station,
-    submission: &hebbian_rua::contracts::RunCompiledProgramRequest,
+    client: &RuaClient,
+    submission: &hebbian_rua::contracts::RunCompiledJobRequest,
 ) -> TestResult {
     let mut cancelled = submission.clone();
     cancelled.request_id = uuid::Uuid::new_v4().to_string();
@@ -763,14 +930,14 @@ async fn assert_cancelled_program_cannot_start(
             cancelled.request_id
         ))
         .json(&json!({
-            "station_instance_id": cancelled.station_instance_id,
+            "server_instance_id": cancelled.server_instance_id,
             "lease_token": cancelled.lease_token,
         }))
         .send()
         .await?;
     assert_eq!(cancellation.status(), reqwest::StatusCode::NO_CONTENT);
     let cancelled_submission = transport
-        .post(format!("{station_url}/compilations/run"))
+        .post(format!("{station_url}/jobs/compiled/run"))
         .json(&cancelled)
         .send()
         .await?;
@@ -782,7 +949,7 @@ async fn assert_cancelled_program_cannot_start(
             .contains("cancelled before admission")
     );
     assert!(matches!(
-        client.get_action_sequence(&cancelled.request_id).await,
+        client.inspect_run(&cancelled.request_id).await,
         Err(Error::Http { status: 404, .. })
     ));
 
@@ -937,7 +1104,7 @@ async fn per_move_caps_are_resolved_the_same_in_preview_and_execution() -> TestR
     Ok(())
 }
 
-async fn assert_http_pose_preview_batch(client: &Station, reachable: PreviewPose) -> TestResult {
+async fn assert_http_pose_preview_batch(client: &RuaClient, reachable: PreviewPose) -> TestResult {
     let candidates = [
         "00000000-0000-4000-8000-000000000001",
         "00000000-0000-4000-8000-000000000002",
@@ -1040,7 +1207,7 @@ async fn run_telemetry_resumes_after_the_last_action_sequence_number() -> TestRe
         run_after,
         ..ConnectOptions::default()
     };
-    let (watcher, mut updates) = Station::connect_with(options(Some(0))).await?;
+    let (watcher, mut updates) = RuaClient::connect_with(options(Some(0))).await?;
     let (first_seq, first) = within(next_event(&mut updates)).await??;
     let (second_seq, second) = within(next_event(&mut updates)).await??;
     assert_eq!(first, note("first")?);
@@ -1051,7 +1218,7 @@ async fn run_telemetry_resumes_after_the_last_action_sequence_number() -> TestRe
     let (third_seq, _) = within(next_event(&mut updates)).await??;
 
     let (resumed_station, mut resumed_updates) =
-        Station::connect_with(options(Some(second_seq))).await?;
+        RuaClient::connect_with(options(Some(second_seq))).await?;
     let (resumed_seq, resumed_event) = within(next_event(&mut resumed_updates)).await??;
     assert_eq!(resumed_seq, third_seq);
     assert_eq!(resumed_event, note("third")?);
@@ -1170,19 +1337,19 @@ async fn a_cancelled_action_sequence_stops_and_is_published_on_the_updates() -> 
     let completion_client = station.connect().await?;
     completion_client.close_event_stream();
     assert!(matches!(
-        within(completion_client.wait_for_action_sequence("missing-execution")).await?,
+        within(completion_client.wait_for_job_run("missing-execution")).await?,
         Err(Error::Http { status: 404, .. })
     ));
-    let mut updates = client.action_sequence_updates();
-    let id = within(lease.start_action_sequence(ActionSequenceRequest {
-        steps: vec![ActionSequenceStep::single(
+    let mut updates = client.job_run_updates();
+    let id = within(lease.start_job(Job {
+        steps: vec![JobStep::single(
             ARM,
-            ActionSequenceArmAction::Move {
+            ArmCommand::Move {
                 at_seconds: None,
                 max_joint_acceleration: None,
                 max_joint_jerk: None,
                 waypoints: vec![],
-                goal: ActionSequenceGoal::Joints {
+                goal: JobMoveGoal::Joints {
                     joints: vec![1.0, -0.5, 0.5, 0.0, 0.0],
                     max_joint_speed: Some(0.05),
                 },
@@ -1194,12 +1361,12 @@ async fn a_cancelled_action_sequence_stops_and_is_published_on_the_updates() -> 
     }))
     .await??;
     within(lease.cancel_operation(uuid::Uuid::parse_str(&id)?)).await??;
-    let ended = within(completion_client.wait_for_action_sequence(&id)).await??;
-    assert!(matches!(ended.phase, ActionSequencePhase::Stopped { .. }));
-    let published = within(updates.wait_for(|action_sequence| {
-        action_sequence.as_ref().is_some_and(|action_sequence| {
-            action_sequence.id == id && action_sequence.phase == ended.phase
-        })
+    let ended = within(completion_client.wait_for_job_run(&id)).await??;
+    assert!(matches!(ended.phase, JobRunPhase::Stopped { .. }));
+    let published = within(updates.wait_for(|job_run| {
+        job_run
+            .as_ref()
+            .is_some_and(|job_run| job_run.id == id && job_run.phase == ended.phase)
     }))
     .await??;
     drop(published);
@@ -1213,15 +1380,15 @@ async fn taking_the_lease_stops_the_previous_holders_action_sequence() -> TestRe
     let second = station.connect().await?;
     let first_lease = within(first.acquire_lease(agent("first"))).await??;
     within(first.enable(ARM)).await??;
-    let id = within(first_lease.start_action_sequence(ActionSequenceRequest {
-        steps: vec![ActionSequenceStep::single(
+    let id = within(first_lease.start_job(Job {
+        steps: vec![JobStep::single(
             ARM,
-            ActionSequenceArmAction::Move {
+            ArmCommand::Move {
                 at_seconds: None,
                 max_joint_acceleration: None,
                 max_joint_jerk: None,
                 waypoints: vec![],
-                goal: ActionSequenceGoal::Joints {
+                goal: JobMoveGoal::Joints {
                     joints: vec![1.0, -0.5, 0.5, 0.0, 0.0],
                     max_joint_speed: Some(0.05),
                 },
@@ -1234,8 +1401,8 @@ async fn taking_the_lease_stops_the_previous_holders_action_sequence() -> TestRe
     .await??;
     within(first.wait_for_state(|state| state.arms[0].active_command.is_some())).await??;
     let _replacement = within(second.take_lease(agent("replacement"))).await??;
-    let outcome = within(first.wait_for_action_sequence(&id)).await??;
-    assert!(matches!(outcome.phase, ActionSequencePhase::Stopped { .. }));
+    let outcome = within(first.wait_for_job_run(&id)).await??;
+    assert!(matches!(outcome.phase, JobRunPhase::Stopped { .. }));
     Ok(())
 }
 
@@ -1249,16 +1416,16 @@ async fn an_out_of_range_sequence_target_prevents_the_first_step_from_running() 
         .into_iter()
         .map(|joints| joint_sequence_step(joints, None))
         .collect();
-    let id = within(lease.start_action_sequence(ActionSequenceRequest {
+    let id = within(lease.start_job(Job {
         steps,
         expected_revisions: BTreeMap::default(),
     }))
     .await??;
-    let outcome = within(client.wait_for_action_sequence(&id)).await??;
+    let outcome = within(client.wait_for_job_run(&id)).await??;
     assert!(
         matches!(
             outcome.phase,
-            ActionSequencePhase::Stopped {
+            JobRunPhase::Stopped {
                 failure: ExecutionFailure::Preparation {
                     step: 0,
                     reason: RejectionReason::InvalidTarget,
@@ -1281,12 +1448,12 @@ async fn assert_model_tool_batches(tools: &RobotTools<&hebbian_rua::LeaseGuard>)
     let batch = tools
         .execute_calls(
             vec![
-                call("observe", json!({"wait_seconds": 0.01})),
+                call("observe_robot", json!({"wait_seconds": 0.01})),
                 call(
                     "preview_pose",
                     json!({"poses": [{"pose": {"position_mm": [200.0, 0.0, 200.0]}}]}),
                 ),
-                call("observe", json!({"wait_seconds": 11})),
+                call("observe_robot", json!({"wait_seconds": 11})),
             ],
             CommandOptions::default(),
         )
@@ -1304,7 +1471,7 @@ async fn assert_model_tool_batches(tools: &RobotTools<&hebbian_rua::LeaseGuard>)
                 "set_arm_gripper",
                 json!({"arm": ARM, "opening": 0.4, "max_joint_speed_degrees_per_second": 999.0_f64.to_degrees()}),
             ),
-            call("observe", json!({"wait_seconds": 0})),
+            call("observe_robot", json!({"wait_seconds": 0})),
         ],
         CommandOptions::default(),
     ))
@@ -1352,7 +1519,7 @@ async fn assert_model_tool_batches(tools: &RobotTools<&hebbian_rua::LeaseGuard>)
 
 async fn assert_constrained_tool_move(
     tools: &RobotTools<&hebbian_rua::LeaseGuard>,
-    client: &Station,
+    client: &RuaClient,
 ) -> TestResult {
     let examples: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/model-tool-simulation.json"
@@ -1373,7 +1540,7 @@ async fn assert_constrained_tool_move(
 }
 
 async fn assert_model_pose_previews(
-    client: &Station,
+    client: &RuaClient,
     lease: &hebbian_rua::LeaseGuard,
     tools: &RobotTools<&hebbian_rua::LeaseGuard>,
 ) -> TestResult {
@@ -1457,8 +1624,8 @@ async fn assert_specialized_model_tools(
         .clone()
         .map_tools(hebbian_rua::contracts::default_robot_tool_mapping)?
         .map_tools(|capabilities| capabilities.into_iter().rev().collect())?
-        .map_tools(hebbian_rua::contracts::filter_sequence_actions(|action| {
-            action != hebbian_rua::contracts::SequenceAction::Joints
+        .map_tools(hebbian_rua::contracts::filter_job_actions(|action| {
+            action != hebbian_rua::contracts::JobAction::Joints
         }))?;
     assert_eq!(
         specialized
@@ -1466,7 +1633,7 @@ async fn assert_specialized_model_tools(
             .iter()
             .map(|tool| tool.name)
             .collect::<Vec<_>>(),
-        ["observe", "stop", "preview_pose", "action_sequence"],
+        ["observe_robot", "stop", "preview_pose", "run_job"],
     );
     assert!(
         tools
@@ -1483,13 +1650,13 @@ async fn assert_specialized_model_tools(
     let sequence_schema = specialized
         .definitions()
         .into_iter()
-        .find(|tool| tool.name == "action_sequence")
+        .find(|tool| tool.name == "run_job")
         .ok_or("missing sequence tool")?
         .parameters
         .to_string();
     assert!(!sequence_schema.contains("joints_degrees"));
     let rejected = specialized.execute(RobotToolCall {
-        id: "hidden-joints".into(), name: "action_sequence".into(),
+        id: "hidden-joints".into(), name: "run_job".into(),
         arguments: serde_json::json!({"steps": [{"goal": {"joints_degrees": [0, 0, 0, 0, 0]}}]}),
     }, CommandOptions::default()).await?;
     assert!(matches!(
@@ -1586,7 +1753,7 @@ async fn model_tools_execute_against_the_simulated_station() -> TestResult {
     );
     let goal = within(tools.execute(
         call(
-            "action_sequence",
+            "run_job",
             json!({"steps": [{"goal": {"joints_degrees": REST.map(f64::to_degrees)}}]}),
         ),
         CommandOptions::default(),
@@ -1622,7 +1789,7 @@ async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> Test
         within(tools.execute(
             RobotToolCall {
                 id: "waypoint-stops".into(),
-                name: "action_sequence".into(),
+                name: "run_job".into(),
                 arguments: json!({"steps": steps}),
             },
             CommandOptions::default(),
@@ -1790,7 +1957,7 @@ async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_fail
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let media_server = format!("http://{}", listener.local_addr()?);
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
-    let (client, _) = Station::connect_with(hebbian_rua::ConnectOptions {
+    let (client, _) = RuaClient::connect_with(hebbian_rua::ConnectOptions {
         server: station.url.clone(),
         media_server,
         run_after: None,
@@ -1831,25 +1998,25 @@ async fn both_arm_traces_are_listed_and_downloadable() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn multi_arm_sequences_admit_whole_steps_and_report_each_arms_motion_and_gripper()
 -> TestResult {
-    use hebbian_rua::contracts::ActionSequenceArmAction;
+    use hebbian_rua::contracts::ArmCommand;
     let station = TestStation::start_with_arms(&["left", "right"], None).await?;
     let client = station.connect().await?;
     let lease = within(client.acquire_lease(agent("multi-arm sequence"))).await??;
     within(client.enable("left")).await??;
-    let action = |pan, gripper_opening| ActionSequenceArmAction::Move {
+    let action = |pan, gripper_opening| ArmCommand::Move {
         at_seconds: None,
         max_joint_acceleration: None,
         max_joint_jerk: None,
         waypoints: vec![],
-        goal: ActionSequenceGoal::Joints {
+        goal: JobMoveGoal::Joints {
             joints: vec![pan, -0.5, 0.5, 0.0, 0.0],
             max_joint_speed: None,
         },
         gripper_opening,
         max_joint_speed: None,
     };
-    let first = within(lease.run_action_sequence(ActionSequenceRequest {
-        steps: vec![ActionSequenceStep {
+    let first = within(lease.run_job(Job {
+        steps: vec![JobStep {
             arms: BTreeMap::from([
                 ("left".into(), action(0.1, None)),
                 ("right".into(), action(-0.1, None)),
@@ -1858,7 +2025,7 @@ async fn multi_arm_sequences_admit_whole_steps_and_report_each_arms_motion_and_g
         expected_revisions: BTreeMap::new(),
     }))
     .await??;
-    assert!(matches!(first.phase, ActionSequencePhase::Stopped { .. }));
+    assert!(matches!(first.phase, JobRunPhase::Stopped { .. }));
     let state = client.state().await?;
     let left = state
         .arms
@@ -1868,20 +2035,20 @@ async fn multi_arm_sequences_admit_whole_steps_and_report_each_arms_motion_and_g
     assert!((left.measured_joints[0] - REST[0]).abs() < 1e-6);
     assert_eq!(left.gripper_opening, Some(0.0));
     within(client.enable("right")).await??;
-    let result = within(lease.run_action_sequence(ActionSequenceRequest {
+    let result = within(lease.run_job(Job {
         steps: vec![
-            ActionSequenceStep {
+            JobStep {
                 arms: BTreeMap::from([
                     ("left".into(), action(0.1, None)),
                     ("right".into(), action(-0.1, None)),
                 ]),
             },
-            ActionSequenceStep::single("left", action(0.0, Some(0.2))),
+            JobStep::single("left", action(0.0, Some(0.2))),
         ],
         expected_revisions: BTreeMap::new(),
     }))
     .await??;
-    assert_eq!(result.phase, ActionSequencePhase::Completed);
+    assert_eq!(result.phase, JobRunPhase::Completed);
     assert_eq!(result.arms, ["left", "right"]);
     assert_eq!(
         result.steps.iter().map(Vec::len).collect::<Vec<_>>(),
@@ -1930,34 +2097,34 @@ async fn verify_station_retained_sequence_images(
     url: &str,
     lease: &hebbian_rua::LeaseGuard,
     execution_id: &str,
-    history: &hebbian_rua::SequenceImageHistory,
+    history: &hebbian_rua::JobImageHistory,
 ) -> TestResult {
-    let reconnected = Station::connect(url).await?;
+    let reconnected = RuaClient::connect(url).await?;
     let retained = reconnected
-        .get_sequence_camera_history(execution_id)
+        .get_job_camera_history(execution_id)
         .await?
         .ok_or("station did not retain images by execution ID")?;
     assert_eq!(retained.images.len(), history.images.len());
     assert_eq!(retained.missed_samples, history.missed_samples);
 
     let no_capture = lease
-        .start_action_sequence(serde_json::from_value(json!({
+        .start_job(serde_json::from_value(json!({
             "steps": [{"arms": {(ARM): {"gripper_opening": 0.0}}}]
         }))?)
         .await?;
     assert!(
         reconnected
-            .get_sequence_camera_history(&no_capture)
+            .get_job_camera_history(&no_capture)
             .await?
             .is_none()
     );
     assert!(
         reconnected
-            .get_sequence_camera_history(execution_id)
+            .get_job_camera_history(execution_id)
             .await?
             .is_some()
     );
-    reconnected.wait_for_action_sequence(&no_capture).await?;
+    reconnected.wait_for_job_run(&no_capture).await?;
     Ok(())
 }
 
@@ -1969,7 +2136,7 @@ async fn model_sequences_retain_camera_evidence_without_recording() -> TestResul
     let media_server = format!("http://{media_address}");
     let station = TestStation::start_with_media(&[ARM], 0.0, None, Some(media_address)).await?;
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
-    let (client, _) = Station::connect_with(ConnectOptions {
+    let (client, _) = RuaClient::connect_with(ConnectOptions {
         server: station.url.clone(),
         media_server,
         run_after: None,
@@ -1980,12 +2147,12 @@ async fn model_sequences_retain_camera_evidence_without_recording() -> TestResul
     let tools = RobotTools::new(&lease, ARM).with_cameras(vec!["front".into(), "missing".into()]);
     let observe_call = |identifier: &str, arguments| RobotToolCall {
         id: identifier.into(),
-        name: "observe".into(),
+        name: "observe_robot".into(),
         arguments,
     };
     let missing = tools
         .execute(
-            observe_call("missing-history", json!({"source": "last_sequence"})),
+            observe_call("missing-history", json!({"source": "last_job_run"})),
             CommandOptions::default(),
         )
         .await?;
@@ -1994,14 +2161,14 @@ async fn model_sequences_retain_camera_evidence_without_recording() -> TestResul
     let result = within(tools.execute(
         RobotToolCall {
             id: "grip".into(),
-            name: "action_sequence".into(),
+            name: "run_job".into(),
             arguments: json!({"steps": [{"gripper_opening": 1.0}, {"gripper_opening": 0.0}]}),
         },
         CommandOptions::default(),
     ))
     .await??;
     assert!(matches!(result.outcome, RobotToolOutcome::Returned(_)));
-    let history = tools.sequence_images().ok_or("missing visual history")?;
+    let history = tools.job_images().ok_or("missing visual history")?;
     assert_eq!(history.call_id, "grip");
     let sequence = result.data();
     let execution_id = sequence["id"].as_str().ok_or("missing execution ID")?;
@@ -2017,7 +2184,7 @@ async fn model_sequences_retain_camera_evidence_without_recording() -> TestResul
         history
             .images
             .iter()
-            .any(|image| image.boundary == hebbian_rua::SequenceImageBoundary::End)
+            .any(|image| image.boundary == hebbian_rua::JobImageBoundary::End)
     );
     assert!(result.cameras.is_empty());
     let current = tools
@@ -2037,12 +2204,12 @@ async fn model_sequences_retain_camera_evidence_without_recording() -> TestResul
     );
     let review = tools
         .execute(
-            observe_call("review", json!({"source": "last_sequence"})),
+            observe_call("review", json!({"source": "last_job_run"})),
             CommandOptions::default(),
         )
         .await?;
-    assert_eq!(review.data()["source"], "last_sequence");
-    assert_eq!(review.data()["sequence_call_id"], "grip");
+    assert_eq!(review.data()["source"], "last_job_run");
+    assert_eq!(review.data()["job_call_id"], "grip");
     assert!(!review.cameras.is_empty());
     assert!(
         review
@@ -2065,19 +2232,19 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
     waypoint[0] += 0.1;
     let mut goal = REST.to_vec();
     goal[0] += 0.23;
-    let execution = within(lease.start_action_sequence(ActionSequenceRequest {
+    let execution = within(lease.start_job(Job {
         steps: vec![
-            ActionSequenceStep::single(
+            JobStep::single(
                 ARM,
-                ActionSequenceArmAction::Move {
+                ArmCommand::Move {
                     at_seconds: Some(3.0),
                     max_joint_acceleration: None,
                     max_joint_jerk: None,
-                    goal: ActionSequenceGoal::Joints {
+                    goal: JobMoveGoal::Joints {
                         joints: goal.clone(),
                         max_joint_speed: None,
                     },
-                    waypoints: vec![hebbian_contracts::ActionSequenceWaypoint {
+                    waypoints: vec![hebbian_contracts::JobWaypoint {
                         at_seconds: Some(1.5),
                         at: hebbian_contracts::CompiledGoal::Joints { joints: waypoint },
                         gripper_opening: Some(0.35.try_into()?),
@@ -2106,8 +2273,8 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
             && arm.gripper_opening.is_some_and(|opening| opening > 0.01)
     }))
     .await??;
-    let result = within(client.wait_for_action_sequence(&execution)).await??;
-    assert_eq!(result.phase, ActionSequencePhase::Completed);
+    let result = within(client.wait_for_job_run(&execution)).await??;
+    assert_eq!(result.phase, JobRunPhase::Completed);
     assert_eq!(
         result.steps[0][0].record.destination_joints(),
         Some(goal.as_slice())
@@ -2138,16 +2305,16 @@ async fn cancelling_before_a_waypoint_leaves_the_gripper_closed() -> TestResult 
     let client = station.connect().await?;
     let lease = within(client.acquire_lease(agent("cancel before release"))).await??;
     within(client.enable(ARM)).await??;
-    let source: ActionSequenceRequest = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
+    let source: Job = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
         "goal":{"kind":"joints","joints":[0.4,-0.5,0.5,0.0,0.0]},
         "waypoints":[{"at":{"kind":"joints","joints":[0.22,-0.5,0.5,0.0,0.0]},"gripper_opening":1.0}]
     }}}]}))?;
-    let execution = within(lease.start_action_sequence(source)).await??;
+    let execution = within(lease.start_job(source)).await??;
     within(client.wait_for_state(|state| (0.01..0.08).contains(&state.arms[0].measured_joints[0])))
         .await??;
-    within(client.cancel_action_sequence(&execution)).await??;
-    let result = within(client.wait_for_action_sequence(&execution)).await??;
-    assert!(matches!(result.phase, ActionSequencePhase::Stopped { .. }));
+    within(client.cancel_job_run(&execution)).await??;
+    let result = within(client.wait_for_job_run(&execution)).await??;
+    assert!(matches!(result.phase, JobRunPhase::Stopped { .. }));
     let state = within(client.get_state()).await??;
     assert!(state.arms[0].measured_joints[0] < 0.22);
     assert!(
@@ -2170,9 +2337,9 @@ async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult 
         "max_joint_speed":0.15,
         "waypoints":[{"at":{"kind":"joints","joints":[0.01,-0.5,0.5,0.0,0.0]},"gripper_opening":0.0}]
     }}}]}))?;
-    let execution = within(lease.start_action_sequence(source)).await??;
-    let result = within(client.wait_for_action_sequence(&execution)).await??;
-    assert_eq!(result.phase, ActionSequencePhase::Completed);
+    let execution = within(lease.start_job(source)).await??;
+    let result = within(client.wait_for_job_run(&execution)).await??;
+    assert_eq!(result.phase, JobRunPhase::Completed);
     assert_eq!(result.steps[0].len(), 2);
     assert!(
         result.steps[0]

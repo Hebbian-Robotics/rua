@@ -1,4 +1,4 @@
-import { apiSchemas, StationHttpError } from "hebbian-rua";
+import { apiSchemas, RuaHttpError } from "hebbian-rua";
 import {
   ConnectionState,
   type RemoteParticipant,
@@ -169,7 +169,7 @@ export function useCameraRoom(): CameraRoomState {
         await connecting.disconnect();
         if (!active) return;
         feeds.clear();
-        if (error instanceof StationHttpError && error.status === 409) {
+        if (error instanceof RuaHttpError && error.status === 409) {
           setState((previous) => ({
             ...previous,
             feeds: [],

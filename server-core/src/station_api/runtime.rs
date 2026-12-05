@@ -5,14 +5,15 @@ use crate::action_step::PreparedArmAction;
 use crate::control_link::LinkHandle;
 use crate::lease::{ArmGate, GenerationTicket};
 use hebbian_contracts::{
-    ActionSequencePhase, ActionSequenceRecord, ActionSequenceRequest, ArmMode, ArmRecord,
-    CommandOutcome, CommandRecord, ExecutionFailure, ProgramContinuation, RejectionReason,
+    ArmMode, ArmRecord, CommandOutcome, CommandRecord, CompiledArmCommand, ExecutionFailure, Job,
+    JobContinuation, JobRun, JobRunPhase, RejectionReason,
 };
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time::{Duration, Instant, sleep_until};
 
 use super::commands::ActionPreparationError;
 use super::executions::{ActiveExecution, ExecutionProgress, ExecutionRefusal, ExecutionRegistry};
+use super::job_history::JobHistory;
 use super::programs::ProgramArtifact;
 use crate::compiler::{CompiledStep, requested_joints};
 
@@ -70,6 +71,8 @@ struct PreparationSource {
 }
 
 struct ExecutionAdmission {
+    trace_context: Option<hebbian_contracts::TraceContext>,
+    history: Option<JobHistory>,
     owner: super::admission::AdmissionOwner,
     links: BTreeMap<String, LinkHandle>,
     token: String,
@@ -84,6 +87,34 @@ async fn submit_step(
     cancellation: watch::Receiver<bool>,
 ) -> Result<Vec<ArmRecord>, ExecutionFailure> {
     let source_step = source.step;
+    if let Some((arm, operation)) =
+        source.artifact.compilation.compiled.steps[source_step].first_key_value()
+        && let CompiledArmCommand::JointStream {
+            joints,
+            gripper_opening,
+            max_joint_speed,
+        } = &operation.action
+    {
+        let link = &admission.links[arm];
+        let command = super::commands::joint_stream(
+            link,
+            arm,
+            joints.clone(),
+            *gripper_opening,
+            super::commands::StreamAdmission::Start {
+                max_joint_speed: *max_joint_speed,
+            },
+        )
+        .map_err(|error| ExecutionFailure::Preparation {
+            step: source_step,
+            arm: arm.clone(),
+            reason: error.reason,
+            detail: error.detail,
+            stop_required_waypoint_indices: None,
+        })?;
+        let arm = arm.clone();
+        return admit_stream_step(admission, source_step, arm, command, cancellation).await;
+    }
     let (actions, source, preparation_seconds) = tokio::task::spawn_blocking({
         let admission = Arc::clone(&admission);
         move || {
@@ -132,6 +163,58 @@ async fn submit_step(
     result
 }
 
+async fn admit_stream_step(
+    admission: Arc<ExecutionAdmission>,
+    step: usize,
+    arm: String,
+    command: hebbian_contracts::Command,
+    cancellation: watch::Receiver<bool>,
+) -> Result<Vec<ArmRecord>, ExecutionFailure> {
+    let admission_failure = move |error: crate::arm::Rejection| ExecutionFailure::Admission {
+        step,
+        reason: error.reason,
+        detail: error.detail,
+    };
+    let owner = admission.owner.clone();
+    let reply_arm = arm.clone();
+    let reply = owner
+        .decide(move |state| {
+            let cancelled = cancellation.borrow();
+            if *cancelled {
+                return Err(ExecutionFailure::Cancellation {
+                    step,
+                    detail: "Job run cancelled".into(),
+                });
+            }
+            admission.links[&arm]
+                .submit_command_async(
+                    command,
+                    crate::control_link::SubmissionAuthority {
+                        claim: crate::lease::MotionClaim::Token(&admission.token),
+                        generation: &admission.generation,
+                        clock: state.clock,
+                    },
+                    admission.trace_context.clone(),
+                    admission.gates[0].expected_revision,
+                )
+                .map_err(admission_failure)
+        })
+        .await
+        .map_err(|_| admission_lost(step))??;
+    let record = reply
+        .await
+        .map_err(|_| ExecutionFailure::AdmissionUnknown {
+            step,
+            detail: "Controller stream admission reply was lost; the step may have acted".into(),
+        })?
+        .map_err(admission_failure)?;
+    let record = ArmRecord {
+        arm: reply_arm,
+        record,
+    };
+    Ok(vec![record])
+}
+
 async fn admit_prepared_step(
     admission: Arc<ExecutionAdmission>,
     source_step: usize,
@@ -157,7 +240,7 @@ async fn admit_prepared_step(
                         clock: state.clock,
                     },
                     &admission.gates,
-                    None,
+                    admission.trace_context.clone(),
                     &cancellation,
                 )
                 .map_err(|error| ExecutionFailure::Admission {
@@ -186,6 +269,7 @@ async fn execute_program(
     sequence: ProgramExecution,
     progress: &ExecutionProgress,
     cancellation: watch::Receiver<bool>,
+    mut first_admission: Option<oneshot::Sender<()>>,
 ) {
     let ProgramExecution {
         first_step,
@@ -220,7 +304,9 @@ async fn execute_program(
         updates,
     };
     artifact.persist_execution_updates(execution_updates);
+    let mut interrupted_records = Vec::new();
     let result = async {
+        persist_initial_job(&admission, progress, first_step).await?;
         let step_count = steps.len();
         for (source_step, commands) in steps.iter().enumerate().skip(first_step) {
             wait.check_cancellation(source_step)?;
@@ -235,21 +321,22 @@ async fn execute_program(
             )
             .await
             .map_err(|failure| wait.submission_failure(failure, source_step))?;
+            if let Some(ready) = first_admission.take() {
+                publish_first_admission(&admission.owner, &execution_id, &records, ready)
+                    .await
+                    .map_err(|_| admission_lost(source_step))?;
+            }
             let records = match wait.for_step(records, source_step).await {
                 Ok(records) => records,
                 Err((detail, records)) => {
-                    update_execution(&admission.owner, progress, move || {
-                        ExecutionUpdate::StepInterrupted(records)
-                    })
-                    .await
-                    .map_err(|_| admission_lost(source_step))??;
+                    interrupted_records = records;
                     return Err(detail);
                 }
             };
             let step_admission = Arc::clone(&admission);
             let cancellation = wait.cancellation.clone();
             let commands = commands.clone();
-            let advance = update_execution(&admission.owner, progress, move || {
+            let advance = update_execution(&admission, progress, move || {
                 let authority = execution_authority(&step_admission, &cancellation);
                 ExecutionUpdate::StepFinished {
                     step: source_step,
@@ -271,11 +358,31 @@ async fn execute_program(
     .await;
     if let Err(failure) = result {
         stop_program_motion(&admission, &arms).await;
-        let _ = update_execution(&admission.owner, progress, move || {
-            ExecutionUpdate::Stopped(failure)
+        refresh_pending_records(&admission, &mut interrupted_records).await;
+        let _ = update_execution(&admission, progress, move || ExecutionUpdate::Stopped {
+            failure,
+            interrupted_records,
         })
         .await;
     }
+}
+
+async fn publish_first_admission(
+    owner: &super::admission::AdmissionOwner,
+    execution_id: &str,
+    records: &[ArmRecord],
+    ready: oneshot::Sender<()>,
+) -> Result<(), super::admission::AdmissionClosed> {
+    let id = super::submissions::OperationId::parse(execution_id);
+    let admitted_records = records.to_vec();
+    owner
+        .decide(move |state| {
+            if let Some(id) = id {
+                state.operations.track_job_admission(id, admitted_records);
+            }
+            let _ = ready.send(());
+        })
+        .await
 }
 
 fn admission_lost(step: usize) -> ExecutionFailure {
@@ -286,7 +393,6 @@ fn admission_lost(step: usize) -> ExecutionFailure {
 }
 
 enum ExecutionUpdate {
-    StepInterrupted(Vec<ArmRecord>),
     StepFinished {
         step: usize,
         records: Vec<ArmRecord>,
@@ -294,7 +400,10 @@ enum ExecutionUpdate {
         commands: CompiledStep,
         authority: ExecutionAuthority,
     },
-    Stopped(ExecutionFailure),
+    Stopped {
+        failure: ExecutionFailure,
+        interrupted_records: Vec<ArmRecord>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -304,12 +413,8 @@ enum StepAdvance {
 }
 
 impl ExecutionUpdate {
-    fn apply(self, record: &mut ActionSequenceRecord) -> Result<StepAdvance, ExecutionFailure> {
+    fn apply(self, record: &mut JobRun) -> Result<StepAdvance, ExecutionFailure> {
         match self {
-            Self::StepInterrupted(records) => {
-                record.steps.push(records);
-                Ok(StepAdvance::End)
-            }
             Self::StepFinished {
                 step,
                 records,
@@ -323,31 +428,68 @@ impl ExecutionUpdate {
                 }
                 Ok(finish_step(record, records, step_count, &commands))
             }
-            Self::Stopped(failure) => {
-                record.phase = ActionSequencePhase::Stopped { failure };
+            Self::Stopped {
+                failure,
+                interrupted_records,
+            } => {
+                if !interrupted_records.is_empty() {
+                    record.steps.push(interrupted_records);
+                }
+                record.phase = JobRunPhase::Stopped { failure };
                 Ok(StepAdvance::End)
             }
         }
     }
 }
 
+async fn persist_initial_job(
+    admission: &ExecutionAdmission,
+    progress: &ExecutionProgress,
+    step: usize,
+) -> Result<(), ExecutionFailure> {
+    if let Some(history) = &admission.history {
+        let run = progress.subscribe().borrow().clone();
+        history.append_run(run).await.map_err(|error| {
+            tracing::error!(%error, "Cannot persist initial job state");
+            ExecutionFailure::Runtime {
+                step,
+                detail: "Job history is unavailable".into(),
+            }
+        })?;
+    }
+    Ok(())
+}
+
 async fn update_execution(
-    owner: &super::admission::AdmissionOwner,
+    admission: &ExecutionAdmission,
     progress: &ExecutionProgress,
     observe: impl FnOnce() -> ExecutionUpdate + Send + 'static,
 ) -> Result<Result<StepAdvance, ExecutionFailure>, super::admission::AdmissionClosed> {
-    let progress = progress.clone();
-    owner
+    let mut snapshot = progress.subscribe().borrow().clone();
+    let (result, snapshot) = admission
+        .owner
         .decide(move |state| {
-            let event = observe();
-            let mut result = Ok(StepAdvance::End);
-            progress.update(|record| {
-                result = event.apply(record);
-                state.publish_execution(record.clone());
-            });
-            result
+            let result = observe().apply(&mut snapshot);
+            if let Some(id) = super::submissions::OperationId::parse(&snapshot.id) {
+                state.operations.clear_job_admission(id);
+            }
+            (result, snapshot)
         })
-        .await
+        .await?;
+    if let Some(history) = &admission.history
+        && let Err(error) = history.append_run(snapshot.clone()).await
+    {
+        tracing::error!(%error, "Cannot persist job state");
+    }
+    let progress = progress.clone();
+    admission
+        .owner
+        .decide(move |state| {
+            progress.update(|record| *record = snapshot.clone());
+            state.publish_execution(snapshot);
+        })
+        .await?;
+    Ok(result)
 }
 
 async fn stop_program_motion(admission: &ExecutionAdmission, arms: &[String]) {
@@ -379,7 +521,7 @@ fn check_execution_cancellation(
 fn cancelled_execution(step: usize) -> ExecutionFailure {
     ExecutionFailure::Cancellation {
         step,
-        detail: "Program execution canceled".into(),
+        detail: "Job run canceled".into(),
     }
 }
 
@@ -453,15 +595,7 @@ impl ExecutionWait<'_> {
         source_step: usize,
     ) -> Result<Vec<ArmRecord>, (ExecutionFailure, Vec<ArmRecord>)> {
         loop {
-            for record in &mut records {
-                if record.record.is_pending()
-                    && let Some(updated) = self.admission.links[&record.arm]
-                        .find_record(record.record.command_id.clone())
-                        .await
-                {
-                    record.record = updated;
-                }
-            }
+            refresh_pending_records(self.admission, &mut records).await;
             let authority = execution_authority(self.admission, &self.cancellation);
             match step_status(source_step, authority, &records) {
                 Ok(WaitDecision::Ready) => return Ok(records),
@@ -473,6 +607,18 @@ impl ExecutionWait<'_> {
             {
                 return Err((failure, records));
             }
+        }
+    }
+}
+
+async fn refresh_pending_records(admission: &ExecutionAdmission, records: &mut [ArmRecord]) {
+    for record in records {
+        if record.record.is_pending()
+            && let Some(updated) = admission.links[&record.arm]
+                .find_record(record.record.command_id.clone())
+                .await
+        {
+            record.record = updated;
         }
     }
 }
@@ -581,12 +727,12 @@ pub fn command_allows_next_step(record: &CommandRecord) -> bool {
 // INVARIANT: Advance only after every command in the active step has finished.
 // Returns whether another step should be submitted.
 fn finish_step(
-    action_sequence: &mut ActionSequenceRecord,
+    job_run: &mut JobRun,
     records: Vec<ArmRecord>,
     step_count: usize,
     commands: &CompiledStep,
 ) -> StepAdvance {
-    let ActionSequencePhase::Running { step } = action_sequence.phase else {
+    let JobRunPhase::Running { step } = job_run.phase else {
         return StepAdvance::End;
     };
     if records.is_empty() || records.iter().any(|record| record.record.is_pending()) {
@@ -610,9 +756,9 @@ fn finish_step(
         && records
             .iter()
             .all(|record| command_allows_next_step(&record.record));
-    action_sequence.steps.push(records);
+    job_run.steps.push(records);
     if !success {
-        action_sequence.phase = ActionSequencePhase::Stopped {
+        job_run.phase = JobRunPhase::Stopped {
             failure: ExecutionFailure::Execution {
                 step,
                 detail: if limited_joints {
@@ -625,10 +771,10 @@ fn finish_step(
         return StepAdvance::End;
     }
     if step + 1 >= step_count {
-        action_sequence.phase = ActionSequencePhase::Completed;
+        job_run.phase = JobRunPhase::Completed;
         return StepAdvance::End;
     }
-    action_sequence.phase = ActionSequencePhase::Running { step: step + 1 };
+    job_run.phase = JobRunPhase::Running { step: step + 1 };
     StepAdvance::Continue
 }
 
@@ -638,7 +784,15 @@ pub(super) struct ProgramStart {
     pub cancellation: watch::Sender<bool>,
     pub artifact: Arc<ProgramArtifact>,
     pub expected_revisions: BTreeMap<String, u64>,
-    pub continuation: Option<hebbian_contracts::ProgramContinuation>,
+    pub continuation: Option<hebbian_contracts::JobContinuation>,
+    pub await_first_admission: bool,
+    pub history: Option<JobHistory>,
+    pub trace_context: Option<hebbian_contracts::TraceContext>,
+}
+
+pub(super) struct StartedJob {
+    pub progress: ExecutionProgress,
+    pub first_admission: Option<oneshot::Receiver<()>>,
 }
 
 pub(super) fn run_compiled_program(
@@ -646,7 +800,7 @@ pub(super) fn run_compiled_program(
     executions: &mut ExecutionRegistry,
     links: &BTreeMap<String, LinkHandle>,
     start: ProgramStart,
-) -> Result<ExecutionProgress, ExecutionRefusal> {
+) -> Result<StartedJob, ExecutionRefusal> {
     let ProgramStart {
         id,
         token,
@@ -654,6 +808,9 @@ pub(super) fn run_compiled_program(
         artifact,
         expected_revisions,
         continuation,
+        await_first_admission,
+        history,
+        trace_context,
     } = start;
     let first_step = if let Some(continuation) = &continuation {
         let prior = executions
@@ -696,12 +853,12 @@ pub(super) fn run_compiled_program(
     sequence
         .expected_revisions
         .retain(|arm, _| arms.contains(arm));
-    let record = ActionSequenceRecord {
+    let record = JobRun {
         id,
         compilation_id: sequence.artifact.compilation.compilation_id.clone(),
         arms: arms.clone(),
         requested_steps: sequence.artifact.compilation.source.steps.clone(),
-        phase: ActionSequencePhase::Running { step: first_step },
+        phase: JobRunPhase::Running { step: first_step },
         continuation,
         steps: vec![],
     };
@@ -719,6 +876,8 @@ pub(super) fn run_compiled_program(
         })
         .ok_or(ExecutionRefusal::LeaseLost)??;
     let admission = Arc::new(ExecutionAdmission {
+        history,
+        trace_context,
         owner,
         links: links.clone(),
         token,
@@ -729,18 +888,54 @@ pub(super) fn run_compiled_program(
             .collect(),
         generation,
     });
+    Ok(spawn_job(
+        admission,
+        sequence,
+        progress,
+        cancellation_receiver,
+        await_first_admission,
+    ))
+}
+
+fn spawn_job(
+    admission: Arc<ExecutionAdmission>,
+    sequence: ProgramExecution,
+    progress: ExecutionProgress,
+    cancellation: watch::Receiver<bool>,
+    await_first_admission: bool,
+) -> StartedJob {
+    let (first_admission_sender, first_admission) = if await_first_admission
+        || sequence.artifact.compilation.compiled.steps[sequence.first_step]
+            .values()
+            .any(|operation| matches!(operation.action, CompiledArmCommand::JointStream { .. }))
+    {
+        let (sender, receiver) = oneshot::channel();
+        (Some(sender), Some(receiver))
+    } else {
+        (None, None)
+    };
     tokio::spawn({
         let progress = progress.clone();
         async move {
-            execute_program(admission, sequence, &progress, cancellation_receiver).await;
+            execute_program(
+                admission,
+                sequence,
+                &progress,
+                cancellation,
+                first_admission_sender,
+            )
+            .await;
         }
     });
-    Ok(progress)
+    StartedJob {
+        progress,
+        first_admission,
+    }
 }
 
 fn check_continuation(
-    prior: &ActionSequenceRecord,
-    revised: &ActionSequenceRequest,
+    prior: &JobRun,
+    revised: &Job,
     next_step: usize,
 ) -> Result<(), ExecutionRefusal> {
     if next_step < first_unattempted_step(prior)? {
@@ -758,9 +953,9 @@ fn check_continuation(
 }
 
 pub(super) fn revise_remaining_steps(
-    prior: ActionSequenceRecord,
-    remaining: ActionSequenceRequest,
-) -> Result<(ActionSequenceRequest, ProgramContinuation), ExecutionRefusal> {
+    prior: JobRun,
+    remaining: Job,
+) -> Result<(Job, JobContinuation), ExecutionRefusal> {
     let next_step = first_unattempted_step(&prior)?;
     if remaining.steps.is_empty() {
         return Err(ExecutionRefusal::NoRemainingStep);
@@ -769,29 +964,29 @@ pub(super) fn revise_remaining_steps(
     steps.truncate(next_step);
     steps.extend(remaining.steps);
     Ok((
-        ActionSequenceRequest {
+        Job {
             steps,
             expected_revisions: remaining.expected_revisions,
         },
-        ProgramContinuation {
+        JobContinuation {
             prior_execution_id: prior.id,
             next_step,
         },
     ))
 }
 
-fn first_unattempted_step(prior: &ActionSequenceRecord) -> Result<usize, ExecutionRefusal> {
+fn first_unattempted_step(prior: &JobRun) -> Result<usize, ExecutionRefusal> {
     let prior_start = prior
         .continuation
         .as_ref()
         .map_or(0, |continuation| continuation.next_step);
     let recorded = prior_start + prior.steps.len();
     match &prior.phase {
-        ActionSequencePhase::Running { .. } => Err(ExecutionRefusal::PriorRunning),
-        ActionSequencePhase::Stopped {
+        JobRunPhase::Running { .. } => Err(ExecutionRefusal::PriorRunning),
+        JobRunPhase::Stopped {
             failure: ExecutionFailure::AdmissionUnknown { step, .. },
         } => Ok(recorded.max(step + 1)),
-        ActionSequencePhase::Completed | ActionSequencePhase::Stopped { .. } => Ok(recorded),
+        JobRunPhase::Completed | JobRunPhase::Stopped { .. } => Ok(recorded),
     }
 }
 
@@ -799,10 +994,7 @@ fn first_unattempted_step(prior: &ActionSequenceRecord) -> Result<usize, Executi
 mod tests {
     use super::*;
 
-    fn test_execution(
-        record: ActionSequenceRecord,
-        owner: String,
-    ) -> (ActiveExecution, watch::Receiver<bool>) {
+    fn test_execution(record: JobRun, owner: String) -> (ActiveExecution, watch::Receiver<bool>) {
         let (cancellation, receiver) = watch::channel(false);
         (ActiveExecution::new(record, owner, cancellation), receiver)
     }
@@ -835,6 +1027,8 @@ mod tests {
             .unwrap();
         let arms = vec!["arm".into()];
         let admission = ExecutionAdmission {
+            history: None,
+            trace_context: None,
             owner: super::super::admission::AdmissionOwner::start(
                 &tokio::runtime::Handle::current(),
                 Arc::new(super::super::events::EventJournal::default()),
@@ -896,6 +1090,8 @@ mod tests {
             Arc::new(super::super::events::EventJournal::default()),
         );
         let admission = Arc::new(ExecutionAdmission {
+            history: None,
+            trace_context: None,
             owner: owner.clone(),
             links: BTreeMap::from([("arm".into(), handle.clone())]),
             token: grant.lease_token.clone(),
@@ -936,13 +1132,13 @@ mod tests {
 
     #[test]
     fn continuation_requires_a_finished_preserved_prefix_and_skips_attempted_steps() {
-        let source = ActionSequenceRequest {
+        let source = Job {
             steps: [0.2, 0.5, 0.8]
                 .into_iter()
                 .map(|opening| {
-                    hebbian_contracts::ActionSequenceStep::single(
+                    hebbian_contracts::JobStep::single(
                         "arm",
-                        hebbian_contracts::ActionSequenceArmAction::Gripper {
+                        hebbian_contracts::ArmCommand::Gripper {
                             gripper_opening: opening,
                             max_joint_speed: None,
                         },
@@ -965,7 +1161,7 @@ mod tests {
             finished_unix_nano: hebbian_contracts::UnixNanos(1_000_000_000),
             detail: Some("Canceled while moving".into()),
         };
-        let mut prior = ActionSequenceRecord {
+        let mut prior = JobRun {
             id: "prior".into(),
             compilation_id: "compiled".into(),
             continuation: None,
@@ -975,13 +1171,13 @@ mod tests {
                 arm: "arm".into(),
                 record: attempted,
             }]],
-            phase: ActionSequencePhase::Running { step: 0 },
+            phase: JobRunPhase::Running { step: 0 },
         };
         assert_eq!(
             check_continuation(&prior, &source, 1),
             Err(ExecutionRefusal::PriorRunning)
         );
-        prior.phase = ActionSequencePhase::Stopped {
+        prior.phase = JobRunPhase::Stopped {
             failure: ExecutionFailure::Cancellation {
                 step: 0,
                 detail: "Canceled".into(),
@@ -990,7 +1186,7 @@ mod tests {
         assert!(check_continuation(&prior, &source, 0).is_err());
         assert!(check_continuation(&prior, &source, 1).is_ok());
         let mut changed = source.clone();
-        let hebbian_contracts::ActionSequenceArmAction::Gripper {
+        let hebbian_contracts::ArmCommand::Gripper {
             gripper_opening, ..
         } = changed.steps[0].arms.get_mut("arm").unwrap()
         else {
@@ -1001,7 +1197,7 @@ mod tests {
             check_continuation(&prior, &changed, 1),
             Err(ExecutionRefusal::PrefixChanged)
         );
-        prior.continuation = Some(hebbian_contracts::ProgramContinuation {
+        prior.continuation = Some(hebbian_contracts::JobContinuation {
             prior_execution_id: "earlier".into(),
             next_step: 1,
         });
@@ -1010,7 +1206,7 @@ mod tests {
         assert!(check_continuation(&prior, &source, 3).is_err());
         prior.continuation = None;
         prior.steps.clear();
-        prior.phase = ActionSequencePhase::Stopped {
+        prior.phase = JobRunPhase::Stopped {
             failure: ExecutionFailure::AdmissionUnknown {
                 step: 0,
                 detail: "Admission reply was lost".into(),
@@ -1018,7 +1214,7 @@ mod tests {
         };
         assert!(check_continuation(&prior, &source, 0).is_err());
         assert!(check_continuation(&prior, &source, 1).is_ok());
-        let remaining = ActionSequenceRequest {
+        let remaining = Job {
             steps: vec![source.steps[2].clone()],
             expected_revisions: BTreeMap::new(),
         };
@@ -1033,13 +1229,13 @@ mod tests {
     #[test]
     fn registry_keeps_running_action_sequence_exclusive_and_cancels_by_id() {
         let mut registry = ExecutionRegistry::default();
-        let record = || ActionSequenceRecord {
+        let record = || JobRun {
             continuation: None,
             compilation_id: "compilation".into(),
             id: "first".into(),
             arms: vec!["arm".into()],
             requested_steps: vec![],
-            phase: ActionSequencePhase::Running { step: 0 },
+            phase: JobRunPhase::Running { step: 0 },
             steps: vec![],
         };
         let (first, receiver) = test_execution(record(), "owner".into());
@@ -1051,14 +1247,14 @@ mod tests {
         assert!(!*receiver.borrow());
         assert!(registry.cancel("first"));
         assert!(*receiver.borrow());
-        progress.update(|record| record.phase = ActionSequencePhase::Completed);
+        progress.update(|record| record.phase = JobRunPhase::Completed);
         let mut second_record = record();
         second_record.id = "second".into();
         let (second, _) = test_execution(second_record, "owner".into());
         assert!(registry.install(second).is_ok());
         assert!(matches!(
             registry.lookup("first").unwrap().phase,
-            ActionSequencePhase::Completed
+            JobRunPhase::Completed
         ));
     }
 
@@ -1067,13 +1263,13 @@ mod tests {
         let mut registry = ExecutionRegistry::default();
         let new_sequence = |id: &str, arm: &str| {
             test_execution(
-                ActionSequenceRecord {
+                JobRun {
                     continuation: None,
                     compilation_id: "compilation".into(),
                     id: id.into(),
                     arms: vec![arm.into()],
                     requested_steps: vec![],
-                    phase: ActionSequencePhase::Running { step: 0 },
+                    phase: JobRunPhase::Running { step: 0 },
                     steps: vec![],
                 },
                 "owner".into(),
@@ -1090,11 +1286,11 @@ mod tests {
         assert!(registry.lookup("right-sequence").is_some());
         assert!(registry.owner_has_running_on_arms("owner", &["left"]));
         assert!(!registry.owner_has_running_on_arms("owner", &["other"]));
-        left_progress.update(|record| record.phase = ActionSequencePhase::Completed);
-        right_progress.update(|record| record.phase = ActionSequencePhase::Completed);
+        left_progress.update(|record| record.phase = JobRunPhase::Completed);
+        right_progress.update(|record| record.phase = JobRunPhase::Completed);
         assert!(matches!(
             registry.lookup("left-sequence").unwrap().phase,
-            ActionSequencePhase::Completed
+            JobRunPhase::Completed
         ));
     }
 
@@ -1121,14 +1317,14 @@ mod tests {
         ));
     }
 
-    fn pending_sequence_step() -> (ActionSequenceRecord, CommandRecord) {
-        let action_sequence = ActionSequenceRecord {
+    fn pending_sequence_step() -> (JobRun, CommandRecord) {
+        let job_run = JobRun {
             continuation: None,
             compilation_id: "compilation".into(),
             id: "s".into(),
             arms: vec!["arm".into()],
             requested_steps: vec![],
-            phase: ActionSequencePhase::Running { step: 0 },
+            phase: JobRunPhase::Running { step: 0 },
             steps: vec![],
         };
         let command = CommandRecord::new(
@@ -1142,12 +1338,12 @@ mod tests {
                 },
             },
         );
-        (action_sequence, command)
+        (job_run, command)
     }
 
     #[test]
     fn an_action_sequence_advances_only_when_an_authorized_step_reaches_its_target() {
-        let (mut action_sequence, mut command) = pending_sequence_step();
+        let (mut job_run, mut command) = pending_sequence_step();
         let arm_records = |record: CommandRecord| {
             vec![ArmRecord {
                 arm: "arm".into(),
@@ -1156,18 +1352,15 @@ mod tests {
         };
         assert_eq!(
             finish_step(
-                &mut action_sequence,
+                &mut job_run,
                 arm_records(command.clone()),
                 3,
                 &BTreeMap::new(),
             ),
             StepAdvance::End
         );
-        assert!(matches!(
-            action_sequence.phase,
-            ActionSequencePhase::Running { step: 0 }
-        ));
-        assert_eq!(action_sequence.steps.len(), 0);
+        assert!(matches!(job_run.phase, JobRunPhase::Running { step: 0 }));
+        assert_eq!(job_run.steps.len(), 0);
 
         command.phase = CommandPhase::Finished {
             completion: CommandCompletion {
@@ -1180,14 +1373,14 @@ mod tests {
         };
         assert_eq!(
             finish_step(
-                &mut action_sequence,
+                &mut job_run,
                 arm_records(command.clone()),
                 3,
                 &BTreeMap::new(),
             ),
             StepAdvance::Continue
         );
-        let mut after_lease_loss = action_sequence.clone();
+        let mut after_lease_loss = job_run.clone();
         let late_completion = ExecutionUpdate::StepFinished {
             step: 1,
             records: arm_records(command.clone()),
@@ -1201,7 +1394,7 @@ mod tests {
         ));
         assert!(matches!(
             after_lease_loss.phase,
-            ActionSequencePhase::Running { step: 1 }
+            JobRunPhase::Running { step: 1 }
         ));
         assert_eq!(after_lease_loss.steps.len(), 2);
         let mut limited = command.clone();
@@ -1222,7 +1415,7 @@ mod tests {
             detail: None,
         };
         for (scenario, record) in [("unknown outcome", command), ("limited move", limited)] {
-            let mut sequence = action_sequence.clone();
+            let mut sequence = job_run.clone();
             assert_eq!(
                 finish_step(&mut sequence, arm_records(record), 3, &BTreeMap::new(),),
                 StepAdvance::End,
@@ -1231,7 +1424,7 @@ mod tests {
             assert!(
                 matches!(
                     sequence.phase,
-                    ActionSequencePhase::Stopped {
+                    JobRunPhase::Stopped {
                         failure: ExecutionFailure::Execution { step: 1, .. }
                     }
                 ),

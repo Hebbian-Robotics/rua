@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hebbian_contracts::{
-    ActionSequencePhase, ActionSequenceRecord, ObservationFrame, SequenceCameraHistory,
-    SequenceCameraImage, SequenceImageBoundary, SnapshotName,
+    JobCameraHistory, JobCameraImage, JobImageBoundary, JobRun, JobRunPhase, ObservationFrame,
+    SnapshotName,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -20,7 +20,7 @@ const MAXIMUM_CAMERAS: usize = 16;
 const RETENTION: Duration = Duration::from_secs(300);
 const SAMPLE_TIMEOUT: Duration = Duration::from_millis(500);
 
-pub type SequenceCameraSource = Arc<
+pub type JobCameraSource = Arc<
     dyn Fn(SnapshotName, usize) -> Pin<Box<dyn Future<Output = Option<ObservationFrame>> + Send>>
         + Send
         + Sync,
@@ -28,21 +28,21 @@ pub type SequenceCameraSource = Arc<
 
 struct RetainedHistory {
     expires_at: Instant,
-    history: SequenceCameraHistory,
+    history: JobCameraHistory,
 }
 
 type CaptureOutcome = watch::Receiver<Option<Arc<RetainedHistory>>>;
 
 #[derive(Clone, Default)]
-pub(super) struct SequenceImages(Arc<Mutex<VecDeque<(String, CaptureOutcome)>>>);
+pub(super) struct JobImages(Arc<Mutex<VecDeque<(String, CaptureOutcome)>>>);
 
-impl SequenceImages {
+impl JobImages {
     pub(super) fn start(
         &self,
         id: String,
-        progress: watch::Receiver<ActionSequenceRecord>,
+        progress: watch::Receiver<JobRun>,
         cameras: Vec<SnapshotName>,
-        source: Option<SequenceCameraSource>,
+        source: Option<JobCameraSource>,
     ) {
         let (finish, outcome) = watch::channel(None);
         {
@@ -91,7 +91,7 @@ impl SequenceImages {
         });
     }
 
-    pub(super) async fn read(&self, id: &str) -> Option<SequenceCameraHistory> {
+    pub(super) async fn read(&self, id: &str) -> Option<JobCameraHistory> {
         let mut outcome = self
             .0
             .lock()
@@ -110,7 +110,7 @@ impl SequenceImages {
             .expires_at
             .checked_duration_since(Instant::now())?
             .as_secs_f64();
-        Some(SequenceCameraHistory {
+        Some(JobCameraHistory {
             expires_in_seconds,
             ..retained.history.clone()
         })
@@ -118,12 +118,12 @@ impl SequenceImages {
 }
 
 struct ImageBuffer {
-    history: SequenceCameraHistory,
+    history: JobCameraHistory,
     bytes: usize,
 }
 
 impl ImageBuffer {
-    fn add(&mut self, image: SequenceCameraImage) {
+    fn add(&mut self, image: JobCameraImage) {
         let size = jpeg_bytes(&image);
         if size > MAXIMUM_MODEL_BYTES {
             self.history.missed_samples += 1;
@@ -137,7 +137,7 @@ impl ImageBuffer {
         }
     }
 
-    fn finish(mut self) -> SequenceCameraHistory {
+    fn finish(mut self) -> JobCameraHistory {
         let images = std::mem::take(&mut self.history.images);
         let count = images.len().min(MAXIMUM_MODEL_IMAGES);
         let range = count.saturating_sub(1);
@@ -155,29 +155,29 @@ impl ImageBuffer {
     }
 }
 
-fn jpeg_bytes(image: &SequenceCameraImage) -> usize {
+fn jpeg_bytes(image: &JobCameraImage) -> usize {
     let encoded = &image.frame.jpeg_base64;
     encoded.len() / 4 * 3
         - (encoded.len() - encoded.trim_end_matches('=').len()).min(encoded.len() / 4 * 3)
 }
 
 async fn sample_sequence(
-    mut progress: watch::Receiver<ActionSequenceRecord>,
+    mut progress: watch::Receiver<JobRun>,
     mut cameras: Vec<SnapshotName>,
-    source: Option<SequenceCameraSource>,
-) -> SequenceCameraHistory {
+    source: Option<JobCameraSource>,
+) -> JobCameraHistory {
     let mut unique = BTreeSet::new();
     cameras.retain(|camera| unique.insert(camera.clone()));
     let ignored = cameras.len().saturating_sub(MAXIMUM_CAMERAS);
     cameras.truncate(MAXIMUM_CAMERAS);
-    let history = SequenceCameraHistory {
+    let history = JobCameraHistory {
         expires_in_seconds: 0.0,
         images: Vec::new(),
         missed_samples: ignored,
         truncated: ignored > 0,
     };
     let Some(source) = source else {
-        return SequenceCameraHistory {
+        return JobCameraHistory {
             missed_samples: ignored + cameras.len(),
             ..history
         };
@@ -189,7 +189,7 @@ async fn sample_sequence(
         Duration::from_millis(250),
     );
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut boundary = SequenceImageBoundary::Start;
+    let mut boundary = JobImageBoundary::Start;
     let mut last_step = running_step(&progress.borrow());
     loop {
         let deadline = Instant::now() + SAMPLE_TIMEOUT;
@@ -204,7 +204,7 @@ async fn sample_sequence(
                     .ok()
                     .flatten();
             match frame {
-                Some(frame) => buffer.add(SequenceCameraImage {
+                Some(frame) => buffer.add(JobCameraImage {
                     camera: camera.clone(),
                     frame,
                     elapsed_seconds: started.elapsed().as_secs_f64(),
@@ -213,31 +213,31 @@ async fn sample_sequence(
                 None => buffer.history.missed_samples += 1,
             }
         }
-        if boundary == SequenceImageBoundary::End {
+        if boundary == JobImageBoundary::End {
             return buffer.finish();
         }
         cameras.rotate_left(1);
         boundary = loop {
             let step = running_step(&progress.borrow_and_update());
             if step.is_none() {
-                break SequenceImageBoundary::End;
+                break JobImageBoundary::End;
             }
             if step != last_step {
                 last_step = step;
-                break SequenceImageBoundary::Step;
+                break JobImageBoundary::Step;
             }
             tokio::select! {
-                changed = progress.changed() => if changed.is_err() { break SequenceImageBoundary::End; },
-                _ = interval.tick() => break SequenceImageBoundary::Motion,
+                changed = progress.changed() => if changed.is_err() { break JobImageBoundary::End; },
+                _ = interval.tick() => break JobImageBoundary::Motion,
             }
         };
     }
 }
 
-fn running_step(record: &ActionSequenceRecord) -> Option<usize> {
+fn running_step(record: &JobRun) -> Option<usize> {
     match record.phase {
-        ActionSequencePhase::Running { step } => Some(step),
-        ActionSequencePhase::Completed | ActionSequencePhase::Stopped { .. } => None,
+        JobRunPhase::Running { step } => Some(step),
+        JobRunPhase::Completed | JobRunPhase::Stopped { .. } => None,
     }
 }
 
@@ -250,7 +250,7 @@ mod tests {
         for encoded_bytes in [4, 1024 * 1024] {
             let mut buffer = ImageBuffer {
                 bytes: 0,
-                history: SequenceCameraHistory {
+                history: JobCameraHistory {
                     expires_in_seconds: 0.0,
                     images: Vec::new(),
                     missed_samples: 0,
@@ -259,7 +259,7 @@ mod tests {
             };
             let camera = SnapshotName::try_from("front".to_owned()).unwrap();
             for index in 0..100 {
-                buffer.add(SequenceCameraImage {
+                buffer.add(JobCameraImage {
                     camera: camera.clone(),
                     frame: ObservationFrame {
                         jpeg_base64: "A".repeat(encoded_bytes),
@@ -268,9 +268,9 @@ mod tests {
                     },
                     elapsed_seconds: f64::from(index),
                     boundary: if index == 99 {
-                        SequenceImageBoundary::End
+                        JobImageBoundary::End
                     } else {
-                        SequenceImageBoundary::Motion
+                        JobImageBoundary::Motion
                     },
                 });
             }
@@ -282,7 +282,7 @@ mod tests {
             assert!(selected.images.iter().map(jpeg_bytes).sum::<usize>() <= 2 * 1024 * 1024);
             assert_eq!(
                 selected.images.last().unwrap().boundary,
-                SequenceImageBoundary::End
+                JobImageBoundary::End
             );
         }
     }

@@ -6,26 +6,26 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ActionSequenceRecord, ActionSequenceRequest, CommandAnswer, Frame, LeaseAnswer, LeaseHolder,
-    LiveRun, MoveArmsCommand, OnInterruption, PreviewAnswer, PreviewPose, RunEvent, StationCommand,
-    StationState, TraceContext, TraceSpan, UnixNanos,
+    CommandAnswer, Frame, Job, JobRun, LeaseAnswer, LeaseHolder, LiveRun, MoveArmsCommand,
+    OnInterruption, PreviewAnswer, PreviewPose, RobotCommand, RobotState, RunEvent, TraceContext,
+    TraceSpan, UnixNanos,
 };
 
 /// Shared client request models used by SDK command and telemetry helpers.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientMessage {
-    /// Submit an ordered action sequence under this connection's lease.
-    #[schemars(title = "StartActionSequence")]
-    StartActionSequence {
+    /// Submit an ordered job under this connection's lease.
+    #[schemars(title = "StartJob")]
+    StartJob {
         request_id: Option<String>,
-        action_sequence: ActionSequenceRequest,
+        job: Job,
     },
-    /// Cancel an action sequence by its identifier.
-    #[schemars(title = "CancelActionSequence")]
-    CancelActionSequence {
+    /// Cancel a job by its identifier.
+    #[schemars(title = "CancelJobRun")]
+    CancelJobRun {
         request_id: Option<String>,
-        action_sequence_id: String,
+        job_run_id: String,
     },
     /// The first message: the last sequence number seen per arm, for the arms
     /// to resume; the others start from a snapshot.
@@ -70,12 +70,12 @@ pub enum ClientMessage {
     ReturnLease,
     /// A command for one arm, answered by `command_answer`. A stop can bypass
     /// earlier requests.
-    #[schemars(title = "ArmCommand")]
+    #[schemars(title = "ControllerArmCommand")]
     Command {
         #[serde(default)]
         request_id: Option<String>,
         arm: String,
-        command: StationCommand,
+        command: RobotCommand,
         /// The caller's trace context; the command's record carries it.
         #[serde(default)]
         trace_context: Option<TraceContext>,
@@ -136,8 +136,8 @@ pub enum ClientMessage {
 
 /// Initial event-stream snapshot with station and run replay cursors.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct StationEventSnapshot<Item> {
-    pub station_instance_id: String,
+pub struct ServerEventSnapshot<Item> {
+    pub server_instance_id: String,
     pub sequence: u64,
     pub run_sequence: u64,
     pub items: Vec<Item>,
@@ -147,10 +147,10 @@ pub struct StationEventSnapshot<Item> {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ServerMessage {
-    #[schemars(title = "ActionSequenceAccepted")]
-    ActionSequenceAccepted {
+    #[schemars(title = "JobAccepted")]
+    JobAccepted {
         request_id: Option<String>,
-        action_sequence_id: String,
+        job_run_id: String,
     },
     /// The first message: the arms this controller serves.
     #[schemars(title = "ServerHello")]
@@ -182,12 +182,10 @@ pub enum ServerMessage {
     LeaseLost { detail: String },
     /// The station, ten times a second.
     #[schemars(title = "StateMessage")]
-    State { state: Box<StationState> },
-    /// Current or most recent action sequence, sent on connection and when it changes.
-    #[schemars(title = "ActionSequenceState")]
-    ActionSequenceState {
-        action_sequence: Option<ActionSequenceRecord>,
-    },
+    State { state: Box<RobotState> },
+    /// Current or most recent job, sent on connection and when it changes.
+    #[schemars(title = "JobRunState")]
+    JobRunState { job_run: Option<JobRun> },
     /// An event a model loop reported, as the server received it.
     #[schemars(title = "RunEventRecord")]
     RunEvent {

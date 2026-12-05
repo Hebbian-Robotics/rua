@@ -8,7 +8,7 @@ import {
 import { OrbitControls } from "@react-three/drei/core/OrbitControls.js";
 import { TransformControls } from "@react-three/drei/core/TransformControls.js";
 import { Canvas, useThree } from "@react-three/fiber";
-import type { StationState } from "hebbian-rua";
+import type { RobotState } from "hebbian-rua";
 import {
   type ComponentRef,
   type Ref,
@@ -38,7 +38,7 @@ const DEFAULT_CAMERA_POSITION: Position = [0.65, -0.65, 0.55];
 const DEFAULT_CAMERA_TARGET: Position = [0.16, 0, 0.14];
 type SceneArm = {
   arm: string;
-  basePose: StationState["arms"][number]["base_pose"];
+  basePose: RobotState["arms"][number]["base_pose"];
   measuredJoints: (number | null)[];
   commandedJoints?: (number | null)[] | null;
   destinationJoints?: number[] | null;
@@ -64,7 +64,7 @@ export type RobotSceneProps = {
   showCommanded: boolean;
   target: Position | null;
   projection: SceneProjection | null;
-  surfaceGuard: StationState["surface_guard"];
+  surfaceGuard: RobotState["surface_guard"];
   onTargetChange?: (position: Position) => void;
   onTargetDrag?: (dragging: boolean) => void;
   onProjectionValidityChange?: (valid: boolean) => void;
@@ -86,7 +86,7 @@ function ArmModels({
   showTarget: boolean;
   showCommanded: boolean;
   projection: SceneProjection | null;
-  surfaceGuard: StationState["surface_guard"];
+  surfaceGuard: RobotState["surface_guard"];
   onProjectionValidityChange?: (valid: boolean) => void;
 }) {
   const { invalidate } = useThree();

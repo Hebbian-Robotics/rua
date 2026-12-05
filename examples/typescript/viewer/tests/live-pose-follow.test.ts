@@ -7,6 +7,7 @@ const submissions: {
   operationId?: string;
 }[] = [];
 const updateStreamGoal = vi.fn();
+const finishStream = vi.fn();
 vi.mock("../src/manual-lease.js", () => ({
   armMotion: (arm: string, signal?: AbortSignal, operationId?: string) => {
     submissions.push({ arm, signal, operationId });
@@ -14,6 +15,7 @@ vi.mock("../src/manual-lease.js", () => ({
   },
   manualLease: {
     updateStreamGoal: (...args: unknown[]) => updateStreamGoal(...args),
+    finishStream: (...args: unknown[]) => finishStream(...args),
   },
 }));
 
@@ -25,6 +27,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   streamJoints.mockReset();
   updateStreamGoal.mockReset();
+  finishStream.mockReset();
+  finishStream.mockResolvedValue({ status: "accepted", records: [] });
   submissions.length = 0;
 });
 
@@ -103,16 +107,21 @@ describe("createLivePoseFollow", () => {
         expect(latestUpdate?.sentAt).toBeGreaterThan(startedAt + elapsed - 400);
       }
       follow.setDragging(false);
-      expect(operation?.signal?.aborted).toBe(true);
+      expect(operation?.signal?.aborted).toBe(false);
       const lastUpdate = latestUpdate;
       await vi.advanceTimersByTimeAsync(1000);
       expect(latestUpdate).toBe(lastUpdate);
+      expect(finishStream).toHaveBeenCalledWith(
+        operation?.operationId,
+        operation?.signal,
+      );
+      follow.destroy();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("cancels an in-flight stream when the drag is released", () => {
+  it("waits for in-flight admission before releasing the job stream", async () => {
     stubBrowserEvents();
     let acceptGoal: ((answer: unknown) => void) | undefined;
     streamJoints.mockReturnValueOnce(
@@ -128,12 +137,19 @@ describe("createLivePoseFollow", () => {
     follow.setDragging(true);
     follow.setGoal([0, 0, 0, 0, 0]);
     follow.setDragging(false);
-    expect(submissions[0]?.signal?.aborted).toBe(true);
+    expect(submissions[0]?.signal?.aborted).toBe(false);
+    expect(finishStream).not.toHaveBeenCalled();
     acceptGoal?.({
       status: "accepted",
       records: [{ record: { command_id: "stream-1" } }],
     });
-    expect(submissions[0]?.signal?.aborted).toBe(true);
+    await vi.waitFor(() =>
+      expect(finishStream).toHaveBeenCalledWith(
+        submissions[0]?.operationId,
+        submissions[0]?.signal,
+      ),
+    );
+    expect(submissions[0]?.signal?.aborted).toBe(false);
     follow.destroy();
   });
 

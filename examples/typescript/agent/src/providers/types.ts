@@ -135,11 +135,19 @@ export interface ModelTurn {
   reasoningSummaries: string[];
 
   usage: TokenUsage | null;
+  exchange?: ModelExchange;
 }
 
 export interface ModelRefusal {
   kind: "refusal";
   usage: TokenUsage | null;
+  exchange?: ModelExchange;
+}
+
+interface ModelExchange {
+  responseId: string;
+  input: unknown;
+  output: unknown;
 }
 
 export interface ModelConversation {

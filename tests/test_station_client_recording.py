@@ -9,15 +9,17 @@ import pytest
 
 from hebbian_rua import HttpError
 from hebbian_rua.client.contract.station_api import (
-    ActionSequenceJointsMovement,
-    ActionSequenceMove,
-    ActionSequenceRequest,
-    ActionSequenceStep,
     ArmMode,
     CommandAccepted,
     DisableCommand,
+    HistoryQuery,
+    Job,
+    JobJointsGoal,
+    JobMove,
+    JobStep,
+    LeaseHolder,
 )
-from hebbian_rua.client.station_client import StationClient
+from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_station import (
     ARM,
     MUJOCO_PROFILE,
@@ -102,7 +104,7 @@ def test_station_can_start_without_ffmpeg(
             assert access["server_url"] == LIVEKIT_CREDENTIALS["LIVEKIT_URL"]
 
 
-async def recording_has_stopped(client: StationClient) -> bool:
+async def recording_has_stopped(client: RuaClient) -> bool:
     return (await client.recording_status()).root.state != "stopping"
 
 
@@ -130,7 +132,7 @@ def station(
 
 def test_recording_context_starts_and_stops_recording(station: RunningStation) -> None:
     async def record() -> None:
-        async with StationClient(station.server) as client:
+        async with RuaClient(station.server) as client:
             async with client.recording() as name:
                 assert station.get("/recordings").json()["active"] == name
                 assert await client.ensure_recording() == name
@@ -147,7 +149,7 @@ def test_recording_context_starts_and_stops_recording(station: RunningStation) -
 
 def test_recording_continues_during_a_action_sequence(station: RunningStation) -> None:
     async def exercise() -> None:
-        async with StationClient(station.server) as client:
+        async with RuaClient(station.server) as client:
             state = await client.wait_for_state(
                 lambda state: all(
                     arm.sampled_unix_nano is not None for arm in state.arms
@@ -156,27 +158,39 @@ def test_recording_continues_during_a_action_sequence(station: RunningStation) -
             if state.arms[0].mode is ArmMode.disabled:
                 assert (await client.arm(ARM).enable()).completed
             async with (
-                client.holding_lease("action_sequence recording") as lease,
+                client.holding_lease(
+                    "manual recording", holder=LeaseHolder.manual
+                ) as lease,
                 client.recording() as name,
             ):
                 joints = (await client.arm(ARM).state()).measured_joints
-                action_sequence_id = await lease.start_action_sequence(
-                    ActionSequenceRequest(
+                execution = await lease.start_job_execution(
+                    Job(
                         steps=[
-                            ActionSequenceStep(
-                                arms={
-                                    ARM: ActionSequenceMove(
-                                        goal=ActionSequenceJointsMovement(joints=joints)
-                                    )
-                                }
+                            JobStep(
+                                arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))}
                             )
                         ],
+                    ),
+                    demonstration_label="recorded manual move",
+                )
+                run = await execution.wait()
+                assert run.phase.state == "completed", run
+                saved = await client.inspect_execution_trace(run.id)
+                assert saved.submission is not None
+                assert saved.submission.operator is not None
+                assert saved.submission.operator.holder is LeaseHolder.manual
+                assert saved.submission.operator.label == "manual recording"
+                assert saved.submission.demonstration_label == "recorded manual move"
+                assert {sample.name for sample in saved.recordings} == {name}
+                assert saved.run == run
+                matches = await client.search_history(
+                    HistoryQuery(
+                        text="recorded manual move", operator=LeaseHolder.manual
                     )
                 )
-                action_sequence = await client.wait_for_action_sequence(
-                    action_sequence_id
-                )
-                assert action_sequence.phase.state == "completed", action_sequence
+                assert [job.run_id for job in matches.jobs] == [run.id]
+                assert matches.jobs[0].demonstration_label == "recorded manual move"
                 status = (await client.recording_status()).root
                 assert status.state == "recording"
                 assert status.name == name
@@ -189,8 +203,8 @@ def test_previous_holder_cannot_stop_recording_after_the_lease_is_taken(
 ) -> None:
     async def handover() -> None:
         async with (
-            StationClient(station.server) as first,
-            StationClient(station.server) as second,
+            RuaClient(station.server) as first,
+            RuaClient(station.server) as second,
         ):
             state = await first.wait_for_state(
                 lambda state: all(
@@ -220,7 +234,7 @@ def test_disabling_the_arm_leaves_the_lease_and_recording_running(
     station: RunningStation,
 ) -> None:
     async def disable() -> None:
-        async with StationClient(station.server) as client:
+        async with RuaClient(station.server) as client:
             state = await client.wait_for_state(
                 lambda state: all(
                     arm.sampled_unix_nano is not None for arm in state.arms

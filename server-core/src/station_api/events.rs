@@ -42,8 +42,8 @@ pub(super) struct StationEvent {
 enum SnapshotKey {
     ArmState(String),
     ArmSnapshot(String),
-    StationState,
-    ActionSequence(Vec<String>),
+    RobotState,
+    Job(Vec<String>),
 }
 
 struct JournalState {
@@ -148,7 +148,7 @@ impl EventJournal {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.snapshots.remove(&SnapshotKey::StationState).is_some() {
+        if state.snapshots.remove(&SnapshotKey::RobotState).is_some() {
             self.station_state.send_replace(None);
             state.publish(
                 StreamPayload::Notice(StreamNotice::ResyncRequired {
@@ -233,17 +233,17 @@ impl JournalState {
         if let StreamPayload::Message(message) = event.payload.as_ref() {
             let key = match message {
                 ServerMessage::Frame { arm, frame } => self.retain_arm_frame(arm, frame, &event),
-                ServerMessage::State { .. } => Some(SnapshotKey::StationState),
-                ServerMessage::ActionSequenceState {
-                    action_sequence: Some(record),
-                } => Some(SnapshotKey::ActionSequence(record.arms.clone())),
-                ServerMessage::ActionSequenceAccepted { .. }
+                ServerMessage::State { .. } => Some(SnapshotKey::RobotState),
+                ServerMessage::JobRunState {
+                    job_run: Some(record),
+                } => Some(SnapshotKey::Job(record.arms.clone())),
+                ServerMessage::JobAccepted { .. }
                 | ServerMessage::Hello { .. }
                 | ServerMessage::Lease { .. }
                 | ServerMessage::CommandAnswer { .. }
                 | ServerMessage::PreviewAnswer { .. }
                 | ServerMessage::LeaseLost { .. }
-                | ServerMessage::ActionSequenceState { .. }
+                | ServerMessage::JobRunState { .. }
                 | ServerMessage::Run { .. }
                 | ServerMessage::RunEvent { .. }
                 | ServerMessage::RunSpan { .. }

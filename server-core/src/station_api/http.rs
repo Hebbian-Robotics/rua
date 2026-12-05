@@ -11,7 +11,7 @@ use async_compression::tokio::bufread::GzipEncoder;
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path as UrlPath, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -43,6 +43,13 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 struct Health {
     status: &'static str,
 }
+
+pub type CameraInventorySource = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<dyn Future<Output = Option<Vec<hebbian_contracts::CameraListing>>> + Send>,
+        > + Send
+        + Sync,
+>;
 
 pub struct HttpServer {
     station_state: Arc<StationHttpState>,
@@ -117,8 +124,27 @@ impl HttpServer {
             .clone()
     }
 
-    pub fn attach_sequence_cameras(&self, source: super::SequenceCameraSource) {
-        let _ = self.station_state.sequence_cameras.set(source);
+    pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
+        let _ = self.station_state.job_cameras.set(source);
+    }
+
+    pub fn attach_camera_inventory(&self, source: CameraInventorySource) {
+        let _ = self.station_state.camera_inventory.set(source);
+    }
+
+    // INVARIANT: Attach before installing arms, so motion cannot begin without its history.
+    pub fn attach_job_history(
+        &self,
+        path: &Path,
+        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> anyhow::Result<()> {
+        self.station_state
+            .job_history
+            .set(super::job_history::JobHistory::open(
+                path,
+                active_recording,
+            )?)
+            .map_err(|_| anyhow::anyhow!("Job history is already attached"))
     }
 
     pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>) {
@@ -164,17 +190,15 @@ fn router(station_state: Arc<StationHttpState>) -> Router {
         .route("/commands", post(submit_command))
         .route("/group_commands", post(submit_group_command))
         .route("/operations/{id}/goal", post(update_stream_goal))
+        .route("/operations/{id}/finish-stream", post(finish_stream))
         .route("/pose_previews", post(preview_poses))
         .route("/leases", post(acquire_lease))
         .route("/leases/renew", post(renew_lease))
         .route("/leases/revoke", post(revoke_lease))
+        .route("/jobs/compile", post(super::program_http::compile_job))
         .route(
-            "/compilations/compile",
-            post(super::program_http::compile_action_sequence),
-        )
-        .route(
-            "/compilations/import",
-            post(super::program_http::import_compilation),
+            "/jobs/compiled/import",
+            post(super::program_http::import_compiled_job),
         )
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&station_state),
@@ -191,34 +215,44 @@ fn router(station_state: Arc<StationHttpState>) -> Router {
         .route("/events", get(stream_events))
         .route("/run/events", post(record_run_event))
         .route("/run/spans", post(record_run_spans))
+        .route(
+            "/history/events",
+            post(super::history_http::record_agent_event)
+                .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/history/tasks/{id}/events/{after}",
+            get(super::history_http::read_task_events),
+        )
+        .route("/history/search", post(super::history_http::search_history))
+        .route(
+            "/history/changes",
+            get(super::history_http::stream_history_changes),
+        )
         .route("/operations/{id}/cancel", post(cancel_operation))
         .route("/traces", get(list_traces))
         .route("/traces/{id}", get(download_trace))
         .route("/leases/release", post(release_lease))
         .route("/leases/camera", post(report_lease_camera))
         .route("/arms/{arm}/stop", post(stop_leased_arm))
+        .route("/jobs", post(super::program_http::execute_source))
         .route(
-            "/action_sequence",
-            post(super::program_http::execute_source),
-        )
-        .route(
-            "/action_sequence/continue",
+            "/jobs/continue",
             post(super::program_http::continue_execution),
         )
-        .route("/compilations/run", post(super::program_http::run_program))
+        .route("/jobs/compiled/run", post(super::program_http::run_program))
         .route(
-            "/compilations/{id}",
-            get(super::program_http::inspect_compilation),
+            "/jobs/compiled/{id}",
+            get(super::program_http::inspect_compiled_job),
         )
-        .route("/action_sequence/{id}/cancel", post(cancel_action_sequence))
+        .route("/job-runs/{id}/cancel", post(cancel_job_run))
         .route("/state", get(read_state))
-        .route("/action_sequence", get(read_action_sequence))
-        .route("/action_sequence/{id}", get(read_action_sequence_by_id))
-        .route(
-            "/action_sequence/{id}/completion",
-            get(wait_action_sequence_completion),
-        )
-        .route("/action_sequence/{id}/images", get(read_sequence_images))
+        .route("/robot", get(describe_robot))
+        .route("/job-runs/latest", get(read_latest_job_run))
+        .route("/job-runs/{id}", get(read_job_run))
+        .route("/job-runs/{id}/trace", get(read_execution_trace))
+        .route("/job-runs/{id}/completion", get(wait_job_run_completion))
+        .route("/job-runs/{id}/images", get(read_job_camera_history))
         .route("/operations/{id}", get(read_operation))
         .route("/operations/{id}/completion", post(wait_operation))
         .with_state(station_state)
@@ -242,7 +276,48 @@ async fn read_state(State(station_state): State<Arc<StationHttpState>>) -> Respo
     }
 }
 
-async fn read_action_sequence(State(station_state): State<Arc<StationHttpState>>) -> Response {
+async fn describe_robot(State(station_state): State<Arc<StationHttpState>>) -> Response {
+    use hebbian_contracts::{RobotArmCapabilities, RobotDescription};
+    let Some(links) = station_state.arms() else {
+        return arms_not_set_up();
+    };
+    let Some(first_arm) = links.values().next() else {
+        return arms_not_set_up();
+    };
+    let targets = match station_state.compilation_targets() {
+        Ok(targets) => targets,
+        Err(error) => return (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
+    };
+    let arms = targets
+        .iter()
+        .map(|(arm, target)| {
+            (
+                arm.clone(),
+                RobotArmCapabilities {
+                    joint_names: links[arm].config().station_joint_names().to_vec(),
+                    joint_count: target.joint_count,
+                    supports_joint_moves: target.supports_joints,
+                    supports_pose_moves: target.supports_pose,
+                    has_gripper: target.has_gripper,
+                },
+            )
+        })
+        .collect();
+    let configured = first_arm.config().station.as_ref();
+    let cameras = match station_state.camera_inventory.get() {
+        Some(inventory) => inventory().await,
+        None => None,
+    };
+    Json(RobotDescription {
+        robot: configured.map(|station| station.robot.clone()),
+        description: configured.map(|station| station.description.clone()),
+        arms,
+        cameras,
+    })
+    .into_response()
+}
+
+async fn read_latest_job_run(State(station_state): State<Arc<StationHttpState>>) -> Response {
     match station_state
         .admission
         .decide(|state| {
@@ -258,7 +333,7 @@ async fn read_action_sequence(State(station_state): State<Arc<StationHttpState>>
     }
 }
 
-async fn read_action_sequence_by_id(
+async fn read_job_run(
     State(station_state): State<Arc<StationHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
@@ -268,26 +343,64 @@ async fn read_action_sequence_by_id(
     };
     match station_state
         .admission
-        .decide(move |state| state.executions.lookup(&id))
+        .decide({
+            let id = id.clone();
+            move |state| state.executions.lookup(&id)
+        })
         .await
     {
-        Ok(Some(action_sequence)) => Json(action_sequence).into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Some(job_run)) => Json(job_run).into_response(),
+        Ok(None) => {
+            let Some(history) = station_state.job_history.get() else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            match history
+                .inspect_run(id, station_state.instance_id.clone())
+                .await
+            {
+                Ok(Some(run)) => Json(run).into_response(),
+                Ok(None) => StatusCode::NOT_FOUND.into_response(),
+                Err(error) => {
+                    tracing::error!(%error, "Cannot read job history");
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                }
+            }
+        }
         Err(error) => admission_unavailable(error).into_response(),
     }
 }
 
-async fn read_sequence_images(
+async fn read_job_camera_history(
     State(station): State<Arc<StationHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> impl IntoResponse {
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(station.sequence_images.read(&id).await),
+        Json(station.job_images.read(&id).await),
     )
 }
 
-async fn wait_action_sequence_completion(
+async fn read_execution_trace(
+    State(station): State<Arc<StationHttpState>>,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let Some(history) = station.job_history.get() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match history
+        .execution_trace(id, station.instance_id.clone())
+        .await
+    {
+        Ok(Some(job)) => Json(job).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            tracing::error!(%error, "Cannot read saved job");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+async fn wait_job_run_completion(
     State(station_state): State<Arc<StationHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
@@ -297,17 +410,11 @@ async fn wait_action_sequence_completion(
         .decide(move |state| id.and_then(|id| state.operations.program_completion(id)))
         .await
         .map_err(admission_unavailable)?
-        .ok_or((
-            StatusCode::NOT_FOUND,
-            "Action sequence is not retained".to_owned(),
-        ))?;
+        .ok_or((StatusCode::NOT_FOUND, "Job is not retained".to_owned()))?;
     let outcome = tokio::time::timeout(
         OPERATION_WAIT,
         progress.wait_for(|record| {
-            !matches!(
-                record.phase,
-                hebbian_contracts::ActionSequencePhase::Running { .. }
-            )
+            !matches!(record.phase, hebbian_contracts::JobRunPhase::Running { .. })
         }),
     )
     .await;
@@ -316,7 +423,7 @@ async fn wait_action_sequence_completion(
         Ok(Err(_)) => {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Action sequence progress is unavailable".to_owned(),
+                "Job progress is unavailable".to_owned(),
             ));
         }
         Err(_) => None,
@@ -344,7 +451,7 @@ async fn read_operation(
 async fn wait_operation(
     State(station_state): State<Arc<StationHttpState>>,
     UrlPath(id): UrlPath<String>,
-    Json(instance): Json<hebbian_contracts::StationInstance>,
+    Json(instance): Json<hebbian_contracts::ServerInstance>,
 ) -> Result<Json<Option<hebbian_contracts::OperationCompletion>>, (StatusCode, String)> {
     station_state.require_station_instance(&instance.id)?;
     let operation_id = parse_operation_id(&id)?;
@@ -419,13 +526,13 @@ impl std::fmt::Display for PosePreviewBatchError {
         formatter.write_str(match self {
             Self::Empty => "Provide at least one pose",
             Self::InvalidIdentifiers => "Pose identifiers must be unique UUID v4 values",
-            Self::StationUnavailable => "Station arms are not ready",
+            Self::StationUnavailable => "Robot arms are not ready",
             Self::WorkerFailed => "Pose preview worker failed",
         })
     }
 }
 
-async fn cancel_action_sequence(
+async fn cancel_job_run(
     State(station_state): State<Arc<StationHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
@@ -440,7 +547,7 @@ async fn cancel_action_sequence(
     } else {
         Err((
             axum::http::StatusCode::NOT_FOUND,
-            "ActionSequence not found".to_owned(),
+            "Job not found".to_owned(),
         ))
     }
 }
@@ -482,7 +589,7 @@ async fn stop_leased_arm(
         .arms()
         .ok_or((
             StatusCode::SERVICE_UNAVAILABLE,
-            "Station arms are not ready".to_owned(),
+            "Robot arms are not ready".to_owned(),
         ))?
         .get(&arm)
         .ok_or((StatusCode::NOT_FOUND, "Unknown arm".to_owned()))?;
@@ -524,7 +631,7 @@ fn leased_stop_response(
 fn lease_link(station: &StationHttpState) -> Result<&LinkHandle, (StatusCode, String)> {
     station.lease_link().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
-        "Station arms are not ready".to_owned(),
+        "Robot arms are not ready".to_owned(),
     ))
 }
 
@@ -573,7 +680,7 @@ async fn cancel_operation(
     Json(input): Json<hebbian_contracts::CommandCancellationRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let id = parse_operation_id(&id)?;
-    station.require_station_instance(&input.station_instance_id)?;
+    station.require_station_instance(&input.server_instance_id)?;
     command_service::cancel_operation(station, id, input.lease_token)
         .await
         .map(|()| StatusCode::NO_CONTENT)
@@ -582,10 +689,9 @@ async fn cancel_operation(
 
 fn cancellation_failure_response(failure: CancellationFailure) -> (StatusCode, String) {
     let (status, detail) = match failure {
-        CancellationFailure::ArmsUnavailable => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Station arms are not ready",
-        ),
+        CancellationFailure::ArmsUnavailable => {
+            (StatusCode::SERVICE_UNAVAILABLE, "Robot arms are not ready")
+        }
         CancellationFailure::AdmissionUnavailable(error) => return admission_unavailable(error),
         CancellationFailure::LeaseLost => (StatusCode::CONFLICT, "Lease lost"),
         CancellationFailure::Expired => {
@@ -622,10 +728,9 @@ fn admission_unavailable(_: AdmissionClosed) -> (StatusCode, String) {
 
 fn submission_failure_response(failure: SubmissionFailure) -> (StatusCode, String) {
     let (status, detail) = match failure {
-        SubmissionFailure::ArmsUnavailable => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Station arms are not ready",
-        ),
+        SubmissionFailure::ArmsUnavailable => {
+            (StatusCode::SERVICE_UNAVAILABLE, "Robot arms are not ready")
+        }
         SubmissionFailure::AdmissionUnavailable(error) => return admission_unavailable(error),
         SubmissionFailure::Conflict => (
             StatusCode::CONFLICT,
@@ -651,7 +756,7 @@ async fn submit_command(
     State(station): State<Arc<StationHttpState>>,
     Json(input): Json<hebbian_contracts::CommandSubmissionRequest>,
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
-    station.require_station_instance(&input.station_instance_id)?;
+    station.require_station_instance(&input.server_instance_id)?;
     let id = parse_operation_id(&input.operation_id)?;
     command_service::submit_command(station, id, input)
         .await
@@ -663,7 +768,7 @@ async fn submit_group_command(
     State(station): State<Arc<StationHttpState>>,
     Json(input): Json<hebbian_contracts::GroupCommandSubmissionRequest>,
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
-    station.require_station_instance(&input.station_instance_id)?;
+    station.require_station_instance(&input.server_instance_id)?;
     let id = parse_operation_id(&input.operation_id)?;
     command_service::submit_group_command(station, id, input)
         .await
@@ -676,9 +781,22 @@ async fn update_stream_goal(
     UrlPath(id): UrlPath<String>,
     Json(input): Json<hebbian_contracts::StreamGoalUpdateRequest>,
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
-    station.require_station_instance(&input.station_instance_id)?;
+    station.require_station_instance(&input.server_instance_id)?;
     let id = parse_operation_id(&id)?;
     command_service::update_stream_goal(&station, id, input)
+        .await
+        .map(Json)
+        .map_err(|failure| (StatusCode::SERVICE_UNAVAILABLE, failure.to_string()))
+}
+
+async fn finish_stream(
+    State(station): State<Arc<StationHttpState>>,
+    UrlPath(id): UrlPath<String>,
+    Json(input): Json<hebbian_contracts::FinishStreamRequest>,
+) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
+    station.require_station_instance(&input.server_instance_id)?;
+    let id = parse_operation_id(&id)?;
+    command_service::finish_stream(&station, id, input)
         .await
         .map(Json)
         .map_err(|failure| (StatusCode::SERVICE_UNAVAILABLE, failure.to_string()))
@@ -888,8 +1006,8 @@ async fn stream_events(
         let event = Event::default()
             .event("snapshot")
             .id(format!("{}:{sequence}", station_state.instance_id))
-            .json_data(hebbian_contracts::StationEventSnapshot {
-                station_instance_id: station_state.instance_id.clone(),
+            .json_data(hebbian_contracts::ServerEventSnapshot {
+                server_instance_id: station_state.instance_id.clone(),
                 sequence,
                 run_sequence: run_window.newest,
                 items: items.iter().map(AsRef::as_ref).collect(),
@@ -924,8 +1042,8 @@ async fn stream_events(
 
 async fn station_instance(
     State(station_state): State<Arc<StationHttpState>>,
-) -> Json<hebbian_contracts::StationInstance> {
-    Json(hebbian_contracts::StationInstance {
+) -> Json<hebbian_contracts::ServerInstance> {
+    Json(hebbian_contracts::ServerInstance {
         id: station_state.instance_id.clone(),
         supports_operation_completion: Some(true),
     })
@@ -935,19 +1053,19 @@ async fn acquire_lease(
     State(station_state): State<Arc<StationHttpState>>,
     Json(input): Json<hebbian_contracts::LeaseAcquireRequest>,
 ) -> Result<Response, (StatusCode, String)> {
-    let id = station_state.validate_submission_id(&input.station_instance_id, &input.request_id)?;
+    let id = station_state.validate_submission_id(&input.server_instance_id, &input.request_id)?;
     let links = station_state
         .arms()
         .ok_or((
             StatusCode::SERVICE_UNAVAILABLE,
-            "Station arms are not ready".to_owned(),
+            "Robot arms are not ready".to_owned(),
         ))?
         .values()
         .cloned()
         .collect::<Vec<_>>();
     let link = links.first().cloned().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
-        "Station arms are not ready".to_owned(),
+        "Robot arms are not ready".to_owned(),
     ))?;
     let reservation = station_state.lease_submissions.reserve(id, input.clone());
     let outcome = run_lease_request(reservation, move |completion| {
@@ -983,7 +1101,7 @@ async fn revoke_lease(
     State(station_state): State<Arc<StationHttpState>>,
     Json(input): Json<hebbian_contracts::LeaseRevokeRequest>,
 ) -> Result<Response, (StatusCode, String)> {
-    let id = station_state.validate_submission_id(&input.station_instance_id, &input.request_id)?;
+    let id = station_state.validate_submission_id(&input.server_instance_id, &input.request_id)?;
     let link = lease_link(&station_state)?.clone();
     let reservation = station_state.lease_revocations.reserve(id, input);
     let outcome = run_lease_request(reservation, move |completion| {
@@ -1236,7 +1354,7 @@ mod event_stream_tests {
 
     fn ready_state() -> ServerMessage {
         ServerMessage::State {
-            state: Box::new(hebbian_contracts::StationState {
+            state: Box::new(hebbian_contracts::RobotState {
                 robot: None,
                 description: None,
                 joint_names: vec![],
@@ -1258,6 +1376,91 @@ mod event_stream_tests {
         ))
     }
 
+    async fn next_event(response: &mut reqwest::Response) -> String {
+        let mut buffer = Vec::new();
+        loop {
+            let chunk = tokio::time::timeout(std::time::Duration::from_secs(2), response.chunk())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            buffer.extend_from_slice(&chunk);
+            if buffer.windows(2).any(|window| window == b"\n\n") {
+                return String::from_utf8(buffer).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn history_stream_refreshes_after_agent_events_are_durable() {
+        let directory = tempfile::tempdir().unwrap();
+        let server = HttpServer::start(
+            "127.0.0.1:0",
+            vec![],
+            Arc::new(crate::station_api::telemetry::DiscardTelemetry),
+            Arc::default(),
+            |_, _| Ok(axum::Router::new()),
+        )
+        .unwrap();
+        server
+            .attach_job_history(&directory.path().join("history.sqlite3"), || None)
+            .unwrap();
+        let base = format!("http://{}", server.local_address());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let client = reqwest::Client::new();
+            let mut stream = client
+                .get(format!("{base}/history/changes"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            assert!(
+                next_event(&mut stream)
+                    .await
+                    .contains("event: history-changed")
+            );
+            let event = serde_json::json!({
+                "event_id": "event-1",
+                "task_id": "task-1",
+                "occurred_unix_nano": "1",
+                "event": {"kind": "task_started", "description": "Inspect the workspace"},
+            });
+            assert_eq!(
+                client
+                    .post(format!("{base}/history/events"))
+                    .header("content-type", "application/json")
+                    .body(event.to_string())
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NO_CONTENT
+            );
+            assert!(
+                next_event(&mut stream)
+                    .await
+                    .contains("event: history-changed")
+            );
+            let page = client
+                .get(format!("{base}/history/tasks/task-1/events/0"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            let page: serde_json::Value = serde_json::from_slice(&page).unwrap();
+            assert_eq!(page["events"][0], event);
+        });
+    }
+
     #[test]
     fn http_stream_resumes_after_the_delivered_event() {
         let server = HttpServer::start(
@@ -1275,21 +1478,6 @@ mod event_stream_tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            async fn next_event(response: &mut reqwest::Response) -> String {
-                let mut buffer = Vec::new();
-                loop {
-                    let chunk =
-                        tokio::time::timeout(std::time::Duration::from_secs(2), response.chunk())
-                            .await
-                            .unwrap()
-                            .unwrap()
-                            .unwrap();
-                    buffer.extend_from_slice(&chunk);
-                    if buffer.windows(2).any(|window| window == b"\n\n") {
-                        return String::from_utf8(buffer).unwrap();
-                    }
-                }
-            }
             let client = reqwest::Client::new();
             let mut response = client
                 .get(&url)

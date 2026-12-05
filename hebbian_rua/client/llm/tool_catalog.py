@@ -9,25 +9,26 @@ from pydantic import TypeAdapter
 from hebbian_rua.bindings import _native
 from hebbian_rua.client.llm.types import RobotToolSpec
 
-SequenceAction = Literal["pose", "joints", "gripper"]
+JobAction = Literal["pose", "joints", "gripper"]
 RobotToolName = Literal[
-    "action_sequence",
+    "describe_robot",
+    "run_job",
     "preview_pose",
     "move_arms",
     "set_arm_gripper",
     "rehome",
     "stop",
-    "observe",
+    "observe_robot",
 ]
 
 
 @dataclass(frozen=True)
-class SingleArmSequence:
+class SingleArmJob:
     """The adapter supplies the configured arm; the model sees no arm selector."""
 
 
 @dataclass(frozen=True)
-class NamedArmSequence:
+class NamedArmJob:
     arms: tuple[str, ...]
 
     def __post_init__(self) -> None:
@@ -36,47 +37,49 @@ class NamedArmSequence:
             or any(not arm for arm in self.arms)
             or len(set(self.arms)) != len(self.arms)
         ):
-            raise ValueError("Named-arm sequences need nonempty, unique arm names")
+            raise ValueError("Named-arm jobs need nonempty, unique arm names")
 
 
 @dataclass(frozen=True)
 class RobotToolConfiguration:
-    sequence_actions: frozenset[SequenceAction] = field(
+    job_actions: frozenset[JobAction] = field(
         default_factory=lambda: frozenset({"pose", "joints", "gripper"})
     )
-    sequence_scope: SingleArmSequence | NamedArmSequence = field(
-        default_factory=SingleArmSequence
-    )
+    job_scope: SingleArmJob | NamedArmJob = field(default_factory=SingleArmJob)
     tools: tuple[RobotToolName, ...] = (
-        "action_sequence",
+        "run_job",
         "preview_pose",
         "stop",
-        "observe",
+        "observe_robot",
     )
 
     def __post_init__(self) -> None:
-        if not self.sequence_actions <= {"pose", "joints", "gripper"}:
-            raise ValueError("Unknown sequence action")
-        if "action_sequence" in self.tools and not self.sequence_actions:
-            raise ValueError("An action sequence needs at least one available action")
+        if not self.job_actions <= {"pose", "joints", "gripper"}:
+            raise ValueError("Unknown job action")
+        if "run_job" in self.tools and not self.job_actions:
+            raise ValueError("A job needs at least one available action")
         if len(set(self.tools)) != len(self.tools):
             raise ValueError("Tool names must be unique")
 
 
 StandaloneToolName = Literal[
-    "preview_pose", "move_arms", "set_arm_gripper", "rehome", "stop", "observe"
+    "preview_pose",
+    "move_arms",
+    "set_arm_gripper",
+    "rehome",
+    "stop",
+    "observe_robot",
+    "describe_robot",
 ]
 
 
 @dataclass(frozen=True)
-class ActionSequenceTool:
-    scope: SingleArmSequence | NamedArmSequence = field(
-        default_factory=SingleArmSequence
-    )
-    actions: frozenset[SequenceAction] = field(
+class JobTool:
+    scope: SingleArmJob | NamedArmJob = field(default_factory=SingleArmJob)
+    actions: frozenset[JobAction] = field(
         default_factory=lambda: frozenset({"pose", "joints", "gripper"})
     )
-    name: Literal["action_sequence"] = field(default="action_sequence", init=False)
+    name: Literal["run_job"] = field(default="run_job", init=False)
 
 
 @dataclass(frozen=True)
@@ -84,7 +87,7 @@ class StandaloneTool:
     name: StandaloneToolName
 
 
-type RobotToolCapability = ActionSequenceTool | StandaloneTool
+type RobotToolCapability = JobTool | StandaloneTool
 type ToolTransformation = Callable[
     [tuple[RobotToolCapability, ...]], Iterable[RobotToolCapability]
 ]
@@ -93,8 +96,8 @@ type ToolTransformation = Callable[
 def all_robot_tool_capabilities() -> tuple[RobotToolCapability, ...]:
     name_adapter = TypeAdapter(StandaloneToolName)
     return tuple(
-        ActionSequenceTool()
-        if name == "action_sequence"
+        JobTool()
+        if name == "run_job"
         else StandaloneTool(name_adapter.validate_python(name))
         for name in _native.tool_names()
     )
@@ -112,10 +115,8 @@ def capabilities_from_configuration(
 ) -> tuple[RobotToolCapability, ...]:
     capabilities_by_name = {tool.name: tool for tool in all_robot_tool_capabilities()}
     return tuple(
-        ActionSequenceTool(
-            scope=configuration.sequence_scope, actions=configuration.sequence_actions
-        )
-        if isinstance(capabilities_by_name[name], ActionSequenceTool)
+        JobTool(scope=configuration.job_scope, actions=configuration.job_actions)
+        if isinstance(capabilities_by_name[name], JobTool)
         else capabilities_by_name[name]
         for name in configuration.tools
     )
@@ -124,18 +125,16 @@ def capabilities_from_configuration(
 def configuration_from_capabilities(
     capabilities: Sequence[RobotToolCapability],
 ) -> RobotToolConfiguration:
-    sequence = next(
-        (tool for tool in capabilities if isinstance(tool, ActionSequenceTool)), None
-    )
+    sequence = next((tool for tool in capabilities if isinstance(tool, JobTool)), None)
     return RobotToolConfiguration(
-        sequence_actions=sequence.actions if sequence is not None else frozenset(),
-        sequence_scope=sequence.scope if sequence is not None else SingleArmSequence(),
+        job_actions=sequence.actions if sequence is not None else frozenset(),
+        job_scope=sequence.scope if sequence is not None else SingleArmJob(),
         tools=tuple(tool.name for tool in capabilities),
     )
 
 
-def filter_sequence_actions(
-    keep: Callable[[SequenceAction], bool],
+def filter_job_actions(
+    keep: Callable[[JobAction], bool],
 ) -> ToolTransformation:
     def transform(
         capabilities: tuple[RobotToolCapability, ...],
@@ -145,7 +144,7 @@ def filter_sequence_actions(
                 tool,
                 actions=frozenset(action for action in tool.actions if keep(action)),
             )
-            if isinstance(tool, ActionSequenceTool)
+            if isinstance(tool, JobTool)
             else tool
             for tool in capabilities
         )
@@ -154,11 +153,11 @@ def filter_sequence_actions(
 
 
 def native_configuration(configuration: RobotToolConfiguration) -> dict[str, object]:
-    scope = configuration.sequence_scope
+    scope = configuration.job_scope
     return {
         "tools": configuration.tools,
-        "actions": sorted(configuration.sequence_actions),
-        "arms": scope.arms if isinstance(scope, NamedArmSequence) else None,
+        "actions": sorted(configuration.job_actions),
+        "arms": scope.arms if isinstance(scope, NamedArmJob) else None,
     }
 
 

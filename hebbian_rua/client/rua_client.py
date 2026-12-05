@@ -19,20 +19,31 @@ from hebbian_rua.client.contract.arm_commands import (
     ArmPowerCommands,
 )
 from hebbian_rua.client.contract.station_api import (
-    ActionSequenceGripper,
-    ActionSequenceMove,
-    ActionSequenceRecord,
-    ActionSequenceRequest,
-    ActionSequenceStep,
+    AgentHistoryEvent,
+    AgentHistoryPage,
     ArmRecord,
     ArmState,
     CameraListing,
     CommandAccepted,
     CommandRecord,
     CommandRefused,
-    CompilationArtifact,
     CompilationOutcome,
+    CompiledJob,
+    ExecutionTrace,
     GraspOrientation,
+    HistoryMatches,
+    HistoryQuery,
+    Job,
+    JobCompilationRejected,
+    JobCompiled,
+    JobContinuation,
+    JobGripper,
+    JobJointStream,
+    JobMove,
+    JobRehome,
+    JobRun,
+    JobStep,
+    JobTraceContext,
     LeaseHolder,
     LeaseStatus,
     MoveArmsCommand,
@@ -48,30 +59,29 @@ from hebbian_rua.client.contract.station_api import (
     PreviewPose,
     PreviewProjected,
     PreviewRefused,
-    ProgramCompiled,
-    ProgramContinuation,
-    ProgramRejected,
     QuaternionOrientation,
     RecordingStatus,
     RejectionReason,
+    RobotDescription,
+    RobotState,
     RunEventRecord,
     RunMessage,
     RunResync,
     RunSpanRecord,
-    StationState,
     TraceFile,
 )
 from hebbian_rua.client.contract.trace_spans import TraceSpan
 from hebbian_rua.client.station_types import (
     DEFAULT_SERVER,
-    ActionSequenceUnavailable,
     CameraJpeg,
     CameraUnavailable,
     CommandResult,
+    JobUnavailable,
     LeaseHeldElsewhere,
     LeaseLost,
-    StationCommand,
-    trace_context_for_commands,
+    RobotCommand,
+    active_command_trace,
+    active_job_trace,
 )
 from hebbian_rua.client.station_types import (
     JointSpeedRadiansPerSecond as JointSpeedRadiansPerSecond,
@@ -97,13 +107,20 @@ _run_update = TypeAdapter(RunUpdate)
 _arm_records = TypeAdapter(list[ArmRecord])
 
 
+def _job_trace_payload(explicit: JobTraceContext | None) -> dict[str, object] | None:
+    context = active_job_trace(explicit)
+    return context.model_dump(mode="json") if context is not None else None
+
+
 def _command_options(
     expected_revisions: dict[str, int], operation_id: uuid.UUID | None = None
 ) -> dict[str, object]:
-    trace = trace_context_for_commands.get()
+    trace = active_command_trace()
+    job_trace = active_job_trace()
     return {
         "expected_revisions": expected_revisions,
         "trace_context": trace.model_dump(mode="json") if trace else None,
+        "job_trace_context": job_trace.model_dump(mode="json") if job_trace else None,
         "operation_id": str(operation_id) if operation_id else None,
     }
 
@@ -138,7 +155,7 @@ class Arm(ArmPowerCommands):
     power (`enable`, `disable`), fault recovery (`clear_fault`,
     `approve_recovery`) and `stop`. Motion is on `Lease.arm`."""
 
-    def __init__(self, client: "StationClient", name: str) -> None:
+    def __init__(self, client: "RuaClient", name: str) -> None:
         self._client = client
         self.name = name
 
@@ -151,7 +168,7 @@ class Arm(ArmPowerCommands):
 
     async def _run_command(
         self,
-        command: StationCommand,
+        command: RobotCommand,
         *,
         expected_revision: int | None = None,
     ) -> CommandResult:
@@ -199,7 +216,7 @@ class LeasedArm(ArmMotionCommands):
         self.name = name
 
     async def _run_command(
-        self, command: StationCommand, *, expected_revision: int | None = None
+        self, command: RobotCommand, *, expected_revision: int | None = None
     ) -> CommandResult:
         options = _command_options(
             {self.name: expected_revision} if expected_revision is not None else {}
@@ -210,22 +227,20 @@ class LeasedArm(ArmMotionCommands):
             )
         )
 
-    async def run_action_sequence(
+    async def run_job(
         self,
-        steps: list[ActionSequenceMove | ActionSequenceGripper],
+        steps: list[JobMove | JobGripper | JobRehome | JobJointStream],
         *,
         expected_revision: int | None = None,
-    ) -> ActionSequenceRecord:
+    ) -> JobRun:
         """Execute ordered steps and return their final state.
 
-        The station refuses the action_sequence while an interlock is active, stops it
+        The station refuses the job while an interlock is active, stops it
         once one is raised, and stops it if this connection disconnects.
         """
-        execution = await self._lease.start_sequence_execution(
-            ActionSequenceRequest(
-                steps=[
-                    ActionSequenceStep(arms={self.name: action}) for action in steps
-                ],
+        execution = await self._lease.start_job_execution(
+            Job(
+                steps=[JobStep(arms={self.name: action}) for action in steps],
                 expected_revisions={self.name: expected_revision}
                 if expected_revision is not None
                 else {},
@@ -260,33 +275,33 @@ class LeasedArm(ArmMotionCommands):
 
 
 @dataclass(frozen=True)
-class SequenceExecution:
+class JobRunHandle:
     """An accepted sequence bound to the station instance that started it."""
 
-    client: "StationClient"
-    station_instance_id: str
+    client: "RuaClient"
+    server_instance_id: str
     id: str
 
     @property
     def _reference(self) -> str:
-        return f"{self.station_instance_id}~{self.id}"
+        return f"{self.server_instance_id}~{self.id}"
 
-    async def status(self) -> ActionSequenceRecord:
-        return await self.client.get_action_sequence(self._reference)
+    async def status(self) -> JobRun:
+        return await self.client.inspect_run(self._reference)
 
-    async def wait(self) -> ActionSequenceRecord:
-        return await self.client.wait_for_action_sequence(self._reference)
+    async def wait(self) -> JobRun:
+        return await self.client.wait_for_job_run(self._reference)
 
     async def cancel(self) -> None:
-        await self.client.cancel_action_sequence(self._reference)
+        await self.client.cancel_job_run(self._reference)
 
 
 class Lease:
     """The lease on the arms, held by one connection and yielded by
-    `StationClient.holding_lease`. Everything that moves an arm is here; the
+    `RuaClient.holding_lease`. Everything that moves an arm is here; the
     lease token stays inside."""
 
-    def __init__(self, client: "StationClient", guard: _native.NativeLease) -> None:
+    def __init__(self, client: "RuaClient", guard: _native.NativeLease) -> None:
         self._client = client
         self._guard = guard
         self.status = LeaseStatus.model_validate(guard.status())
@@ -314,65 +329,77 @@ class Lease:
             for entry in _arm_records.validate_python(records)
         ]
 
-    async def start_action_sequence(
-        self, action_sequence: ActionSequenceRequest
-    ) -> str:
-        """Submit an ordered action sequence and return its operation ID.
-        Wait for its result with `StationClient.wait_for_action_sequence`."""
-        return (await self.start_sequence_execution(action_sequence)).id
+    async def start_job(self, job: Job) -> str:
+        """Submit an ordered job and return its operation ID.
+        Wait for its result with `RuaClient.wait_for_job_run`."""
+        return (await self.start_job_execution(job)).id
 
-    async def start_compiled_sequence(
+    async def start_compiled_job(
         self,
         compilation_id: str,
         *,
         expected_revisions: dict[str, int] | None = None,
-        continuation: ProgramContinuation | None = None,
+        continuation: JobContinuation | None = None,
     ) -> str:
         """Submit a retained compilation under this lease; return its execution ID."""
-        execution = await self.start_compiled_execution(
+        execution = await self.start_compiled_job_execution(
             compilation_id,
             expected_revisions=expected_revisions,
             continuation=continuation,
         )
         return execution.id
 
-    async def start_sequence_execution(
-        self, action_sequence: ActionSequenceRequest
-    ) -> SequenceExecution:
+    async def start_job_execution(
+        self,
+        job: Job,
+        *,
+        demonstration_label: str | None = None,
+        trace_context: JobTraceContext | None = None,
+    ) -> JobRunHandle:
         """Submit a sequence and bind follow-up requests to the admitting station."""
-        identity = await self._guard.start_sequence_execution(
-            action_sequence.model_dump(mode="json")
+        identity = await self._guard.start_job_execution(
+            job.model_dump(mode="json"),
+            demonstration_label,
+            _job_trace_payload(trace_context),
         )
-        return SequenceExecution(self._client, *identity)
+        return JobRunHandle(self._client, *identity)
 
-    async def continue_sequence_execution(
-        self, prior_execution_id: str, remaining: ActionSequenceRequest
-    ) -> SequenceExecution:
+    async def continue_job_execution(
+        self,
+        prior_execution_id: str,
+        remaining: Job,
+        *,
+        trace_context: JobTraceContext | None = None,
+    ) -> JobRunHandle:
         """Replace unattempted steps of a retained execution under this lease."""
-        identity = await self._guard.continue_sequence_execution(
-            prior_execution_id, remaining.model_dump(mode="json")
+        identity = await self._guard.continue_job_execution(
+            prior_execution_id,
+            remaining.model_dump(mode="json"),
+            _job_trace_payload(trace_context),
         )
-        return SequenceExecution(self._client, *identity)
+        return JobRunHandle(self._client, *identity)
 
-    async def start_compiled_execution(
+    async def start_compiled_job_execution(
         self,
         compilation_id: str,
         *,
         expected_revisions: dict[str, int] | None = None,
-        continuation: ProgramContinuation | None = None,
-    ) -> SequenceExecution:
+        continuation: JobContinuation | None = None,
+        trace_context: JobTraceContext | None = None,
+    ) -> JobRunHandle:
         """Submit a retained compilation and return its station-bound handle."""
-        identity = await self._guard.start_compiled_execution(
+        identity = await self._guard.start_compiled_job_execution(
             compilation_id,
             expected_revisions or {},
             continuation.model_dump(mode="json") if continuation else None,
+            _job_trace_payload(trace_context),
         )
-        return SequenceExecution(self._client, *identity)
+        return JobRunHandle(self._client, *identity)
 
     async def send(
         self,
         arm: str,
-        command: StationCommand,
+        command: RobotCommand,
         *,
         expected_revision: int | None = None,
         operation_id: uuid.UUID | None = None,
@@ -411,6 +438,16 @@ class Lease:
     async def cancel_operation(self, operation_id: uuid.UUID) -> None:
         await self._guard.cancel_operation(str(operation_id))
 
+    async def finish_stream(
+        self, operation_id: uuid.UUID
+    ) -> CommandAccepted | CommandRefused:
+        """Release a streaming job step and start braking to a hold."""
+        try:
+            records = await self._guard.finish_stream(str(operation_id))
+        except _native.CommandRefused as error:
+            return _command_refusal(error)
+        return CommandAccepted(records=_arm_records.validate_python(records))
+
     async def wait_for_observation(
         self, selection: ObservationRequest, arm: str, timeout_milliseconds: int
     ) -> ObservationAnswer:
@@ -435,7 +472,7 @@ class Lease:
         await self._guard.stop_recording()
 
 
-class StationClient:
+class RuaClient:
     """Station command client whose lifetime belongs to the calling event loop."""
 
     def __init__(
@@ -450,10 +487,10 @@ class StationClient:
         `run_after` resumes `run_telemetry` after that sequence number.
         """
         if server is None:
-            server = os.environ.get("HEBBIAN_STATION_URL") or DEFAULT_SERVER
+            server = os.environ.get("HEBBIAN_RUA_SERVER_URL") or DEFAULT_SERVER
         if media_server is None:
             media_server = os.environ.get("HEBBIAN_MEDIA_SERVER") or server
-        self._native = _native.NativeStation(server, media_server, run_after)
+        self._native = _native.NativeRuaClient(server, media_server, run_after)
         self._guard: _native.NativeLease | None = None
         self._closed = False
         self.lease_lost = asyncio.Event()
@@ -481,12 +518,16 @@ class StationClient:
     async def connect(self) -> None:
         await self._native.wait_until_connected()
 
-    async def state(self) -> StationState:
-        return StationState.model_validate(await self._native.state())
+    async def state(self) -> RobotState:
+        return RobotState.model_validate(await self._native.state())
+
+    async def describe_robot(self) -> RobotDescription:
+        """Report configured robot capabilities."""
+        return RobotDescription.model_validate(await self._native.describe_robot())
 
     async def wait_for_state(
-        self, predicate: Callable[[StationState], bool]
-    ) -> StationState:
+        self, predicate: Callable[[RobotState], bool]
+    ) -> RobotState:
         async with asyncio.timeout(30):
             while True:
                 cursor = self.change_stamp()
@@ -619,66 +660,78 @@ class StationClient:
             )
         )
 
-    async def compile_action_sequence(
-        self, source: ActionSequenceRequest
-    ) -> ProgramCompiled | ProgramRejected:
-        """Compile an action sequence without acquiring control or moving hardware."""
+    async def compile_job(self, source: Job) -> JobCompiled | JobCompilationRejected:
+        """Compile a job without acquiring control or moving hardware."""
         return CompilationOutcome.model_validate(
-            await self._native.compile_action_sequence(source.model_dump(mode="json"))
+            await self._native.compile_job(source.model_dump(mode="json"))
         ).root
 
-    async def import_compilation(
-        self, artifact: CompilationArtifact
-    ) -> ProgramCompiled | ProgramRejected:
+    async def import_compiled_job(
+        self, artifact: CompiledJob
+    ) -> JobCompiled | JobCompilationRejected:
         """Load an export by recompiling its source; saved plans grant no authority."""
         return CompilationOutcome.model_validate(
-            await self._native.import_compilation(artifact.model_dump(mode="json"))
+            await self._native.import_compiled_job(artifact.model_dump(mode="json"))
         ).root
 
-    async def inspect_compilation(self, compilation_id: str) -> CompilationArtifact:
+    async def inspect_compiled_job(self, compilation_id: str) -> CompiledJob:
         """Inspect a retained compilation; missing or expired artifacts return HTTP 404."""
-        return CompilationArtifact.model_validate(
-            await self._native.inspect_compilation(compilation_id)
+        return CompiledJob.model_validate(
+            await self._native.inspect_compiled_job(compilation_id)
         )
 
-    async def action_sequence_updates(
+    async def job_run_updates(
         self,
-    ) -> AsyncGenerator[ActionSequenceRecord | None]:
+    ) -> AsyncGenerator[JobRun | None]:
         revision = 0
         while True:
-            revision, snapshot = await self._native.next_sequence(revision)
-            yield (
-                ActionSequenceRecord.model_validate(snapshot)
-                if snapshot is not None
-                else None
-            )
+            revision, snapshot = await self._native.next_job_run(revision)
+            yield (JobRun.model_validate(snapshot) if snapshot is not None else None)
 
-    async def get_action_sequence(
-        self, action_sequence_id: str
-    ) -> ActionSequenceRecord:
+    async def inspect_execution_trace(self, run_id: str) -> ExecutionTrace:
+        """Read the saved submission, compilation, outcome, and recording references."""
+        return ExecutionTrace.model_validate(
+            await self._native.inspect_execution_trace(run_id)
+        )
+
+    async def record_agent_history_event(self, event: AgentHistoryEvent) -> None:
+        """Persist a harness event before acknowledging it."""
+        await self._native.record_agent_history_event(event.model_dump(mode="json"))
+
+    async def read_task_history_events(
+        self, task_id: str, after: str = "0"
+    ) -> AgentHistoryPage:
+        """Read one page of recorded events for a task."""
+        return AgentHistoryPage.model_validate(
+            await self._native.read_task_history_events(task_id, after)
+        )
+
+    async def search_history(self, query: HistoryQuery) -> HistoryMatches:
+        """Search recorded tasks and robot jobs."""
+        return HistoryMatches.model_validate(
+            await self._native.search_history(query.model_dump(mode="json"))
+        )
+
+    async def inspect_run(self, job_run_id: str) -> JobRun:
         try:
-            return ActionSequenceRecord.model_validate(
-                await self._native.get_action_sequence(action_sequence_id)
+            return JobRun.model_validate(await self._native.inspect_run(job_run_id))
+        except _native.HttpError as error:
+            if error.status == 404:
+                raise JobUnavailable(job_run_id) from error
+            raise
+
+    async def wait_for_job_run(self, job_run_id: str) -> JobRun:
+        try:
+            return JobRun.model_validate(
+                await self._native.wait_for_job_run(job_run_id)
             )
         except _native.HttpError as error:
             if error.status == 404:
-                raise ActionSequenceUnavailable(action_sequence_id) from error
+                raise JobUnavailable(job_run_id) from error
             raise
 
-    async def wait_for_action_sequence(
-        self, action_sequence_id: str
-    ) -> ActionSequenceRecord:
-        try:
-            return ActionSequenceRecord.model_validate(
-                await self._native.wait_for_action_sequence(action_sequence_id)
-            )
-        except _native.HttpError as error:
-            if error.status == 404:
-                raise ActionSequenceUnavailable(action_sequence_id) from error
-            raise
-
-    async def cancel_action_sequence(self, action_sequence_id: str) -> None:
-        await self._native.cancel_action_sequence(action_sequence_id)
+    async def cancel_job_run(self, job_run_id: str) -> None:
+        await self._native.cancel_job_run(job_run_id)
 
     @asynccontextmanager
     async def holding_lease(
@@ -710,7 +763,7 @@ class StationClient:
             ) from error
         if self._closed:
             await guard.release()
-            raise ConnectionError("Station closed while acquiring lease")
+            raise ConnectionError("Server connection closed while acquiring lease")
         self._guard = guard
         self.lease_lost.clear()
 

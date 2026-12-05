@@ -1,6 +1,6 @@
 # Hebbian Robot-Use Agents (RUA) documentation
 
-RUA lets an LLM observe and control SO-101 robot arms through a station and
+RUA lets an LLM observe and control SO-101 robot arms through a server and
 client SDKs. Start with a physical arm or run the MuJoCo simulator, then use an
 example or SDK to build your own agent loop.
 
@@ -21,7 +21,7 @@ example or SDK to build your own agent loop.
 ## Build an agent
 
 Start with an example agent. The SDK supplies observations and robot tools.
-The station compiles action sequences, executes them under a lease and
+The server compiles jobs, executes them under a lease and
 reports what happened for the model’s next turn.
 
 - [Run the Python agent](../examples/python/README.md#run-an-agent) with OpenAI,
@@ -31,7 +31,7 @@ reports what happened for the model’s next turn.
   input, planner or model.
 - Client libraries: [Python](../hebbian_rua/client/README.md),
   [TypeScript](../typescript-client/README.md), and [Rust](../sdk/README.md).
-  Connect to a station and use its typed API and model tools.
+  Connect to a server and use its typed API and model tools.
 - [Model output](model-output.md): defaults, raw results and custom presentation.
 - [Examples](../examples/README.md): runnable client, agent and simulator examples.
 
@@ -41,16 +41,16 @@ reports what happened for the model’s next turn.
   with LiveKit and run multiple stations.
 - [Record telemetry and camera video](recording.md) to MCAP and play it back in
   the browser viewer.
-- [Connect a different simulator](simulators.md) to the RUA station.
+- [Connect a different simulator](simulators.md) to the RUA server.
 
 ## Understand and maintain RUA
 
-- [Control model](control-model.md): leases, outcomes, action-sequence compilation,
+- [Control model](control-model.md): leases, outcomes, job compilation,
   artifact export/import and explicit continuation.
 - [Architecture](architecture.md): execution flow, components and dependency boundaries.
 - [Motor controller](controller.md): the control loop, trajectories, safety
   guards, cycle traces and learned control.
-- [Station reference](reference.md): commands, settings and operating behavior.
+- [Server reference](reference.md): commands, settings and operating behavior.
 - [Standalone SO-101 setup package](https://github.com/Hebbian-Robotics/so101/tree/main/setup): calibration
   engine, browser UI, native setup format and its RUA adapter boundary.
 - [Control invariants](control-invariants.md): motion admission, geometry guards and failure handling.

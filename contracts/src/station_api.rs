@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::robot_program::{ActionSequenceRequest, ProgramContinuation};
+use crate::robot_program::{Job, JobContinuation};
 use crate::{
     ArmRecord, GripperOpening, JointSpeed, PoseOrientation, PoseProjection, RejectionReason,
     Waypoint,
@@ -22,7 +22,7 @@ use crate::{
 /// A command for one arm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum StationCommand {
+pub enum RobotCommand {
     /// Preflight, then power the motors holding their present pose.
     #[schemars(title = "EnableCommand")]
     Enable,
@@ -99,7 +99,7 @@ pub enum StationCommand {
 
 /// Identifies one station process for retry and event-cursor fencing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct StationInstance {
+pub struct ServerInstance {
     pub id: String,
     /// Supports awaiting command outcomes with a state event sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,8 +109,8 @@ pub struct StationInstance {
 /// A position in one station process's retained event stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct StationEventCursor {
-    pub station_instance_id: String,
+pub struct ServerEventCursor {
+    pub server_instance_id: String,
     pub sequence: u64,
 }
 
@@ -122,9 +122,9 @@ pub struct CommandSubmissionRequest {
     /// A caller-generated UUID v4 identifying this operation.
     pub operation_id: String,
     /// The server instance the caller observed when creating this request.
-    pub station_instance_id: String,
+    pub server_instance_id: String,
     pub arm: String,
-    pub command: StationCommand,
+    pub command: RobotCommand,
     /// The active lease token, when one is required for this command.
     #[serde(default)]
     pub lease_token: Option<String>,
@@ -140,7 +140,7 @@ pub struct CommandSubmissionRequest {
 pub struct GroupCommandSubmissionRequest {
     /// A caller-generated UUID v4 identifying this operation.
     pub operation_id: String,
-    pub station_instance_id: String,
+    pub server_instance_id: String,
     pub command: MoveArmsCommand,
     #[serde(default)]
     pub lease_token: Option<String>,
@@ -154,7 +154,7 @@ pub struct GroupCommandSubmissionRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CommandCancellationRequest {
-    pub station_instance_id: String,
+    pub server_instance_id: String,
     pub lease_token: String,
 }
 
@@ -162,7 +162,7 @@ pub struct CommandCancellationRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StreamGoalUpdateRequest {
-    pub station_instance_id: String,
+    pub server_instance_id: String,
     pub lease_token: String,
     /// Strictly increasing within this operation. Older goals cannot replace newer ones.
     pub sequence: u32,
@@ -173,14 +173,30 @@ pub struct StreamGoalUpdateRequest {
     pub expected_revision: Option<u64>,
 }
 
-/// Start an action sequence under an explicit station lease.
+/// Release a live job stream and hold at the braked position.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FinishStreamRequest {
+    pub server_instance_id: String,
+    pub lease_token: String,
+}
+
+/// Start a job under an explicit station lease.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ActionSequenceStartRequest {
+pub struct StartJobRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
-    pub station_instance_id: String,
+    pub server_instance_id: String,
     pub lease_token: String,
-    pub action_sequence: ActionSequenceRequest,
+    pub job: Job,
+    /// Explicit label for a human demonstration submitted under a manual lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demonstration_label: Option<String>,
+    /// Wait for the first controller admission or a terminal run failure.
+    #[serde(default)]
+    pub await_first_admission: bool,
     /// Best-effort image capture for this execution. Empty disables capture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,
@@ -189,13 +205,15 @@ pub struct ActionSequenceStartRequest {
 /// Continue a retained terminal execution with replacement steps for its unattempted suffix.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ActionSequenceContinueRequest {
+pub struct ContinueJobRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
-    pub station_instance_id: String,
+    pub server_instance_id: String,
     pub lease_token: String,
     pub prior_execution_id: String,
     /// Replacement steps and fresh revision fences. The station supplies the attempted prefix.
-    pub remaining: ActionSequenceRequest,
+    pub remaining: Job,
     /// Best-effort image capture for this execution. Empty disables capture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,
@@ -204,14 +222,14 @@ pub struct ActionSequenceContinueRequest {
 /// Why a best-effort sequence image was requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum SequenceImageBoundary {
+pub enum JobImageBoundary {
     Start,
     Motion,
     Step,
     End,
 }
 
-impl std::fmt::Display for SequenceImageBoundary {
+impl std::fmt::Display for JobImageBoundary {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Start => "start",
@@ -222,21 +240,21 @@ impl std::fmt::Display for SequenceImageBoundary {
     }
 }
 
-/// One image requested during an action sequence.
+/// One image requested during a job.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct SequenceCameraImage {
+pub struct JobCameraImage {
     pub camera: crate::SnapshotName,
     pub frame: ObservationFrame,
     pub elapsed_seconds: f64,
-    pub boundary: SequenceImageBoundary,
+    pub boundary: JobImageBoundary,
 }
 
 /// Selected evidence for one execution. Image timing is measured at the station.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct SequenceCameraHistory {
+pub struct JobCameraHistory {
     /// Remaining retention at the time the station prepared this response.
     pub expires_in_seconds: f64,
-    pub images: Vec<SequenceCameraImage>,
+    pub images: Vec<JobCameraImage>,
     pub missed_samples: usize,
     pub truncated: bool,
 }
@@ -244,13 +262,15 @@ pub struct SequenceCameraHistory {
 /// Submit a station-owned compilation under current execution authority.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RunCompiledProgramRequest {
+pub struct RunCompiledJobRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
-    pub station_instance_id: String,
+    pub server_instance_id: String,
     pub compilation_id: String,
     pub lease_token: String,
     #[serde(default)]
-    pub continuation: Option<ProgramContinuation>,
+    pub continuation: Option<JobContinuation>,
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
 }
@@ -413,7 +433,7 @@ pub struct ObservationFrame {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ObservationAnswer {
     ObservationCaptured {
-        state: Box<crate::StationState>,
+        state: Box<crate::RobotState>,
         cameras: BTreeMap<String, ObservationFrame>,
         missing_optional_cameras: Vec<String>,
     },
@@ -455,7 +475,7 @@ mod motion_value_tests {
         for speed in ["0", "-0.5"] {
             let command =
                 format!(r#"{{"kind":"move_to_joints","joints":[0.0],"max_joint_speed":{speed}}}"#);
-            assert!(serde_json::from_str::<StationCommand>(&command).is_err());
+            assert!(serde_json::from_str::<RobotCommand>(&command).is_err());
         }
     }
 }

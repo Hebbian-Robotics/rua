@@ -1,3 +1,4 @@
+import { context, isSpanContextValid, trace } from "@opentelemetry/api";
 import {
   Cause,
   Duration,
@@ -21,9 +22,9 @@ import { attempt, runSdkEffect, withUnrefTimers } from "./sdk-effect.js";
 import {
   LeaseHeldElsewhereError,
   LeaseLostError,
-  StationConnectionError,
-  StationHttpError,
-  StationTimeoutError,
+  RuaConnectionError,
+  RuaHttpError,
+  RuaTimeoutError,
 } from "./station-errors.js";
 import {
   type IncomingStationMessage,
@@ -43,10 +44,10 @@ import {
   stationRouteUrl,
 } from "./station-request.js";
 import {
-  type ActionSequenceRecord,
-  type ActionSequenceRequest,
   type ClientMessage,
   type CommandAnswer,
+  type Job,
+  type JobRun,
   type LeaseAnswer,
   type LeaseHolder,
   type LeaseStatus,
@@ -55,12 +56,31 @@ import {
   type OnInterruption,
   type PreviewAnswer,
   type PreviewPose,
+  type RobotCommand,
+  type RobotState,
   type ServerMessage,
-  type StationCommand,
-  type StationState,
   serverMessageSchema,
   type TraceContext,
 } from "./station-types.js";
+
+type HistorySchemas = import("./generated/api-schemas.js").ApiSchemas;
+export type JobTraceContext = HistorySchemas["JobTraceContext"];
+
+function jobTraceContext(
+  explicit?: JobTraceContext,
+): JobTraceContext | undefined {
+  if (explicit?.trace != null) return explicit;
+  const active = trace.getSpanContext(context.active());
+  if (!active || !isSpanContextValid(active)) return explicit;
+  const flags = active.traceFlags.toString(16).padStart(2, "0");
+  return {
+    ...explicit,
+    trace: {
+      traceparent: `00-${active.traceId}-${active.spanId}-${flags}`,
+      tracestate: active.traceState?.serialize() ?? null,
+    },
+  };
+}
 
 const RECONNECT_CAP_MILLISECONDS = 1000;
 const RECONNECT_FIRST_BACKOFF_MILLISECONDS = 100;
@@ -71,7 +91,7 @@ const TELEMETRY_FLUSH_TIMEOUT_MILLISECONDS = 5_000;
 /** How long a request, or an awaited state, waits before it is given up on. */
 const REPLY_TIMEOUT_MILLISECONDS = 30_000;
 
-class StationReplayGap extends StationConnectionError {}
+class StationReplayGap extends RuaConnectionError {}
 
 /** A model loop's run telemetry, in order, each record once. */
 export type RunRecord = Extract<
@@ -87,7 +107,7 @@ export interface LeaseOptions {
   readonly onInterruption?: OnInterruption;
 }
 
-export interface StationConnectionOptions {
+export interface RuaClientOptions {
   /**
    * Resume the run telemetry stream after this sequence number; 0 replays
    * everything retained, and without one the stream starts at the newest record.
@@ -112,14 +132,14 @@ export interface ArmCommandOptions {
  * is here, so a command without the lease cannot be written. The lease token is
  * kept inside; the SDK renews the lease while it is held.
  */
-export interface SequenceExecution {
+export interface JobRunHandle {
   readonly id: string;
   readonly stationInstanceId: string;
-  status(): Promise<ActionSequenceRecord>;
+  status(): Promise<JobRun>;
   wait(options?: {
     signal?: AbortSignal;
     timeoutMilliseconds?: number;
-  }): Promise<ActionSequenceRecord>;
+  }): Promise<JobRun>;
   cancel(): Promise<void>;
 }
 
@@ -136,7 +156,7 @@ export interface Lease {
   /** Send a command and return its admission answer. Aborting cancels its motion until it completes. */
   sendCommand(
     arm: string,
-    command: StationCommand,
+    command: RobotCommand,
     expectedRevision?: number,
     traceContext?: TraceContext,
     signal?: AbortSignal,
@@ -144,6 +164,11 @@ export interface Lease {
   ): Promise<CommandAnswer>;
   /** Cancel the exact operation, including before its admission reply. */
   cancelOperation(operationId: string): Promise<void>;
+  /** Release a job stream and begin braking to a hold. */
+  finishStream(
+    operationId: string,
+    signal?: AbortSignal,
+  ): Promise<CommandAnswer>;
   /** Update a stream with a strictly increasing sequence within that operation. */
   updateStreamGoal(
     operationId: string,
@@ -168,7 +193,7 @@ export interface Lease {
    */
   runCommand(
     arm: string,
-    command: StationCommand,
+    command: RobotCommand,
     expectedRevision?: number,
     signal?: AbortSignal,
     traceContext?: TraceContext,
@@ -182,34 +207,40 @@ export interface Lease {
     traceContext?: TraceContext,
     operationId?: string,
   ): Promise<CommandAnswer>;
-  /** Start an ordered action_sequence and return its identifier. */
-  startActionSequence(
-    action_sequence: ActionSequenceRequest,
-    captureCameras?: readonly string[],
-  ): Promise<string>;
+  /** Start an ordered job and return its identifier. */
+  startJob(job: Job, captureCameras?: readonly string[]): Promise<string>;
   /** Submit a retained compilation with fresh lease and admission checks. */
-  startCompiledSequence(
+  startCompiledJob(
     compilationId: string,
     expectedRevisions?: Record<string, number>,
-    continuation?: import("./generated/api-schemas.js").ApiSchemas["ProgramContinuation"],
+    continuation?: import("./generated/api-schemas.js").ApiSchemas["JobContinuation"],
   ): Promise<string>;
-  /** Start an ordered action_sequence and return its station-bound handle. */
-  startSequenceExecution(
-    action_sequence: ActionSequenceRequest,
+  /** Start an ordered job and return its station-bound handle. */
+  startJobExecution(
+    job: Job,
     captureCameras?: readonly string[],
-  ): Promise<SequenceExecution>;
+    options?: {
+      operationId?: string;
+      signal?: AbortSignal;
+      awaitFirstAdmission?: boolean;
+      demonstrationLabel?: string;
+      traceContext?: JobTraceContext;
+    },
+  ): Promise<JobRunHandle>;
   /** Replace a retained execution's unattempted steps and return a station-bound handle. */
-  continueSequenceExecution(
+  continueJobExecution(
     priorExecutionId: string,
-    remaining: ActionSequenceRequest,
+    remaining: Job,
     captureCameras?: readonly string[],
-  ): Promise<SequenceExecution>;
+    traceContext?: JobTraceContext,
+  ): Promise<JobRunHandle>;
   /** Submit a retained compilation with fresh lease and admission checks. */
-  startCompiledExecution(
+  startCompiledJobExecution(
     compilationId: string,
     expectedRevisions?: Record<string, number>,
-    continuation?: import("./generated/api-schemas.js").ApiSchemas["ProgramContinuation"],
-  ): Promise<SequenceExecution>;
+    continuation?: import("./generated/api-schemas.js").ApiSchemas["JobContinuation"],
+    traceContext?: JobTraceContext,
+  ): Promise<JobRunHandle>;
   /** Stop an arm only while this lease is current; throws `LeaseLostError` once it is not. */
   stopArm(arm: string): Promise<void>;
   waitForObservation(
@@ -228,7 +259,7 @@ export interface Lease {
   return(): Promise<void>;
 }
 
-export interface StationConnection {
+export interface RuaClient {
   /** The station HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
   /** Connect, and keep reconnecting while the page is open. */
@@ -266,38 +297,39 @@ export interface StationConnection {
   ): Promise<
     import("./generated/api-schemas.js").ApiSchemas["PosePreviewBatchResponse"]
   >;
-  compileActionSequence(
-    source: ActionSequenceRequest,
+  compileJob(
+    source: Job,
   ): Promise<
     import("./generated/api-schemas.js").ApiSchemas["CompilationOutcome"]
   >;
-  importCompilation(
-    artifact: z.input<typeof apiSchemas.shape.CompilationArtifact>,
+  importCompiledJob(
+    artifact: z.input<typeof apiSchemas.shape.CompiledJob>,
   ): Promise<
     import("./generated/api-schemas.js").ApiSchemas["CompilationOutcome"]
   >;
-  inspectCompilation(
+  inspectCompiledJob(
     compilationId: string,
-  ): Promise<
-    import("./generated/api-schemas.js").ApiSchemas["CompilationArtifact"]
+  ): Promise<import("./generated/api-schemas.js").ApiSchemas["CompiledJob"]>;
+  inspectRun(jobRunId: string): Promise<JobRun>;
+  describeRobot(): Promise<
+    import("./generated/api-schemas.js").ApiSchemas["RobotDescription"]
   >;
-  getActionSequence(actionSequenceId: string): Promise<ActionSequenceRecord>;
-  getSequenceCameraHistory?(
+  inspectExecutionTrace(
+    runId: string,
+  ): Promise<import("./generated/api-schemas.js").ApiSchemas["ExecutionTrace"]>;
+  getJobCameraHistory?(
     executionId: string,
     signal?: AbortSignal,
   ): Promise<
-    | import("./generated/api-schemas.js").ApiSchemas["SequenceCameraHistory"]
-    | null
+    import("./generated/api-schemas.js").ApiSchemas["JobCameraHistory"] | null
   >;
   /** Wait for a terminal result. Aborting or timing out ends the wait; cancel the sequence to stop motion. */
-  waitForActionSequence(
-    actionSequenceId: string,
+  waitForJobRun(
+    jobRunId: string,
     options?: { signal?: AbortSignal; timeoutMilliseconds?: number },
-  ): Promise<ActionSequenceRecord>;
-  cancelActionSequence(actionSequenceId: string): Promise<void>;
-  onActionSequence(
-    listener: (action_sequence: ActionSequenceRecord | null) => void,
-  ): () => void;
+  ): Promise<JobRun>;
+  cancelJobRun(jobRunId: string): Promise<void>;
+  onJobRun(listener: (job: JobRun | null) => void): () => void;
   /**
    * Acquire the lease when no one holds it, and return the handle that
    * commands the arms. Throws `LeaseHeldElsewhereError`, naming the holder,
@@ -311,26 +343,36 @@ export interface StationConnection {
    */
   revokeLease(): Promise<void>;
   /** The latest state, waiting up to 10 s for the first one. */
-  state(): Promise<StationState>;
+  state(): Promise<RobotState>;
   /**
    * Wait for a state frame that satisfies `predicate`, checking the latest frame
-   * first, and return it. Rejects with `StationTimeoutError` after 30 s.
+   * first, and return it. Rejects with `RuaTimeoutError` after 30 s.
    */
   waitForState(
-    predicate: (state: StationState) => boolean,
+    predicate: (state: RobotState) => boolean,
     options?: {
       fresh?: boolean;
       signal?: AbortSignal;
       timeoutMilliseconds?: number;
     },
-  ): Promise<StationState>;
-  onState(listener: (state: StationState) => void): () => void;
+  ): Promise<RobotState>;
+  onState(listener: (state: RobotState) => void): () => void;
   /** The live view of a model loop's run: a snapshot after each change. */
   onRun(listener: (run: LiveRun) => void): () => void;
   /** Run events, spans and resyncs from now on, each record once. */
   onRunRecord(listener: (record: RunRecord) => void): () => void;
   /** Report a model-loop event to the viewer's live run. */
   recordRunEvent(event: unknown): void;
+  recordAgentHistoryEvent(
+    event: HistorySchemas["AgentHistoryEvent"],
+  ): Promise<void>;
+  readTaskHistoryEvents(
+    taskId: string,
+    after?: string,
+  ): Promise<HistorySchemas["AgentHistoryPage"]>;
+  searchHistory(
+    query: z.input<typeof apiSchemas.shape.HistoryQuery>,
+  ): Promise<HistorySchemas["HistoryMatches"]>;
   /** Report trace spans: running ones as they start, then finished. */
   recordRunSpans(
     spans: Extract<ClientMessage, { kind: "run_spans" }>["spans"],
@@ -338,7 +380,7 @@ export interface StationConnection {
   /** Wait up to five seconds for queued run telemetry to be sent. */
   flushRunTelemetry(): Promise<void>;
   onConnectionChange(listener: (connected: boolean) => void): () => void;
-  getState(): StationState | null;
+  getState(): RobotState | null;
   isConnected(): boolean;
   /** The lease ended without being returned: taken, revoked, returned for an interruption, lapsed or disconnected. */
   onLeaseLost(listener: () => void): () => void;
@@ -364,20 +406,18 @@ export function newOperationId(): string {
   return `${hexadecimal.slice(0, 8)}-${hexadecimal.slice(8, 12)}-${hexadecimal.slice(12, 16)}-${hexadecimal.slice(16, 20)}-${hexadecimal.slice(20)}`;
 }
 
-export function createStationConnection(
-  stationUrl: string | (() => string),
+export function createRuaClient(
+  serverUrl: string | (() => string),
   holder: LeaseHolder,
-  options: StationConnectionOptions = {},
-): StationConnection {
-  const stateListeners = new Set<(state: StationState) => void>();
+  options: RuaClientOptions = {},
+): RuaClient {
+  const stateListeners = new Set<(state: RobotState) => void>();
   const runListeners = new Set<(run: LiveRun) => void>();
   const runRecordListeners = new Set<(record: RunRecord) => void>();
-  const actionSequenceListeners = new Set<
-    (actionSequence: ActionSequenceRecord | null) => void
-  >();
-  let latestActionSequence: ActionSequenceRecord | null | undefined;
+  const jobRunListeners = new Set<(job: JobRun | null) => void>();
+  let latestJobRun: JobRun | null | undefined;
   const stationAddress =
-    typeof stationUrl === "string" ? stationUrl : stationUrl();
+    typeof serverUrl === "string" ? serverUrl : serverUrl();
   const connectionListeners = new Set<(connected: boolean) => void>();
   const leaseLostListeners = new Set<() => void>();
   const changeListeners = new Set<() => void>();
@@ -393,7 +433,7 @@ export function createStationConnection(
   const isConnected = () => lifecycle.connection.kind === "streaming";
   const heldLeaseToken = (): string | null =>
     lifecycle.lease.kind === "held" ? lifecycle.lease.token : null;
-  let latestState: StationState | null = null;
+  let latestState: RobotState | null = null;
   let stateFrameCount = 0;
   const telemetry = Semaphore.makeUnsafe(1);
 
@@ -463,7 +503,7 @@ export function createStationConnection(
       const reader = eventReader;
       eventReader = undefined;
       operationLifetime.abort(
-        new StationConnectionError("The station connection is closed"),
+        new RuaConnectionError("The station connection is closed"),
       );
       if (reader) stopScope(reader, "Could not stop the event reader");
     }
@@ -519,7 +559,7 @@ export function createStationConnection(
         if (isClosed()) {
           finish(
             Effect.fail(
-              new StationConnectionError("The station connection is closed"),
+              new RuaConnectionError("The station connection is closed"),
             ),
           );
           return;
@@ -578,17 +618,16 @@ export function createStationConnection(
         runAfter = message.newest;
         for (const listener of runRecordListeners) listener(message);
       })
-      .with({ kind: "action_sequence_state" }, ({ action_sequence }) => {
-        latestActionSequence = action_sequence ?? null;
-        for (const listener of actionSequenceListeners)
-          listener(latestActionSequence);
+      .with({ kind: "job_run_state" }, ({ job_run: jobRun }) => {
+        latestJobRun = jobRun ?? null;
+        for (const listener of jobRunListeners) listener(latestJobRun);
         notify();
       })
       .with({ kind: "lease_lost" }, loseLease)
       .with(
         {
           kind: P.union(
-            "action_sequence_accepted",
+            "job_accepted",
             "hello",
             "frame",
             "lease",
@@ -611,7 +650,7 @@ export function createStationConnection(
       const incoming = yield* attempt(() => parseStationEvent(event));
       if (incoming.kind === "resync_required")
         return yield* Effect.fail(
-          new StationReplayGap("Station event replay requires a snapshot"),
+          new StationReplayGap("Server event replay requires a snapshot"),
         );
       if (incoming.kind === "ignored_event") {
         console.warn(
@@ -678,15 +717,13 @@ export function createStationConnection(
                   duration: CONNECT_TIMEOUT_MILLISECONDS,
                   orElse: () =>
                     Effect.fail(
-                      new StationTimeoutError(
-                        "Station event handshake timed out",
-                      ),
+                      new RuaTimeoutError("Station event handshake timed out"),
                     ),
                 }),
               );
             if (response.status < 200 || response.status >= 300)
               return yield* Effect.fail(
-                new StationConnectionError(
+                new RuaConnectionError(
                   `Station event stream returned ${response.status}`,
                 ),
               );
@@ -709,15 +746,13 @@ export function createStationConnection(
             );
             if (!replayGap)
               return yield* Effect.fail(
-                new StationConnectionError("Station event stream ended"),
+                new RuaConnectionError("Station event stream ended"),
               );
             const retry = eventCursor !== null && !isConnected();
             eventCursor = null;
             if (!retry)
               return yield* Effect.fail(
-                new StationReplayGap(
-                  "Station event replay requires a snapshot",
-                ),
+                new StationReplayGap("Server event replay requires a snapshot"),
               );
           }),
         );
@@ -752,7 +787,7 @@ export function createStationConnection(
             const phase = lifecycle.connection;
             return phase.kind === "disconnected" && phase.refusal !== null
               ? Effect.fail(
-                  new StationConnectionError(phase.refusal, { cause: error }),
+                  new RuaConnectionError(phase.refusal, { cause: error }),
                 )
               : Effect.void;
           }),
@@ -787,12 +822,12 @@ export function createStationConnection(
 
   function ensureConnecting(): void {
     if (isClosed())
-      throw new StationConnectionError("The station connection is closed");
+      throw new RuaConnectionError("The station connection is closed");
     connect();
   }
 
-  function noConnection(): StationConnectionError {
-    return new StationConnectionError(`No connection to ${baseUrl()}`);
+  function noConnection(): RuaConnectionError {
+    return new RuaConnectionError(`No connection to ${baseUrl()}`);
   }
 
   const connected = Effect.gen(function* () {
@@ -802,7 +837,7 @@ export function createStationConnection(
         const phase = lifecycle.connection;
         if (phase.kind === "streaming") return true;
         if (phase.kind === "disconnected" && phase.refusal !== null)
-          throw new StationConnectionError(phase.refusal);
+          throw new RuaConnectionError(phase.refusal);
         return undefined;
       },
       { milliseconds: CONNECT_TIMEOUT_MILLISECONDS, error: noConnection },
@@ -811,7 +846,7 @@ export function createStationConnection(
 
   function sendCommand(
     arm: string,
-    command: StationCommand,
+    command: RobotCommand,
     expectedRevision?: number,
     traceContext?: TraceContext,
     signal?: AbortSignal,
@@ -876,7 +911,7 @@ export function createStationConnection(
 
   function runCommandSubmission(
     submit: (
-      identity: { operation_id: string; station_instance_id: string },
+      identity: { operation_id: string; server_instance_id: string },
       token: string | null,
     ) => Effect.Effect<unknown, unknown, HttpClient.HttpClient>,
     mayRunWithoutLease: boolean,
@@ -890,14 +925,14 @@ export function createStationConnection(
         const token = heldLeaseToken();
         if (token === null && !mayRunWithoutLease)
           return yield* Effect.fail(new LeaseLostError());
-        const { id: station_instance_id } = yield* api.getStationInstance();
+        const { id: server_instance_id } = yield* api.getStationInstance();
         const operation_id = operationId ?? newOperationId();
         const request = yield* attempt(() =>
-          submit({ operation_id, station_instance_id }, token),
+          submit({ operation_id, server_instance_id }, token),
         );
         return yield* submitHttpCommand(
           request,
-          { operation_id, station_instance_id, token },
+          { operation_id, server_instance_id, token },
           awaitCompletion,
           lifetime,
           signal,
@@ -917,7 +952,7 @@ export function createStationConnection(
       answer,
     });
     if (message.kind !== "command_answer")
-      throw new StationConnectionError("Unexpected command response");
+      throw new RuaConnectionError("Unexpected command response");
     return message.answer;
   }
 
@@ -932,7 +967,7 @@ export function createStationConnection(
       Effect.timeoutOrElse({
         duration: REPLY_TIMEOUT_MILLISECONDS,
         orElse: () =>
-          Effect.fail(new StationTimeoutError("Station request timed out")),
+          Effect.fail(new RuaTimeoutError("Station request timed out")),
       }),
     );
   }
@@ -941,20 +976,20 @@ export function createStationConnection(
     request: Effect.Effect<unknown, unknown, HttpClient.HttpClient>,
     identity: {
       operation_id: string;
-      station_instance_id: string;
+      server_instance_id: string;
       token: string | null;
     },
     awaitCompletion: boolean,
     lifetime: AbortSignal,
     signal?: AbortSignal,
   ) {
-    const { operation_id, station_instance_id, token } = identity;
+    const { operation_id, server_instance_id, token } = identity;
     const cancel = () => {
       if (token === null) return;
       startBackground(
         api
           .cancelOperationHttp(operation_id, {
-            station_instance_id,
+            server_instance_id,
             lease_token: token,
           })
           .pipe(provideStationHttpClient),
@@ -962,7 +997,7 @@ export function createStationConnection(
       );
     };
     const completion = waitForCompletion(
-      api.waitOperationHttp(operation_id, { id: station_instance_id }),
+      api.waitOperationHttp(operation_id, { id: server_instance_id }),
     );
 
     const whilePending = <Value, Requirements>(
@@ -975,7 +1010,7 @@ export function createStationConnection(
               Exit.isFailure(exit) &&
               (signal?.aborted ||
                 (!lifetime.aborted &&
-                  !(Cause.squash(exit.cause) instanceof StationHttpError)))
+                  !(Cause.squash(exit.cause) instanceof RuaHttpError)))
             )
               cancel();
           }),
@@ -1013,7 +1048,7 @@ export function createStationConnection(
       }
       const result = yield* whilePending(completion);
       if (isConnected()) {
-        const prefix = `${station_instance_id}:`;
+        const prefix = `${server_instance_id}:`;
         const requiredSequence = BigInt(result.state_sequence);
         yield* waitForEffect(
           () => {
@@ -1027,7 +1062,7 @@ export function createStationConnection(
           {
             milliseconds: REPLY_TIMEOUT_MILLISECONDS,
             error: () =>
-              new StationTimeoutError(
+              new RuaTimeoutError(
                 "Timed out waiting for the station state after command completion",
               ),
           },
@@ -1059,12 +1094,12 @@ export function createStationConnection(
     return yield* waitForEffect(() => latestState ?? undefined, {
       milliseconds: CONNECT_TIMEOUT_MILLISECONDS,
       error: () =>
-        new StationTimeoutError("Timed out waiting for the station state"),
+        new RuaTimeoutError("Timed out waiting for the station state"),
     });
   });
 
   function waitForStateEffect(
-    predicate: (state: StationState) => boolean,
+    predicate: (state: RobotState) => boolean,
     options: { fresh?: boolean; timeoutMilliseconds?: number } = {},
   ) {
     const afterFrameCount = options.fresh ? stateFrameCount : undefined;
@@ -1082,7 +1117,7 @@ export function createStationConnection(
           milliseconds:
             options.timeoutMilliseconds ?? REPLY_TIMEOUT_MILLISECONDS,
           error: () =>
-            new StationTimeoutError(
+            new RuaTimeoutError(
               "Timed out waiting for the awaited station state",
             ),
         },
@@ -1096,7 +1131,7 @@ export function createStationConnection(
   ) {
     return operation.pipe(
       Effect.catch((error) =>
-        error instanceof StationHttpError && error.status === status
+        error instanceof RuaHttpError && error.status === status
           ? Effect.void
           : Effect.fail(error),
       ),
@@ -1135,12 +1170,12 @@ export function createStationConnection(
       const reservation = Symbol();
       if (!dispatch({ kind: "reserve_lease", reservation }))
         return Effect.fail(
-          new StationConnectionError(
+          new RuaConnectionError(
             "This client already holds or is acquiring a lease",
           ),
         );
       const lostDuringAcquisition = () =>
-        new StationConnectionError(
+        new RuaConnectionError(
           "The station connection was lost while acquiring the lease",
         );
       // WHY: Let a submitted acquisition read its grant even after close so it can release the token.
@@ -1151,7 +1186,7 @@ export function createStationConnection(
         const body = yield* attempt(() =>
           apiSchemas.shape.LeaseAcquireRequest.parse({
             request_id: newOperationId(),
-            station_instance_id: instance.id,
+            server_instance_id: instance.id,
             take: kind === "take_lease",
             request: {
               holder,
@@ -1168,7 +1203,7 @@ export function createStationConnection(
         ).pipe(
           Effect.map((grant) => ({ ...grant, kind: "granted" as const })),
           Effect.catch((error) => {
-            if (!(error instanceof StationHttpError && error.status === 409))
+            if (!(error instanceof RuaHttpError && error.status === 409))
               return Effect.fail(error);
             return Effect.try({
               try: () =>
@@ -1193,7 +1228,7 @@ export function createStationConnection(
             !(answer.lease_seconds > 0 && Number.isFinite(answer.lease_seconds))
           )
             return yield* Effect.fail(
-              new StationConnectionError(
+              new RuaConnectionError(
                 `Invalid granted lease duration: ${answer.lease_seconds}`,
               ),
             );
@@ -1271,7 +1306,7 @@ export function createStationConnection(
     arm: string,
     options: ArmCommandOptions,
   ): (
-    command: StationCommand,
+    command: RobotCommand,
     expectedRevision?: number,
   ) => Promise<CommandAnswer> {
     return (command, expectedRevision) =>
@@ -1288,7 +1323,7 @@ export function createStationConnection(
 
   function runCommand(
     arm: string,
-    command: StationCommand,
+    command: RobotCommand,
     expectedRevision?: number,
     signal?: AbortSignal,
     traceContext?: TraceContext,
@@ -1326,32 +1361,37 @@ export function createStationConnection(
   function submitSequence<Payload extends object>(
     request: Payload,
     submit: (
-      submission: Payload & { request_id: string; station_instance_id: string },
+      submission: Payload & { request_id: string; server_instance_id: string },
     ) => Effect.Effect<string, unknown, HttpClient.HttpClient>,
+    operationId?: string,
   ) {
     return Effect.gen(function* () {
       const payload = structuredClone(request);
-      const request_id = newOperationId();
-      const { id: station_instance_id } = yield* api.getStationInstance();
+      const request_id = operationId ?? newOperationId();
+      const { id: server_instance_id } = yield* api.getStationInstance();
       const submission = yield* attempt(() =>
-        submit({ ...payload, request_id, station_instance_id }),
+        submit({ ...payload, request_id, server_instance_id }),
       );
       const executionId = yield* retryOperationEffect(submission);
-      const reference = `${station_instance_id}~${executionId}`;
+      const reference = `${server_instance_id}~${executionId}`;
       return {
         id: executionId,
-        stationInstanceId: station_instance_id,
-        status: () => connection.getActionSequence(reference),
-        wait: (options?: Parameters<SequenceExecution["wait"]>[0]) =>
-          connection.waitForActionSequence(reference, options),
-        cancel: () => connection.cancelActionSequence(reference),
-      } satisfies SequenceExecution;
+        stationInstanceId: server_instance_id,
+        status: () => connection.inspectRun(reference),
+        wait: (options?: Parameters<JobRunHandle["wait"]>[0]) =>
+          connection.waitForJobRun(reference, options),
+        cancel: () => connection.cancelJobRun(reference),
+      } satisfies JobRunHandle;
     });
   }
 
-  function startActionSequence(
-    action_sequence: ActionSequenceRequest,
+  function startJob(
+    job: Job,
     captureCameras?: readonly string[],
+    operationId?: string,
+    awaitFirstAdmission?: boolean,
+    demonstrationLabel?: string,
+    traceContext?: JobTraceContext,
   ) {
     return Effect.suspend(() => {
       const token = heldLeaseToken();
@@ -1359,15 +1399,17 @@ export function createStationConnection(
       return submitSequence(
         {
           lease_token: token,
-          action_sequence,
+          job,
+          await_first_admission: awaitFirstAdmission,
+          demonstration_label: demonstrationLabel,
+          trace_context: traceContext,
           ...(captureCameras?.length
             ? { capture_cameras: captureCameras }
             : {}),
         },
         (submission) =>
-          api.startActionSequenceHttp(
-            apiSchemas.shape.ActionSequenceStartRequest.parse(submission),
-          ),
+          api.startJobHttp(apiSchemas.shape.StartJobRequest.parse(submission)),
+        operationId,
       );
     });
   }
@@ -1405,7 +1447,7 @@ export function createStationConnection(
         attempt(requireCurrentLease).pipe(
           Effect.andThen(request),
           Effect.mapError((error) =>
-            error instanceof StationHttpError && error.status === 403
+            error instanceof RuaHttpError && error.status === 403
               ? new LeaseLostError()
               : error,
           ),
@@ -1436,10 +1478,10 @@ export function createStationConnection(
       cancelOperation(operationId) {
         return runLeasedRequest(
           Effect.gen(function* () {
-            const { id: station_instance_id } = yield* api.getStationInstance();
+            const { id: server_instance_id } = yield* api.getStationInstance();
             yield* attempt(requireCurrentLease);
             yield* api.cancelOperationHttp(operationId, {
-              station_instance_id,
+              server_instance_id,
               lease_token: token,
             });
           }),
@@ -1448,14 +1490,30 @@ export function createStationConnection(
       updateStreamGoal(operationId, goal, signal) {
         return runLeasedRequest(
           Effect.gen(function* () {
-            const { id: station_instance_id } = yield* api.getStationInstance();
+            const { id: server_instance_id } = yield* api.getStationInstance();
             yield* attempt(requireCurrentLease);
             const answer = yield* api.updateStreamGoalHttp(operationId, {
               ...goal,
-              station_instance_id,
+              server_instance_id,
               lease_token: token,
               expected_revision: goal.expected_revision ?? null,
               gripper_opening: goal.gripper_opening ?? null,
+            });
+            return yield* attempt(() =>
+              parseCommandAnswer(operationId, answer),
+            );
+          }),
+          signal,
+        );
+      },
+      finishStream(operationId, signal) {
+        return runLeasedRequest(
+          Effect.gen(function* () {
+            const { id: server_instance_id } = yield* api.getStationInstance();
+            yield* attempt(requireCurrentLease);
+            const answer = yield* api.finishStreamHttp(operationId, {
+              server_instance_id,
+              lease_token: token,
             });
             return yield* attempt(() =>
               parseCommandAnswer(operationId, answer),
@@ -1491,63 +1549,71 @@ export function createStationConnection(
         requireCurrentLease();
         return runGroup(...args);
       },
-      async startCompiledSequence(
-        compilationId,
-        expectedRevisions,
-        continuation,
-      ) {
+      async startCompiledJob(compilationId, expectedRevisions, continuation) {
         return (
-          await lease.startCompiledExecution(
+          await lease.startCompiledJobExecution(
             compilationId,
             expectedRevisions,
             continuation,
           )
         ).id;
       },
-      async startCompiledExecution(
+      async startCompiledJobExecution(
         compilationId,
         expectedRevisions = {},
         continuation,
+        traceContext,
       ) {
         return runLeasedRequest(
           submitSequence(
             {
               compilation_id: compilationId,
               continuation: continuation ?? null,
+              trace_context: jobTraceContext(traceContext),
               lease_token: token,
               expected_revisions: expectedRevisions,
             },
             (submission) =>
-              api.runCompiledSequenceHttp(
-                apiSchemas.shape.RunCompiledProgramRequest.parse(submission),
+              api.runCompiledJobHttp(
+                apiSchemas.shape.RunCompiledJobRequest.parse(submission),
               ),
           ),
         );
       },
-      async startActionSequence(actionSequence, captureCameras) {
-        return (
-          await lease.startSequenceExecution(actionSequence, captureCameras)
-        ).id;
+      async startJob(job, captureCameras) {
+        return (await lease.startJobExecution(job, captureCameras)).id;
       },
-      startSequenceExecution(actionSequence, captureCameras) {
+      startJobExecution(job, captureCameras, options) {
         return runLeasedRequest(
-          startActionSequence(actionSequence, captureCameras),
+          startJob(
+            job,
+            captureCameras,
+            options?.operationId,
+            options?.awaitFirstAdmission,
+            options?.demonstrationLabel,
+            jobTraceContext(options?.traceContext),
+          ),
+          options?.signal,
         );
       },
-      continueSequenceExecution(priorExecutionId, remaining, captureCameras) {
+      continueJobExecution(
+        priorExecutionId,
+        remaining,
+        captureCameras,
+        traceContext,
+      ) {
         return runLeasedRequest(
           submitSequence(
             {
               lease_token: token,
               prior_execution_id: priorExecutionId,
               remaining,
+              trace_context: jobTraceContext(traceContext),
               capture_cameras: captureCameras ? [...captureCameras] : undefined,
             },
             (submission) =>
-              api.continueActionSequenceHttp(
-                apiSchemas.shape.ActionSequenceContinueRequest.parse(
-                  submission,
-                ),
+              api.continueJobHttp(
+                apiSchemas.shape.ContinueJobRequest.parse(submission),
               ),
           ),
         );
@@ -1603,14 +1669,12 @@ export function createStationConnection(
     return lease;
   }
 
-  const previewPoses = (
-    body: Parameters<StationConnection["previewPoses"]>[0],
-  ) =>
+  const previewPoses = (body: Parameters<RuaClient["previewPoses"]>[0]) =>
     attempt(() => apiSchemas.shape.PosePreviewBatchRequest.parse(body)).pipe(
       Effect.flatMap(api.previewPoses),
     );
 
-  const connection: StationConnection = {
+  const connection: RuaClient = {
     baseUrl,
     start: connect,
     close: () => {
@@ -1625,21 +1689,18 @@ export function createStationConnection(
       ),
     getOperation: (operationId) =>
       runStationEffect(api.getOperation(operationId), requestSignal()),
-    getActionSequence: (id) =>
-      runStationEffect(api.getActionSequence(id), requestSignal()),
-    getSequenceCameraHistory: (id, signal) =>
-      runStationEffect(api.getSequenceCameraHistory(id), requestSignal(signal)),
-    async waitForActionSequence(actionSequenceId, options = {}) {
+    inspectRun: (id) => runStationEffect(api.inspectRun(id), requestSignal()),
+    getJobCameraHistory: (id, signal) =>
+      runStationEffect(api.getJobCameraHistory(id), requestSignal(signal)),
+    async waitForJobRun(jobRunId, options = {}) {
       const { signal, timeoutMilliseconds } = options;
       if (
         timeoutMilliseconds !== undefined &&
         (!Number.isFinite(timeoutMilliseconds) ||
           timeoutMilliseconds > 4_294_967_295)
       )
-        throw new RangeError("Invalid action sequence timeout");
-      const completion = waitForCompletion(
-        api.waitActionSequenceCompletion(actionSequenceId),
-      );
+        throw new RangeError("Invalid job timeout");
+      const completion = waitForCompletion(api.waitJobRunCompletion(jobRunId));
       const wait =
         timeoutMilliseconds === undefined
           ? completion
@@ -1648,24 +1709,24 @@ export function createStationConnection(
                 duration: Math.max(0, Math.trunc(timeoutMilliseconds)),
                 orElse: () =>
                   Effect.fail(
-                    new StationTimeoutError(
-                      `Timed out waiting for action sequence ${actionSequenceId}`,
+                    new RuaTimeoutError(
+                      `Timed out waiting for job ${jobRunId}`,
                     ),
                   ),
               }),
             );
       return runStationEffect(wait, requestSignal(signal));
     },
-    cancelActionSequence: (id) =>
+    cancelJobRun: (id) =>
       runStationEffect(
-        ignoreHttpStatus(api.cancelActionSequenceHttp(id), 404),
+        ignoreHttpStatus(api.cancelJobRunHttp(id), 404),
         requestSignal(),
       ),
-    onActionSequence(listener) {
-      actionSequenceListeners.add(listener);
-      if (latestActionSequence !== undefined) listener(latestActionSequence);
+    onJobRun(listener) {
+      jobRunListeners.add(listener);
+      if (latestJobRun !== undefined) listener(latestJobRun);
       return () => {
-        actionSequenceListeners.delete(listener);
+        jobRunListeners.delete(listener);
       };
     },
     preview: (arm, pose) =>
@@ -1684,7 +1745,7 @@ export function createStationConnection(
           const result = response.results[0];
           if (!result)
             return yield* Effect.fail(
-              new StationConnectionError("Preview result is missing"),
+              new RuaConnectionError("Preview result is missing"),
             );
           const message = yield* attempt(() =>
             serverMessageSchema.parse({
@@ -1695,28 +1756,31 @@ export function createStationConnection(
           );
           if (message.kind !== "preview_answer")
             return yield* Effect.fail(
-              new StationConnectionError("Unexpected preview result"),
+              new RuaConnectionError("Unexpected preview result"),
             );
           return message.answer;
         }),
         requestSignal(),
       ),
-    compileActionSequence: (source) =>
+    compileJob: (source) =>
       runStationEffect(
-        attempt(() =>
-          apiSchemas.shape.ActionSequenceRequest.parse(source),
-        ).pipe(Effect.flatMap(api.compileActionSequence)),
+        attempt(() => apiSchemas.shape.Job.parse(source)).pipe(
+          Effect.flatMap(api.compileJob),
+        ),
         requestSignal(),
       ),
-    importCompilation: (artifact) =>
+    importCompiledJob: (artifact) =>
       runStationEffect(
-        attempt(() =>
-          apiSchemas.shape.CompilationArtifact.parse(artifact),
-        ).pipe(Effect.flatMap(api.importCompilation)),
+        attempt(() => apiSchemas.shape.CompiledJob.parse(artifact)).pipe(
+          Effect.flatMap(api.importCompiledJob),
+        ),
         requestSignal(),
       ),
-    inspectCompilation: (id) =>
-      runStationEffect(api.inspectCompilation(id), requestSignal()),
+    inspectCompiledJob: (id) =>
+      runStationEffect(api.inspectCompiledJob(id), requestSignal()),
+    describeRobot: () => runStationEffect(api.describeRobot(), requestSignal()),
+    inspectExecutionTrace: (runId) =>
+      runStationEffect(api.inspectExecutionTrace(runId), requestSignal()),
     previewPoses: (body, signal) =>
       runStationEffect(previewPoses(body), requestSignal(signal)),
     acquireLease: (label, leaseOptions = {}) =>
@@ -1731,7 +1795,7 @@ export function createStationConnection(
           yield* retryOperationEffect(
             api.revokeLeaseHttp({
               request_id: newOperationId(),
-              station_instance_id: instance.id,
+              server_instance_id: instance.id,
             }),
           );
           if (token !== null) dispatch({ kind: "lose_lease", token });
@@ -1767,6 +1831,23 @@ export function createStationConnection(
     recordRunEvent(event) {
       reportTelemetry(api.recordRunEventHttp(event));
     },
+    recordAgentHistoryEvent: (event) =>
+      runStationEffect(
+        retryOperationEffect(
+          api.recordAgentHistoryEventHttp(structuredClone(event)),
+        ),
+        requestSignal(),
+      ),
+    readTaskHistoryEvents: (taskId, after = "0") =>
+      runStationEffect(
+        api.readTaskHistoryEvents(taskId, after),
+        requestSignal(),
+      ),
+    searchHistory: (query) =>
+      runStationEffect(
+        api.searchHistory(apiSchemas.shape.HistoryQuery.parse(query)),
+        requestSignal(),
+      ),
     recordRunSpans(spans) {
       reportTelemetry(
         attempt(() => apiSchemas.shape.RunSpansRequest.parse({ spans })).pipe(

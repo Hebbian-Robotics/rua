@@ -91,9 +91,9 @@ export function SettingsPage({
             </p>
           ))
         ) : (
-          <p>Connect to a station to see its arm controllers.</p>
+          <p>Connect to the RUA server to see the arm controllers.</p>
         )}
-        <p>Controllers are configured in the station profile.</p>
+        <p>Controllers are configured in the robot profile.</p>
       </Card>
       <Card className="my-4 gap-2 p-5">
         <details>

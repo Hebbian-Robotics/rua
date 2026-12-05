@@ -1,6 +1,6 @@
 # RUA TypeScript SDK
 
-Use the RUA TypeScript SDK to read robot state and control a running station
+Use the RUA TypeScript SDK to read robot state and control a running server
 from a browser or Node.js.
 Install a released version with `pnpm add hebbian-rua`.
 Use ordinary Promises, callbacks, and `AbortSignal` with the public API.
@@ -8,7 +8,7 @@ The SDK manages its Effect runtime internally.
 Use the [motion unit converters](../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
 
-## Read station state
+## Read robot state
 
 Use Node.js 24 and the pnpm version pinned in the root `package.json`.
 From the checkout root, install dependencies with `pnpm install --frozen-lockfile`.
@@ -16,14 +16,14 @@ The snippet and runnable TypeScript examples use the published SDK pinned in
 their package manifests. See [Package builds](#package-builds) to try SDK changes
 from this checkout.
 
-To read state without moving the robot, start a station
+To read state without moving the robot, start a server
 ([MuJoCo quickstart](../docs/simulation.md) or [hardware setup](../docs/getting-started.md)).
 Save the following as `read-state.ts` in the checkout root:
 
 ```ts
-import { createStationConnection } from "hebbian-rua";
+import { createRuaClient } from "hebbian-rua";
 
-const connection = createStationConnection("http://127.0.0.1:8792", "agent");
+const connection = createRuaClient("http://127.0.0.1:8792", "agent");
 connection.start();
 
 try {
@@ -36,24 +36,24 @@ try {
 
 Run it with `pnpm exec tsx --conditions=development read-state.ts`.
 
-## Run an action sequence
+## Run a job
 
-Start a station from this checkout and enable the arm before running this
+Start a server from this checkout and enable the arm before running this
 example. If you use the viewer, [enable the arm in Agent mode](../docs/getting-started.md#enable-the-arm-in-agent-mode)
 so the example can acquire its own lease.
 
 ```ts
-import { createStationConnection } from "hebbian-rua";
+import { createRuaClient } from "hebbian-rua";
 
 const server = "http://127.0.0.1:8792";
-const connection = createStationConnection(server, "agent");
+const connection = createRuaClient(server, "agent");
 connection.start();
 
 let lease: Awaited<ReturnType<typeof connection.acquireLease>> | undefined;
 try {
   // Motion exists only on the lease; throws LeaseHeldElsewhereError when someone else holds it.
   lease = await connection.acquireLease("my program");
-  const execution = await lease.startSequenceExecution({
+  const execution = await lease.startJobExecution({
     steps: [
       { arms: { arm: { goal: { kind: "joints", joints: [0, 0, 0, 0, 0] }, gripper_opening: 1 } } },
     ],
@@ -69,24 +69,27 @@ try {
 }
 ```
 
-Use targets appropriate for your arm and workspace. A completed action sequence
+Use targets appropriate for your arm and workspace. A completed job
 reached its planned targets; a stopped result explains why it ended. If a
-dropped connection prevents lease renewal, the station stops the sequence
+dropped connection prevents lease renewal, the server stops the job
 when the lease expires. See the
 [control model](../docs/control-model.md) for lease and interruption behavior.
 
 Pass `signal` or `timeoutMilliseconds` to `execution.wait()` to bound the
-client's wait. To stop a running sequence, call `execution.cancel()` and wait for a terminal result before submitting another move.
+client's wait. To stop a running job, call `execution.cancel()` and wait for a terminal result before submitting another move.
+
+Use `connection.inspectExecutionTrace(runId)` to read the durable trace after
+reconnecting.
 
 ## Compile before running
 
-Ordinary sequences compile automatically. Advanced callers can inspect first:
+Jobs compile automatically on submission. You can compile first to inspect the artifact:
 
 ```ts
-const outcome = await connection.compileActionSequence(source);
+const outcome = await connection.compileJob(source);
 if (outcome.kind === "compiled") {
   console.log(outcome.artifact.compiled);
-  const execution = await lease.startCompiledExecution(
+  const execution = await lease.startCompiledJobExecution(
     outcome.artifact.compilation_id,
   );
   const result = await execution.wait();
@@ -96,56 +99,56 @@ if (outcome.kind === "compiled") {
 }
 ```
 
-Here `source` has the same shape passed to `startActionSequence`, and `lease`
+Here `source` has the same shape passed to `startJob`, and `lease`
 is a current lease handle. Compilation needs no lease; running still requires an
-enabled arm and live admission checks. `connection.inspectCompilation(id)` retrieves
+enabled arm and live admission checks. `connection.inspectCompiledJob(id)` retrieves
 a retained artifact; save its JSON for portable export and load it with
-`connection.importCompilation(artifact)`. An optional third argument to
-`lease.startCompiledExecution` supplies `{ prior_execution_id, next_step }` for
+`connection.importCompiledJob(artifact)`. An optional third argument to
+`lease.startCompiledJobExecution` supplies `{ prior_execution_id, next_step }` for
 explicit continuation. See [compilation and artifact semantics](../docs/control-model.md#compile-before-running).
 
 ## Model-facing tools
 
-`createRobotTools` defaults to `action_sequence`, `preview_pose`, `observe` and
-immediate `stop`. A single-arm sequence schema supplies the configured arm
+`createRobotTools` defaults to `run_job`, `preview_pose`, `observe_robot` and
+immediate `stop`. A single-arm job schema supplies the configured arm
 implicitly. You can use these defaults without a mapping.
 To restrict the model to pose and gripper actions:
 
 ```ts
 const robot = createRobotTools({ connection, lease, arm: "arm" })
-  .mapTools(filterSequenceActions((action) => action !== "joints"));
+  .mapTools(filterJobActions((action) => action !== "joints"));
 ```
 
 `mapTools` receives typed capability definitions and returns a new view sharing
 its connection and lease. Mappings compose in order, and definitions retain the
-order returned by the mapping. Filtering sequence actions regenerates both the schema
+order returned by the mapping. Filtering job actions regenerates both the schema
 and accepted arguments. The original view stays unchanged. Close the shared
 views only when finished using them.
 
-A custom transformation can change an `action_sequence` capability's `scope` to
+A custom transformation can change an `run_job` capability's `scope` to
 `{ kind: "named", arms: ["left", "right"] }`. Named arms in a step are admitted
 together, including their grippers; steps run sequentially.
 
 To replace the default mapping, return a selection from
 `allRobotToolCapabilities()`, including standalone `move_arms`,
-`set_arm_gripper` or `rehome` when wanted. To restore the sequence-based preset,
+`set_arm_gripper` or `rehome` when wanted. To restore the job preset,
 return `defaultRobotToolMapping(allRobotToolCapabilities())` from the mapping.
 Individual SDK methods are unchanged. Model arguments
-use millimeters and degrees; station SDK arguments use meters and radians.
+use millimeters and degrees; server SDK arguments use meters and radians.
 
-## The station connection
+## The server connection
 
-`createStationConnection(url, holder, { runAfter })` sends requests over HTTP and
-receives state through the station's event stream. It reconnects immediately,
-then backs off from 100 ms to a 1 s cap, using the last station event cursor. If
-that cursor is outside retained history, the station sends a fresh snapshot on the reconnect request;
+`createRuaClient(url, holder, { runAfter })` sends requests over HTTP and
+receives state through the server's event stream. It reconnects immediately,
+then backs off from 100 ms to a 1 s cap, using the last server event cursor. If
+that cursor is outside retained history, the server sends a fresh snapshot on the reconnect request;
 it cannot recover every missed event. Command submissions retry transport failures
-for up to 30 seconds with the same operation ID and station instance ID, so the
-station can recognize a repeated submission. A failed request does not by itself
-establish whether the station acted; inspect the resulting state before deciding
-what to do next. An operation request that times out throws `StationTimeoutError`.
+for up to 30 seconds with the same operation ID and server instance ID, so the
+server can recognize a repeated submission. A failed request does not by itself
+establish whether the server acted; inspect the resulting state before deciding
+what to do next. An operation request that times out throws `RuaTimeoutError`.
 Supply an operation ID when submitting if you need to check its outcome after a timeout.
-`waitUntilConnected()` rejects when the station refuses the connection.
+`waitUntilConnected()` rejects when the server refuses the connection.
 `close()` interrupts requests and waits owned by the connection, discards queued
 telemetry, and attempts to release its lease. Call `start()` to reopen it.
 
@@ -154,26 +157,26 @@ telemetry, and attempts to release its lease. Call `start()` to reopen it.
   has the ones that move the arm (`moveToJoints(joints, maxJointSpeed?)`, `rehome()`,
   `moveToPose(..)`, `setGripper(opening)`, ...). Both are generated from the contracts
   (`armPowerCommands(send)` and `armMotionCommands(send)`, where `send` is any function
-  taking a `StationCommand`) and run to the outcome; pass `{ waitForOutcome: false }`
-  to resolve once the station accepts the command. Pass `{ signal }` to request cancellation
+  taking a `RobotCommand`) and run to the outcome; pass `{ waitForOutcome: false }`
+  to resolve once the server accepts the command. Pass `{ signal }` to request cancellation
   of that operation on abort. Pass `operationId` from `newOperationId()` to keep
   a handle for `getOperation`, `lease.updateStreamGoal` or `lease.cancelOperation`.
-- By default, the lease's `runCommand` and `runGroup` wait for the station's
+- By default, the lease's `runCommand` and `runGroup` wait for the server's
   terminal records. While the event stream is connected, they also wait for
-  the station's completion event sequence to reach the state cache. If the
+  the server's completion event sequence to reach the state cache. If the
   stream disconnects, they can return the terminal records before the cache
   reflects the result. An aborted `AbortSignal` requests cancellation of that
   operation in the background. See
   [SDK recovery behavior](../docs/reference.md#sdk-recovery-behavior).
 - `waitForState(predicate)` returns the first state frame that satisfies it, checking
-  the latest first; `StationTimeoutError` after 30 s. `state()` waits up to 10 s for
+  the latest first; `RuaTimeoutError` after 30 s. `state()` waits up to 10 s for
   the first frame.
 - `acquireLease(label, { requiredCameras, onInterruption })` gets the lease when no
   one holds it and returns the `Lease` handle (throwing `LeaseHeldElsewhereError`,
   which names the holder, otherwise); `takeLease` takes it from the holder;
   `lease.return()` gives it back and `onLeaseLost` reports a lease that ended
   otherwise. A background renewal that exceeds its renewal interval is treated
-  as lease loss. `revokeLease()` ends whoever holds it and resolves once the station
+  as lease loss. `revokeLease()` ends whoever holds it and resolves once the server
   reports no holder. The lease needs no powered arm. See
   [the control model](../docs/control-model.md).
 - `lease.runCommand(arm, command, expectedRevision)` and `lease.runGroup(command, expectedRevisions)`
@@ -185,20 +188,20 @@ telemetry, and attempts to release its lease. Call `start()` to reopen it.
   once the lease changes.
 - `onRunRecord` delivers a model loop's run events, spans and resyncs, each
   record once; `recordRunEvent` and `recordRunSpans` report them.
-- `createStationHttpClient({ stationUrl, mediaUrl })` lists cameras, fetches
+- `createRuaHttpClient({ serverUrl, mediaUrl })` lists cameras, fetches
   snapshots, creates phone invites and lists or downloads traces (gzip bytes as served).
-  Direct camera requests use the station URL unless `mediaUrl` is set.
+  Direct camera requests use the server URL unless `mediaUrl` is set.
   Both URLs may carry a path prefix (`https://host/rua`), which the SDK keeps
   on every route, including the event stream.
-  `createRobotTools` uses the station’s observation route and retrieves
-  sequence image history from the station by execution ID. See
-  [sequence image history](../docs/model-output.md#images-during-action-sequences).
+  `createRobotTools` uses the server’s observation route and retrieves
+  job image history from the server by execution ID. See
+  [job image history](../docs/model-output.md#images-during-jobs).
 
-Errors: `StationConnectionError`, `StationTimeoutError`, `StationRefusedError` (a
-message the station could not act on), `LeaseHeldElsewhereError` and
-`StationHttpError` (`status`, `body`). A refused or unfinished command is reported
+Errors: `RuaConnectionError`, `RuaTimeoutError`, `CommandRefusedError` (a
+message the server could not act on), `LeaseHeldElsewhereError` and
+`RuaHttpError` (`status`, `body`). A refused or unfinished command is reported
 in the answer's records, not thrown. Timeouts: 10 s to connect, 30 s for a reply, an
-awaited state and every HTTP request. The station defaults to `http://127.0.0.1:8792`.
+awaited state and every HTTP request. The server defaults to `http://127.0.0.1:8792`.
 The direct media address defaults to `http://127.0.0.1:8781`.
 
 ## Write a model loop
@@ -219,13 +222,13 @@ arguments }` with parsed JSON arguments. Model inputs use `position_mm`,
 `joints_degrees`, and `max_joint_speed_degrees_per_second`. `data` retains full SI
 payloads; `text` and `modelData` provide the selected model view. Preview candidates contain only a `pose`; results follow input order
 without IDs or labels. The adapter generates transport IDs internally. The SDK
-executes calls concurrently and returns results in input order. The station
+executes calls concurrently and returns results in input order. The server
 evaluates each submitted action against current control and admission state. An
-`observe` defaults to current state in `data` and labelled JPEGs in `cameras`.
-Call it with `{ source: "last_sequence" }` to retrieve retained sequence images
+`observe_robot` defaults to current state in `data` and labelled JPEGs in `cameras`.
+Call it with `{ source: "last_job_run" }` to retrieve retained job images
 and timing metadata instead. Automatic `await robot.observe()` calls always
 return current views. If you own the provider integration, attach tool-result
-`cameras` as image inputs alongside their labels. See [sequence history](../docs/model-output.md#images-during-action-sequences)
+`cameras` as image inputs alongside their labels. See [job history](../docs/model-output.md#images-during-jobs)
 for capture and retention limits.
 For an existing connected `connection` and acquired `lease`:
 
@@ -234,18 +237,18 @@ const robot = createRobotTools({
   connection,
   lease,
   arm: "arm",
-  descriptions: { action_sequence: "Execute ordered robot actions." },
+  descriptions: { run_job: "Execute ordered robot actions." },
 });
 const definitions = robot.tools;
 const context = await robot.context();
 const results = await robot.execute([
-  { id: "1", name: "action_sequence", arguments: { steps: [{ gripper_opening: 0.5 }] } },
+  { id: "1", name: "run_job", arguments: { steps: [{ gripper_opening: 0.5 }] } },
 ]);
 console.log(definitions, context, results[0]?.data);
 robot.close();
 ```
 
-Acquire the lease before using `observeWhenReady()`. The station waits for arm
+Acquire the lease before using `observeWhenReady()`. The server waits for arm
 recovery and fresh required camera frames under that lease. Call `robot.close()` when finished to
 remove its lease-loss listener. Interrupted commands do not resume; the next model
 turn receives a fresh observation and decides what to do.
@@ -255,13 +258,13 @@ throws `ArmRecoveryEndedError` (arm disabled or faulted) or `LeaseLostError`;
 `waitForArmRecovery()` waits for a recovered hold with no interlock and returns false when
 the arm faulted; `execute(calls, revisions, wrap)` sends each arm's observed revision as
 `expected_revision`, and lets `wrap(call, run)` surround each call
-(for a trace span) and hand `run` the W3C `TraceContext` that parents the station's command span
+(for a trace span) and hand `run` the W3C `TraceContext` that parents the server's command span
 (`runCommand` and `runGroup` take it as their last argument).
 
 ### Raw results and model views
 
 The default formatter already gives the model concise state and motion outcomes.
-Tool results retain complete station payloads in original SI units, available as
+Tool results retain complete server payloads in original SI units, available as
 `result.data` without changing that formatter. Customize presentation only when
 your task needs a different view; see
 [model output](../docs/model-output.md#choose-what-the-model-sees) for the language-specific
@@ -301,6 +304,6 @@ archive uses the compiled entry point. SDK tests in the workspace continue to
 exercise the SDK under development. Run `pnpm test:package` to pack, install,
 import and typecheck the SDK in a temporary consumer outside the workspace.
 
-The in-repo viewer and TypeScript agent use the workspace SDK so their station
+The in-repo viewer and TypeScript agent use the workspace SDK so their server
 contract matches the checkout. Outside the workspace, install a published
 release or the packed archive above.

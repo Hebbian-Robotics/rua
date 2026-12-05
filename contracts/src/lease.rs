@@ -45,7 +45,7 @@ pub struct LeaseAcquireRequest {
     /// Caller-generated UUID v4, reused when retrying this acquisition.
     pub request_id: String,
     /// The station process observed before this acquisition was created.
-    pub station_instance_id: String,
+    pub server_instance_id: String,
     pub request: LeaseRequest,
     #[serde(default)]
     pub take: bool,
@@ -56,7 +56,7 @@ pub struct LeaseAcquireRequest {
 #[serde(deny_unknown_fields)]
 pub struct LeaseRevokeRequest {
     pub request_id: String,
-    pub station_instance_id: String,
+    pub server_instance_id: String,
 }
 
 /// Why the station could not acquire or revoke a lease.

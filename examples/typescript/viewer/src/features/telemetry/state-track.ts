@@ -1,8 +1,8 @@
-import type { StationState } from "hebbian-rua";
+import type { RobotState } from "hebbian-rua";
 
 export interface ArmTrack {
   arm: string;
-  basePose: StationState["arms"][number]["base_pose"];
+  basePose: RobotState["arms"][number]["base_pose"];
 
   measuredJoints: (number | null)[][];
   commandedJoints: (number | null)[][];

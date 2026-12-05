@@ -5,9 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use hebbian_contracts::{
-    ActionSequenceRequest, CompilationTarget, RunEvent, ServerMessage, TraceSpan,
-};
+use hebbian_contracts::{CompilationTarget, Job, RunEvent, ServerMessage, TraceSpan};
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
@@ -31,8 +29,10 @@ pub(super) struct SnapshotSubscription {
 
 pub(super) struct StationHttpState {
     shutdown_requested: Arc<AtomicBool>,
-    pub(super) sequence_cameras: OnceLock<super::SequenceCameraSource>,
-    pub(super) sequence_images: super::sequence_images::SequenceImages,
+    pub(super) job_cameras: OnceLock<super::JobCameraSource>,
+    pub(super) camera_inventory: OnceLock<super::http::CameraInventorySource>,
+    pub(super) job_history: OnceLock<super::job_history::JobHistory>,
+    pub(super) job_images: super::job_images::JobImages,
     programs: ProgramStore,
     compilation_targets: OnceLock<Result<BTreeMap<String, CompilationTarget>, String>>,
     pub(super) trace_directories: Vec<PathBuf>,
@@ -54,12 +54,14 @@ impl StationHttpState {
         telemetry: Arc<dyn RunTelemetry>,
     ) -> Self {
         let events = Arc::new(EventJournal::default());
-        let sequence_images = super::sequence_images::SequenceImages::default();
-        sequence_images.start_cleanup(runtime);
+        let job_images = super::job_images::JobImages::default();
+        job_images.start_cleanup(runtime);
         Self {
             shutdown_requested,
-            sequence_cameras: OnceLock::new(),
-            sequence_images,
+            job_cameras: OnceLock::new(),
+            camera_inventory: OnceLock::new(),
+            job_history: OnceLock::new(),
+            job_images,
             programs: ProgramStore::default(),
             compilation_targets: OnceLock::new(),
             trace_directories,
@@ -216,7 +218,7 @@ impl StationHttpState {
 
     pub(super) fn compile_program(
         &self,
-        source: ActionSequenceRequest,
+        source: Job,
         retention: CompilationRetention,
     ) -> anyhow::Result<ProgramCompilation> {
         let targets = self.compilation_targets().map_err(anyhow::Error::msg)?;
@@ -238,8 +240,10 @@ impl StationHttpState {
         }
     }
 
-    fn compilation_targets(&self) -> Result<&BTreeMap<String, CompilationTarget>, String> {
-        let arms = self.arms().ok_or("Station arms are not ready")?;
+    pub(super) fn compilation_targets(
+        &self,
+    ) -> Result<&BTreeMap<String, CompilationTarget>, String> {
+        let arms = self.arms().ok_or("Robot arms are not ready")?;
         self.compilation_targets
             .get_or_init(|| {
                 super::programs::station_targets(arms).map_err(|error| error.to_string())
@@ -255,12 +259,12 @@ impl StationHttpState {
 
     pub(super) fn require_station_instance(
         &self,
-        station_instance_id: &str,
+        server_instance_id: &str,
     ) -> Result<(), (StatusCode, String)> {
-        if station_instance_id != self.instance_id {
+        if server_instance_id != self.instance_id {
             return Err((
                 StatusCode::CONFLICT,
-                "Station instance changed; request outcome is unknown".to_owned(),
+                "Server instance changed; request outcome is unknown".to_owned(),
             ));
         }
         Ok(())
@@ -276,10 +280,10 @@ impl StationHttpState {
 
     pub(super) fn validate_submission_id(
         &self,
-        station_instance_id: &str,
+        server_instance_id: &str,
         request_id: &str,
     ) -> Result<Uuid, (StatusCode, String)> {
-        self.require_station_instance(station_instance_id)?;
+        self.require_station_instance(server_instance_id)?;
         let id = Uuid::parse_str(request_id).map_err(|_| {
             (
                 StatusCode::BAD_REQUEST,

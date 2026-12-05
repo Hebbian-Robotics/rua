@@ -1,4 +1,4 @@
-import type { LiveRun, StationState } from "hebbian-rua";
+import type { LiveRun, RobotState } from "hebbian-rua";
 import { commandPlan, commandWasLimited } from "hebbian-rua";
 import { BotIcon, HandIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import {
@@ -26,6 +26,7 @@ import { ArmControl } from "../features/control/arm-control.js";
 import { controlModeLockReason } from "../features/control/control-mode.js";
 import { ControllerRecovery } from "../features/control/controller-recovery.js";
 import { ManualControl } from "../features/control/manual-control.js";
+import { HistoryPanel } from "../features/history/history-panel.js";
 import {
   RobotScene,
   type SceneProjection,
@@ -56,7 +57,7 @@ const CONTROL_MODE_KEY = "hebbian-viewer-control-mode:v1";
 const EMPTY_SPANS: LiveRun["spans"] = [];
 const noSeek = (): void => {};
 
-function RecoveryControls({ state }: { state: StationState | null }) {
+function RecoveryControls({ state }: { state: RobotState | null }) {
   const [messages, setMessages] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<string | null>(null);
   async function recover(armName: string): Promise<void> {
@@ -472,7 +473,7 @@ export function WorkspaceApp({
                       Plug the wrist camera into the station laptop. The station
                       detects the arm’s registered wrist camera automatically.
                       To use a different camera, run{" "}
-                      <code>rua camera-devices</code> on the station and pass{" "}
+                      <code>rua camera-devices</code> on the RUA server and pass{" "}
                       <code>--camera wrist=DEVICE</code> at startup.
                     </p>
                   </div>
@@ -492,14 +493,14 @@ export function WorkspaceApp({
                 <Alert role="status" variant="destructive">
                   <TriangleAlertIcon aria-hidden="true" />
                   <p className="m-0">
-                    <strong>Local camera fallback.</strong> The station was
+                    <strong>Local camera fallback.</strong> The server was
                     started with <code>--local-only-no-remote-cameras</code>,
                     which is only for when LiveKit is unavailable. Prefer
                     LiveKit whenever possible: set <code>LIVEKIT_URL</code>,{" "}
                     <code>LIVEKIT_API_KEY</code>, and{" "}
-                    <code>LIVEKIT_API_SECRET</code> on the station for LiveKit
-                    Cloud or a local <code>livekit-server</code>, then restart
-                    it without that flag.
+                    <code>LIVEKIT_API_SECRET</code> on the RUA server for
+                    LiveKit Cloud or a local <code>livekit-server</code>, then
+                    restart it without that flag.
                   </p>
                 </Alert>
               )}
@@ -643,7 +644,7 @@ export function WorkspaceApp({
                 />
               ) : (
                 <p className="manual-unavailable">
-                  Connect to the station to use manual controls.
+                  Connect to the RUA server to use manual controls.
                 </p>
               )}
             </div>
@@ -679,6 +680,7 @@ export function WorkspaceApp({
             live
           />
         </details>
+        <HistoryPanel />
       </main>
       {page === "settings" && (
         <SettingsPage

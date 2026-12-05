@@ -3,7 +3,7 @@
 Build a loop that gives an LLM robot state and camera images, lets it choose
 robot tools, then feeds the outcomes back into its next turn. Your application
 owns the model and decides when to stop. RUA supplies the SDK and executes
-commands and action sequences under a lease.
+commands and jobs under a lease.
 
 - Start with the [Python agent](../examples/python/README.md#run-an-agent) or
   [TypeScript agent](../examples/typescript/agent/README.md). The
@@ -19,7 +19,7 @@ camera images and formatting across SDKs.
 
 ## Start with a working example
 
-With the station running, start with the Python SDK's
+With the server running, start with the Python SDK's
 [read-only state check](../examples/python/README.md#read-your-arms-state).
 For motion, [hello_robot.py](../examples/python/hello_robot.py) claims control,
 checks the preview, moves to a target and checks the outcome before opening the
@@ -35,7 +35,7 @@ Use `station.holding_lease(...)` to acquire a lease and send motion through
 
 Direct SDK calls use metres and radians on the wire. To construct a command
 from explicitly chosen units, use the SDK's converters. They use the same
-scales as the CLI and model tools and keep the station payload in its native
+scales as the CLI and model tools and keep the server payload in its native
 schema.
 
 In Python, pass the converted values to a normal SDK call:
@@ -101,11 +101,11 @@ snapshot.fault  # str or None
 Camera frames are separate: `await station.camera_names()` and
 `(await station.camera_jpeg(name)).jpeg`. Frames and state are not time-synchronized.
 
-## Run an action sequence
+## Run a job
 
-Use a sequence when the robot should complete several ordered steps before
+Use a job when the robot should complete several ordered steps before
 your application makes its next decision. A normal submission compiles
-automatically. To inspect a program before running, use the
+automatically. To inspect a job before running, use the
 [explicit compilation workflow](control-model.md#compile-before-running).
 
 With the arm named `arm` enabled, submit two joint targets from Python:
@@ -114,23 +114,23 @@ With the arm named `arm` enabled, submit two joint targets from Python:
 import asyncio
 
 from hebbian_rua.client.contract.station_api import (
-    ActionSequenceJointsMovement,
-    ActionSequenceMove,
+    JobJointsGoal,
+    JobMove,
 )
-from hebbian_rua.client.station_client import StationClient
+from hebbian_rua.client.rua_client import RuaClient
 
 
 async def main():
-    async with StationClient() as station:
-        async with station.holding_lease("action sequence example") as lease:
-            result = await lease.arm("arm").run_action_sequence(
+    async with RuaClient() as station:
+        async with station.holding_lease("job example") as lease:
+            result = await lease.arm("arm").run_job(
                 [
-                    ActionSequenceMove(
-                        goal=ActionSequenceJointsMovement(joints=[0.1, 0, 0, 0, 0]),
+                    JobMove(
+                        goal=JobJointsGoal(joints=[0.1, 0, 0, 0, 0]),
                         gripper_opening=1.0,
                     ),
-                    ActionSequenceMove(
-                        goal=ActionSequenceJointsMovement(joints=[0.0, 0, 0, 0, 0])
+                    JobMove(
+                        goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0])
                     ),
                 ]
             )
@@ -141,13 +141,69 @@ asyncio.run(main())
 ```
 
 Use joint positions that are appropriate for your arm and workspace. A completed
-action sequence reports `completed`; a stopped action sequence explains why it stopped.
+job reports `completed`; a stopped job explains why it stopped.
+
+## Link jobs to agent history
+
+Keep calling the model with its native SDK. Record each model turn with
+`client.record_agent_history_event(event)` in Python or
+`connection.recordAgentHistoryEvent(event)` in TypeScript. Give each task and
+turn a stable ID. Save the provider's tool-call IDs with the model response and
+tool results. Record turns that finish without a tool call too.
+
+Pass the same IDs with the job submission. They are SDK request metadata,
+outside the arguments exposed to the model. If a span is active at dispatch,
+RUA propagates its W3C trace context. Supply a `trace` field to override the
+active span.
+
+```python
+from hebbian_rua import JobTraceContext
+
+metadata = JobTraceContext(
+    task_id=task_id, turn_id=turn_id, tool_call_id=model_tool_call.id
+)
+
+execution = await lease.start_job_execution(job, trace_context=metadata)
+```
+
+In a Python tool handler, you can scope metadata to the dispatch block.
+
+```python
+from hebbian_rua import jobs_traced_with
+
+with jobs_traced_with(metadata):
+    execution = await lease.start_job_execution(job)
+```
+
+```typescript
+import { trace } from "@opentelemetry/api";
+
+const tracer = trace.getTracer("robot-app");
+const execution = await tracer.startActiveSpan("run_job", async (span) => {
+  try {
+    return await lease.startJobExecution(job, undefined, {
+      traceContext: {
+        task_id: taskId,
+        turn_id: turnId,
+        tool_call_id: modelToolCall.id,
+      },
+    });
+  } finally {
+    span.end();
+  }
+});
+```
+
+Configure an OpenTelemetry provider and context manager if your app uses
+tracing. Compiled jobs and continuations accept the same metadata. A job
+submitted without it still gets an execution trace and can be inspected on
+its own.
 
 ## With a model: four pieces
 
 `RobotTools(station, lease, arm_name, camera_names)` provides a default set of
 model-facing tools. Use them as provided, filter or combine them with your own
-tools, or build your own toolset using the direct SDK calls above. The station
+tools, or build your own toolset using the direct SDK calls above. The server
 applies the same motion checks to each path. For a structured observation with
 selected arms, camera frames, and arm revisions, use the SDK's capture operation
 over `POST /observations`. You can also read state and cameras separately.
@@ -179,19 +235,19 @@ For interruptions, import `capture_when_ready` from
 `hebbian_rua.client.llm.recovery`. Call `await capture_when_ready(robot)` to wait
 for arm and required-camera recovery and get a fresh capture with the arm's
 revision. Pass that revision as `expected_revision` when executing tools.
-The station refuses commands with `stale_revision` if the arm was interrupted
+The server refuses commands with `stale_revision` if the arm was interrupted
 since the capture. `station.ensure_recording()`
 starts or joins a recording; use `lease.stop_recording()` when the task
 ends so a handover cannot stop the new holder's recording. In TypeScript,
 `robot.observeWhenReady()` returns the capture and each arm's revision, the recording
 client provides `ensure()`, and `lease.stopRecording()` stops it only while the lease is current.
 
-The API docstrings in [station_client.py](../hebbian_rua/client/station_client.py)
+The API docstrings in [rua_client.py](../hebbian_rua/client/rua_client.py)
 and [robot_tools.py](../hebbian_rua/client/llm/robot_tools.py)
 describe behavior at the methods themselves.
 
-The SDK’s default model tools are `action_sequence`, `preview_pose`, `stop`
-and `observe`. The single-arm sequence scope supports pose, joint and gripper
+The SDK’s default model tools are `run_job`, `preview_pose`, `stop`
+and `observe_robot`. The single-arm job scope supports pose, joint and gripper
 actions. Reference agents expose pose and gripper actions and add application
 tools such as `finish`.
 See [optional move timing](control-model.md#optional-move-timing) to request a
@@ -201,10 +257,10 @@ Configure available actions in code; the same configuration constrains both the
 schema and argument parsing:
 
 ```python
-from hebbian_rua import RobotTools, filter_sequence_actions
+from hebbian_rua import RobotTools, filter_job_actions
 
 robot = RobotTools(station, lease, "arm").map_tools(
-    filter_sequence_actions(lambda action: action != "joints")
+    filter_job_actions(lambda action: action != "joints")
 )
 ```
 
@@ -213,28 +269,28 @@ capabilities, and tool definitions preserve the returned order. `map_tools`
 transforms immutable capability definitions and returns a view sharing
 the connection, lease and output formatter. It composes with `with_output_formatter`; neither
 changes the original view. TypeScript provides `mapTools` and
-`filterSequenceActions`; Rust provides `map_tools` with an owned `FnOnce` mapping.
+`filterJobActions`; Rust provides `map_tools` with an owned `FnOnce` mapping.
 
-For multiple arms, replace the sequence capability's scope with
-`NamedArmSequence(("left", "right"))`. Each step then has an `arms` map; every
+For multiple arms, replace the job capability's scope with
+`NamedArmJob(("left", "right"))`. Each step then has an `arms` map; every
 participating goal is planned before the step is admitted together. TypeScript
-uses `{ kind: "named", arms: ["left", "right"] }`; Rust uses `SequenceScope`.
+uses `{ kind: "named", arms: ["left", "right"] }`; Rust uses `JobScope`.
 
 To replace the default mapping, select capabilities from
 `all_robot_tool_capabilities()` (TypeScript: `allRobotToolCapabilities()`), which
 also includes standalone move, gripper and rehome tools. The default mapping
 selects sequences, previews, observation and immediate stop. Individual SDK
 methods remain available regardless of the model catalog. Model speeds use
-degrees per second and are clamped to the profile maximum; SDK station arguments
+degrees per second and are clamped to the profile maximum; SDK server arguments
 use SI units.
 
 ## Host your application
 
-Run your loop where it can reach the station, with its own model credentials
-if needed. A custom planner submits targets through the API. The station and
+Run your loop where it can reach the server, with its own model credentials
+if needed. A custom planner submits targets through the API. The server and
 controller own motion from admission through execution. See [control limits](control-model.md) and the
 [simulator interface](simulators.md) for the plant boundary.
 
-For a browser application, proxy station and recording routes through the
-application's origin. The station API has no configurable browser CORS policy
+For a browser application, proxy server and recording routes through the
+application's origin. The server API has no configurable browser CORS policy
 and assumes a trusted network.

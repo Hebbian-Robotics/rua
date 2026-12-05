@@ -21,6 +21,118 @@ pub struct CameraListing {
     pub available: bool,
 }
 
+/// Configured robot and camera capabilities, independent of live arm feedback.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RobotDescription {
+    pub robot: Option<String>,
+    pub description: Option<String>,
+    pub arms: std::collections::BTreeMap<String, RobotArmCapabilities>,
+    /// An empty list means there are no cameras. Null means the inventory is unavailable.
+    pub cameras: Option<Vec<CameraListing>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RobotArmCapabilities {
+    pub joint_names: Vec<String>,
+    pub joint_count: usize,
+    pub supports_joint_moves: bool,
+    pub supports_pose_moves: bool,
+    pub has_gripper: bool,
+}
+
+/// Submission fields retained in job history.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RecordedJobRequest {
+    Source {
+        job: crate::Job,
+    },
+    Compiled {
+        compilation_id: String,
+        expected_revisions: std::collections::BTreeMap<String, u64>,
+        continuation: Option<crate::JobContinuation>,
+    },
+    Continuation {
+        prior_execution_id: String,
+        remaining: crate::Job,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct JobOperator {
+    pub holder: crate::LeaseHolder,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct JobSubmissionRecord {
+    pub request: RecordedJobRequest,
+    pub operator: Option<JobOperator>,
+    pub demonstration_label: Option<String>,
+    #[serde(default)]
+    pub trace_context: Option<crate::JobTraceContext>,
+}
+
+/// A reference to the recording active when a run entered a saved state.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct JobRecordingReference {
+    pub name: String,
+    pub captured_unix_nano: crate::UnixNanos,
+}
+
+/// Durable submission, compilation, execution outcome, and recording references for one job run.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ExecutionTrace {
+    pub run_id: String,
+    pub server_instance_id: String,
+    pub submitted_unix_nano: crate::UnixNanos,
+    pub submission: Option<JobSubmissionRecord>,
+    pub compilation: Option<crate::CompiledJob>,
+    pub run: Option<crate::JobRun>,
+    pub rejection: Option<String>,
+    pub recordings: Vec<JobRecordingReference>,
+}
+
+/// Search durable task and job history. Text searches task descriptions,
+/// reasoning summaries, operator labels, demonstration labels, and diagnostics.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    pub text: Option<String>,
+    pub task_id: Option<String>,
+    pub model: Option<String>,
+    pub operator: Option<crate::LeaseHolder>,
+    #[serde(default)]
+    pub failures_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryTaskMatch {
+    pub task_id: String,
+    pub description: Option<String>,
+    pub model: Option<String>,
+    pub last_event_unix_nano: crate::UnixNanos,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryJobMatch {
+    pub run_id: String,
+    pub task_id: Option<String>,
+    pub operator: Option<JobOperator>,
+    pub demonstration_label: Option<String>,
+    pub phase: Option<crate::JobRunPhase>,
+    pub rejection: Option<String>,
+    pub submitted_unix_nano: crate::UnixNanos,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryMatches {
+    pub tasks: Vec<HistoryTaskMatch>,
+    pub jobs: Vec<HistoryJobMatch>,
+    /// Further matches exist. Narrow the filters to retrieve a different set.
+    pub truncated: bool,
+}
+
 /// `POST /media/phone-invites`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PhoneInviteRequest {

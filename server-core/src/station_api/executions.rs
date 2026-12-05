@@ -1,12 +1,12 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
-use hebbian_contracts::{ActionSequencePhase, ActionSequenceRecord};
+use hebbian_contracts::{JobRun, JobRunPhase};
 use tokio::sync::watch;
 
 #[derive(Clone)]
 pub(super) struct ExecutionProgress {
-    updates: Arc<watch::Sender<ActionSequenceRecord>>,
+    updates: Arc<watch::Sender<JobRun>>,
 }
 
 pub(super) struct ActiveExecution {
@@ -37,7 +37,7 @@ impl ExecutionRegistry {
         arms: &[&str],
     ) -> Result<(), &'static str> {
         if token.is_some_and(|token| self.owner_has_running_on_arms(token, arms)) {
-            Err("An action sequence is running; cancel or stop it before sending another command")
+            Err("An job is running; cancel or stop it before sending another command")
         } else {
             Ok(())
         }
@@ -50,11 +50,8 @@ impl ExecutionRegistry {
             .any(|active| active.owner == token && active.is_running_on(arms))
     }
 
-    pub(super) fn install(
-        &mut self,
-        action_sequence: ActiveExecution,
-    ) -> Result<(), ExecutionRefusal> {
-        let arms = action_sequence.arms();
+    pub(super) fn install(&mut self, job_run: ActiveExecution) -> Result<(), ExecutionRefusal> {
+        let arms = job_run.arms();
         if self
             .sequences
             .iter()
@@ -72,19 +69,19 @@ impl ExecutionRegistry {
             };
             self.sequences.remove(index);
         }
-        self.sequences.push_back(action_sequence);
+        self.sequences.push_back(job_run);
         Ok(())
     }
 
     #[must_use]
-    pub fn lookup(&self, id: &str) -> Option<ActionSequenceRecord> {
+    pub fn lookup(&self, id: &str) -> Option<JobRun> {
         self.sequences
             .iter()
             .find_map(|active| active.record_for_id(id))
     }
 
     #[must_use]
-    pub fn current(&self) -> Option<watch::Receiver<ActionSequenceRecord>> {
+    pub fn current(&self) -> Option<watch::Receiver<JobRun>> {
         self.sequences.back().map(ActiveExecution::subscribe)
     }
 
@@ -100,13 +97,13 @@ impl ActiveExecution {
     fn is_running(&self) -> bool {
         matches!(
             self.progress.updates.borrow().phase,
-            ActionSequencePhase::Running { .. }
+            JobRunPhase::Running { .. }
         )
     }
 
     fn is_running_on(&self, arms: &[impl AsRef<str>]) -> bool {
         let record = self.progress.updates.borrow();
-        matches!(record.phase, ActionSequencePhase::Running { .. })
+        matches!(record.phase, JobRunPhase::Running { .. })
             && arms.iter().any(|arm| {
                 record
                     .arms
@@ -119,7 +116,7 @@ impl ActiveExecution {
         self.progress.updates.borrow().arms.clone()
     }
 
-    fn record_for_id(&self, id: &str) -> Option<ActionSequenceRecord> {
+    fn record_for_id(&self, id: &str) -> Option<JobRun> {
         let record = self.progress.updates.borrow();
         (record.id == id).then(|| record.clone())
     }
@@ -128,15 +125,11 @@ impl ActiveExecution {
         self.progress.updates.borrow().id == id
     }
 
-    fn subscribe(&self) -> watch::Receiver<ActionSequenceRecord> {
+    fn subscribe(&self) -> watch::Receiver<JobRun> {
         self.progress.subscribe()
     }
 
-    pub fn new(
-        record: ActionSequenceRecord,
-        owner: String,
-        cancellation: watch::Sender<bool>,
-    ) -> Self {
+    pub fn new(record: JobRun, owner: String, cancellation: watch::Sender<bool>) -> Self {
         Self {
             progress: ExecutionProgress::new(record),
             cancellation,
@@ -151,7 +144,7 @@ impl ActiveExecution {
     fn cancel(&self) -> bool {
         // INVARIANT: Keep completion and the decision to cancel ordered.
         let record = self.progress.updates.borrow();
-        if !matches!(record.phase, ActionSequencePhase::Running { .. }) {
+        if !matches!(record.phase, JobRunPhase::Running { .. }) {
             return false;
         }
         self.cancellation.send_replace(true);
@@ -161,7 +154,7 @@ impl ActiveExecution {
 
 impl ExecutionProgress {
     #[must_use]
-    fn new(record: ActionSequenceRecord) -> Self {
+    fn new(record: JobRun) -> Self {
         let (updates, _) = watch::channel(record);
         Self {
             updates: Arc::new(updates),
@@ -169,15 +162,15 @@ impl ExecutionProgress {
     }
 
     #[must_use]
-    pub fn subscribe(&self) -> watch::Receiver<ActionSequenceRecord> {
+    pub fn subscribe(&self) -> watch::Receiver<JobRun> {
         self.updates.subscribe()
     }
 
-    pub fn downgrade(&self) -> Weak<watch::Sender<ActionSequenceRecord>> {
+    pub fn downgrade(&self) -> Weak<watch::Sender<JobRun>> {
         Arc::downgrade(&self.updates)
     }
 
-    pub fn update(&self, update: impl FnOnce(&mut ActionSequenceRecord)) {
+    pub fn update(&self, update: impl FnOnce(&mut JobRun)) {
         self.updates.send_modify(update);
     }
 }
@@ -205,7 +198,7 @@ impl std::fmt::Display for ExecutionRefusal {
             Self::StepAlreadyAttempted => formatter.write_str("Continuation cannot repeat an attempted step; inspect partial outcomes and submit new work explicitly"),
             Self::NoRemainingStep => formatter.write_str("Continuation must select at least one remaining step"),
             Self::PrefixChanged => formatter.write_str("Continuation must preserve the consumed source prefix"),
-            Self::ArmBusy => formatter.write_str("An action sequence is already running on this arm"),
+            Self::ArmBusy => formatter.write_str("An job is already running on this arm"),
             Self::LeaseLost => formatter.write_str("The lease was returned, taken or revoked"),
         }
     }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::control_link::LinkHandle;
-use hebbian_contracts::{ArmMode, ArmState, ControllerKind, StationState};
+use hebbian_contracts::{ArmMode, ArmState, ControllerKind, RobotState};
 
 const STALE_AFTER: Duration = Duration::from_secs(1);
 
@@ -82,7 +82,7 @@ async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
     }
 }
 
-pub async fn station_state(links: &BTreeMap<String, LinkHandle>) -> Option<StationState> {
+pub async fn station_state(links: &BTreeMap<String, LinkHandle>) -> Option<RobotState> {
     let first = links.values().next()?;
     let mut arms = Vec::new();
     for (arm, link) in links {
@@ -90,7 +90,7 @@ pub async fn station_state(links: &BTreeMap<String, LinkHandle>) -> Option<Stati
     }
     let config = first.config();
     let station = config.station.clone();
-    Some(StationState {
+    Some(RobotState {
         robot: station.as_ref().map(|station| station.robot.clone()),
         description: station.as_ref().map(|station| station.description.clone()),
         joint_names: config.station_joint_names().to_vec(),

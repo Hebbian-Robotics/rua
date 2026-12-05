@@ -1,7 +1,7 @@
 // WHY: The agent loop as a library: one typed config in, one typed outcome out. The CLI (cli.ts)
 // and the agent server (examples/typescript/viewer/server) both call runAgent.
 
-import { createStationConnection } from "hebbian-rua";
+import { createRuaClient } from "hebbian-rua";
 import { type DriveOptions, drive, type LoopConfig } from "./loop.js";
 import {
   API_KEY_VARIABLES,
@@ -11,7 +11,7 @@ import {
 import type { UsageSnapshot } from "./usage.js";
 
 export interface AgentConfig extends LoopConfig {
-  stationUrl: string;
+  serverUrl: string;
 
   apiKey: string;
 }
@@ -65,7 +65,7 @@ export async function runAgent(
   config: AgentConfig,
   options: RunAgentOptions = {},
 ): Promise<AgentOutcome> {
-  const { stationUrl, apiKey, ...loopConfig } = config;
+  const { serverUrl, apiKey, ...loopConfig } = config;
   if (
     !PROVIDERS.includes(config.provider) ||
     typeof config.model !== "string" ||
@@ -76,12 +76,12 @@ export async function runAgent(
     );
     return { kind: "failed", reason: cause.message, cause };
   }
-  const connection = createStationConnection(stationUrl, "agent");
+  const connection = createRuaClient(serverUrl, "agent");
   connection.start();
   try {
     const driven = await drive(
       loopConfig,
-      { connection, stationUrl },
+      { connection, serverUrl },
       {
         apiKey,
         print: (line) => options.onEvent?.({ type: "output", line }),

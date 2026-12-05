@@ -3,10 +3,11 @@ import { expect, test, vi } from "vitest";
 import { renderOutput } from "../src/output-format.js";
 
 test("retained sequence images are optional and only exposed on request", async () => {
-  const { createRobotTools, createStationConnection, apiSchemas } =
-    await import("../src/index.js");
+  const { createRobotTools, createRuaClient, apiSchemas } = await import(
+    "../src/index.js"
+  );
   const { fakeLease, stateMessage } = await import("./station-fakes.js");
-  const state = apiSchemas.shape.StationState.parse(stateMessage([{}]).state);
+  const state = apiSchemas.shape.RobotState.parse(stateMessage([{}]).state);
   let retainedImageBase64 = "AQID";
   const server = createServer((request, response) => {
     if (request.url === "/observations") {
@@ -26,7 +27,7 @@ test("retained sequence images are optional and only exposed on request", async 
       );
       return;
     }
-    if (request.url === "/action_sequence/sequence/images") {
+    if (request.url === "/job-runs/sequence/images") {
       response.writeHead(200, { "Content-Type": "application/json" }).end(
         JSON.stringify({
           images: [
@@ -54,14 +55,14 @@ test("retained sequence images are optional and only exposed on request", async 
   const address = server.address();
   if (!address || typeof address === "string")
     throw new Error("Missing server address");
-  const connection = createStationConnection(
+  const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
     "agent",
   );
   const stateSpy = vi
     .spyOn(connection, "waitForState")
     .mockResolvedValue(state);
-  const sequence = apiSchemas.shape.ActionSequenceRecord.parse({
+  const sequence = apiSchemas.shape.JobRun.parse({
     id: "sequence",
     arms: ["follower"],
     phase: { state: "completed" },
@@ -73,7 +74,7 @@ test("retained sequence images are optional and only exposed on request", async 
   const robot = createRobotTools({
     connection,
     lease: fakeLease({
-      startSequenceExecution: async () => ({
+      startJobExecution: async () => ({
         id: sequence.id,
         stationInstanceId: "station",
         wait: async () => sequence,
@@ -88,8 +89,8 @@ test("retained sequence images are optional and only exposed on request", async 
     const [missing] = await robot.execute([
       {
         id: "missing",
-        name: "observe",
-        arguments: { source: "last_sequence" },
+        name: "observe_robot",
+        arguments: { source: "last_job_run" },
       },
     ]);
     expect(missing?.isError).toBe(true);
@@ -97,15 +98,15 @@ test("retained sequence images are optional and only exposed on request", async 
     const [motion] = await robot.execute([
       {
         id: "move",
-        name: "action_sequence",
+        name: "run_job",
         arguments: { steps: [{ gripper_opening: 0.5 }] },
       },
     ]);
     expect(motion?.isError).toBe(false);
-    const exposed = robot.sequenceImages()?.images[0]?.jpeg;
+    const exposed = robot.jobImages()?.images[0]?.jpeg;
     expect(exposed).toEqual(new Uint8Array([1, 2, 3]));
     exposed?.fill(0);
-    expect(robot.sequenceImages()?.images[0]?.jpeg).toEqual(
+    expect(robot.jobImages()?.images[0]?.jpeg).toEqual(
       new Uint8Array([1, 2, 3]),
     );
     expect(Object.keys(motion?.cameras ?? {})).toEqual([]);
@@ -114,14 +115,14 @@ test("retained sequence images are optional and only exposed on request", async 
       const [review] = await robot.execute([
         {
           id: `review-${attempt}`,
-          name: "observe",
-          arguments: { source: "last_sequence" },
+          name: "observe_robot",
+          arguments: { source: "last_job_run" },
         },
       ]);
       expect(review?.isError).toBe(false);
       expect(review?.data).toMatchObject({
-        source: "last_sequence",
-        sequence_call_id: "move",
+        source: "last_job_run",
+        job_call_id: "move",
       });
       expect(Object.keys(review?.cameras ?? {}).length).toBeGreaterThan(0);
       expect(
@@ -133,54 +134,60 @@ test("retained sequence images are optional and only exposed on request", async 
     }
     const hiddenView = robot.withOutputFormatter((output) =>
       renderOutput(
-        output.sequenceImages
+        output.jobImages
           ? {
               ...output,
-              sequenceImages: { ...output.sequenceImages, images: [] },
+              jobImages: { ...output.jobImages, images: [] },
             }
           : output,
       ),
     );
     const [hidden] = await hiddenView.execute([
-      { id: "hidden", name: "observe", arguments: { source: "last_sequence" } },
+      {
+        id: "hidden",
+        name: "observe_robot",
+        arguments: { source: "last_job_run" },
+      },
     ]);
     expect(hidden?.cameras).toEqual({});
     const [current] = await robot.execute([
-      { id: "current", name: "observe", arguments: {} },
+      { id: "current", name: "observe_robot", arguments: {} },
     ]);
     expect(Object.keys(current?.cameras ?? {})).toEqual(["front"]);
     const broken = robot.withOutputFormatter(() => {
       throw new Error("presentation failed");
     });
     await expect(
-      broken.execute([{ id: "broken", name: "observe", arguments: {} }]),
+      broken.execute([{ id: "broken", name: "observe_robot", arguments: {} }]),
     ).rejects.toThrow("presentation failed");
     const [invalid] = await robot.execute([
-      { id: "invalid", name: "observe", arguments: { source: "everything" } },
+      {
+        id: "invalid",
+        name: "observe_robot",
+        arguments: { source: "everything" },
+      },
     ]);
     expect(invalid?.isError).toBe(true);
     retainedImageBase64 = "!invalid base64!";
     const [completed] = await robot.execute([
       {
         id: "move-with-malformed-history",
-        name: "action_sequence",
+        name: "run_job",
         arguments: { steps: [{ gripper_opening: 0.5 }] },
       },
     ]);
     expect(completed?.isError).toBe(false);
     expect(completed?.data).toMatchObject({ phase: { state: "completed" } });
-    expect(robot.sequenceImages()).toBeUndefined();
+    expect(robot.jobImages()).toBeUndefined();
     const [unavailable] = await robot.execute([
       {
         id: "review-malformed-history",
-        name: "observe",
-        arguments: { source: "last_sequence" },
+        name: "observe_robot",
+        arguments: { source: "last_job_run" },
       },
     ]);
     expect(unavailable?.isError).toBe(true);
-    expect(unavailable?.text).toContain(
-      "No sequence image history is available",
-    );
+    expect(unavailable?.text).toContain("No job image history is available");
   } finally {
     robot.close();
     stateSpy.mockRestore();
@@ -192,13 +199,14 @@ test("retained sequence images are optional and only exposed on request", async 
 });
 
 test("a delayed sequence submission reply cannot replace newer image history", async () => {
-  const { createRobotTools, createStationConnection, apiSchemas } =
-    await import("../src/index.js");
+  const { createRobotTools, createRuaClient, apiSchemas } = await import(
+    "../src/index.js"
+  );
   const { fakeLease, stateMessage } = await import("./station-fakes.js");
-  const connection = createStationConnection("http://unused.invalid", "agent");
-  const state = apiSchemas.shape.StationState.parse(stateMessage([{}]).state);
+  const connection = createRuaClient("http://unused.invalid", "agent");
+  const state = apiSchemas.shape.RobotState.parse(stateMessage([{}]).state);
   vi.spyOn(connection, "waitForState").mockResolvedValue(state);
-  vi.spyOn(connection, "getSequenceCameraHistory").mockImplementation(
+  vi.spyOn(connection, "getJobCameraHistory").mockImplementation(
     async (id) => ({
       images: [],
       expires_in_seconds: 300,
@@ -208,7 +216,7 @@ test("a delayed sequence submission reply cannot replace newer image history", a
   );
 
   function execution(id: string) {
-    const record = apiSchemas.shape.ActionSequenceRecord.parse({
+    const record = apiSchemas.shape.JobRun.parse({
       id,
       arms: ["follower"],
       phase: { state: "completed" },
@@ -239,7 +247,7 @@ test("a delayed sequence submission reply cannot replace newer image history", a
   const robot = createRobotTools({
     connection,
     lease: fakeLease({
-      startSequenceExecution: async () => {
+      startJobExecution: async () => {
         submitted += 1;
         if (submitted === 1) {
           notifyOlderStarted();
@@ -253,7 +261,7 @@ test("a delayed sequence submission reply cannot replace newer image history", a
   });
   const sequenceCall = (id: string) => ({
     id,
-    name: "action_sequence",
+    name: "run_job",
     arguments: { steps: [{ gripper_opening: 0.5 }] },
   });
   try {
@@ -263,7 +271,7 @@ test("a delayed sequence submission reply cannot replace newer image history", a
     expect(newer?.isError).toBe(false);
     resolveOlderReply(execution("older"));
     expect((await older)[0]?.isError).toBe(false);
-    expect(robot.sequenceImages()).toMatchObject({
+    expect(robot.jobImages()).toMatchObject({
       callId: "newer-call",
       missedSamples: 2,
     });

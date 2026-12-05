@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import {
   apiSchemas,
   createRobotTools,
-  createStationConnection,
+  createRuaClient,
   defaultFormatter,
   fullFormatter,
   type OutputFormatter,
@@ -56,7 +56,7 @@ test("formatting views retain full history and measured progress from a failed m
       },
     ],
   });
-  const connection = createStationConnection("http://station", "agent");
+  const connection = createRuaClient("http://station", "agent");
   const robot = createRobotTools({
     connection,
     lease: fakeLease({
@@ -162,8 +162,8 @@ test("output transforms compose before rendering without changing the source dat
 });
 
 test("observation views select presentation while retaining complete station data", async () => {
-  const connection = createStationConnection("http://station", "agent");
-  const state = apiSchemas.shape.StationState.parse(stateMessage([{}]).state);
+  const connection = createRuaClient("http://station", "agent");
+  const state = apiSchemas.shape.RobotState.parse(stateMessage([{}]).state);
   const arm = state.arms[0];
   if (!arm) throw new Error("Missing fixture arm");
   arm.measured_joints = [0.123456789];
@@ -205,7 +205,7 @@ test("camera selection filters historical images as well as current images", () 
     notes: [],
     cameras: { front: new Uint8Array([9]) },
     missingOptionalCameras: [],
-    sequenceImages: {
+    jobImages: {
       callId: "move",
       missedSamples: 0,
       truncated: false,

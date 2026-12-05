@@ -9,11 +9,11 @@ from typing import Annotated, Any
 from cyclopts import App, Parameter
 from openai import AsyncOpenAI
 
-from hebbian_rua import RobotTools, StationClient
+from hebbian_rua import RobotTools, RuaClient
 from hebbian_rua.client.contract.station_api import ArmMode
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.openai import OpenAIRobotTools
-from hebbian_rua.client.station_client import LeasedArm
+from hebbian_rua.client.rua_client import LeasedArm
 from hebbian_rua.client.station_types import CommandResult
 
 CLI_HELP = """Inspect Blocks: yes/no questions about blocks on the table.
@@ -136,7 +136,7 @@ async def expect(command: Awaitable[CommandResult]) -> None:
 
 
 async def ask(
-    station: StationClient,
+    station: RuaClient,
     client: AsyncOpenAI,
     model: str,
     workspace: str,
@@ -174,7 +174,7 @@ async def main(
     ] = DEFAULT_WORKSPACE,
 ) -> None:
     load_environment()
-    async with StationClient() as station, AsyncOpenAI() as client:
+    async with RuaClient() as station, AsyncOpenAI() as client:
         await station.camera_jpeg(camera)
         while True:
             # No lease is held here; main-thread stdin lets Ctrl-C exit promptly.

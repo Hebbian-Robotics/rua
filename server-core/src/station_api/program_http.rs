@@ -6,13 +6,13 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hebbian_contracts::{
-    ActionSequenceContinueRequest, ActionSequenceRequest, ActionSequenceStartRequest,
-    CompilationArtifact, CompilationOutcome, ProgramContinuation, RunCompiledProgramRequest,
-    SnapshotName,
+    CompilationOutcome, CompiledJob, ContinueJobRequest, Job, JobContinuation,
+    RunCompiledJobRequest, SnapshotName, StartJobRequest,
 };
 
 use super::executions::ExecutionRefusal;
 use super::http_state::{SHUTTING_DOWN, StationHttpState};
+use super::job_history::JobEvent;
 use super::programs::{
     COMPILATION_SCHEMA_VERSION, CompilationRetention, ProgramArtifact, ProgramCompilation,
 };
@@ -32,6 +32,14 @@ impl From<ProgramSubmissionError> for HttpFailure {
             ProgramSubmissionError::Cancelled => (
                 StatusCode::CONFLICT,
                 "Operation was cancelled before admission".into(),
+            ),
+            ProgramSubmissionError::PreviouslySubmitted => (
+                StatusCode::CONFLICT,
+                "This job ID was already submitted and will not execute again".into(),
+            ),
+            ProgramSubmissionError::InvalidDemonstrationLabel => (
+                StatusCode::BAD_REQUEST,
+                "A demonstration label must contain 1 to 200 characters and requires a manual lease".into(),
             ),
             ProgramSubmissionError::MissingCompilation => (
                 StatusCode::NOT_FOUND,
@@ -61,7 +69,7 @@ fn station_links(
     station_state
         .arms()
         .ok_or(ProgramSubmissionError::Unavailable(
-            "Station arms are not ready",
+            "Robot arms are not ready",
         ))
 }
 
@@ -69,9 +77,9 @@ fn internal_failure(error: impl std::fmt::Display) -> HttpFailure {
     (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
-pub(crate) async fn compile_action_sequence(
+pub(crate) async fn compile_job(
     State(station_state): State<Arc<StationHttpState>>,
-    Json(source): Json<ActionSequenceRequest>,
+    Json(source): Json<Job>,
 ) -> Result<Response, HttpFailure> {
     tokio::task::spawn_blocking(move || {
         let result = station_state
@@ -83,7 +91,7 @@ pub(crate) async fn compile_action_sequence(
             })
             .into_response(),
             ProgramCompilation::Rejected(diagnostic) => {
-                Json(CompilationOutcome::<&CompilationArtifact>::Rejected {
+                Json(CompilationOutcome::<&CompiledJob>::Rejected {
                     diagnostics: vec![diagnostic],
                 })
                 .into_response()
@@ -94,7 +102,7 @@ pub(crate) async fn compile_action_sequence(
     .map_err(internal_failure)?
 }
 
-pub(crate) async fn import_compilation(
+pub(crate) async fn import_compiled_job(
     State(station_state): State<Arc<StationHttpState>>,
     Json(artifact): Json<serde_json::Value>,
 ) -> Result<Response, HttpFailure> {
@@ -110,12 +118,12 @@ pub(crate) async fn import_compilation(
             ),
         ));
     }
-    let artifact = serde_json::from_value::<CompilationArtifact>(artifact)
+    let artifact = serde_json::from_value::<CompiledJob>(artifact)
         .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
-    compile_action_sequence(State(station_state), Json(artifact.source)).await
+    compile_job(State(station_state), Json(artifact.source)).await
 }
 
-pub(crate) async fn inspect_compilation(
+pub(crate) async fn inspect_compiled_job(
     State(station_state): State<Arc<StationHttpState>>,
     Path(id): Path<String>,
 ) -> Result<Response, HttpFailure> {
@@ -131,21 +139,21 @@ pub(crate) async fn inspect_compilation(
 
 pub(crate) async fn execute_source(
     State(station_state): State<Arc<StationHttpState>>,
-    Json(request): Json<ActionSequenceStartRequest>,
+    Json(request): Json<StartJobRequest>,
 ) -> Result<Json<String>, HttpFailure> {
     submit_program(station_state, ProgramSubmissionRequest::Source(request)).await
 }
 
 pub(crate) async fn run_program(
     State(station_state): State<Arc<StationHttpState>>,
-    Json(request): Json<RunCompiledProgramRequest>,
+    Json(request): Json<RunCompiledJobRequest>,
 ) -> Result<Json<String>, HttpFailure> {
     submit_program(station_state, ProgramSubmissionRequest::Compiled(request)).await
 }
 
 pub(crate) async fn continue_execution(
     State(station_state): State<Arc<StationHttpState>>,
-    Json(mut request): Json<ActionSequenceContinueRequest>,
+    Json(mut request): Json<ContinueJobRequest>,
 ) -> Result<Json<String>, HttpFailure> {
     let prior_id = station_state.execution_id(request.prior_execution_id)?;
     request.prior_execution_id = super::parse_operation_id(&prior_id)?.canonical_string();
@@ -178,7 +186,13 @@ async fn submit_program(
                     |completion| {
                         tokio::spawn(async move {
                             completion.publish(
-                                execute_submission(station_state, id, request, cancellation).await,
+                                execute_recorded_submission(
+                                    station_state,
+                                    id,
+                                    request,
+                                    cancellation,
+                                )
+                                .await,
                             );
                         });
                     },
@@ -217,6 +231,68 @@ async fn submit_program(
         .map_err(HttpFailure::from)
 }
 
+async fn execute_recorded_submission(
+    station_state: Arc<StationHttpState>,
+    id: OperationId,
+    request: ProgramSubmissionRequest,
+    cancellation: tokio::sync::watch::Sender<bool>,
+) -> Result<String, ProgramSubmissionError> {
+    let history = station_state.job_history.get().cloned();
+    let operator = station_state
+        .lease_link()
+        .and_then(|link| link.job_operator(request.lease_token()));
+    let demonstration_label = match &request {
+        ProgramSubmissionRequest::Source(source) => source
+            .demonstration_label
+            .as_ref()
+            .map(|label| label.trim().to_owned()),
+        ProgramSubmissionRequest::Continue(_) | ProgramSubmissionRequest::Compiled(_) => None,
+    };
+    if demonstration_label
+        .as_ref()
+        .is_some_and(|label| label.is_empty() || label.chars().count() > 200)
+        || (demonstration_label.is_some()
+            && !operator
+                .as_ref()
+                .is_some_and(|operator| operator.holder == hebbian_contracts::LeaseHolder::Manual))
+    {
+        return Err(ProgramSubmissionError::InvalidDemonstrationLabel);
+    }
+    if let Some(history) = &history
+        && !history
+            .reserve(
+                id,
+                station_state.instance_id.clone(),
+                hebbian_contracts::JobSubmissionRecord {
+                    request: request.saved_request(),
+                    operator,
+                    demonstration_label,
+                    trace_context: request.trace_context(),
+                },
+            )
+            .await
+            .map_err(|error| history_unavailable(&error))?
+    {
+        return Err(ProgramSubmissionError::PreviouslySubmitted);
+    }
+    let result = execute_submission(station_state, id, request, cancellation).await;
+    if let (Some(history), Err(error)) = (history, &result) {
+        let (_, detail) = HttpFailure::from(error.clone());
+        if let Err(error) = history
+            .append(id.canonical_string(), JobEvent::Rejected(detail))
+            .await
+        {
+            tracing::error!(%error, "Cannot persist job rejection");
+        }
+    }
+    result
+}
+
+fn history_unavailable(error: &anyhow::Error) -> ProgramSubmissionError {
+    tracing::error!(%error, "Cannot write job history");
+    ProgramSubmissionError::Unavailable("Job history is unavailable")
+}
+
 async fn execute_submission(
     station_state: Arc<StationHttpState>,
     operation_id: OperationId,
@@ -225,9 +301,23 @@ async fn execute_submission(
 ) -> Result<String, ProgramSubmissionError> {
     check_admission(&station_state)?;
     let links = station_links(&station_state)?.clone();
+    let await_first_admission = matches!(&request,
+        ProgramSubmissionRequest::Source(source) if source.await_first_admission
+    );
+    let trace_context = request.trace_context().and_then(|context| context.trace);
     let prepared = prepare_submission(Arc::clone(&station_state), request).await?;
+    let history = station_state.job_history.get().cloned();
+    if let Some(history) = &history {
+        history
+            .append(
+                operation_id.canonical_string(),
+                JobEvent::Compiled(Box::new(prepared.artifact.compilation.clone())),
+            )
+            .await
+            .map_err(|error| history_unavailable(&error))?;
+    }
     let owner = station_state.admission.clone();
-    station_state
+    let (id, first_admission) = station_state
         .admission
         .clone()
         .decide(move |state| {
@@ -236,7 +326,10 @@ async fn execute_submission(
                 return Err(ProgramSubmissionError::Cancelled);
             }
             let id = operation_id.canonical_string();
-            let progress = super::runtime::run_compiled_program(
+            let super::runtime::StartedJob {
+                progress,
+                first_admission,
+            } = super::runtime::run_compiled_program(
                 owner,
                 &mut state.executions,
                 &links,
@@ -247,6 +340,9 @@ async fn execute_submission(
                     artifact: prepared.artifact,
                     expected_revisions: prepared.expected_revisions,
                     continuation: prepared.continuation,
+                    await_first_admission,
+                    history,
+                    trace_context,
                 },
             )
             .map_err(ProgramSubmissionError::ExecutionRefused)?;
@@ -255,24 +351,29 @@ async fn execute_submission(
             let record = updates.borrow().clone();
             state.publish_execution(record);
             if !prepared.capture_cameras.is_empty() {
-                station_state.sequence_images.start(
+                station_state.job_images.start(
                     id.clone(),
                     updates,
                     prepared.capture_cameras,
-                    station_state.sequence_cameras.get().cloned(),
+                    station_state.job_cameras.get().cloned(),
                 );
             }
-            Ok(id)
+            Ok::<_, ProgramSubmissionError>((id, first_admission))
         })
         .await
-        .map_err(|_| ProgramSubmissionError::Unavailable("Station admission is unavailable"))?
+        .map_err(|_| ProgramSubmissionError::Unavailable("Station admission is unavailable"))??;
+    if let Some(first_admission) = first_admission {
+        // INVARIANT: The worker drops the notification after publishing a terminal failure.
+        let _ = first_admission.await;
+    }
+    Ok(id)
 }
 
 struct PreparedProgram {
     lease_token: String,
     artifact: Arc<ProgramArtifact>,
     expected_revisions: BTreeMap<String, u64>,
-    continuation: Option<ProgramContinuation>,
+    continuation: Option<JobContinuation>,
     capture_cameras: Vec<SnapshotName>,
 }
 
@@ -282,7 +383,7 @@ async fn prepare_submission(
 ) -> Result<PreparedProgram, ProgramSubmissionError> {
     let (source, lease_token, capture_cameras, continuation) = match request {
         ProgramSubmissionRequest::Source(request) => (
-            request.action_sequence,
+            request.job,
             request.lease_token,
             request.capture_cameras,
             None,

@@ -8,7 +8,7 @@ use hebbian_contracts::MediaStatusReport;
 use reqwest::{Method, Response, Url};
 use serde::Serialize;
 
-use super::Station;
+use super::RuaClient;
 use crate::error::{Error, Result};
 
 /// One JPEG frame and when it was captured.
@@ -42,7 +42,7 @@ async fn checked(response: Response) -> Result<Response> {
     })
 }
 
-impl Station {
+impl RuaClient {
     /// One request to `base`, with a JSON body when there is one.
     async fn request(
         &self,

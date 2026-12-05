@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use hebbian_contracts::{ActionSequenceRecord, ServerMessage};
+use hebbian_contracts::{JobRun, ServerMessage};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{events::EventJournal, executions::ExecutionRegistry, submissions::Operations};
@@ -13,9 +13,9 @@ pub(super) struct AdmissionState {
 }
 
 impl AdmissionState {
-    pub fn publish_execution(&self, record: ActionSequenceRecord) {
-        self.events.publish(ServerMessage::ActionSequenceState {
-            action_sequence: Some(record),
+    pub fn publish_execution(&self, record: JobRun) {
+        self.events.publish(ServerMessage::JobRunState {
+            job_run: Some(record),
         });
     }
 }

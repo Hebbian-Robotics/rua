@@ -12,7 +12,6 @@ import { configuredProviders } from "../../../agent/src/run.js";
 import { manualSessions } from "./manual-sessions.js";
 import { allowedViewerOrigins } from "./origins.js";
 import { RunManager } from "./run-manager.js";
-import { fileRunStore } from "./run-store.js";
 import { createApp } from "./server.js";
 
 // CONSTRAINT: Model keys may live in a .env file in the working directory; exported variables win.
@@ -38,29 +37,27 @@ Configure LiveKit on the station for live camera previews.`);
 const environment = process.env;
 const port = Number(environment["AGENT_PORT"] ?? 8793);
 const host = environment["AGENT_HOST"] ?? "127.0.0.1";
-const stationUrl =
-  environment["HEBBIAN_STATION_URL"] ?? "http://127.0.0.1:8792";
-const mediaUrl = environment["HEBBIAN_MEDIA_SERVER"] ?? stationUrl;
+const serverUrl =
+  environment["HEBBIAN_RUA_SERVER_URL"] ?? "http://127.0.0.1:8792";
+const mediaUrl = environment["HEBBIAN_MEDIA_SERVER"] ?? serverUrl;
 const allowedOrigins = allowedViewerOrigins(
   `http://${host}:${port}`,
   environment["AGENT_ALLOWED_ORIGINS"],
 );
 
 const manager = new RunManager({
-  stationUrl,
+  serverUrl,
   environment,
   now: Date.now,
-  store: fileRunStore(environment["AGENT_RUNS_DIR"] ?? ".agent-runs"),
   newId: randomUUID,
 });
-await manager.open();
 
 const app = createApp({
   manager,
   allowedOrigins,
   configuredProviders: configuredProviders(environment),
 });
-const recording = createRecordingClient(stationUrl);
+const recording = createRecordingClient(serverUrl);
 const protectRecordingWrite = csrf({
   origin: (origin, context) =>
     origin === new URL(context.req.url).origin ||
@@ -73,7 +70,7 @@ app.post("/api/recording/stop", protectRecordingWrite, async (context) => {
   await recording.stop();
   return context.json(null);
 });
-app.route("/api/manual", manualSessions(stationUrl));
+app.route("/api/manual", manualSessions(serverUrl));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));
 app.get("/api/controller", forwardStationApi);
@@ -86,6 +83,10 @@ app.post("/api/media/phone-invites", forwardStationApi);
 app.get("/api/recording/enabled", forwardStationApi);
 app.get("/api/recording/status", forwardStationApi);
 app.get("/api/recordings", forwardStationApi);
+app.post("/api/history/search", forwardStationApi);
+app.get("/api/history/changes", forwardStationApi);
+app.get("/api/history/tasks/:id/events/:after", forwardStationApi);
+app.get("/api/job-runs/:id/trace", forwardStationApi);
 app.on(["GET", "HEAD", "DELETE"], "/api/recordings/*", forwardStationApi);
 app.use(
   "/viewer/*",
@@ -111,7 +112,7 @@ function forwardMediaApi(context: Context): Promise<Response> {
 async function forwardStationRequest(
   context: Context,
   path: string,
-  upstreamUrl = stationUrl,
+  upstreamUrl = serverUrl,
 ): Promise<Response> {
   const incoming = new URL(context.req.url);
   const target = new URL(upstreamUrl);
@@ -133,9 +134,7 @@ async function forwardStationRequest(
 }
 
 const server = serve({ fetch: app.fetch, hostname: host, port }, (address) =>
-  console.log(
-    `Viewer on http://${host}:${address.port}, station ${stationUrl}`,
-  ),
+  console.log(`Viewer on http://${host}:${address.port}, station ${serverUrl}`),
 );
 
 let shuttingDown = false;

@@ -16,7 +16,7 @@ afterEach(() => {
 function app(environment: NodeJS.ProcessEnv = { OPENAI_API_KEY: "key" }) {
   new ScriptedStation().install();
   const manager = new RunManager({
-    stationUrl: "http://station",
+    serverUrl: "http://station",
     environment,
     openConversation: () => ({
       nextTurn: () => new Promise(() => {}),
@@ -24,12 +24,6 @@ function app(environment: NodeJS.ProcessEnv = { OPENAI_API_KEY: "key" }) {
       addObservation() {},
     }),
     now: () => 1,
-    store: {
-      loadAll: async () => [],
-      save: async () => {},
-      appendOutput: async () => {},
-      readOutput: async () => "",
-    },
     newId: () => "run-1",
   });
   return createApp({
@@ -62,9 +56,9 @@ test("a keyless viewer accepts a browser key only for the submitted run", async 
   });
   expect(response.status).toBe(201);
   expect(await response.text()).not.toContain("browser-secret");
-  expect(await (await server.request("/api/runs")).text()).not.toContain(
-    "browser-secret",
-  );
+  expect(
+    await (await server.request("/api/runs/current")).text(),
+  ).not.toContain("browser-secret");
   expect(await (await server.request("/api/model-providers")).json()).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ provider: "openai", available: false }),

@@ -1,19 +1,28 @@
+import { randomUUID } from "node:crypto";
 import type { Span } from "@opentelemetry/api";
 import {
   ArmRecoveryEndedError,
   createRecordingClient,
   createRobotTools,
-  filterSequenceActions,
+  filterJobActions,
   LeaseLostError,
   type OnInterruption,
   type RobotToolsOptions,
-  type StationConnection,
-  StationConnectionError,
-  StationHttpError,
-  StationTimeoutError,
+  type RuaClient,
+  RuaConnectionError,
+  RuaHttpError,
+  RuaTimeoutError,
 } from "hebbian-rua";
-import { type RunEnvironment, reportEvent } from "./environment.js";
-import { createAgentToolResult, runToolBatch } from "./execution.js";
+import {
+  type RunEnvironment,
+  reportEvent,
+  saveHistory,
+} from "./environment.js";
+import {
+  createAgentToolResult,
+  runToolBatch,
+  saveToolResults,
+} from "./execution.js";
 import {
   observe,
   type RevisedObservation,
@@ -33,6 +42,7 @@ import {
   type ReasoningEffort,
   type TokenUsage,
 } from "./providers/types.js";
+import type { FinishInput } from "./tools.js";
 import { AGENT_TOOLS, systemPrompt, TaskMemory } from "./tools.js";
 import { KIND_ATTRIBUTE, markSpanError, withStationTrace } from "./tracing.js";
 import { estimateModelCost, RunUsage, type UsageSnapshot } from "./usage.js";
@@ -63,8 +73,8 @@ export interface LoopConfig {
 }
 
 export interface StationEndpoints {
-  connection: StationConnection;
-  stationUrl: string;
+  connection: RuaClient;
+  serverUrl: string;
 }
 
 export interface DriveOptions {
@@ -84,18 +94,14 @@ export interface DriveResult {
   cancelled: boolean;
 
   incomplete: boolean;
+  taskOutcome: FinishInput["outcome"] | "abandoned";
   usage: UsageSnapshot;
 }
 
-interface LoopEnding {
-  result: string;
-  incomplete: boolean;
-}
+type LoopEnding =
+  | { incomplete: false; finish: FinishInput }
+  | { incomplete: true; result: string };
 
-const finishedEnding = (result: string): LoopEnding => ({
-  result,
-  incomplete: false,
-});
 const incompleteEnding = (result: string): LoopEnding => ({
   result,
   incomplete: true,
@@ -136,7 +142,7 @@ export function requirePositiveModelTurnLimit(maxModelTurns: number): number {
   return maxModelTurns;
 }
 
-async function resolveSoleArm(connection: StationConnection): Promise<string> {
+async function resolveSoleArm(connection: RuaClient): Promise<string> {
   const { arms } = await connection.state();
   const [soleArm, ...otherArms] = arms;
   if (soleArm === undefined) throw new Error("The station reports no arms");
@@ -155,13 +161,46 @@ export async function drive(
 ): Promise<DriveResult> {
   if (requested.maxModelTurns !== undefined)
     requirePositiveModelTurnLimit(requested.maxModelTurns);
-  const { connection } = endpoints;
+  const history = {
+    taskId: requested.runId ?? randomUUID(),
+    connection: endpoints.connection,
+    print: options.print ?? ((line: string) => console.log(line)),
+  };
+  await saveHistory(history, {
+    kind: "task_started",
+    description: requested.task,
+  });
+  let outcome: DriveResult;
+  try {
+    outcome = await driveTask(requested, endpoints, options, history);
+  } catch (error) {
+    await saveHistory(history, {
+      kind: "task_finished",
+      outcome: "failed",
+      detail: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
+  await saveHistory(history, {
+    kind: "task_finished",
+    outcome: outcome.taskOutcome,
+    detail: outcome.result,
+  });
+  return outcome;
+}
+
+async function driveTask(
+  requested: LoopConfig,
+  endpoints: StationEndpoints,
+  options: DriveOptions,
+  history: Pick<RunEnvironment, "connection" | "taskId" | "print">,
+): Promise<DriveResult> {
+  const { connection, taskId, print } = history;
   const config: ResolvedLoopConfig = {
     ...requested,
     arm: requested.arm ?? (await resolveSoleArm(connection)),
   };
-  const usage = new RunUsage(config.runId);
-  const print = options.print ?? ((line: string) => console.log(line));
+  const usage = new RunUsage(taskId);
   const label = config.task.slice(0, MAXIMUM_LEASE_LABEL_CHARACTERS);
   const leaseOptions = {
     requiredCameras: config.cameras,
@@ -182,7 +221,7 @@ export async function drive(
       ? {}
       : { motionLimits: config.motionLimits }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
-  }).mapTools(filterSequenceActions((action) => action !== "joints"));
+  }).mapTools(filterJobActions((action) => action !== "joints"));
   let cancellationStop: Promise<void> | undefined;
   const stopOnAbort = (): void => {
     // INVARIANT: Return the lease even if another operation is still waiting to finish.
@@ -194,11 +233,12 @@ export async function drive(
   options.signal?.addEventListener("abort", stopOnAbort, { once: true });
   if (options.signal?.aborted) stopOnAbort();
   try {
-    const recording = createRecordingClient(endpoints.stationUrl);
+    const recording = createRecordingClient(endpoints.serverUrl);
     if (config.record) await recording.ensure();
     let taskEnded = false;
     let cancelled = false;
     let incomplete = false;
+    let taskOutcome: DriveResult["taskOutcome"] = "unknown";
     const result = await withStationTrace(
       connection,
       "invoke_agent hebbian",
@@ -212,6 +252,7 @@ export async function drive(
       },
       async (runSpan, withSpan, tracerProvider) => {
         const environment: RunEnvironment = {
+          taskId,
           connection,
           robot,
           lease,
@@ -227,7 +268,9 @@ export async function drive(
           (ending) => {
             taskEnded = true;
             incomplete = ending.incomplete;
-            return ending.result;
+            if (ending.incomplete) return ending.result;
+            taskOutcome = ending.finish.outcome;
+            return ending.finish.reason;
           },
           (error: unknown) => {
             if (error instanceof ArmRecoveryEndedError) {
@@ -241,6 +284,7 @@ export async function drive(
             }
             if (error instanceof RunCancelledError) {
               cancelled = true;
+              taskOutcome = "abandoned";
               return CANCELLED_RESULT;
             }
             throw error;
@@ -251,7 +295,13 @@ export async function drive(
       },
     );
     if (taskEnded) await lease.stopRecording();
-    return { result, cancelled, incomplete, usage: usage.snapshot() };
+    return {
+      result,
+      cancelled,
+      incomplete,
+      taskOutcome,
+      usage: usage.snapshot(),
+    };
   } finally {
     options.signal?.removeEventListener("abort", stopOnAbort);
     await cancellationStop;
@@ -344,14 +394,14 @@ async function runLoop(
   );
   reportEvent(connection, {
     type: "run_finished",
-    result: ending.result,
+    result: ending.incomplete ? ending.result : ending.finish.reason,
     usage: summary,
   });
   return ending;
 }
 
 function armRevisionChangedSinceObservation(
-  state: Awaited<ReturnType<StationConnection["state"]>>,
+  state: Awaited<ReturnType<RuaClient["state"]>>,
   arm: string,
   observation: RevisedObservation,
 ): boolean {
@@ -460,6 +510,7 @@ async function runTurns(
         `Arm fault; loop stopped: ${faultedArms.map((snapshot) => `${snapshot.arm}: ${snapshot.fault}`).join("; ")}`,
       );
     modelTurns += 1;
+    const turnId = randomUUID();
     const turn = await withSpan(
       `chat ${config.provider}`,
       {
@@ -479,6 +530,31 @@ async function runTurns(
         return modelTurn;
       },
     );
+    await saveHistory(environment, {
+      kind: "model_turn",
+      turn_id: turnId,
+      provider: config.provider,
+      model: turn.usage?.model ?? config.model,
+      provider_response_id: turn.exchange?.responseId ?? null,
+      settings: {
+        reasoning_effort: config.reasoningEffort,
+        inference_mode: config.inferenceMode ?? DEFAULT_INFERENCE_MODE,
+      },
+      input: turn.exchange?.input ?? null,
+      output: turn.exchange?.output ?? wireTurn(turn),
+      reasoning_summary:
+        turn.kind === "turn" && turn.reasoningSummaries.length
+          ? turn.reasoningSummaries.join("\n")
+          : null,
+      tool_calls:
+        turn.kind === "turn"
+          ? turn.toolCalls.map((call) => ({
+              tool_call_id: call.id,
+              name: call.name,
+              arguments: call.arguments,
+            }))
+          : [],
+    });
     throwIfInterrupted(environment, signal);
     reportEvent(connection, { type: "model_turn", turn: wireTurn(turn) });
     if (turn.usage) {
@@ -493,7 +569,7 @@ async function runTurns(
     if (turn.toolCalls.length === 0) {
       lastObservation = await observe(
         environment,
-        "Call a tool: action_sequence, preview_pose, update_plan, observe, stop or finish.",
+        "Call a tool: run_job, preview_pose, update_plan, observe_robot, stop or finish.",
       );
       conversation.addObservation(lastObservation.observation);
       continue;
@@ -515,6 +591,7 @@ async function runTurns(
           "error",
         ),
       );
+      await saveToolResults(environment, turnId, staleResults);
       lastObservation = await observe(
         environment,
         "Observation after an interruption.",
@@ -528,13 +605,14 @@ async function runTurns(
         environment,
         turn.toolCalls,
         lastObservation.revisions,
+        turnId,
       );
     } catch (error) {
       if (
         !(
-          error instanceof StationConnectionError ||
-          error instanceof StationHttpError ||
-          error instanceof StationTimeoutError
+          error instanceof RuaConnectionError ||
+          error instanceof RuaHttpError ||
+          error instanceof RuaTimeoutError
         )
       )
         throw error;
@@ -549,10 +627,10 @@ async function runTurns(
         return incompleteEnding(`Arm fault; loop stopped: ${result.text}`);
     if (outcome.kind === "finished") {
       signal?.throwIfAborted();
-      return finishedEnding(outcome.reason);
+      return { incomplete: false, finish: outcome.finish };
     }
     const interrupted = outcome.results.some((result) => result.interrupted);
-    if (outcome.kind === "observe" || interrupted) {
+    if (outcome.kind === "observe_robot" || interrupted) {
       const { captured, results } = interrupted
         ? { captured: undefined, results: outcome.results }
         : reuseBatchObservation(outcome.results);

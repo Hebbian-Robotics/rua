@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { match } from "ts-pattern";
 import { apiSchemas } from "./generated/api-schemas.js";
 import { modelOutcomes, robotToolContext } from "./generated/robot-tools.js";
+import { type JobImageSelection, JobImages } from "./job-images.js";
 import {
   defaultFormatter,
   type OutputFormatter,
@@ -11,39 +12,31 @@ import {
 import { modelResponse } from "./response-format.js";
 import { parseRobotToolCall } from "./robot-tool-input.js";
 import type {
+  JobImageHistory,
   ObservationText,
   RobotObservation,
   RobotToolCall,
   RobotToolResult,
-  SequenceImageHistory,
   ToolCallWrapper,
 } from "./robot-tool-types.js";
+import { type Lease, newOperationId, type RuaClient } from "./rua-client.js";
 import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import {
-  type SequenceImageSelection,
-  SequenceImages,
-} from "./sequence-images.js";
-import {
-  type Lease,
-  newOperationId,
-  type StationConnection,
-} from "./station-connection.js";
-import {
   ArmRecoveryEndedError,
+  CommandRefusedError,
   LeaseLostError,
-  StationRefusedError,
-  StationTimeoutError,
+  RuaTimeoutError,
 } from "./station-errors.js";
 import {
-  type ActionSequenceRequest,
   type ArmState,
   type CommandAnswer,
   type CommandRecord,
   commandPlan,
   commandResult,
   commandWasLimited,
+  type Job,
   type PreviewPose,
-  type StationState,
+  type RobotState,
 } from "./station-types.js";
 import {
   configurationFromCapabilities,
@@ -88,7 +81,7 @@ function result(
   options: {
     interruption?: ToolInterruption;
     cameras?: Record<string, Uint8Array>;
-    sequenceImages?: SequenceImageHistory;
+    jobImages?: JobImageHistory;
   } = {},
 ): RobotToolResult {
   const { interruption = "none", ...images } = options;
@@ -101,7 +94,7 @@ function result(
   return {
     call,
     cameras: content.cameras,
-    sequenceImages: images.sequenceImages,
+    jobImages: images.jobImages,
     text: content.text,
     data: value,
     get modelData() {
@@ -196,10 +189,7 @@ function capMotion(request: MotionCaps, limits: MotionCaps): MotionCaps {
   return capped;
 }
 
-function capActionSequence(
-  request: ActionSequenceRequest,
-  limits: MotionCaps | undefined,
-): ActionSequenceRequest {
+function capJob(request: Job, limits: MotionCaps | undefined): Job {
   if (limits === undefined) return request;
   return {
     ...request,
@@ -228,7 +218,7 @@ function capActionSequence(
 }
 
 export type RobotToolsOptions = {
-  readonly connection: StationConnection;
+  readonly connection: RuaClient;
   readonly lease: Lease;
   readonly arm: string;
 
@@ -242,7 +232,7 @@ export type RobotToolsOptions = {
 type LeaseTracking = {
   isLost: () => boolean;
   close: () => void;
-  sequenceImages: SequenceImages;
+  jobImages: JobImages;
 };
 export type RobotToolView = ReturnType<typeof createRobotToolsCore> & {
   mapTools: (transform: ToolTransformation) => RobotToolView;
@@ -253,7 +243,7 @@ export type RobotToolView = ReturnType<typeof createRobotToolsCore> & {
 /** Model-facing tools backed by the station. Acquire the lease first. */
 export function createRobotTools(options: RobotToolsOptions): RobotToolView {
   const catalog = createRobotToolCatalog(options);
-  const sequenceImages = new SequenceImages();
+  const jobImages = new JobImages();
   let leaseLost = false;
   const close = options.connection.onLeaseLost(() => {
     leaseLost = true;
@@ -263,9 +253,9 @@ export function createRobotTools(options: RobotToolsOptions): RobotToolView {
       isLost: () => leaseLost,
       close: () => {
         close();
-        sequenceImages.clear();
+        jobImages.clear();
       },
-      sequenceImages,
+      jobImages,
     });
   } catch (error) {
     close();
@@ -320,16 +310,13 @@ function createRobotToolsCore(
   )
     throw new Error("Camera names must be unique");
   const captureCameras = [...cameras, ...optionalCameras];
-  function refreshSequenceImages(selection: SequenceImageSelection) {
+  function refreshJobImages(selection: JobImageSelection) {
     return fromPromise(async (requestSignal) =>
-      connection.getSequenceCameraHistory?.(
-        selection.executionId,
-        requestSignal,
-      ),
+      connection.getJobCameraHistory?.(selection.executionId, requestSignal),
     ).pipe(
       Effect.tap((history) =>
         attempt(() => {
-          if (history) tracking.sequenceImages.cache(selection, history);
+          if (history) tracking.jobImages.cache(selection, history);
         }),
       ),
       Effect.timeout(2000),
@@ -347,7 +334,7 @@ function createRobotToolsCore(
     );
   }
 
-  function armOf(state: StationState): ArmState {
+  function armOf(state: RobotState): ArmState {
     const selected = state.arms.find((candidate) => candidate.arm === arm);
     if (!selected) throw new Error(`The station has no arm ${arm}`);
     return selected;
@@ -396,7 +383,7 @@ function createRobotToolsCore(
             `Arm ${capture.arm} is ${capture.mode}`,
           );
         case "observation_captured": {
-          const state = apiSchemas.shape.StationState.parse(capture.state);
+          const state = apiSchemas.shape.RobotState.parse(capture.state);
           requireNoInterlock(armOf(state), mode === "allow_camera_interlock");
           const output: Extract<RobotOutput, { kind: "observation" }> = {
             kind: "observation",
@@ -498,6 +485,7 @@ function createRobotToolsCore(
     item: ReturnType<typeof parseRobotToolCall>,
     revisions: Readonly<Record<string, number>> | undefined,
     traceContext: Parameters<Parameters<ToolCallWrapper>[1]>[0],
+    historyContext: Parameters<Parameters<ToolCallWrapper>[1]>[1],
   ) {
     return match(item)
       .with({ kind: "invalid" }, ({ call, error }) =>
@@ -535,25 +523,30 @@ function createRobotToolsCore(
           });
         }),
       )
-      .with({ kind: "observe" }, (item) =>
+      .with({ kind: "describe_robot" }, (item) =>
+        fromPromise(async () =>
+          result(item.call, await connection.describeRobot()),
+        ),
+      )
+      .with({ kind: "observe_robot" }, (item) =>
         Effect.gen(function* () {
           yield* Effect.sleep(item.wait * 1000);
-          if (item.source === "last_sequence") {
-            const selection = tracking.sequenceImages.selection();
-            if (selection && !tracking.sequenceImages.snapshot())
-              yield* refreshSequenceImages(selection);
-            const history = tracking.sequenceImages.snapshot();
+          if (item.source === "last_job_run") {
+            const selection = tracking.jobImages.selection();
+            if (selection && !tracking.jobImages.snapshot())
+              yield* refreshJobImages(selection);
+            const history = tracking.jobImages.snapshot();
             if (!history)
               return result(
                 item.call,
-                "No sequence image history is available; none was captured or it expired.",
+                "No job image history is available; none was captured or it expired.",
                 "incomplete",
               );
             return result(
               item.call,
               {
-                source: "last_sequence",
-                sequence_call_id: history.callId,
+                source: "last_job_run",
+                job_call_id: history.callId,
                 missed_samples: history.missedSamples,
                 truncated: history.truncated,
                 images: history.images.map((image) => ({
@@ -565,7 +558,7 @@ function createRobotToolsCore(
                 })),
               },
               "returned",
-              { sequenceImages: history },
+              { jobImages: history },
             );
           }
           const observation = yield* observe();
@@ -607,37 +600,48 @@ function createRobotToolsCore(
       .with(
         {
           kind: "message",
-          message: { kind: "start_action_sequence" },
+          message: { kind: "start_job" },
         },
         ({ call, message }) =>
           Effect.gen(function* () {
-            const submission = tracking.sequenceImages.beginSubmission(call.id);
-            const { execution, selection } = yield* fromPromise(() =>
-              lease.startSequenceExecution(
-                capActionSequence(
-                  message.action_sequence,
-                  options.motionLimits,
-                ),
+            const submission = tracking.jobImages.beginSubmission(call.id);
+            const { execution, selection } = yield* fromPromise((signal) =>
+              lease.startJobExecution(
+                capJob(message.job, options.motionLimits),
                 captureCameras,
+                {
+                  signal,
+                  traceContext: {
+                    task_id: historyContext?.task_id ?? null,
+                    turn_id: historyContext?.turn_id ?? null,
+                    tool_call_id: call.id,
+                    trace: traceContext
+                      ? {
+                          traceparent: traceContext.traceparent,
+                          tracestate: traceContext.tracestate ?? null,
+                        }
+                      : undefined,
+                  },
+                },
               ),
             ).pipe(
               Effect.map((execution) => ({
                 execution,
-                selection: tracking.sequenceImages.finishSubmission(
+                selection: tracking.jobImages.finishSubmission(
                   submission,
                   captureCameras.length ? execution.id : undefined,
                 ),
               })),
               Effect.ensuring(
                 Effect.sync(() => {
-                  tracking.sequenceImages.finishSubmission(submission);
+                  tracking.jobImages.finishSubmission(submission);
                 }),
               ),
             );
             const sequence = yield* fromPromise((signal) =>
               execution.wait({ signal }),
             );
-            if (selection) yield* refreshSequenceImages(selection);
+            if (selection) yield* refreshJobImages(selection);
             const outcomes = sequence.steps
               .flat()
               .map(({ record }) => modelRecordRule(record).class);
@@ -671,8 +675,8 @@ function createRobotToolsCore(
       const parsed = calls.map((call) =>
         parseRobotToolCall(call, {
           arm,
-          sequenceScope: catalog.sequenceScope,
-          sequenceActions: catalog.sequenceActions,
+          jobScope: catalog.jobScope,
+          jobActions: catalog.jobActions,
           availableToolNames,
           revisions,
         }),
@@ -682,18 +686,18 @@ function createRobotToolsCore(
         (item) => {
           let started = false;
           return fromPromise((wrapperSignal) =>
-            wrap(item.call, async (traceContext) => {
+            wrap(item.call, async (traceContext, historyContext) => {
               wrapperSignal.throwIfAborted();
               if (started)
                 throw new Error("A tool wrapper may run its call only once");
               started = true;
               try {
                 return await runSdkEffect(
-                  executeCall(item, revisions, traceContext),
+                  executeCall(item, revisions, traceContext, historyContext),
                   wrapperSignal,
                 );
               } catch (error) {
-                if (error instanceof StationRefusedError)
+                if (error instanceof CommandRefusedError)
                   return result(item.call, error.detail, "incomplete");
                 if (error instanceof LeaseLostError)
                   return result(item.call, error.message, "incomplete", {
@@ -726,8 +730,8 @@ function createRobotToolsCore(
             kind: "result",
             data: result.data,
             call: result.call,
-            cameras: result.sequenceImages ? {} : result.cameras,
-            sequenceImages: result.sequenceImages,
+            cameras: result.jobImages ? {} : result.cameras,
+            jobImages: result.jobImages,
           }),
         );
         return {
@@ -763,9 +767,7 @@ function createRobotToolsCore(
         }),
       ).pipe(
         Effect.catch((error) =>
-          error instanceof StationTimeoutError
-            ? Effect.void
-            : Effect.fail(error),
+          error instanceof RuaTimeoutError ? Effect.void : Effect.fail(error),
         ),
       );
     }
@@ -791,7 +793,7 @@ function createRobotToolsCore(
     ) => runSdkEffect(execute(calls, revisions, wrap), signal),
     waitForArmRecovery: () => runSdkEffect(waitForArmRecovery, signal),
     /** Selected images from the latest sequence, retained for at most five minutes. */
-    sequenceImages: () => tracking.sequenceImages.snapshot(),
+    jobImages: () => tracking.jobImages.snapshot(),
     close: tracking.close,
   };
 }

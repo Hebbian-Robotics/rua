@@ -170,7 +170,7 @@ source_modules = [
     "hebbian_rua.client.rotations",
 ]
 forbidden_modules = [
-    "hebbian_rua.client.station_client",
+    "hebbian_rua.client.rua_client",
     "hebbian_rua.client.environment",
     "hebbian_rua.client.llm.robot_tools",
     "hebbian_rua.client.llm.openai",

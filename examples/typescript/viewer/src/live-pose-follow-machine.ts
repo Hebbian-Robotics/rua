@@ -1,7 +1,10 @@
 import { setup } from "xstate";
 
 // INVARIANT: Arming follow and holding the pointer are independent operator actions.
-export function createLivePoseFollowMachine(stopMotion: () => void) {
+export function createLivePoseFollowMachine(
+  stopMotion: () => void,
+  finishMotion: () => void,
+) {
   return setup({
     types: {} as {
       events:
@@ -11,7 +14,7 @@ export function createLivePoseFollowMachine(stopMotion: () => void) {
         | { type: "DRAG_END" }
         | { type: "STOP" };
     },
-    actions: { stopMotion },
+    actions: { stopMotion, finishMotion },
   }).createMachine({
     id: "live-pose-follow",
     type: "parallel",
@@ -32,10 +35,10 @@ export function createLivePoseFollowMachine(stopMotion: () => void) {
         initial: "released",
         states: {
           released: {
-            on: { DRAG_START: "dragging", DRAG_END: { actions: "stopMotion" } },
+            on: { DRAG_START: "dragging" },
           },
           dragging: {
-            on: { DRAG_END: { target: "released", actions: "stopMotion" } },
+            on: { DRAG_END: { target: "released", actions: "finishMotion" } },
           },
         },
       },

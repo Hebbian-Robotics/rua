@@ -4,8 +4,8 @@ import { setTimeout } from "node:timers/promises";
 import { apiSchemas } from "hebbian-rua";
 import { stationConnection } from "../src/viewer-connection.js";
 
-const [viewerUrl, stationUrl] = process.argv.slice(2);
-assert.ok(viewerUrl && stationUrl);
+const [viewerUrl, serverUrl] = process.argv.slice(2);
+assert.ok(viewerUrl && serverUrl);
 
 // WHY: Supply the browser's URL resolution while using the real HTTP and SSE clients.
 const fetchFromNode = globalThis.fetch;
@@ -33,7 +33,7 @@ async function waitFor<T>(read: () => T | undefined | Promise<T | undefined>) {
 }
 
 const operationId = randomUUID();
-const operationUrl = new URL(`/operations/${operationId}`, stationUrl);
+const operationUrl = new URL(`/operations/${operationId}`, serverUrl);
 async function operationStatus() {
   const response = await fetchFromNode(operationUrl);
   if (!response.ok) throw new Error(await response.text());
@@ -60,10 +60,11 @@ try {
         joints: [firstJoint + 0.2, ...otherJoints],
         max_joint_speed: 0.05,
       },
-      undefined,
-      undefined,
-      cancellation.signal,
-      operationId,
+      {
+        signal: cancellation.signal,
+        operationId,
+        demonstrationLabel: "cancelled demonstration",
+      },
     );
     assert.equal(admission.status, "accepted");
     assert.equal((await operationStatus()).state, "active");
@@ -76,6 +77,20 @@ try {
     const phase = stopped.records[0]?.record.phase;
     assert.ok(phase?.kind === "finished");
     assert.equal(phase.completion.outcome, "stopped");
+    const trace = await waitFor(async () => {
+      const response = await fetchFromNode(
+        new URL(`/job-runs/${operationId}/trace`, serverUrl),
+      );
+      if (!response.ok) throw new Error(await response.text());
+      const saved = apiSchemas.shape.ExecutionTrace.parse(
+        await response.json(),
+      );
+      return saved.run?.phase.state === "stopped" ? saved : undefined;
+    });
+    assert.equal(
+      trace.submission?.demonstration_label,
+      "cancelled demonstration",
+    );
   } finally {
     await lease.return();
   }

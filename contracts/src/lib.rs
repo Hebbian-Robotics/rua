@@ -855,7 +855,7 @@ pub struct ArmState {
 
 /// The whole station, as `GET /state` and the event stream provide it.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct StationState {
+pub struct RobotState {
     /// The profile name, absent for a bare controller configuration.
     pub robot: Option<String>,
     /// What a model is told about this robot: layout, frames, reach.

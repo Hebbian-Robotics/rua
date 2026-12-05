@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRobotTools, createStationConnection } from "hebbian-rua";
+import { createRobotTools, createRuaClient } from "hebbian-rua";
 
 const examples = JSON.parse(
   readFileSync(
@@ -14,18 +14,18 @@ const examples = JSON.parse(
 };
 const server = process.argv[2];
 assert.ok(server);
-const connection = createStationConnection(server, "agent");
+const connection = createRuaClient(server, "agent");
 await connection.waitUntilConnected();
 const lease = await connection.acquireLease("SDK tool simulation");
 const robot = createRobotTools({
   tools: [
-    "action_sequence",
+    "run_job",
     "preview_pose",
     "move_arms",
     "set_arm_gripper",
     "rehome",
     "stop",
-    "observe",
+    "observe_robot",
   ],
   connection,
   lease,
@@ -163,7 +163,7 @@ try {
   const [goal] = await robot.execute([
     {
       id: "move",
-      name: "action_sequence",
+      name: "run_job",
       arguments: {
         steps: [
           {

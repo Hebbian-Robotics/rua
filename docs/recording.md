@@ -1,11 +1,11 @@
 # Record and replay RUA sessions
 
-The station makes recording available by default. Capture starts when a client
-requests a recording and saves station telemetry and LiveKit video to an
+The server makes recording available by default. Capture starts when a client
+requests a recording and saves server telemetry and LiveKit video to an
 MCAP file for playback in the browser viewer.
 Use `rua serve --no-recording` to keep LiveKit streaming without FFmpeg.
 
-RUA owns recording sessions, station telemetry and interruption status.
+RUA owns recording sessions, server telemetry and interruption status.
 [LiveKit Cameras](https://github.com/Hebbian-Robotics/livekit-cameras/tree/main/native/recorder)
 handles video capture/encoding; [MCAP Tools](https://github.com/Hebbian-Robotics/mcap-tools)
 handles file writing, video export and browser playback primitives. Their guides
@@ -15,11 +15,11 @@ cover those components independently of RUA.
 
 Installed wheels include the media companion. For source runs, build the
 [media companion](../livekit-cameras/README.md#build-and-verification).
-Install `ffmpeg` on the station process’s `PATH`.
+Install `ffmpeg` on the server process’s `PATH`.
 
 ## Install FFmpeg
 
-Install FFmpeg on the machine running the station, in the environment that
+Install FFmpeg on the machine running the server, in the environment that
 launches `rua serve`. Installing it only on a remote SDK client is insufficient.
 Install it separately when using the RUA wheel.
 
@@ -40,7 +40,7 @@ brew install ffmpeg
 
 ### Windows with WSL2
 
-Install FFmpeg inside the Ubuntu environment running the station, using the
+Install FFmpeg inside the Ubuntu environment running the server, using the
 Ubuntu commands above. A Windows `ffmpeg.exe` installation does not provide the
 Linux executable needed by RUA in WSL. See [WSL setup](windows-wsl.md).
 
@@ -50,9 +50,9 @@ Use your distribution's FFmpeg package or a build linked from the
 [FFmpeg download page](https://ffmpeg.org/download.html). Choose a build with
 the `libx264` encoder; some distribution packages omit it.
 
-### Verify before starting the station
+### Verify before starting the server
 
-Run these commands in the terminal that will launch the station (the same
+Run these commands in the terminal that will launch the server (the same
 commands work in PowerShell):
 
 ```sh
@@ -68,17 +68,17 @@ Intel VAAPI when available.
 
 If `ffmpeg` is not found, add its executable directory to `PATH` and reopen the
 terminal. For a service or container, install FFmpeg and configure `PATH` inside
-that environment too, then restart the station so it sees the change. Support
-and disable a connected arm before restarting its station.
+that environment too, then restart the server so it sees the change. Support
+and disable a connected arm before restarting its server.
 
 ## Start a recording
 
 Configure [LiveKit cameras](cameras.md) and install FFmpeg before starting the
-station. Use `--local-only-no-remote-cameras` to run without LiveKit or recording.
+server. Use `--local-only-no-remote-cameras` to run without LiveKit or recording.
 
 Call `await station.ensure_recording()` with the Python SDK to start or join
 a recording. The TypeScript equivalent is `createRecordingClient(url).ensure()`.
-Both calls require a station that supports `POST /recording/ensure`.
+Both calls require a server that supports `POST /recording/ensure`.
 Concurrent callers receive the same recording name. If a recording is stopping,
 wait for it to finish before retrying.
 
@@ -88,31 +88,31 @@ In the optional viewer, use **Record**, **Record when control starts** or
 
 Recording continues across lease handover. The TypeScript reference agent can
 stop recording on normal completion. Cancelling its run leaves recording
-active. Station shutdown finalizes the active recording.
+active. Server shutdown finalizes the active recording.
 
-During shutdown, the station refuses new recordings, finalizes the active one,
+During shutdown, the server refuses new recordings, finalizes the active one,
 and waits for the final LiveKit room-state announcement attempt. Announcement
 requests have a timeout; failures are logged and do not prevent shutdown.
-If the motor controller stops, recording continues while the station remains
+If the motor controller stops, recording continues while the server remains
 available. The recording includes controller availability events and ends with
 an incomplete status because arm telemetry has a gap, even if the controller
-later reconnects. When the archive finalizes successfully, the station reports
+later reconnects. When the archive finalizes successfully, the server reports
 `finished` with the `controller_interrupted` warning, and the viewer reports
 that the recording was saved with a telemetry gap. A `.controller-interrupted`
-file means the station observed a controller interruption. Use it to flag the
+file means the server observed a controller interruption. Use it to flag the
 telemetry gap in clip tooling and use the MCAP's `/recording/status` channel to
-read the archive's outcome. A recorder whose supervising station exits finalizes
+read the archive's outcome. A recorder whose supervising server exits finalizes
 as incomplete when possible.
 Recording requests are rejected when recording is disabled. Previously saved
 recordings remain available for playback. The viewer reports recorder failures;
 camera streaming runs separately.
 Startup requires LiveKit credentials and a successful `ffmpeg -version` check
-by default. The station reports a startup error when a required dependency is
+by default. The server reports a startup error when a required dependency is
 missing.
 
-The recorder starts with a station snapshot and receives arm and agent telemetry
+The recorder starts with a server snapshot and receives arm and agent telemetry
 on the same event stream. After a disconnect it resumes each from its own
-recorded position. If the station can no longer replay a position, the recorder
+recorded position. If the server can no longer replay a position, the recorder
 writes a gap marker and continues from the new baseline.
 
 See the [recording format](../recordings/README.md#recording-format) for
@@ -120,13 +120,44 @@ topics, timestamps and gaps.
 
 ## Export and playback
 
-The station writes recordings to `recordings/` by default. Use
+The server writes recordings to `recordings/` by default. Use
 `--recordings-directory` (or `HEBBIAN_RECORDINGS_DIRECTORY`) with `rua serve`
 to choose another location. Each recording is a directory named after the
 recording, and its MCAP file is `recordings/<recording-name>/recording.mcap`.
-A relative directory is resolved from the station process's working directory,
+A relative directory is resolved from the server process's working directory,
 not from the folder where you run the viewer. If you run the example viewer,
 open **Recordings** and select the saved recording.
+
+In **Manual** control, enter a **Demonstration label** before moving the arm
+to tag new manual job runs. Start a recording to capture their video and
+telemetry. Find the runs by label in **History** and open their recording links.
+
+### Export history across robots
+
+On each robot, export from the server's recordings directory. Each export
+contains a consistent SQLite snapshot and the finalized MCAP files it
+references. Finish any active recording before exporting if you want its media
+included. A reference remains queryable when its recording is unavailable.
+
+```sh
+rua history export recordings robot-a
+# Repeat on the second robot and bring its export to the same machine.
+rua history merge combined robot-a robot-b
+rua history query combined 'SELECT run_id, name, relative_path FROM history_archive_recordings'
+```
+
+Export and merge create new directories. Repeated exports can overlap.
+Merge preserves event and job-run IDs, keeps matching copies once, and reports
+conflicts if the same ID refers to different history. Query results are JSON
+lines. Recording paths are relative to the merged directory.
+
+Use `job_submissions` to identify the server instance that admitted each run,
+and `job_events` to read submissions, steps, outcomes, and recording references.
+A submission's trace context joins it to the task, model turn, and tool call
+in `agent_events`. Use `history_archive_job_trace` to find those links,
+the separately reported task outcome, and gaps in the trace.
+Inspect `history_archive_recordings` for unavailable media, which has a null
+`relative_path`.
 
 Use [MCAP Tools' video exporter](https://github.com/Hebbian-Robotics/mcap-tools#export-mcap-camera-video-to-mp4)
 with a RUA camera topic of the form `/cameras/<camera>/video`, using the camera's

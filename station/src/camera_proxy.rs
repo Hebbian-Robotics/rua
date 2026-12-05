@@ -149,6 +149,20 @@ impl CameraProxy {
         }
     }
 
+    pub(crate) async fn inventory(&self) -> Option<Vec<hebbian_contracts::CameraListing>> {
+        let ForwardingOutcome::Received(response) = self.forward(CameraRequest::List).await.ok()?
+        else {
+            return None;
+        };
+        if !response.status().is_success() {
+            return None;
+        }
+        let bytes = axum::body::to_bytes(response.into_body(), MAX_RESPONSE_BYTES)
+            .await
+            .ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
     pub(crate) async fn capture_frame(
         &self,
         name: &hebbian_contracts::SnapshotName,
@@ -313,7 +327,7 @@ async fn observe(
         .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
     let links = source.arms.get().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
-        "Station arms are not ready".to_owned(),
+        "Robot arms are not ready".to_owned(),
     ))?;
     if let Some(arm) = selection.arms.iter().find(|arm| !links.contains_key(*arm)) {
         return Err((StatusCode::BAD_REQUEST, format!("Unknown arm {arm}")));

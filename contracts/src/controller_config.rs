@@ -244,13 +244,13 @@ pub struct ControllerConfigInput<DriverConfig> {
     pub jaw_closing_axis: JawClosingAxis,
     /// The robot as clients are told about it; none in a bare config.
     #[serde(default)]
-    pub station: Option<StationDescription>,
+    pub station: Option<RobotSetupDescription>,
 }
 
 /// What clients are told about the robot, the same for every arm.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct StationDescription {
+pub struct RobotSetupDescription {
     pub robot: String,
     /// Layout, frames and orientation hints for a model.
     pub description: String,

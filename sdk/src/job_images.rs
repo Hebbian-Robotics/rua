@@ -5,41 +5,41 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use hebbian_contracts::SequenceCameraHistory;
+use hebbian_contracts::JobCameraHistory;
 
-pub use hebbian_contracts::SequenceImageBoundary;
+pub use hebbian_contracts::JobImageBoundary;
 
 /// A historical JPEG with station retrieval timing, independent of robot state timing.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct SequenceImage {
+pub struct JobImage {
     pub camera: String,
     #[serde(serialize_with = "serialize_jpeg")]
     pub jpeg: Arc<[u8]>,
     pub retrieved_between_unix_seconds: [f64; 2],
     pub elapsed_seconds: f64,
-    pub boundary: SequenceImageBoundary,
+    pub boundary: JobImageBoundary,
 }
 
 fn serialize_jpeg<S: serde::Serializer>(jpeg: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_bytes(jpeg)
 }
 
-/// Selected evidence from the latest model action sequence, bounded to eight images and 2 MiB.
+/// Selected evidence from the latest model job, bounded to eight images and 2 MiB.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct SequenceImageHistory {
+pub struct JobImageHistory {
     pub call_id: String,
-    pub images: Vec<SequenceImage>,
+    pub images: Vec<JobImage>,
     pub missed_samples: usize,
     pub truncated: bool,
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct SequenceImages(Arc<Mutex<Option<LatestSequence>>>);
+pub(crate) struct JobImages(Arc<Mutex<Option<LatestSequence>>>);
 
 enum LatestSequence {
     Submitting(Arc<str>),
     Selected {
-        selection: SequenceImageSelection,
+        selection: JobImageSelection,
         cached: Option<CachedImages>,
     },
 }
@@ -50,26 +50,26 @@ struct ExecutionImageIdentity {
 }
 
 #[derive(Clone)]
-pub(crate) struct SequenceImageSelection(Arc<ExecutionImageIdentity>);
+pub(crate) struct JobImageSelection(Arc<ExecutionImageIdentity>);
 
-impl SequenceImageSelection {
+impl JobImageSelection {
     pub(crate) fn execution_id(&self) -> &str {
         &self.0.execution_id
     }
 }
 
-pub(crate) struct SequenceImageSubmission {
-    images: SequenceImages,
+pub(crate) struct JobImageSubmission {
+    images: JobImages,
     call_id: Arc<str>,
 }
 
-impl SequenceImageSubmission {
-    pub(crate) fn complete(self, execution_id: Option<&str>) -> Option<SequenceImageSelection> {
+impl JobImageSubmission {
+    pub(crate) fn complete(self, execution_id: Option<&str>) -> Option<JobImageSelection> {
         self.images.finish_submission(&self.call_id, execution_id)
     }
 }
 
-impl Drop for SequenceImageSubmission {
+impl Drop for JobImageSubmission {
     fn drop(&mut self) {
         self.images.finish_submission(&self.call_id, None);
     }
@@ -77,7 +77,7 @@ impl Drop for SequenceImageSubmission {
 
 struct CachedImages {
     expires_at: Instant,
-    history: SequenceImageHistory,
+    history: JobImageHistory,
     expiry: AbortHandle,
 }
 
@@ -87,15 +87,15 @@ impl Drop for CachedImages {
     }
 }
 
-impl SequenceImages {
-    pub(crate) fn begin_submission(&self, call_id: &str) -> SequenceImageSubmission {
+impl JobImages {
+    pub(crate) fn begin_submission(&self, call_id: &str) -> JobImageSubmission {
         let call_id = Arc::<str>::from(call_id);
         *self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(LatestSequence::Submitting(Arc::clone(&call_id)));
-        SequenceImageSubmission {
+        JobImageSubmission {
             images: self.clone(),
             call_id,
         }
@@ -105,7 +105,7 @@ impl SequenceImages {
         &self,
         submission: &Arc<str>,
         execution_id: Option<&str>,
-    ) -> Option<SequenceImageSelection> {
+    ) -> Option<JobImageSelection> {
         let mut latest = self
             .0
             .lock()
@@ -115,7 +115,7 @@ impl SequenceImages {
             return None;
         }
         let selection = execution_id.map(|execution_id| {
-            SequenceImageSelection(Arc::new(ExecutionImageIdentity {
+            JobImageSelection(Arc::new(ExecutionImageIdentity {
                 execution_id: execution_id.to_owned(),
                 call_id: Arc::clone(submission),
             }))
@@ -127,7 +127,7 @@ impl SequenceImages {
         selection
     }
 
-    pub(crate) fn selection(&self) -> Option<SequenceImageSelection> {
+    pub(crate) fn selection(&self) -> Option<JobImageSelection> {
         let latest = self
             .0
             .lock()
@@ -138,7 +138,7 @@ impl SequenceImages {
         }
     }
 
-    pub(crate) fn cache(&self, selection: &SequenceImageSelection, history: SequenceCameraHistory) {
+    pub(crate) fn cache(&self, selection: &JobImageSelection, history: JobCameraHistory) {
         let mut latest = self
             .0
             .lock()
@@ -157,7 +157,7 @@ impl SequenceImages {
             .images
             .into_iter()
             .map(|image| {
-                Ok(SequenceImage {
+                Ok(JobImage {
                     camera: image.camera.to_string(),
                     jpeg: STANDARD.decode(image.frame.jpeg_base64)?.into(),
                     retrieved_between_unix_seconds: image.frame.retrieved_between_unix_seconds,
@@ -194,7 +194,7 @@ impl SequenceImages {
             *cached = Some(CachedImages {
                 expires_at,
                 expiry,
-                history: SequenceImageHistory {
+                history: JobImageHistory {
                     call_id: current.0.call_id.to_string(),
                     images,
                     missed_samples: history.missed_samples,
@@ -204,7 +204,7 @@ impl SequenceImages {
         }
     }
 
-    pub(crate) fn snapshot(&self) -> Option<SequenceImageHistory> {
+    pub(crate) fn snapshot(&self) -> Option<JobImageHistory> {
         let mut latest = self
             .0
             .lock()
@@ -225,12 +225,12 @@ impl SequenceImages {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_contracts::{ObservationFrame, SequenceCameraImage, SnapshotName};
+    use hebbian_contracts::{JobCameraImage, ObservationFrame, SnapshotName};
 
-    fn history(expires_in_seconds: f64, missed_samples: usize) -> SequenceCameraHistory {
-        SequenceCameraHistory {
+    fn history(expires_in_seconds: f64, missed_samples: usize) -> JobCameraHistory {
+        JobCameraHistory {
             expires_in_seconds,
-            images: vec![SequenceCameraImage {
+            images: vec![JobCameraImage {
                 camera: SnapshotName::try_from("front".to_owned()).unwrap(),
                 frame: ObservationFrame {
                     jpeg_base64: "AQID".to_owned(),
@@ -238,7 +238,7 @@ mod tests {
                     retrieved_between_unix_seconds: [0.0, 1.0],
                 },
                 elapsed_seconds: 1.0,
-                boundary: SequenceImageBoundary::End,
+                boundary: JobImageBoundary::End,
             }],
             missed_samples,
             truncated: false,
@@ -247,7 +247,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn delayed_submission_and_history_cannot_replace_the_latest_selection() {
-        let images = SequenceImages::default();
+        let images = JobImages::default();
         let previous = images
             .begin_submission("previous")
             .complete(Some("execution"))
@@ -269,7 +269,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn idle_history_releases_jpeg_at_its_deadline() {
-        let images = SequenceImages::default();
+        let images = JobImages::default();
         let selection = images
             .begin_submission("call")
             .complete(Some("execution"))

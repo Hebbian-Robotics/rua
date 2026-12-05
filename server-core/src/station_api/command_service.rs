@@ -471,6 +471,10 @@ fn prepare_single_command(
         let token = input.lease_token.as_deref();
         let reply = match command {
             hebbian_contracts::Command::Stop => link.interrupt_async(input.trace_context),
+            hebbian_contracts::Command::FinishStream { .. } => Err(rejection(
+                hebbian_contracts::RejectionReason::InvalidTarget,
+                "Release a stream through its job operation".to_owned(),
+            )),
             hebbian_contracts::Command::Disable => {
                 if let Some(token) = token {
                     link.stop_leased_motion_for_submission(token, &mut generation, || {
@@ -531,11 +535,13 @@ pub(super) async fn update_stream_goal(
                 id,
                 &input.lease_token,
                 input.sequence,
-                |arm, controller_stream| {
-                    state
-                        .executions
-                        .check_command_conflict(Some(&input.lease_token), &[arm])
-                        .map_err(arm_busy)?;
+                |arm, controller_stream, owner| {
+                    if matches!(owner, super::submissions::StreamOwner::Command) {
+                        state
+                            .executions
+                            .check_command_conflict(Some(&input.lease_token), &[arm])
+                            .map_err(arm_busy)?;
+                    }
                     let link = links.get(arm).ok_or(rejection(
                         RejectionReason::InvalidTarget,
                         "Unknown arm".to_owned(),
@@ -566,6 +572,41 @@ pub(super) async fn update_stream_goal(
     command_submission_outcome(admitted, |arm, record| Ok(vec![ArmRecord { arm, record }])).await
 }
 
+pub(super) async fn finish_stream(
+    station: &StationHttpState,
+    id: OperationId,
+    input: hebbian_contracts::FinishStreamRequest,
+) -> Admission {
+    use hebbian_contracts::{ArmRecord, Command, RejectionReason};
+    let links = station.arms().cloned().unwrap_or_default();
+    let admitted = station
+        .admission
+        .decide(move |state| {
+            let active = state
+                .operations
+                .job_stream_for_release(id, &input.lease_token)?;
+            let link = links.get(&active.arm).ok_or_else(|| {
+                rejection(RejectionReason::InvalidTarget, "Unknown arm".to_owned())
+            })?;
+            let generation = [link.submission_generation()];
+            let reply = link.submit_command_async(
+                Command::FinishStream {
+                    stream_command_id: active.record.command_id,
+                },
+                SubmissionAuthority {
+                    claim: crate::lease::MotionClaim::Token(&input.lease_token),
+                    generation: &generation,
+                    clock: state.clock,
+                },
+                None,
+                None,
+            )?;
+            Ok((active.arm, reply))
+        })
+        .await;
+    command_submission_outcome(admitted, |arm, record| Ok(vec![ArmRecord { arm, record }])).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,7 +616,7 @@ mod tests {
     use crate::lease::{AcquireMode, Lease};
     use hebbian_contracts::{
         CommandAnswer, CommandRecord, CommandSubmissionRequest, ControlAction, LeaseHolder,
-        LeaseRequest, OnInterruption, RecordedCommand, StationCommand, UnixNanos,
+        LeaseRequest, OnInterruption, RecordedCommand, RobotCommand, UnixNanos,
     };
     use std::time::Duration;
 
@@ -620,9 +661,9 @@ mod tests {
             OperationId::parse(&operation_id).unwrap(),
             CommandSubmissionRequest {
                 operation_id,
-                station_instance_id: station.instance_id.clone(),
+                server_instance_id: station.instance_id.clone(),
                 arm: "arm".to_owned(),
-                command: StationCommand::Enable,
+                command: RobotCommand::Enable,
                 lease_token,
                 expected_revision: None,
                 trace_context: None,

@@ -23,7 +23,7 @@ class SimulationModel(BaseModel):
         )
 
 
-class StationDescription(BaseModel):
+class RobotSetupDescription(BaseModel):
     joint_names: list[str]
 
 
@@ -45,7 +45,7 @@ class ArmConfig(BaseModel):
     # The servos' reported load per radian of target lead, for arms whose servos report load
     # that way (SO-101 STS3215); such an arm reports load by it instead of actuator force.
     reported_load_percent_per_radian_of_lead: list[FiniteFloat] | None = None
-    station: StationDescription
+    station: RobotSetupDescription
     simulation_model: SimulationModel
     sim_plant: PlantTimeouts | None = None
 

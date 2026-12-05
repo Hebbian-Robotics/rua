@@ -9,18 +9,17 @@ use std::process::ExitCode;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::Parser;
 use hebbian_rua::contracts::{
-    ActionSequencePhase, ActionSequenceRecord, ActionSequenceRequest, CompilationArtifact,
-    CompilationOutcome, JointSpeed, LeaseHolder, MoveArmsCommand, ObservationAnswer,
-    ObservationFrame, ObservationRequest, PhoneInviteRequest, PreviewPose, ProgramContinuation,
-    SnapshotName,
+    CompilationOutcome, CompiledJob, Job, JobContinuation, JobRun, JobRunPhase, JointSpeed,
+    LeaseHolder, MoveArmsCommand, ObservationAnswer, ObservationFrame, ObservationRequest,
+    PhoneInviteRequest, PreviewPose, SnapshotName,
 };
-use hebbian_rua::{CommandOptions, ConnectOptions, Error, LeaseGuard, LeaseRequest, Station};
+use hebbian_rua::{CommandOptions, ConnectOptions, Error, LeaseGuard, LeaseRequest, RuaClient};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use commands::{
-    ActionSequenceCommand, CameraCommand, Cli, Command, CompilationCommand, LeaseCommand,
-    MotionFileArgs, RecordCommand, TracesCommand, TrajectoryArgs, duplicate_expected_revision,
+    CameraCommand, Cli, Command, CompilationCommand, JobCommand, LeaseCommand, MotionFileArgs,
+    RecordCommand, TracesCommand, TrajectoryArgs, duplicate_expected_revision,
 };
 use output::{Failure, json_value, print_compactable};
 
@@ -75,7 +74,7 @@ async fn main() -> ExitCode {
 }
 
 async fn execute(cli: Cli) -> Result<Value, Failure> {
-    let station = Station::connect_with(ConnectOptions {
+    let station = RuaClient::connect_with(ConnectOptions {
         server: cli.server,
         media_server: cli.media_server.unwrap_or_default(),
         run_after: None,
@@ -115,7 +114,7 @@ struct Session {
 }
 
 async fn dispatch(
-    station: &Station,
+    station: &RuaClient,
     session: &Session,
     command: Command,
 ) -> Result<Value, Failure> {
@@ -203,7 +202,7 @@ async fn dispatch(
                 .collect();
             json_value(&station.preview_pose_candidates(&arm, candidates).await?)
         }
-        Command::ActionSequence(command) => action_sequence(station, session, command).await,
+        Command::Job(command) => job(station, session, command).await,
         Command::Lease(LeaseCommand::Status) => json_value(&station.lease_status().await?),
         Command::Lease(LeaseCommand::Revoke) => {
             station.revoke_lease().await?;
@@ -219,7 +218,7 @@ async fn dispatch(
 }
 
 async fn move_arms(
-    station: &Station,
+    station: &RuaClient,
     session: &Session,
     input: &MotionFileArgs,
 ) -> Result<Value, Failure> {
@@ -232,7 +231,7 @@ async fn move_arms(
 }
 
 async fn capture_observation(
-    station: &Station,
+    station: &RuaClient,
     arm: Vec<String>,
     camera: Vec<String>,
     optional_camera: Vec<String>,
@@ -292,29 +291,29 @@ fn parse_camera_names(names: Vec<String>) -> Result<Vec<SnapshotName>, Failure> 
 }
 
 async fn compilation(
-    station: &Station,
+    station: &RuaClient,
     session: &Session,
     command: CompilationCommand,
 ) -> Result<Value, Failure> {
     match command {
         CompilationCommand::Compile { input } => {
-            compilation_outcome(station.compile_action_sequence(&read_json(&input)?).await?)
+            compilation_outcome(station.compile_job(&read_json(&input)?).await?)
         }
         CompilationCommand::Import { path } => {
             let text = std::fs::read_to_string(&path)
                 .map_err(|error| Failure::Io(format!("{}: {error}", path.display())))?;
-            let artifact: CompilationArtifact = serde_json::from_str(&text)
+            let artifact: CompiledJob = serde_json::from_str(&text)
                 .map_err(|error| Failure::Usage(format!("{}: {error}", path.display())))?;
-            compilation_outcome(station.import_compilation(&artifact).await?)
+            compilation_outcome(station.import_compiled_job(&artifact).await?)
         }
-        CompilationCommand::Inspect { id } => json_value(&station.inspect_compilation(&id).await?),
+        CompilationCommand::Inspect { id } => json_value(&station.inspect_compiled_job(&id).await?),
         CompilationCommand::Run {
             id,
             prior_execution,
             next_step,
         } => {
             let continuation = match (prior_execution, next_step) {
-                (Some(prior_execution_id), Some(next_step)) => Some(ProgramContinuation {
+                (Some(prior_execution_id), Some(next_step)) => Some(JobContinuation {
                     prior_execution_id,
                     next_step,
                 }),
@@ -327,7 +326,7 @@ async fn compilation(
             };
             let record = with_motion_lease!(station, session, lease, {
                 let record = lease
-                    .start_compiled_execution(
+                    .start_compiled_job_execution(
                         &id,
                         session.options.expected_revisions.clone(),
                         continuation,
@@ -335,7 +334,7 @@ async fn compilation(
                     .await?
                     .wait()
                     .await?;
-                finished_action_sequence(&record)?;
+                require_completed_job_run(&record)?;
                 Ok(record)
             })?;
             Ok(json!({"execution_id": record.id, "result": record}))
@@ -369,7 +368,7 @@ fn motion_options(session: &Session, trajectory: &TrajectoryArgs) -> CommandOpti
     }
 }
 
-async fn motion_lease(station: &Station, session: &Session) -> Result<LeaseGuard, Failure> {
+async fn motion_lease(station: &RuaClient, session: &Session) -> Result<LeaseGuard, Failure> {
     let request = LeaseRequest::new(LeaseHolder::Agent, "hebbian-rua");
     Ok(if session.take_lease {
         station.take_lease(request).await?
@@ -386,14 +385,14 @@ struct PreviewCandidateInput {
     pose: PreviewPose,
 }
 
-async fn action_sequence(
-    station: &Station,
+async fn job(
+    station: &RuaClient,
     session: &Session,
-    command: ActionSequenceCommand,
+    command: JobCommand,
 ) -> Result<Value, Failure> {
     match command {
-        ActionSequenceCommand::Run { input, camera } => {
-            let mut request: ActionSequenceRequest = read_json(&input)?;
+        JobCommand::Run { input, camera } => {
+            let mut request: Job = read_json(&input)?;
             for (arm, revision) in &session.options.expected_revisions {
                 if request
                     .expected_revisions
@@ -410,11 +409,11 @@ async fn action_sequence(
             let capture_requested = !cameras.is_empty();
             let record = with_motion_lease!(station, session, lease, {
                 let record = lease
-                    .start_sequence_execution(request, cameras)
+                    .start_job_execution(request, cameras)
                     .await?
                     .wait()
                     .await?;
-                finished_action_sequence(&record)?;
+                require_completed_job_run(&record)?;
                 Ok(record)
             })?;
             if capture_requested {
@@ -423,23 +422,22 @@ async fn action_sequence(
                 json_value(&record)
             }
         }
-        ActionSequenceCommand::Cancel { id } => {
-            let mut record = station.get_action_sequence(&id).await?;
-            if matches!(record.phase, ActionSequencePhase::Running { .. }) {
-                station.cancel_action_sequence(&id).await?;
-                record = station.wait_for_action_sequence(&id).await?;
+        JobCommand::Cancel { id } => {
+            let mut record = station.inspect_run(&id).await?;
+            if matches!(record.phase, JobRunPhase::Running { .. }) {
+                station.cancel_job_run(&id).await?;
+                record = station.wait_for_job_run(&id).await?;
             }
             json_value(&record)
         }
-        ActionSequenceCommand::Get { id } => json_value(&station.get_action_sequence(&id).await?),
-        ActionSequenceCommand::Images { id, output } => {
-            sequence_images(station, &id, &output).await
-        }
+        JobCommand::Inspect { id } => json_value(&station.inspect_run(&id).await?),
+        JobCommand::Trace { id } => json_value(&station.inspect_execution_trace(&id).await?),
+        JobCommand::Images { id, output } => job_images(station, &id, &output).await,
     }
 }
 
-async fn sequence_images(station: &Station, id: &str, output: &Path) -> Result<Value, Failure> {
-    let Some(history) = station.get_sequence_camera_history(id).await? else {
+async fn job_images(station: &RuaClient, id: &str, output: &Path) -> Result<Value, Failure> {
+    let Some(history) = station.get_job_camera_history(id).await? else {
         return Ok(Value::Null);
     };
     if !history.images.is_empty() {
@@ -459,17 +457,17 @@ async fn sequence_images(station: &Station, id: &str, output: &Path) -> Result<V
     )
 }
 
-fn finished_action_sequence(record: &ActionSequenceRecord) -> Result<(), Failure> {
+fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
     match &record.phase {
-        ActionSequencePhase::Stopped { failure } => Err(Failure::ActionSequenceStopped {
+        JobRunPhase::Stopped { failure } => Err(Failure::JobRunStopped {
             detail: failure.detail().to_owned(),
             record: json!(record),
         }),
-        ActionSequencePhase::Running { .. } | ActionSequencePhase::Completed => Ok(()),
+        JobRunPhase::Running { .. } | JobRunPhase::Completed => Ok(()),
     }
 }
 
-async fn record(station: &Station, command: RecordCommand) -> Result<Value, Failure> {
+async fn record(station: &RuaClient, command: RecordCommand) -> Result<Value, Failure> {
     match command {
         RecordCommand::Start => json_value(&json!({"name": station.start_recording().await?})),
         RecordCommand::Stop => {
@@ -480,7 +478,7 @@ async fn record(station: &Station, command: RecordCommand) -> Result<Value, Fail
     }
 }
 
-async fn camera(station: &Station, command: CameraCommand) -> Result<Value, Failure> {
+async fn camera(station: &RuaClient, command: CameraCommand) -> Result<Value, Failure> {
     match command {
         CameraCommand::List => json_value(&station.list_cameras().await?),
         CameraCommand::Snapshot { name, out } => {
@@ -495,7 +493,7 @@ async fn camera(station: &Station, command: CameraCommand) -> Result<Value, Fail
     }
 }
 
-async fn traces(station: &Station, command: TracesCommand) -> Result<Value, Failure> {
+async fn traces(station: &RuaClient, command: TracesCommand) -> Result<Value, Failure> {
     match command {
         TracesCommand::List => json_value(&station.list_traces().await?),
         TracesCommand::Pull {
@@ -560,7 +558,7 @@ fn read_json<T: DeserializeOwned>(request: &MotionFileArgs) -> Result<T, Failure
     let usage =
         |error: &dyn std::fmt::Display| Failure::Usage(format!("{}: {error}", input.display()));
     let arguments = serde_json::from_str(&text).map_err(|error| usage(&error))?;
-    let arguments = if request.input_station {
+    let arguments = if request.input_native {
         arguments
     } else {
         hebbian_rua::normalize_robot_tool_arguments(arguments).map_err(|error| usage(&error))?

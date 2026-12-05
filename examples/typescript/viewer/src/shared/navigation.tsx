@@ -273,7 +273,7 @@ function ViewerNavigation({
       <div className="viewer-station-status">
         <div
           role="status"
-          title={connected ? "Station connected" : "Station offline"}
+          title={connected ? "RUA server connected" : "RUA server offline"}
         >
           <Badge variant={connected ? "outline" : "destructive"}>
             <CircleIcon
@@ -282,7 +282,7 @@ function ViewerNavigation({
                 connected ? "fill-positive text-positive" : "fill-current"
               }
             />
-            <span className="sr-only">Station </span>
+            <span className="sr-only">RUA server </span>
             <span className="viewer-nav-label">
               {connected ? "Connected" : "Offline"}
             </span>

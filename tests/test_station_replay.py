@@ -29,7 +29,7 @@ def test_expired_run_cursor_can_resume_live_state(server_binary: Path) -> None:
     with running_station(server_binary, enabled=False) as station:
         with httpx2.stream("GET", f"{station.server}/events") as stream:
             state_cursor, snapshot = read_event(stream.iter_lines(), "snapshot")
-            instance = snapshot["station_instance_id"]
+            instance = snapshot["server_instance_id"]
             assert stream.headers["X-RUA-Run-Cursor"] == instance
             run_cursor = snapshot["run_sequence"]
 
@@ -81,7 +81,7 @@ def test_station_restart_sends_a_snapshot_and_resyncs_the_old_run_epoch(
         stream.raise_for_status()
         lines = stream.iter_lines()
         _, snapshot = read_event(lines, "snapshot")
-        assert snapshot["station_instance_id"] != old_instance
+        assert snapshot["server_instance_id"] != old_instance
         assert snapshot["run_sequence"] == 0
         _, run = read_event(lines, "run")
         assert run["kind"] == "run_resync"
@@ -108,7 +108,7 @@ def test_interrupted_run_replay_resumes_after_last_delivered_record(
             assert delivered["seq"] == 1
             assert delivered["event"] == {"type": "notes_update", "notes": ["first"]}
 
-        instance = snapshot["station_instance_id"]
+        instance = snapshot["server_instance_id"]
         with httpx2.stream(
             "GET",
             f"{station.server}/events",

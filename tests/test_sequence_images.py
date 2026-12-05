@@ -13,7 +13,7 @@ from hebbian_rua.client.llm.types import (
     RobotOutput,
     RobotToolCall,
 )
-from hebbian_rua.client.station_client import StationClient
+from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_station import ARM, running_station
 
 
@@ -47,7 +47,7 @@ def test_missing_camera_does_not_change_sequence_outcome_or_drop_other_images(
 
     async def exercise(station_url: str) -> None:
         async with (
-            StationClient(
+            RuaClient(
                 station_url, media_server=f"http://127.0.0.1:{server.server_port}"
             ) as station,
             station.holding_lease("sequence images") as lease,
@@ -56,19 +56,21 @@ def test_missing_camera_does_not_change_sequence_outcome_or_drop_other_images(
                 station, lease, ARM, optional_cameras=["missing", "front"]
             )
             missing = await robot.execute_one(
-                RobotToolCall("missing-history", "observe", {"source": "last_sequence"})
+                RobotToolCall(
+                    "missing-history", "observe_robot", {"source": "last_job_run"}
+                )
             )
             assert missing.is_error
             assert missing.cameras == {}
             result = await robot.execute_one(
                 RobotToolCall(
                     "move",
-                    "action_sequence",
+                    "run_job",
                     {"steps": [{"gripper_opening": 1.0}, {"gripper_opening": 0.0}]},
                 )
             )
             assert not result.is_error
-            history = robot.sequence_images()
+            history = robot.job_images()
             assert history is not None
             assert history.missed_samples > 0
             assert any(image.camera == "front" for image in history.images)
@@ -81,33 +83,37 @@ def test_missing_camera_does_not_change_sequence_outcome_or_drop_other_images(
             for attempt in range(2):
                 review = await mapped.execute_one(
                     RobotToolCall(
-                        f"review-{attempt}", "observe", {"source": "last_sequence"}
+                        f"review-{attempt}",
+                        "observe_robot",
+                        {"source": "last_job_run"},
                     )
                 )
                 assert not review.is_error
                 assert isinstance(review.data, dict)
-                assert review.data["source"] == "last_sequence"
-                assert review.data["sequence_call_id"] == "move"
+                assert review.data["source"] == "last_job_run"
+                assert review.data["job_call_id"] == "move"
                 assert review.cameras
                 assert all(name.startswith("Sequence move") for name in review.cameras)
                 assert all(jpeg == b"jpeg" for jpeg in review.cameras.values())
             assert set((await mapped.observe()).cameras) == {"front"}
 
             def without_history_images(output: RobotOutput) -> ModelContent:
-                if output.sequence_images is not None:
+                if output.job_images is not None:
                     output = replace(
                         output,
-                        sequence_images=replace(output.sequence_images, images=[]),
+                        job_images=replace(output.job_images, images=[]),
                     )
                 return render_output(output)
 
             hidden = await robot.with_output_formatter(
                 without_history_images
             ).execute_one(
-                RobotToolCall("hidden", "observe", {"source": "last_sequence"})
+                RobotToolCall("hidden", "observe_robot", {"source": "last_job_run"})
             )
             assert hidden.cameras == {}
-            current = await mapped.execute_one(RobotToolCall("observe", "observe", {}))
+            current = await mapped.execute_one(
+                RobotToolCall("observe_robot", "observe_robot", {})
+            )
             assert not current.is_error
             assert set(current.cameras) == {"front"}
 
@@ -116,7 +122,7 @@ def test_missing_camera_does_not_change_sequence_outcome_or_drop_other_images(
 
             with pytest.raises(RuntimeError, match="presentation failed"):
                 await robot.with_output_formatter(broken_formatter).execute_one(
-                    RobotToolCall("broken", "observe", {})
+                    RobotToolCall("broken", "observe_robot", {})
                 )
 
     try:
@@ -136,7 +142,7 @@ def test_camera_byte_limit_rejects_oversized_content_before_retaining_it() -> No
     thread.start()
 
     async def exercise() -> None:
-        async with StationClient(
+        async with RuaClient(
             media_server=f"http://127.0.0.1:{server.server_port}"
         ) as station:
             with pytest.raises(ValueError, match="maximum"):

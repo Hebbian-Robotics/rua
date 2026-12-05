@@ -602,7 +602,7 @@
     }
   },
   {
-    "name": "action sequence includes each step outcome",
+    "name": "job includes each step outcome",
     "keep_station_context": false,
     "input": {
       "id": "sequence-1",

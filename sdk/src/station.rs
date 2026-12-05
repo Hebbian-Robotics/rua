@@ -10,13 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hebbian_contracts::{
-    ActionSequenceContinueRequest, ActionSequenceRecord, ActionSequenceRequest,
-    ActionSequenceStartRequest, ArmRecord, CommandAnswer, CommandCancellationRequest,
-    CommandOutcome, CommandRecord, CommandSubmissionRequest, GroupCommandSubmissionRequest,
+    ArmRecord, CommandAnswer, CommandCancellationRequest, CommandOutcome, CommandRecord,
+    CommandSubmissionRequest, ContinueJobRequest, GroupCommandSubmissionRequest, Job, JobRun,
     LeaseCameraReport, LeaseHolder, LeaseRefusal, LeaseRevokeRequest, LeaseStatus, LeaseToken,
     MoveArmsCommand, OnInterruption, PoseOrientation, PosePreviewBatchRequest,
     PosePreviewCandidate, PoseProjection, PreviewAnswer, PreviewPose, RejectionReason,
-    RunCompiledProgramRequest, RunEvent, StationCommand, StationInstance, StationState,
+    RobotCommand, RobotState, RunCompiledJobRequest, RunEvent, ServerInstance, StartJobRequest,
     TraceContext, TraceSpan,
 };
 use tokio::sync::{broadcast, watch};
@@ -67,6 +66,7 @@ pub struct CommandOptions {
     pub max_joint_jerk: Option<f64>,
     /// The caller's trace context; the command's record carries it.
     pub trace_context: Option<TraceContext>,
+    pub job_trace_context: Option<hebbian_contracts::JobTraceContext>,
     /// Per arm, the revision the caller last read (`ArmState::revision`); the
     /// station refuses a command as `StaleRevision` once that arm's revision has
     /// moved on, so nothing acts on an interrupted view of the world.
@@ -109,7 +109,7 @@ impl Drop for EventReader {
 /// A connection to a station. Cheap to clone; its event stream closes when the last
 /// clone (and every [`LeaseGuard`]) is dropped.
 #[derive(Clone)]
-pub struct Station {
+pub struct RuaClient {
     pub(crate) shared: Arc<Shared>,
     reader: Arc<EventReader>,
     http: reqwest::Client,
@@ -117,21 +117,29 @@ pub struct Station {
     media_server: String,
 }
 
-/// An accepted sequence bound to the connection and station instance that admitted it.
-pub struct SequenceExecution {
-    station: Station,
+/// Optional metadata for a source job submission.
+#[derive(Debug, Default)]
+pub struct JobSubmissionOptions {
+    pub capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+    pub demonstration_label: Option<String>,
+    pub trace_context: Option<hebbian_contracts::JobTraceContext>,
+}
+
+/// An accepted job run bound to the server instance that admitted it.
+pub struct JobRunHandle {
+    station: RuaClient,
     instance_id: String,
     execution_id: String,
 }
 
-impl SequenceExecution {
+impl JobRunHandle {
     #[must_use]
     pub fn id(&self) -> &str {
         &self.execution_id
     }
 
     #[must_use]
-    pub fn station_instance_id(&self) -> &str {
+    pub fn server_instance_id(&self) -> &str {
         &self.instance_id
     }
 
@@ -141,28 +149,35 @@ impl SequenceExecution {
 
     /// # Errors
     /// The station changed or no longer retains this execution.
-    pub async fn status(&self) -> Result<ActionSequenceRecord> {
-        self.station.get_action_sequence(&self.reference()).await
+    pub async fn status(&self) -> Result<JobRun> {
+        self.station.inspect_run(&self.reference()).await
     }
 
     /// # Errors
     /// The station changed or cannot report completion.
-    pub async fn wait(&self) -> Result<ActionSequenceRecord> {
-        self.station
-            .wait_for_action_sequence(&self.reference())
-            .await
+    pub async fn wait(&self) -> Result<JobRun> {
+        self.station.wait_for_job_run(&self.reference()).await
     }
 
     /// # Errors
     /// The station changed or cannot cancel the execution.
     pub async fn cancel(&self) -> Result<()> {
-        self.station
-            .cancel_action_sequence_http(&self.reference())
-            .await
+        self.station.cancel_job_run_http(&self.reference()).await
     }
 }
 
-impl Station {
+impl RuaClient {
+    /// Save an agent history event. Retries reuse its original event ID and payload.
+    ///
+    /// # Errors
+    /// The server refused the event or could not be reached before the deadline.
+    pub async fn record_agent_history_event(
+        &self,
+        event: &hebbian_contracts::AgentHistoryEvent,
+    ) -> Result<()> {
+        retry_operation_request(|| self.record_agent_history_event_http(event)).await
+    }
+
     /// Connect to a station at its HTTP base URL, such as `http://127.0.0.1:8792`.
     ///
     /// # Errors
@@ -269,7 +284,7 @@ impl Station {
     ///
     /// # Errors
     /// [`Error::Timeout`] when no state arrives or [`Error::Connection`] when the event stream is closed.
-    pub async fn state(&self) -> Result<StationState> {
+    pub async fn state(&self) -> Result<RobotState> {
         tokio::time::timeout(CONNECT_TIMEOUT, self.wait_for_live_state(|_| true))
             .await
             .map_err(|_| Error::Timeout("the station state"))?
@@ -283,8 +298,8 @@ impl Station {
     /// [`Error::Timeout`] when no frame satisfies it in time or [`Error::Connection`] when the event stream is closed.
     pub async fn wait_for_state(
         &self,
-        predicate: impl FnMut(&StationState) -> bool,
-    ) -> Result<StationState> {
+        predicate: impl FnMut(&RobotState) -> bool,
+    ) -> Result<RobotState> {
         tokio::time::timeout(REPLY_TIMEOUT, self.wait_for_live_state(predicate))
             .await
             .map_err(|_| Error::Timeout("the awaited station state"))?
@@ -292,8 +307,8 @@ impl Station {
 
     async fn wait_for_live_state(
         &self,
-        mut predicate: impl FnMut(&StationState) -> bool,
-    ) -> Result<StationState> {
+        mut predicate: impl FnMut(&RobotState) -> bool,
+    ) -> Result<RobotState> {
         loop {
             let (cursor, state) = self
                 .shared
@@ -326,21 +341,14 @@ impl Station {
     ///
     /// # Errors
     /// [`Error::Connection`] when the event stream is closed.
-    pub async fn next_sequence(
-        &self,
-        revision: u64,
-    ) -> Result<(u64, Option<ActionSequenceRecord>)> {
+    pub async fn next_job_run(&self, revision: u64) -> Result<(u64, Option<JobRun>)> {
         self.shared
             .wait_for(|inner| {
                 if inner.stream_closed() {
                     return Some(Err(Error::Connection(EVENT_STREAM_CLOSED.into())));
                 }
-                (inner.action_sequence_revision > revision).then(|| {
-                    Ok((
-                        inner.action_sequence_revision,
-                        inner.action_sequence.clone(),
-                    ))
-                })
+                (inner.job_run_revision > revision)
+                    .then(|| Ok((inner.job_run_revision, inner.job_run.clone())))
             })
             .await
     }
@@ -348,7 +356,7 @@ impl Station {
     /// Who holds the lease now, if anyone.
     ///
     /// # Errors
-    /// As [`Station::state`].
+    /// As [`RuaClient::state`].
     pub async fn lease_status(&self) -> Result<Option<LeaseStatus>> {
         Ok(self.state().await?.lease)
     }
@@ -360,15 +368,15 @@ impl Station {
         self.shared.subscribe_lease_lost()
     }
 
-    /// The current or most recent action sequence, as the station pushes it. A slow reader
+    /// The current or most recent job, as the station pushes it. A slow reader
     /// sees the newest value, not every intermediate one. The channel closes
     /// when the event reader closes.
     #[must_use]
-    pub fn action_sequence_updates(&self) -> watch::Receiver<Option<ActionSequenceRecord>> {
-        self.shared.subscribe_action_sequence()
+    pub fn job_run_updates(&self) -> watch::Receiver<Option<JobRun>> {
+        self.shared.subscribe_job_run()
     }
 
-    /// Live run telemetry from now on; use [`Station::connect_with`] to resume.
+    /// Live run telemetry from now on; use [`RuaClient::connect_with`] to resume.
     /// The channel closes when the event reader closes.
     #[must_use]
     pub fn run_updates(&self) -> broadcast::Receiver<RunUpdate> {
@@ -406,7 +414,7 @@ impl Station {
         };
         let submission = hebbian_contracts::LeaseAcquireRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
-            station_instance_id: self.get_station_instance().await?.id,
+            server_instance_id: self.get_station_instance().await?.id,
             request: hebbian_contracts::LeaseRequest {
                 holder: request.holder,
                 label: request.label,
@@ -539,7 +547,7 @@ impl Station {
         let held_token = self.shared.lease_token();
         let request = LeaseRevokeRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
-            station_instance_id: self.get_station_instance().await?.id,
+            server_instance_id: self.get_station_instance().await?.id,
         };
         retry_operation_request(|| self.revoke_lease_http(&request)).await?;
         if let Some(token) = held_token {
@@ -551,7 +559,7 @@ impl Station {
     async fn run_single_submission(
         &self,
         arm: &str,
-        command: StationCommand,
+        command: RobotCommand,
         options: CommandOptions,
         expected_lease: Option<&str>,
     ) -> Result<Vec<ArmRecord>> {
@@ -565,11 +573,11 @@ impl Station {
         if lease_token.is_none()
             && !matches!(
                 command,
-                StationCommand::Enable
-                    | StationCommand::Disable
-                    | StationCommand::Stop
-                    | StationCommand::ClearFault
-                    | StationCommand::ApproveRecovery
+                RobotCommand::Enable
+                    | RobotCommand::Disable
+                    | RobotCommand::Stop
+                    | RobotCommand::ClearFault
+                    | RobotCommand::ApproveRecovery
             )
         {
             return Err(Error::Refused {
@@ -582,7 +590,7 @@ impl Station {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            station_instance_id: self.get_station_instance().await?.id,
+            server_instance_id: self.get_station_instance().await?.id,
             arm: arm.to_owned(),
             command,
             lease_token,
@@ -591,14 +599,14 @@ impl Station {
         };
         self.submit_and_finish_command(
             &submission.operation_id,
-            &submission.station_instance_id,
+            &submission.server_instance_id,
             submission
                 .lease_token
                 .as_ref()
                 .map(|token| OperationCancellation {
                     id: submission.operation_id.clone(),
                     authorization: CommandCancellationRequest {
-                        station_instance_id: submission.station_instance_id.clone(),
+                        server_instance_id: submission.server_instance_id.clone(),
                         lease_token: token.clone(),
                     },
                 }),
@@ -612,7 +620,7 @@ impl Station {
     >(
         &self,
         operation_id: &str,
-        station_instance_id: &str,
+        server_instance_id: &str,
         cancellation: Option<OperationCancellation>,
         submit: impl Fn() -> SubmissionFuture + Send,
     ) -> Result<Vec<ArmRecord>> {
@@ -631,8 +639,8 @@ impl Station {
             }
         }
 
-        let instance = StationInstance {
-            id: station_instance_id.to_owned(),
+        let instance = ServerInstance {
+            id: server_instance_id.to_owned(),
             supports_operation_completion: None,
         };
         let completion = loop {
@@ -650,7 +658,7 @@ impl Station {
         tokio::time::timeout(
             REPLY_TIMEOUT,
             self.shared
-                .wait_for_state_event(station_instance_id, sequence),
+                .wait_for_state_event(server_instance_id, sequence),
         )
         .await
         .map_err(|_| Error::Timeout("the station state after command completion"))?;
@@ -671,14 +679,14 @@ impl Station {
         }
     }
 
-    /// [`Station::run`] with a trace context and expected revisions.
+    /// [`RuaClient::run`] with a trace context and expected revisions.
     ///
     /// # Errors
-    /// As [`Station::run`].
+    /// As [`RuaClient::run`].
     pub(crate) async fn run_with(
         &self,
         arm: &str,
-        command: StationCommand,
+        command: RobotCommand,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
         self.run_with_lease(arm, command, options, None).await
@@ -687,7 +695,7 @@ impl Station {
     async fn run_with_lease(
         &self,
         arm: &str,
-        command: StationCommand,
+        command: RobotCommand,
         options: CommandOptions,
         expected_lease: Option<&str>,
     ) -> Result<CommandRecord> {
@@ -706,15 +714,15 @@ impl Station {
     pub async fn run_station_command(
         &self,
         arm: &str,
-        command: StationCommand,
+        command: RobotCommand,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
         match command {
-            StationCommand::Enable
-            | StationCommand::Disable
-            | StationCommand::Stop
-            | StationCommand::ClearFault
-            | StationCommand::ApproveRecovery => self.run_with(arm, command, options).await,
+            RobotCommand::Enable
+            | RobotCommand::Disable
+            | RobotCommand::Stop
+            | RobotCommand::ClearFault
+            | RobotCommand::ApproveRecovery => self.run_with(arm, command, options).await,
             _ => Err(Error::Refused {
                 reason: RejectionReason::LeaseHeldElsewhere,
                 detail: "Motion requires a lease guard".into(),
@@ -875,28 +883,24 @@ impl Station {
     ///
     /// # Errors
     /// [`Error::Http`] when the station no longer remembers it.
-    pub async fn wait_for_action_sequence(
-        &self,
-        action_sequence_id: &str,
-    ) -> Result<ActionSequenceRecord> {
+    pub async fn wait_for_job_run(&self, job_run_id: &str) -> Result<JobRun> {
         loop {
             if let Some(record) =
-                retry_operation_request(|| self.wait_action_sequence_completion(action_sequence_id))
-                    .await?
+                retry_operation_request(|| self.wait_job_run_completion(job_run_id)).await?
             {
                 return Ok(record);
             }
         }
     }
 
-    /// Ask the station to cancel an accepted action sequence; waits for a reconnect like
-    /// any request. Follow with [`Station::wait_for_action_sequence`] to see it end.
+    /// Ask the station to cancel an accepted job; waits for a reconnect like
+    /// any request. Follow with [`RuaClient::wait_for_job_run`] to see it end.
     ///
     /// # Errors
     /// [`Error::Connection`] when the station stays unreachable.
-    pub async fn cancel_action_sequence(&self, action_sequence_id: &str) -> Result<()> {
-        match self.cancel_action_sequence_http(action_sequence_id).await {
-            Err(Error::Http { status: 404, .. }) if !action_sequence_id.contains('~') => Ok(()),
+    pub async fn cancel_job_run(&self, job_run_id: &str) -> Result<()> {
+        match self.cancel_job_run_http(job_run_id).await {
+            Err(Error::Http { status: 404, .. }) if !job_run_id.contains('~') => Ok(()),
             result => result,
         }
     }
@@ -912,7 +916,7 @@ impl Station {
     /// Report trace spans: running ones as they start, then finished.
     ///
     /// # Errors
-    /// As [`Station::record_run_event`].
+    /// As [`RuaClient::record_run_event`].
     pub async fn record_run_spans(&self, spans: Vec<TraceSpan>) -> Result<()> {
         self.record_run_spans_http(&hebbian_contracts::RunSpansRequest { spans })
             .await
@@ -922,7 +926,7 @@ impl Station {
 /// The lease on the arms, held by one connection. Dropping it attempts to return
 /// the lease in the background; use [`Self::return_lease`] to await its release.
 pub struct LeaseGuard {
-    pub(crate) station: Station,
+    pub(crate) station: RuaClient,
     lease_token: String,
     lease_seconds: f64,
     status: LeaseStatus,
@@ -936,7 +940,7 @@ impl LeaseGuard {
     pub async fn run_with_lease(
         &self,
         arm: &str,
-        command: StationCommand,
+        command: RobotCommand,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
         self.station
@@ -948,15 +952,15 @@ impl LeaseGuard {
     /// future requests cancellation of the submitted group in the background.
     ///
     /// # Errors
-    /// As [`Station::run_with`]; the first arm that did not complete is reported.
+    /// As [`RuaClient::run_with`]; the first arm that did not complete is reported.
     pub async fn run_arms(&self, command: MoveArmsCommand) -> Result<Vec<ArmRecord>> {
         self.run_arms_with(command, CommandOptions::default()).await
     }
 
-    /// [`Station::run_arms`] with a trace context and expected revisions.
+    /// [`RuaClient::run_arms`] with a trace context and expected revisions.
     ///
     /// # Errors
-    /// As [`Station::run_arms`].
+    /// As [`RuaClient::run_arms`].
     pub async fn run_arms_with(
         &self,
         command: MoveArmsCommand,
@@ -982,7 +986,7 @@ impl LeaseGuard {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            station_instance_id: self.station.get_station_instance().await?.id,
+            server_instance_id: self.station.get_station_instance().await?.id,
             command,
             lease_token: Some(self.lease_token.clone()),
             trace_context: options.trace_context,
@@ -991,11 +995,11 @@ impl LeaseGuard {
         self.station
             .submit_and_finish_command(
                 &submission.operation_id,
-                &submission.station_instance_id,
+                &submission.server_instance_id,
                 Some(OperationCancellation {
                     id: submission.operation_id.clone(),
                     authorization: CommandCancellationRequest {
-                        station_instance_id: submission.station_instance_id.clone(),
+                        server_instance_id: submission.server_instance_id.clone(),
                         lease_token: self.lease_token.clone(),
                     },
                 }),
@@ -1004,9 +1008,9 @@ impl LeaseGuard {
             .await
     }
 
-    /// As [`Station::move_to_pose`], but `None` keeps the tool's current orientation.
+    /// As [`RuaClient::move_to_pose`], but `None` keeps the tool's current orientation.
     /// # Errors
-    /// As [`Station::run_with`].
+    /// As [`RuaClient::run_with`].
     pub async fn move_to_pose_keeping_orientation(
         &self,
         arm: &str,
@@ -1026,7 +1030,7 @@ impl LeaseGuard {
 
     /// As [`Self::move_to_pose_keeping_orientation`], with the command's options.
     /// # Errors
-    /// As [`Station::run_with`].
+    /// As [`RuaClient::run_with`].
     pub async fn move_to_pose_keeping_orientation_with(
         &self,
         arm: &str,
@@ -1043,43 +1047,36 @@ impl LeaseGuard {
             .await
     }
 
-    /// Start an action sequence and wait until it ends; inspect `phase` for how.
+    /// Start a job and wait until it ends; inspect `phase` for how.
     ///
     /// # Errors
-    /// As [`Station::start_action_sequence`] and [`Station::wait_for_action_sequence`].
-    pub async fn run_action_sequence(
-        &self,
-        action_sequence: ActionSequenceRequest,
-    ) -> Result<ActionSequenceRecord> {
-        self.start_sequence_execution(action_sequence, Vec::new())
+    /// As [`RuaClient::start_job`] and [`RuaClient::wait_for_job_run`].
+    pub async fn run_job(&self, job: Job) -> Result<JobRun> {
+        self.start_job_execution(job, Vec::new())
             .await?
             .wait()
             .await
     }
 
-    /// Submit an ordered action sequence under this connection's lease and
+    /// Submit an ordered job under this connection's lease and
     /// return its station-assigned identifier.
     ///
     /// # Errors
     /// [`Error::Refused`] when the station refuses the request.
-    pub async fn start_action_sequence(
-        &self,
-        action_sequence: ActionSequenceRequest,
-    ) -> Result<String> {
-        self.start_action_sequence_with_cameras(action_sequence, Vec::new())
-            .await
+    pub async fn start_job(&self, job: Job) -> Result<String> {
+        self.start_job_with_cameras(job, Vec::new()).await
     }
 
-    /// Start an action sequence with best-effort station camera capture.
+    /// Start a job with best-effort station camera capture.
     /// # Errors
     /// The station refuses the request or the connection fails.
-    pub async fn start_action_sequence_with_cameras(
+    pub async fn start_job_with_cameras(
         &self,
-        action_sequence: ActionSequenceRequest,
+        job: Job,
         capture_cameras: Vec<hebbian_contracts::SnapshotName>,
     ) -> Result<String> {
         Ok(self
-            .start_sequence_execution(action_sequence, capture_cameras)
+            .start_job_execution(job, capture_cameras)
             .await?
             .execution_id)
     }
@@ -1087,24 +1084,45 @@ impl LeaseGuard {
     /// Start a sequence and bind follow-up requests to its admitting instance.
     /// # Errors
     /// The station refused admission or could not be reached.
-    pub async fn start_sequence_execution(
+    pub async fn start_job_execution(
         &self,
-        action_sequence: ActionSequenceRequest,
+        job: Job,
         capture_cameras: Vec<hebbian_contracts::SnapshotName>,
-    ) -> Result<SequenceExecution> {
-        let submission = ActionSequenceStartRequest {
+    ) -> Result<JobRunHandle> {
+        self.start_job_execution_with(
+            job,
+            JobSubmissionOptions {
+                capture_cameras,
+                ..JobSubmissionOptions::default()
+            },
+        )
+        .await
+    }
+
+    /// Submit a job with optional recording and demonstration metadata.
+    ///
+    /// # Errors
+    /// The server rejected the job or could not be reached.
+    pub async fn start_job_execution_with(
+        &self,
+        job: Job,
+        options: JobSubmissionOptions,
+    ) -> Result<JobRunHandle> {
+        let submission = StartJobRequest {
+            trace_context: options.trace_context,
             request_id: uuid::Uuid::new_v4().to_string(),
-            station_instance_id: self.station.get_station_instance().await?.id,
+            server_instance_id: self.station.get_station_instance().await?.id,
             lease_token: self.lease_token.clone(),
-            action_sequence,
-            capture_cameras,
+            job,
+            capture_cameras: options.capture_cameras,
+            await_first_admission: false,
+            demonstration_label: options.demonstration_label,
         };
         let execution_id =
-            retry_operation_request(|| self.station.start_action_sequence_http(&submission))
-                .await?;
-        Ok(SequenceExecution {
+            retry_operation_request(|| self.station.start_job_http(&submission)).await?;
+        Ok(JobRunHandle {
             station: self.station.clone(),
-            instance_id: submission.station_instance_id,
+            instance_id: submission.server_instance_id,
             execution_id,
         })
     }
@@ -1114,26 +1132,41 @@ impl LeaseGuard {
     /// # Errors
     /// The prior execution is still running or unavailable, the replacement is invalid,
     /// or the station refuses admission.
-    pub async fn continue_sequence_execution(
+    pub async fn continue_job_execution(
         &self,
         prior_execution_id: &str,
-        remaining: ActionSequenceRequest,
+        remaining: Job,
         capture_cameras: Vec<hebbian_contracts::SnapshotName>,
-    ) -> Result<SequenceExecution> {
-        let submission = ActionSequenceContinueRequest {
+    ) -> Result<JobRunHandle> {
+        self.continue_job_execution_with_trace(prior_execution_id, remaining, capture_cameras, None)
+            .await
+    }
+
+    /// Continue a job with trace metadata for the new run.
+    ///
+    /// # Errors
+    /// The prior execution or replacement is invalid, or the server refuses admission.
+    pub async fn continue_job_execution_with_trace(
+        &self,
+        prior_execution_id: &str,
+        remaining: Job,
+        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+        trace_context: Option<hebbian_contracts::JobTraceContext>,
+    ) -> Result<JobRunHandle> {
+        let submission = ContinueJobRequest {
+            trace_context,
             request_id: uuid::Uuid::new_v4().to_string(),
-            station_instance_id: self.station.get_station_instance().await?.id,
+            server_instance_id: self.station.get_station_instance().await?.id,
             lease_token: self.lease_token.clone(),
             prior_execution_id: prior_execution_id.to_owned(),
             remaining,
             capture_cameras,
         };
         let execution_id =
-            retry_operation_request(|| self.station.continue_action_sequence_http(&submission))
-                .await?;
-        Ok(SequenceExecution {
+            retry_operation_request(|| self.station.continue_job_http(&submission)).await?;
+        Ok(JobRunHandle {
             station: self.station.clone(),
-            instance_id: submission.station_instance_id,
+            instance_id: submission.server_instance_id,
             execution_id,
         })
     }
@@ -1142,12 +1175,12 @@ impl LeaseGuard {
     ///
     /// # Errors
     /// The compilation expired, became incompatible, or the lease is no longer current.
-    pub async fn start_compiled_sequence(
+    pub async fn start_compiled_job(
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
     ) -> Result<String> {
-        self.submit_compiled_sequence(compilation_id, expected_revisions, None)
+        self.submit_compiled_job(compilation_id, expected_revisions, None)
             .await
     }
 
@@ -1155,27 +1188,27 @@ impl LeaseGuard {
     ///
     /// # Errors
     /// The prefix changed, an attempted step would repeat, or normal submission checks fail.
-    pub async fn continue_compiled_sequence(
+    pub async fn continue_compiled_job(
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
-        continuation: hebbian_contracts::ProgramContinuation,
+        continuation: hebbian_contracts::JobContinuation,
     ) -> Result<String> {
-        self.submit_compiled_sequence(compilation_id, expected_revisions, Some(continuation))
+        self.submit_compiled_job(compilation_id, expected_revisions, Some(continuation))
             .await
     }
 
     ///
     /// # Errors
     /// The compilation or lease is no longer valid, or the station refused admission.
-    pub async fn submit_compiled_sequence(
+    pub async fn submit_compiled_job(
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
-        continuation: Option<hebbian_contracts::ProgramContinuation>,
+        continuation: Option<hebbian_contracts::JobContinuation>,
     ) -> Result<String> {
         Ok(self
-            .start_compiled_execution(compilation_id, expected_revisions, continuation)
+            .start_compiled_job_execution(compilation_id, expected_revisions, continuation)
             .await?
             .execution_id)
     }
@@ -1183,26 +1216,46 @@ impl LeaseGuard {
     /// Start a sequence and bind follow-up requests to its admitting instance.
     /// # Errors
     /// The station refused admission or could not be reached.
-    pub async fn start_compiled_execution(
+    pub async fn start_compiled_job_execution(
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
-        continuation: Option<hebbian_contracts::ProgramContinuation>,
-    ) -> Result<SequenceExecution> {
-        let submission = RunCompiledProgramRequest {
+        continuation: Option<hebbian_contracts::JobContinuation>,
+    ) -> Result<JobRunHandle> {
+        self.start_compiled_job_execution_with_trace(
+            compilation_id,
+            expected_revisions,
+            continuation,
+            None,
+        )
+        .await
+    }
+
+    /// Start a compiled job with trace metadata for the run.
+    ///
+    /// # Errors
+    /// The compilation or lease is invalid, or the server refuses admission.
+    pub async fn start_compiled_job_execution_with_trace(
+        &self,
+        compilation_id: &str,
+        expected_revisions: BTreeMap<String, u64>,
+        continuation: Option<hebbian_contracts::JobContinuation>,
+        trace_context: Option<hebbian_contracts::JobTraceContext>,
+    ) -> Result<JobRunHandle> {
+        let submission = RunCompiledJobRequest {
+            trace_context,
             request_id: uuid::Uuid::new_v4().to_string(),
-            station_instance_id: self.station.get_station_instance().await?.id,
+            server_instance_id: self.station.get_station_instance().await?.id,
             compilation_id: compilation_id.to_owned(),
             continuation,
             lease_token: self.lease_token.clone(),
             expected_revisions,
         };
         let execution_id =
-            retry_operation_request(|| self.station.run_compiled_sequence_http(&submission))
-                .await?;
-        Ok(SequenceExecution {
+            retry_operation_request(|| self.station.run_compiled_job_http(&submission)).await?;
+        Ok(JobRunHandle {
             station: self.station.clone(),
-            instance_id: submission.station_instance_id,
+            instance_id: submission.server_instance_id,
             execution_id,
         })
     }
@@ -1211,12 +1264,12 @@ impl LeaseGuard {
     ///
     /// # Errors
     /// Submission fails, or the station cannot report the execution outcome.
-    pub async fn run_compiled_sequence(
+    pub async fn run_compiled_job(
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
-    ) -> Result<ActionSequenceRecord> {
-        self.start_compiled_execution(compilation_id, expected_revisions, None)
+    ) -> Result<JobRun> {
+        self.start_compiled_job_execution(compilation_id, expected_revisions, None)
             .await?
             .wait()
             .await
@@ -1230,12 +1283,12 @@ impl LeaseGuard {
         &self,
         arm: &str,
         operation_id: uuid::Uuid,
-        command: StationCommand,
+        command: RobotCommand,
         expected_revision: Option<u64>,
     ) -> Result<Vec<ArmRecord>> {
         let submission = CommandSubmissionRequest {
             operation_id: operation_id.to_string(),
-            station_instance_id: self.station.get_station_instance().await?.id,
+            server_instance_id: self.station.get_station_instance().await?.id,
             arm: arm.to_owned(),
             command,
             lease_token: Some(self.lease_token.clone()),
@@ -1243,11 +1296,11 @@ impl LeaseGuard {
             trace_context: None,
         };
         let mut pending = PendingHttpCommand::new(
-            self.station(),
+            self.client(),
             Some(OperationCancellation {
                 id: submission.operation_id.clone(),
                 authorization: CommandCancellationRequest {
-                    station_instance_id: submission.station_instance_id.clone(),
+                    server_instance_id: submission.server_instance_id.clone(),
                     lease_token: self.lease_token.clone(),
                 },
             }),
@@ -1275,12 +1328,30 @@ impl LeaseGuard {
             .update_stream_goal_http(
                 &operation_id.to_string(),
                 &hebbian_contracts::StreamGoalUpdateRequest {
-                    station_instance_id: self.station.get_station_instance().await?.id,
+                    server_instance_id: self.station.get_station_instance().await?.id,
                     lease_token: self.lease_token.clone(),
                     sequence,
                     joints,
                     gripper_opening,
                     expected_revision,
+                },
+            )
+            .await?;
+        self.station.accepted_records(answer)
+    }
+
+    /// Release a streaming job step. Wait for the job to confirm that braking succeeded.
+    ///
+    /// # Errors
+    /// The server is unavailable or the stream cannot be released by this lease.
+    pub async fn finish_stream(&self, operation_id: uuid::Uuid) -> Result<Vec<ArmRecord>> {
+        let answer = self
+            .station
+            .finish_stream_http(
+                &operation_id.to_string(),
+                &hebbian_contracts::FinishStreamRequest {
+                    server_instance_id: self.station.get_station_instance().await?.id,
+                    lease_token: self.lease_token.clone(),
                 },
             )
             .await?;
@@ -1296,7 +1367,7 @@ impl LeaseGuard {
             .cancel_operation_http(
                 &operation_id.to_string(),
                 &CommandCancellationRequest {
-                    station_instance_id: self.station.get_station_instance().await?.id,
+                    server_instance_id: self.station.get_station_instance().await?.id,
                     lease_token: self.lease_token.clone(),
                 },
             )
@@ -1306,7 +1377,7 @@ impl LeaseGuard {
     /// The station this guard's lease lives on; commands sent through it run
     /// under the lease.
     #[must_use]
-    pub fn station(&self) -> &Station {
+    pub fn client(&self) -> &RuaClient {
         &self.station
     }
 
@@ -1470,12 +1541,12 @@ struct OperationCancellation {
 
 /// Cancel a leased submission if the caller stops waiting for completion.
 struct PendingHttpCommand {
-    station: Station,
+    station: RuaClient,
     cancellation: Option<OperationCancellation>,
 }
 
 impl PendingHttpCommand {
-    fn new(station: &Station, cancellation: Option<OperationCancellation>) -> Self {
+    fn new(station: &RuaClient, cancellation: Option<OperationCancellation>) -> Self {
         Self {
             station: station.clone(),
             cancellation,
@@ -1510,7 +1581,7 @@ enum LeaseAcquisitionPhase {
 
 /// A grant stays owned by its acquisition until the connection installs it.
 struct LeaseAcquisition<'a> {
-    station: &'a Station,
+    station: &'a RuaClient,
     phase: LeaseAcquisitionPhase,
 }
 

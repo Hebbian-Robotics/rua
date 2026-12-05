@@ -86,6 +86,7 @@ impl CommandAuthority {
             Command::Enable
             | Command::Move { .. }
             | Command::StreamJoints { .. }
+            | Command::FinishStream { .. }
             | Command::StreamPose { .. }
             | Command::ReachPose { .. }
             | Command::SetGripper { .. } => Self::Lease(LeaseAdmission::Normal),
@@ -778,6 +779,17 @@ impl Lease {
             .held
             .as_ref()
             .map(|held| held.status(now))
+    }
+
+    pub(crate) fn job_operator(&self, token: &str) -> Option<hebbian_contracts::JobOperator> {
+        let authority = self.authority.lock_unpoisoned();
+        let held = authority.held.as_ref()?;
+        authority
+            .authorizes_captured_lease(Some(token), Instant::now())
+            .then(|| hebbian_contracts::JobOperator {
+                holder: held.request.holder,
+                label: held.request.label.clone(),
+            })
     }
 
     #[must_use]

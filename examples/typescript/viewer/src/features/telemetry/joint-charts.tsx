@@ -1,7 +1,7 @@
 import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
-import { commandPlan, commandWasLimited, type StationState } from "hebbian-rua";
+import { commandPlan, commandWasLimited, type RobotState } from "hebbian-rua";
 import { radiansToDegrees } from "../../shared/measurements.js";
 import { stationConnection } from "../../viewer-connection.js";
 import type { StateTrack } from "./state-track.js";
@@ -310,7 +310,7 @@ export function JointCharts({
 
 function appendState(
   track: StateTrack | null,
-  state: StationState,
+  state: RobotState,
   now: number,
 ): StateTrack {
   const compatible =

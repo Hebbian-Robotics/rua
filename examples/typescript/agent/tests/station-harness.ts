@@ -28,6 +28,8 @@ export class ScriptedStation {
   events: Record<string, unknown>[] = [];
   spans: WireSpan[] = [];
   commands: SentCommand[] = [];
+  historyEvents: Record<string, unknown>[] = [];
+  jobSubmissions = new Map<string, Record<string, unknown>>();
 
   requests: string[] = [];
   returned = false;
@@ -112,7 +114,7 @@ export class ScriptedStation {
         start: (controller) => {
           this.stream = controller;
           this.emit("snapshot", {
-            station_instance_id: STATION_INSTANCE,
+            server_instance_id: STATION_INSTANCE,
             sequence: 0,
             run_sequence: 0,
             items: [this.stationStateMessage()],
@@ -221,6 +223,31 @@ export class ScriptedStation {
         records: [{ arm: command.arm, record: commandRecord(id) }],
       });
     }
+    if (
+      path === "/jobs" ||
+      path === "/jobs/continue" ||
+      path === "/jobs/compiled/run"
+    ) {
+      const id = String(body["request_id"]);
+      this.jobSubmissions.set(id, body);
+      return Response.json(id);
+    }
+    const jobCompletion = path.match(/^\/job-runs\/([^/]+)\/completion$/);
+    if (jobCompletion) {
+      const id = (jobCompletion[1] ?? "").split("~").at(-1) ?? "";
+      const submission = this.jobSubmissions.get(id);
+      if (!submission) return new Response(null, { status: 404 });
+      const job = submission["job"] as { steps: unknown[] };
+      return Response.json({
+        id,
+        compilation_id: "compilation",
+        continuation: null,
+        arms: this.armNames,
+        requested_steps: job.steps,
+        steps: [],
+        phase: { state: "completed" },
+      });
+    }
     const completion = path.match(/^\/operations\/([^/]+)\/completion$/);
     if (completion) {
       const outcome = this.completions.get(completion[1] ?? "");
@@ -235,6 +262,10 @@ export class ScriptedStation {
     }
     if (path === "/run/events") {
       this.events.push(body);
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/history/events") {
+      this.historyEvents.push(body);
       return new Response(null, { status: 204 });
     }
     if (path === "/run/spans") {

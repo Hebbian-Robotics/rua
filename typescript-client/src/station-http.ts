@@ -2,14 +2,14 @@ import { Effect } from "effect";
 import type { z } from "zod";
 import { apiSchemas } from "./generated/api-schemas.js";
 import { createStationEffectApi } from "./generated/http-routes.js";
-import { CameraUnavailableError, StationHttpError } from "./station-errors.js";
+import { CameraUnavailableError, RuaHttpError } from "./station-errors.js";
 import {
   runStationEffect,
   stationParsedJsonEffect,
   stationRouteUrl,
 } from "./station-request.js";
 
-export const DEFAULT_STATION_URL = "http://127.0.0.1:8792";
+export const DEFAULT_RUA_URL = "http://127.0.0.1:8792";
 /** Default direct media address for clients opting out of forwarding. */
 export const DEFAULT_MEDIA_URL = "http://127.0.0.1:8781";
 
@@ -56,17 +56,14 @@ function snapshotProblem(
   }
 }
 
-export function createStationHttpClient(
-  options: { stationUrl?: string; mediaUrl?: string } = {},
+export function createRuaHttpClient(
+  options: { serverUrl?: string; mediaUrl?: string } = {},
 ) {
-  const stationUrl = options.stationUrl ?? DEFAULT_STATION_URL;
-  const api = createStationEffectApi(
-    stationUrl,
-    options.mediaUrl ?? stationUrl,
-  );
+  const serverUrl = options.serverUrl ?? DEFAULT_RUA_URL;
+  const api = createStationEffectApi(serverUrl, options.mediaUrl ?? serverUrl);
   function cameraProblem(name: string) {
     return stationParsedJsonEffect(
-      () => stationRouteUrl(stationUrl, "/media/status"),
+      () => stationRouteUrl(serverUrl, "/media/status"),
       "GET",
       apiSchemas.shape.MediaStatusReport.parse,
     ).pipe(
@@ -82,7 +79,7 @@ export function createStationHttpClient(
     return Effect.gen(function* () {
       const response = yield* api.getCamera(name).pipe(
         Effect.catch((error) => {
-          if (!(error instanceof StationHttpError && error.status === 404))
+          if (!(error instanceof RuaHttpError && error.status === 404))
             return Effect.fail(error);
           return Effect.gen(function* () {
             const listed = yield* api

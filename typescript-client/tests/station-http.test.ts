@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { createStationHttpClient, stationRequest } from "../src/index.js";
+import { createRuaHttpClient, ruaRequest } from "../src/index.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -36,7 +36,7 @@ test("cameras list only the available ones and snapshots carry the capture time"
           headers: { "X-Captured-At-Unix-Ns": "1700000000000000001" },
         }),
   );
-  const client = createStationHttpClient({ stationUrl: "http://station:8792" });
+  const client = createRuaHttpClient({ serverUrl: "http://station:8792" });
   expect(await client.cameraNames()).toEqual(["wrist"]);
   const frame = await client.cameraJpeg("wrist");
   expect([...frame.jpeg]).toEqual([1, 2, 3]);
@@ -62,8 +62,8 @@ test("camera bytes remain readable until a streamed response finishes", async ()
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
   try {
-    const frame = createStationHttpClient({
-      stationUrl: `http://127.0.0.1:${address.port}`,
+    const frame = createRuaHttpClient({
+      serverUrl: `http://127.0.0.1:${address.port}`,
     }).cameraJpeg("wrist");
     await firstChunk;
     finishResponse();
@@ -90,8 +90,8 @@ test("a camera without a frame checks the configured direct media service", asyn
       });
     return new Response("", { status: 404 });
   });
-  const failure = await createStationHttpClient({
-    stationUrl: "http://station:8792",
+  const failure = await createRuaHttpClient({
+    serverUrl: "http://station:8792",
     mediaUrl: "http://station:8781",
   })
     .cameraJpeg("wrist")
@@ -127,7 +127,7 @@ test("phone invites post to the station and traces are listed and downloaded fro
       ]);
     return new Response(new Uint8Array([31, 139]));
   });
-  const client = createStationHttpClient({ stationUrl: "http://station:1" });
+  const client = createRuaHttpClient({ serverUrl: "http://station:1" });
   expect((await client.phoneInvite("table")).camera_name).toBe("phone_table");
   expect(requested[0]).toMatchObject({
     method: "POST",
@@ -139,13 +139,13 @@ test("phone invites post to the station and traces are listed and downloaded fro
   expect([...(await client.downloadTrace("trace-a"))]).toEqual([31, 139]);
 });
 
-test("an error status is a StationHttpError carrying the station's detail", async () => {
+test("an error status is a RuaHttpError carrying the station's detail", async () => {
   stubFetch(() => Response.json({ detail: "no such trace" }, { status: 404 }));
-  const failure = await createStationHttpClient()
+  const failure = await createRuaHttpClient()
     .downloadTrace("x")
     .catch((error: unknown) => error);
   expect(failure).toMatchObject({
-    name: "StationHttpError",
+    name: "RuaHttpError",
     status: 404,
     message: "no such trace",
   });
@@ -159,9 +159,9 @@ test("a plain-text HTTP rejection keeps the station's explanation", async () => 
       }),
   );
   await expect(
-    createStationHttpClient().phoneInvite("table"),
+    createRuaHttpClient().phoneInvite("table"),
   ).rejects.toMatchObject({
-    name: "StationHttpError",
+    name: "RuaHttpError",
     status: 422,
     message: "Failed to parse the request: unknown command",
   });
@@ -191,7 +191,7 @@ test("aborting a JSON request releases an unfinished response body", async () =>
   });
   const controller = new AbortController();
   try {
-    const request = stationRequest(`http://127.0.0.1:${address.port}/state`, {
+    const request = ruaRequest(`http://127.0.0.1:${address.port}/state`, {
       signal: controller.signal,
     });
     const reason = new Error("Stop waiting for the response");
@@ -215,9 +215,9 @@ test.each([
   ["https://station.example", "https://station.example"],
 ])(
   "station URL %s keeps its path prefix for routes and encodes segments",
-  async (stationUrl, expectedBase) => {
+  async (serverUrl, expectedBase) => {
     const requested = stubFetch(() => Response.json([]));
-    const client = createStationHttpClient({ stationUrl });
+    const client = createRuaHttpClient({ serverUrl });
     await client.cameraNames();
     await client.downloadTrace("a b/c.gz").catch(() => undefined);
     expect(requested.map(({ url }) => url)).toEqual([
@@ -235,9 +235,9 @@ test.each([
   ],
 ])(
   "station URL %s with a leading double slash keeps its host",
-  async (stationUrl, expectedBase) => {
+  async (serverUrl, expectedBase) => {
     const requested = stubFetch(() => Response.json([]));
-    await createStationHttpClient({ stationUrl }).cameraNames();
+    await createRuaHttpClient({ serverUrl }).cameraNames();
     expect(requested.map(({ url }) => url)).toEqual([
       `${expectedBase}/cameras`,
     ]);
@@ -256,8 +256,8 @@ test("station and media prefixes are kept independently, including for camera di
         ? Response.json([{ name: "wrist", available: false }])
         : new Response("", { status: 404 }),
   );
-  const failure = await createStationHttpClient({
-    stationUrl: "https://station.example/rua-station/",
+  const failure = await createRuaHttpClient({
+    serverUrl: "https://station.example/rua-station/",
     mediaUrl: "https://media.example/rua-media",
   })
     .cameraJpeg("wrist")
@@ -275,8 +275,8 @@ test("station and media prefixes are kept independently, including for camera di
 
 test("a media URL with a prefix and a station URL without one stay separate", async () => {
   const requested = stubFetch(() => Response.json([]));
-  await createStationHttpClient({
-    stationUrl: "http://station:8792",
+  await createRuaHttpClient({
+    serverUrl: "http://station:8792",
     mediaUrl: "https://media.example/rua-media",
   }).cameraNames();
   expect(requested.map(({ url }) => url)).toEqual([

@@ -6,20 +6,20 @@ from uuid import UUID, uuid4
 import pytest
 
 from hebbian_rua.client.contract.station_api import (
-    ActionSequenceJointsMovement,
-    ActionSequenceMove,
-    ActionSequenceRequest,
-    ActionSequenceStep,
     CommandAccepted,
     CommandRefused,
     EnableCommand,
+    Job,
+    JobCompiled,
+    JobContinuation,
+    JobJointsGoal,
+    JobMove,
+    JobStep,
     LeaseHolder,
     MoveToJointsCommand,
     ObservationRequest,
     PosePreviewCandidate,
     PreviewPose,
-    ProgramCompiled,
-    ProgramContinuation,
     RecordedGripper,
     RecordedMove,
     RejectionReason,
@@ -27,7 +27,7 @@ from hebbian_rua.client.contract.station_api import (
 from hebbian_rua.client.llm.robot_tools import RobotTools
 from hebbian_rua.client.llm.tool_catalog import RobotToolConfiguration
 from hebbian_rua.client.llm.types import RobotToolCall
-from hebbian_rua.client.station_client import LeaseHeldElsewhere, StationClient
+from hebbian_rua.client.rua_client import LeaseHeldElsewhere, RuaClient
 from hebbian_rua.client.station_types import LeaseLost, command_record_outcome
 from tests.fixture_station import (
     ARM,
@@ -35,7 +35,7 @@ from tests.fixture_station import (
 )
 
 
-async def arm_interlocks(client: StationClient) -> set[str]:
+async def arm_interlocks(client: RuaClient) -> set[str]:
     return {interlock.kind for interlock in (await client.arm(ARM).state()).interlocks}
 
 
@@ -45,7 +45,7 @@ def test_model_can_return_to_the_enable_time_pose(server_binary: Path) -> None:
 
         async def exercise() -> None:
             async with (
-                StationClient(station.server) as client,
+                RuaClient(station.server) as client,
                 client.holding_lease("rest tool test") as lease,
             ):
                 enabled = await client.arm(ARM).state()
@@ -65,13 +65,13 @@ def test_model_can_return_to_the_enable_time_pose(server_binary: Path) -> None:
                     ARM,
                     configuration=RobotToolConfiguration(
                         tools=(
-                            "action_sequence",
+                            "run_job",
                             "preview_pose",
                             "move_arms",
                             "set_arm_gripper",
                             "rehome",
                             "stop",
-                            "observe",
+                            "observe_robot",
                         )
                     ),
                 )
@@ -102,58 +102,50 @@ def test_action_sequence_results_remain_available_after_a_new_action_sequence(
 
         async def exercise() -> None:
             async with (
-                StationClient(station.server) as client,
+                RuaClient(station.server) as client,
                 client.holding_lease("action_sequence test") as lease,
             ):
                 joints = list((await client.arm(ARM).state()).measured_joints)
-                request = ActionSequenceRequest(
+                request = Job(
                     steps=[
-                        ActionSequenceStep(
-                            arms={
-                                ARM: ActionSequenceMove(
-                                    goal=ActionSequenceJointsMovement(joints=joints)
-                                )
-                            }
-                        )
+                        JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))})
                     ],
                 )
-                first = await lease.start_action_sequence(request)
-                assert (
-                    await client.wait_for_action_sequence(first)
-                ).phase.state == "completed"
-                second = await lease.arm(ARM).run_action_sequence(
+                first = await lease.start_job(request)
+                assert (await client.wait_for_job_run(first)).phase.state == "completed"
+                second = await lease.arm(ARM).run_job(
                     [step.arms[ARM] for step in request.steps]
                 )
                 assert second.phase.state == "completed", second.phase
-                compiled = await client.compile_action_sequence(request)
-                assert isinstance(compiled, ProgramCompiled)
-                imported = await client.import_compilation(compiled.artifact)
-                assert isinstance(imported, ProgramCompiled)
-                explicit_id = await lease.start_compiled_sequence(
+                compiled = await client.compile_job(request)
+                assert isinstance(compiled, JobCompiled)
+                imported = await client.import_compiled_job(compiled.artifact)
+                assert isinstance(imported, JobCompiled)
+                explicit_id = await lease.start_compiled_job(
                     imported.artifact.compilation_id
                 )
-                explicit = await client.wait_for_action_sequence(explicit_id)
+                explicit = await client.wait_for_job_run(explicit_id)
                 assert explicit.compilation_id == imported.artifact.compilation_id
                 assert explicit.phase.state == "completed"
-                revised = await client.compile_action_sequence(
+                revised = await client.compile_job(
                     request.model_copy(update={"steps": request.steps * 2})
                 )
-                assert isinstance(revised, ProgramCompiled)
-                continued_id = await lease.start_compiled_sequence(
+                assert isinstance(revised, JobCompiled)
+                continued_id = await lease.start_compiled_job(
                     revised.artifact.compilation_id,
-                    continuation=ProgramContinuation(
+                    continuation=JobContinuation(
                         prior_execution_id=explicit_id, next_step=1
                     ),
                 )
-                continued = await client.wait_for_action_sequence(continued_id)
+                continued = await client.wait_for_job_run(continued_id)
                 assert continued.phase.state == "completed"
                 assert len(continued.steps) == 1
                 assert continued.continuation is not None
                 assert continued.continuation.prior_execution_id == explicit_id
-                retained = await client.get_action_sequence(first)
+                retained = await client.inspect_run(first)
                 assert retained.phase.state == "completed"
                 assert retained.requested_steps == request.steps
-                assert (await client.wait_for_action_sequence(first)).id == first
+                assert (await client.wait_for_job_run(first)).id == first
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=30))
 
@@ -166,20 +158,20 @@ def test_canceled_sequence_releases_the_arm_for_the_next_sequence(
 
         async def exercise() -> None:
             async with (
-                StationClient(station.server) as client,
-                client.holding_lease("action sequence cancellation") as lease,
+                RuaClient(station.server) as client,
+                client.holding_lease("job cancellation") as lease,
             ):
                 initial_joints = list((await client.arm(ARM).state()).measured_joints)
                 target_joints = initial_joints.copy()
                 target_joints[0] += 0.5
 
-                def sequence(joints: list[float]) -> ActionSequenceRequest:
-                    return ActionSequenceRequest(
+                def sequence(joints: list[float]) -> Job:
+                    return Job(
                         steps=[
-                            ActionSequenceStep(
+                            JobStep(
                                 arms={
-                                    ARM: ActionSequenceMove(
-                                        goal=ActionSequenceJointsMovement(
+                                    ARM: JobMove(
+                                        goal=JobJointsGoal(
                                             joints=joints, max_joint_speed=0.1
                                         )
                                     )
@@ -188,16 +180,14 @@ def test_canceled_sequence_releases_the_arm_for_the_next_sequence(
                         ]
                     )
 
-                execution = await lease.start_sequence_execution(
-                    sequence(target_joints)
-                )
+                execution = await lease.start_job_execution(sequence(target_joints))
                 await execution.cancel()
                 canceled = await execution.wait()
                 assert canceled.phase.state == "stopped"
                 assert canceled.phase.failure.stage == "cancellation"
 
-                next_id = await lease.start_action_sequence(sequence(initial_joints))
-                next_result = await client.wait_for_action_sequence(next_id)
+                next_id = await lease.start_job(sequence(initial_joints))
+                next_result = await client.wait_for_job_run(next_id)
                 assert next_result.phase.state == "completed", next_result.phase
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=15))
@@ -209,35 +199,29 @@ def test_revoking_the_lease_stops_an_action_sequence(server_binary: Path) -> Non
 
         async def exercise() -> None:
             async with (
-                StationClient(station.server) as client,
-                StationClient(station.server) as operator,
+                RuaClient(station.server) as client,
+                RuaClient(station.server) as operator,
                 client.holding_lease("action_sequence test") as lease,
             ):
                 joints = list((await client.arm(ARM).state()).measured_joints)
                 joints[0] += 0.5
-                request = ActionSequenceRequest(
+                request = Job(
                     steps=[
-                        ActionSequenceStep(
+                        JobStep(
                             arms={
-                                ARM: ActionSequenceMove(
-                                    goal=ActionSequenceJointsMovement(
+                                ARM: JobMove(
+                                    goal=JobJointsGoal(
                                         joints=joints, max_joint_speed=0.1
                                     )
                                 )
                             }
                         ),
-                        ActionSequenceStep(
-                            arms={
-                                ARM: ActionSequenceMove(
-                                    goal=ActionSequenceJointsMovement(joints=joints)
-                                )
-                            }
-                        ),
+                        JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))}),
                     ],
                 )
-                action_sequence_id = await lease.start_action_sequence(request)
+                job_run_id = await lease.start_job(request)
                 await operator.revoke_lease()
-                result = await client.wait_for_action_sequence(action_sequence_id)
+                result = await client.wait_for_job_run(job_run_id)
                 assert result.phase.state == "stopped"
                 assert len(result.steps) < 2
 
@@ -250,7 +234,7 @@ def test_required_camera_loss_stops_a_action_sequence(server_binary: Path) -> No
 
         async def exercise() -> None:
             async with (
-                StationClient(station.server) as client,
+                RuaClient(station.server) as client,
                 client.holding_lease(
                     "action_sequence test", required_cameras=["front"]
                 ) as lease,
@@ -258,29 +242,23 @@ def test_required_camera_loss_stops_a_action_sequence(server_binary: Path) -> No
                 await lease.report_camera("front", True)
                 joints = list((await client.arm(ARM).state()).measured_joints)
                 joints[0] += 0.5
-                request = ActionSequenceRequest(
+                request = Job(
                     steps=[
-                        ActionSequenceStep(
+                        JobStep(
                             arms={
-                                ARM: ActionSequenceMove(
-                                    goal=ActionSequenceJointsMovement(
+                                ARM: JobMove(
+                                    goal=JobJointsGoal(
                                         joints=joints, max_joint_speed=0.1
                                     )
                                 )
                             }
                         ),
-                        ActionSequenceStep(
-                            arms={
-                                ARM: ActionSequenceMove(
-                                    goal=ActionSequenceJointsMovement(joints=joints)
-                                )
-                            }
-                        ),
+                        JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))}),
                     ],
                 )
-                action_sequence_id = await lease.start_action_sequence(request)
+                job_run_id = await lease.start_job(request)
                 await lease.report_camera("front", False)
-                result = await client.wait_for_action_sequence(action_sequence_id)
+                result = await client.wait_for_job_run(job_run_id)
                 assert result.phase.state == "stopped"
                 assert len(result.steps) < 2
 
@@ -293,8 +271,8 @@ def test_required_camera_interlock_ends_with_the_lease(server_binary: Path) -> N
 
         async def exercise() -> None:
             async with (
-                StationClient(station.server) as agent,
-                StationClient(station.server) as replacement,
+                RuaClient(station.server) as agent,
+                RuaClient(station.server) as replacement,
                 agent.holding_lease(
                     "agent", required_cameras=["missing_test_camera"]
                 ) as agent_lease,
@@ -365,7 +343,7 @@ def test_unresponsive_optional_camera_does_not_stall_observation(
                 server_binary, enabled=False, media_address=f"127.0.0.1:{port}"
             ) as station:
                 async with (
-                    StationClient(station.server) as client,
+                    RuaClient(station.server) as client,
                     client.holding_lease("camera test") as lease,
                 ):
                     assert (await client.arm(ARM).enable()).completed
@@ -419,7 +397,7 @@ def test_observation_reports_revision_changed_during_camera_capture(
                 server_binary, enabled=False, media_address=f"127.0.0.1:{port}"
             ) as station:
                 async with (
-                    StationClient(station.server) as client,
+                    RuaClient(station.server) as client,
                     client.holding_lease(
                         "revision test", required_cameras=["front"]
                     ) as lease,
@@ -463,8 +441,8 @@ def test_taking_the_lease_notifies_the_previous_holder(server_binary: Path) -> N
 
         async def exercise_takeover() -> None:
             async with (
-                StationClient(station.server) as first,
-                StationClient(station.server) as second,
+                RuaClient(station.server) as first,
+                RuaClient(station.server) as second,
                 first.holding_lease("first") as first_lease,
             ):
                 with pytest.raises(LeaseHeldElsewhere, match="first"):
@@ -491,7 +469,7 @@ def test_taking_the_lease_notifies_the_previous_holder(server_binary: Path) -> N
                 assert isinstance(answer, CommandRefused)
                 assert answer.reason == RejectionReason.lease_held_elsewhere
 
-            async with StationClient(station.server) as client:
+            async with RuaClient(station.server) as client:
 
                 async def crash_with_held_lease() -> None:
                     async with client.holding_lease("crashing"):
@@ -521,8 +499,8 @@ def test_disconnect_returns_the_lease_and_signals_loss(server_binary: Path) -> N
 
         async def exercise_disconnect() -> None:
             async with (
-                StationClient(station.server) as first,
-                StationClient(station.server) as second,
+                RuaClient(station.server) as first,
+                RuaClient(station.server) as second,
                 first.holding_lease("disconnecting"),
             ):
                 await first.close()
@@ -544,7 +522,7 @@ def test_late_command_cancellation_leaves_a_new_move_running(
 
         async def exercise() -> None:
             async with (
-                StationClient(station.server) as client,
+                RuaClient(station.server) as client,
                 client.holding_lease("late cancellation") as lease,
             ):
                 joints = list((await client.arm(ARM).state()).measured_joints)
@@ -599,7 +577,7 @@ def test_one_operation_can_fence_admission_and_order_stream_updates(
 ) -> None:
     async def exercise(station_url: str) -> None:
         async with (
-            StationClient(station_url) as client,
+            RuaClient(station_url) as client,
             client.holding_lease("stream operation") as lease,
         ):
             from hebbian_rua.client.contract.station_api import (
@@ -653,7 +631,7 @@ def test_cancelling_a_move_stops_the_simulated_arm(server_binary: Path) -> None:
 
         async def exercise_cancellation() -> None:
             async with (
-                StationClient(station.server) as client,
+                RuaClient(station.server) as client,
                 client.holding_lease("cancellation test") as lease,
             ):
                 arm = client.arm(ARM)
@@ -688,13 +666,13 @@ def test_cancelling_a_move_stops_the_simulated_arm(server_binary: Path) -> None:
                     ARM,
                     configuration=RobotToolConfiguration(
                         tools=(
-                            "action_sequence",
+                            "run_job",
                             "preview_pose",
                             "move_arms",
                             "set_arm_gripper",
                             "rehome",
                             "stop",
-                            "observe",
+                            "observe_robot",
                         )
                     ),
                 )
@@ -717,7 +695,9 @@ def test_cancelling_a_move_stops_the_simulated_arm(server_binary: Path) -> None:
                                     ),
                                 },
                             ),
-                            RobotToolCall("observe", "observe", {"wait_seconds": 0.1}),
+                            RobotToolCall(
+                                "observe_robot", "observe_robot", {"wait_seconds": 0.1}
+                            ),
                         ]
                     )
                 )
@@ -748,7 +728,7 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
 
         async def exercise() -> None:
             async with (
-                StationClient(station.server) as client,
+                RuaClient(station.server) as client,
                 client.holding_lease("gripper speed test") as lease,
             ):
                 arm = lease.arm(ARM)
@@ -758,12 +738,10 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
                 assert direct.record.command.kind == "gripper"
                 assert direct.record.command.joint_speed == pytest.approx(0.04)
                 joints = (await client.arm(ARM).state()).measured_joints
-                combined = await arm.run_action_sequence(
+                combined = await arm.run_job(
                     [
-                        ActionSequenceMove(
-                            goal=ActionSequenceJointsMovement(
-                                joints=joints, max_joint_speed=0.03
-                            ),
+                        JobMove(
+                            goal=JobJointsGoal(joints=joints, max_joint_speed=0.03),
                             gripper_opening=0.0,
                             max_joint_speed=0.02,
                         )
@@ -788,7 +766,7 @@ def test_preview_preserves_the_python_candidates_id(server_binary: Path) -> None
     with running_station(server_binary) as station:
 
         async def exercise() -> None:
-            async with StationClient(station.server) as client:
+            async with RuaClient(station.server) as client:
                 arm = client.arm(ARM)
                 pose = (await arm.state()).tool
                 assert pose is not None
@@ -814,7 +792,7 @@ def test_python_gripper_tool_exposes_station_and_model_speed(
 
         async def exercise() -> None:
             async with (
-                StationClient(station.server) as client,
+                RuaClient(station.server) as client,
                 client.holding_lease("gripper tool test") as lease,
             ):
                 tools = RobotTools(

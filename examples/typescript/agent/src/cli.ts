@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
-import { DEFAULT_STATION_URL, type OnInterruption } from "hebbian-rua";
+import { DEFAULT_RUA_URL, type OnInterruption } from "hebbian-rua";
 import { type LoopConfig, requirePositiveModelTurnLimit } from "./loop.js";
 import { cameraNames } from "./observation.js";
 import {
@@ -31,7 +31,7 @@ function createCommand(): Command {
     .option("--arm <name>", "Arm name. Defaults to the station's sole arm.")
     .option(
       "--server <url>",
-      `Station URL. Defaults to HEBBIAN_STATION_URL or ${DEFAULT_STATION_URL}.`,
+      `RUA server URL. Defaults to HEBBIAN_RUA_SERVER_URL or ${DEFAULT_RUA_URL}.`,
     )
     .option("--camera <names>", "Comma-separated cameras to show the model.")
     .option(
@@ -133,7 +133,7 @@ export function parseCommandLine(
     unsupportedInferenceMode(provider, model, inferenceMode);
   if (settingsProblem !== null) throw new Error(settingsProblem);
   const server =
-    values.server ?? environment["HEBBIAN_STATION_URL"] ?? DEFAULT_STATION_URL;
+    values.server ?? environment["HEBBIAN_RUA_SERVER_URL"] ?? DEFAULT_RUA_URL;
   return {
     server,
     config: {
@@ -183,7 +183,7 @@ async function main(): Promise<number> {
       process.once(signal, () => process.exit(1));
     });
   const outcome = await runAgent(
-    { ...config, stationUrl: server, apiKey },
+    { ...config, serverUrl: server, apiKey },
     {
       signal: cancellation.signal,
       onEvent: (event) => console.log(event.line),

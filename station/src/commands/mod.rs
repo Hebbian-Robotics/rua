@@ -56,11 +56,11 @@ pub(crate) enum Command {
         /// HTTP address of the running station.
         #[arg(
             long,
-            env = "HEBBIAN_STATION_URL",
+            env = "HEBBIAN_RUA_SERVER_URL",
             default_value = "http://127.0.0.1:8792"
         )]
         server: reqwest::Url,
-        /// Direct camera service address. Defaults to the station URL.
+        /// Direct camera service address. Defaults to the RUA server URL.
         #[arg(long, env = "HEBBIAN_MEDIA_SERVER")]
         media_server: Option<reqwest::Url>,
         /// Camera whose latest frame must be available.

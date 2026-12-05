@@ -1,6 +1,3 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { RobotToolResult } from "hebbian-rua";
 import { afterEach, expect, test, vi } from "vitest";
 import { ClaudeConversation } from "../src/providers/claude.js";
@@ -119,7 +116,7 @@ function observationResult(
   cameras: Record<string, number[]>,
 ): RobotToolResult {
   return {
-    call: { id, name: "observe", arguments: {} },
+    call: { id, name: "observe_robot", arguments: {} },
     text: "Camera observations",
     data: null,
     modelData: null,
@@ -131,10 +128,8 @@ function observationResult(
 }
 
 test.each(PROVIDERS)(
-  "%s sends the reference image and archives camera images in request order",
+  "%s retains the provider input with camera images in request order",
   async (provider) => {
-    const directory = await mkdtemp(join(tmpdir(), "rua-model-turns-"));
-    vi.stubEnv("HEBBIAN_RUA_MODEL_INPUTS_DIR", directory);
     vi.stubEnv("ANTHROPIC_BASE_URL", "http://model.test");
     vi.stubEnv("OPENAI_BASE_URL", "http://model.test");
     vi.stubEnv("GOOGLE_GEMINI_BASE_URL", "http://model.test");
@@ -154,81 +149,53 @@ test.each(PROVIDERS)(
       gemini: GeminiConversation,
     }[provider];
 
-    try {
-      const conversation = new Conversation({
-        apiKey: "local-test-key",
-        model: testModelIds[provider],
-        systemPrompt: "Inspect the station",
-        firstObservation: {
-          ...observation({ wrist: [1, 2] }),
-          referenceImagesJpeg: [Buffer.from([13, 14])],
-        },
-        tools: [],
-        reasoningEffort: "high",
-      });
-      await conversation.nextTurn();
-      conversation.addToolResults(
-        [
-          observationResult("inspect-left", { left: [3, 4], right: [5, 6] }),
-          observationResult("inspect-right", { wrist: [7, 8] }),
-        ],
-        observation({ overhead: [9, 10] }),
-      );
-      await conversation.nextTurn();
-      conversation.addToolResults([observationResult("no-images", {})]);
-      await conversation.nextTurn();
-      conversation.addObservation(observation({ right: [11, 12] }));
-      await conversation.nextTurn();
+    const exchanges: unknown[] = [];
+    const conversation = new Conversation({
+      apiKey: "local-test-key",
+      model: testModelIds[provider],
+      systemPrompt: "Inspect the station",
+      firstObservation: {
+        ...observation({ wrist: [1, 2] }),
+        referenceImagesJpeg: [Buffer.from([13, 14])],
+      },
+      tools: [],
+      reasoningEffort: "high",
+    });
+    exchanges.push((await conversation.nextTurn()).exchange?.input);
+    conversation.addToolResults(
+      [
+        observationResult("inspect-left", { left: [3, 4], right: [5, 6] }),
+        observationResult("inspect-right", { wrist: [7, 8] }),
+      ],
+      observation({ overhead: [9, 10] }),
+    );
+    exchanges.push((await conversation.nextTurn()).exchange?.input);
+    conversation.addToolResults([observationResult("no-images", {})]);
+    exchanges.push((await conversation.nextTurn()).exchange?.input);
+    conversation.addObservation(observation({ right: [11, 12] }));
+    exchanges.push((await conversation.nextTurn()).exchange?.input);
 
-      const [run, ...others] = await readdir(directory);
-      expect(others).toEqual([]);
-      if (!run) throw new Error("Missing model input run directory");
-      const runPath = join(directory, run);
-      expect((await readdir(runPath)).sort()).toEqual([
-        "turn-0001",
-        "turn-0002",
-        "turn-0004",
-      ]);
-
-      const expectedImages = [
-        [{ file: "1.jpg", camera: "wrist" }],
-        [
-          { file: "1.jpg", camera: "left", tool_call_id: "inspect-left" },
-          { file: "2.jpg", camera: "right", tool_call_id: "inspect-left" },
-          { file: "3.jpg", camera: "wrist", tool_call_id: "inspect-right" },
-          { file: "4.jpg", camera: "overhead" },
-        ],
-        [],
-        [{ file: "1.jpg", camera: "right" }],
-      ];
-      expect(requests).toHaveLength(expectedImages.length);
-      for (const [index, images] of expectedImages.entries()) {
-        const turn = index + 1;
-        const request = requests[index];
-        if (!request) throw new Error(`Missing request for model turn ${turn}`);
-        const sent = submittedImages(provider, request);
-        if (index === 0) expect(sent.pop()).toEqual(Buffer.from([13, 14]));
-        if (images.length === 0) {
-          expect(sent).toEqual([]);
-          continue;
-        }
-        const turnPath = join(runPath, `turn-000${turn}`);
-        expect(
-          JSON.parse(await readFile(join(turnPath, "index.json"), "utf8")),
-        ).toEqual({
-          turn,
-          images,
-        });
-        const saved = await Promise.all(
-          images.map(({ file }) => readFile(join(turnPath, file))),
-        );
-        expect(saved).toEqual(sent);
-        expect(saved.map((image) => image[0])).toEqual(
-          [[1], [3, 5, 7, 9], [], [11]][index],
-        );
-      }
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    const expected = [
+      [
+        [1, 2],
+        [13, 14],
+      ],
+      [
+        [3, 4],
+        [5, 6],
+        [7, 8],
+        [9, 10],
+      ],
+      [],
+      [[11, 12]],
+    ];
+    expect(
+      requests.map((request) => submittedImages(provider, request)),
+    ).toEqual(expected.map((turn) => turn.map((bytes) => Buffer.from(bytes))));
+    expect(
+      exchanges.map((input) =>
+        submittedImages(provider, input as RequestWithImages),
+      ),
+    ).toEqual(expected.map((turn) => turn.map((bytes) => Buffer.from(bytes))));
   },
 );

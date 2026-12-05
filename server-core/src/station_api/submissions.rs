@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use hebbian_contracts::{
-    ActionSequenceRecord, ArmRecord, CommandAnswer, CommandSubmissionRequest,
-    GroupCommandSubmissionRequest, OperationStatus, StationCommand,
+    ArmRecord, CommandAnswer, CommandSubmissionRequest, GroupCommandSubmissionRequest, JobRun,
+    OperationStatus, RobotCommand,
 };
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -89,25 +89,65 @@ pub type LeaseRevocations =
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum ProgramSubmissionRequest {
-    Source(hebbian_contracts::ActionSequenceStartRequest),
-    Continue(hebbian_contracts::ActionSequenceContinueRequest),
-    Compiled(hebbian_contracts::RunCompiledProgramRequest),
+    Source(hebbian_contracts::StartJobRequest),
+    Continue(hebbian_contracts::ContinueJobRequest),
+    Compiled(hebbian_contracts::RunCompiledJobRequest),
+}
+
+enum AdmittedJobStep {
+    Commands(Vec<ArmRecord>),
+    Stream(Box<ActiveStream>),
+}
+
+impl AdmittedJobStep {
+    fn records(&self) -> Vec<ArmRecord> {
+        match self {
+            Self::Commands(records) => records.clone(),
+            Self::Stream(stream) => vec![stream.record.clone()],
+        }
+    }
 }
 
 impl ProgramSubmissionRequest {
-    pub(super) fn submission_identity(&self) -> (&str, &str) {
+    pub(super) fn trace_context(&self) -> Option<hebbian_contracts::JobTraceContext> {
         match self {
-            Self::Source(request) => (&request.station_instance_id, &request.request_id),
-            Self::Continue(request) => (&request.station_instance_id, &request.request_id),
-            Self::Compiled(request) => (&request.station_instance_id, &request.request_id),
+            Self::Source(request) => request.trace_context.clone(),
+            Self::Continue(request) => request.trace_context.clone(),
+            Self::Compiled(request) => request.trace_context.clone(),
         }
     }
 
-    fn lease_token(&self) -> &str {
+    pub(super) fn submission_identity(&self) -> (&str, &str) {
+        match self {
+            Self::Source(request) => (&request.server_instance_id, &request.request_id),
+            Self::Continue(request) => (&request.server_instance_id, &request.request_id),
+            Self::Compiled(request) => (&request.server_instance_id, &request.request_id),
+        }
+    }
+
+    pub(super) fn lease_token(&self) -> &str {
         match self {
             Self::Source(request) => &request.lease_token,
             Self::Continue(request) => &request.lease_token,
             Self::Compiled(request) => &request.lease_token,
+        }
+    }
+
+    pub(super) fn saved_request(&self) -> hebbian_contracts::RecordedJobRequest {
+        use hebbian_contracts::RecordedJobRequest;
+        match self {
+            Self::Source(request) => RecordedJobRequest::Source {
+                job: request.job.clone(),
+            },
+            Self::Compiled(request) => RecordedJobRequest::Compiled {
+                compilation_id: request.compilation_id.clone(),
+                expected_revisions: request.expected_revisions.clone(),
+                continuation: request.continuation.clone(),
+            },
+            Self::Continue(request) => RecordedJobRequest::Continuation {
+                prior_execution_id: request.prior_execution_id.clone(),
+                remaining: request.remaining.clone(),
+            },
         }
     }
 }
@@ -116,6 +156,8 @@ impl ProgramSubmissionRequest {
 pub(crate) enum ProgramSubmissionError {
     Unavailable(&'static str),
     Cancelled,
+    PreviouslySubmitted,
+    InvalidDemonstrationLabel,
     MissingCompilation,
     IncompatibleCompilation,
     ExecutionRefused(super::executions::ExecutionRefusal),
@@ -129,7 +171,28 @@ struct ProgramSubmission {
     request: ProgramSubmissionRequest,
     outcome: watch::Sender<ProgramOutcome>,
     cancellation: watch::Sender<bool>,
-    progress: Weak<watch::Sender<ActionSequenceRecord>>,
+    progress: Weak<watch::Sender<JobRun>>,
+    active_step: Option<AdmittedJobStep>,
+}
+
+impl ProgramSubmission {
+    fn operation_status(&self) -> Option<OperationStatus> {
+        let progress = self.progress.upgrade()?;
+        let run = progress.borrow();
+        let status = match &run.phase {
+            hebbian_contracts::JobRunPhase::Running { .. } => match &self.active_step {
+                Some(step) if !*self.cancellation.borrow() => OperationStatus::Active {
+                    records: step.records(),
+                },
+                _ => OperationStatus::Pending,
+            },
+            hebbian_contracts::JobRunPhase::Completed
+            | hebbian_contracts::JobRunPhase::Stopped { .. } => OperationStatus::Finished {
+                records: run.steps.iter().flatten().cloned().collect(),
+            },
+        };
+        Some(status)
+    }
 }
 
 pub(super) enum ProgramReservation {
@@ -338,12 +401,20 @@ enum OperationState {
     Pending(watch::Sender<bool>),
     CancellingAdmission,
     Active(Vec<ArmRecord>),
-    Streaming {
-        record: Box<ArmRecord>,
-        newest_goal: Option<u32>,
-    },
+    Streaming(Box<ActiveStream>),
     Cancelling(Vec<ArmRecord>),
     Terminal,
+}
+
+struct ActiveStream {
+    record: ArmRecord,
+    newest_goal: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum StreamOwner {
+    Command,
+    Job,
 }
 
 enum CancellationEffect<'a> {
@@ -360,9 +431,7 @@ impl OperationState {
             Self::Pending(fence) => CancellationEffect::FenceAdmission(fence),
             Self::CancellingAdmission => CancellationEffect::AwaitAdmission,
             Self::Active(records) => CancellationEffect::StopActive(records.clone()),
-            Self::Streaming { record, .. } => {
-                CancellationEffect::StopActive(vec![record.as_ref().clone()])
-            }
+            Self::Streaming(stream) => CancellationEffect::StopActive(vec![stream.record.clone()]),
             Self::Cancelling(records) => CancellationEffect::RepeatStop(records),
             Self::Terminal => CancellationEffect::NoMotion,
         }
@@ -488,7 +557,7 @@ impl SubmissionRequest {
     }
 
     fn starts_stream(&self) -> bool {
-        matches!(self, Self::Single(request) if matches!(request.command, StationCommand::StreamJoints { .. }))
+        matches!(self, Self::Single(request) if matches!(request.command, RobotCommand::StreamJoints { .. }))
     }
 }
 
@@ -512,10 +581,10 @@ impl Operations {
                 } else if operation.request.starts_stream()
                     && let [record] = records.as_slice()
                 {
-                    OperationState::Streaming {
-                        record: Box::new(record.clone()),
+                    OperationState::Streaming(Box::new(ActiveStream {
+                        record: record.clone(),
                         newest_goal: None,
-                    }
+                    }))
                 } else {
                     OperationState::Active(records.clone())
                 }
@@ -553,7 +622,7 @@ impl Operations {
             && matches!(
                 operation.state,
                 OperationState::Active(_)
-                    | OperationState::Streaming { .. }
+                    | OperationState::Streaming(_)
                     | OperationState::Cancelling(_)
             )
         {
@@ -571,7 +640,7 @@ impl Operations {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(match entries.retained.get(&id)? {
             Submission::CancelledBeforeArrival { .. } => OperationStatus::CancelledBeforeAdmission,
-            Submission::Program(_) => return None,
+            Submission::Program(program) => program.operation_status()?,
             Submission::Operation(operation) => match &operation.state {
                 OperationState::Pending(_) => OperationStatus::Pending,
                 OperationState::CancellingAdmission => OperationStatus::Cancelling {
@@ -580,8 +649,8 @@ impl Operations {
                 OperationState::Active(records) => OperationStatus::Active {
                     records: records.clone(),
                 },
-                OperationState::Streaming { record, .. } => OperationStatus::Active {
-                    records: vec![record.as_ref().clone()],
+                OperationState::Streaming(stream) => OperationStatus::Active {
+                    records: vec![stream.record.clone()],
                 },
                 OperationState::Cancelling(records) => OperationStatus::Cancelling {
                     records: records.clone(),
@@ -616,7 +685,11 @@ impl Operations {
         id: OperationId,
         token: &str,
         sequence: u32,
-        enqueue: impl FnOnce(&str, ControllerStreamCommand) -> Result<Reply, crate::arm::Rejection>,
+        enqueue: impl FnOnce(
+            &str,
+            ControllerStreamCommand,
+            StreamOwner,
+        ) -> Result<Reply, crate::arm::Rejection>,
     ) -> Result<Reply, crate::arm::Rejection> {
         use hebbian_contracts::RejectionReason;
         let ended = || {
@@ -629,34 +702,107 @@ impl Operations {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(Submission::Operation(operation)) = entries.retained.get_mut(&id) else {
-            return Err(ended());
+        let (owner, lease_token, stream) = match entries.retained.get_mut(&id) {
+            Some(Submission::Operation(operation)) => {
+                let OperationState::Streaming(stream) = &mut operation.state else {
+                    return Err(ended());
+                };
+                (
+                    StreamOwner::Command,
+                    operation.request.lease_token(),
+                    stream,
+                )
+            }
+            Some(Submission::Program(program)) if !*program.cancellation.borrow() => (
+                StreamOwner::Job,
+                Some(program.request.lease_token()),
+                match program.active_step.as_mut() {
+                    Some(AdmittedJobStep::Stream(stream)) => stream,
+                    _ => return Err(ended()),
+                },
+            ),
+            _ => return Err(ended()),
         };
-        if operation.request.lease_token() != Some(token) {
+        if lease_token != Some(token) {
             return Err(crate::arm::rejection(
                 RejectionReason::LeaseHeldElsewhere,
                 "Stream belongs to another lease".to_owned(),
             ));
         }
-        let OperationState::Streaming {
-            record,
-            newest_goal,
-        } = &mut operation.state
-        else {
-            return Err(ended());
-        };
-        if newest_goal.is_some_and(|latest| sequence <= latest) {
+        if stream.newest_goal.is_some_and(|latest| sequence <= latest) {
             return Err(crate::arm::rejection(
                 RejectionReason::InvalidTarget,
                 "Stream goal sequence must increase".to_owned(),
             ));
         }
         let answer = enqueue(
-            &record.arm,
-            ControllerStreamCommand(record.record.command_id.clone()),
+            &stream.record.arm,
+            ControllerStreamCommand(stream.record.record.command_id.clone()),
+            owner,
         )?;
-        *newest_goal = Some(sequence);
+        stream.newest_goal = Some(sequence);
         Ok(answer)
+    }
+
+    pub(super) fn job_stream_for_release(
+        &self,
+        id: OperationId,
+        token: &str,
+    ) -> Result<ArmRecord, crate::arm::Rejection> {
+        use hebbian_contracts::RejectionReason;
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(Submission::Program(program)) = entries.retained.get(&id) {
+            if program.request.lease_token() != token {
+                return Err(crate::arm::rejection(
+                    RejectionReason::LeaseHeldElsewhere,
+                    "Stream belongs to another lease".to_owned(),
+                ));
+            }
+            if !*program.cancellation.borrow()
+                && let Some(AdmittedJobStep::Stream(stream)) = program.active_step.as_ref()
+            {
+                return Ok(stream.record.clone());
+            }
+        }
+        Err(crate::arm::rejection(
+            RejectionReason::StreamEnded,
+            "Job stream has ended".to_owned(),
+        ))
+    }
+
+    pub(super) fn track_job_admission(&self, id: OperationId, mut records: Vec<ArmRecord>) {
+        let active_step = match records.as_slice() {
+            [record]
+                if matches!(
+                    &record.record.command,
+                    hebbian_contracts::RecordedCommand::JointStream { .. }
+                ) =>
+            {
+                AdmittedJobStep::Stream(Box::new(ActiveStream {
+                    record: records.remove(0),
+                    newest_goal: None,
+                }))
+            }
+            _ => AdmittedJobStep::Commands(records),
+        };
+        self.set_job_admission(id, Some(active_step));
+    }
+
+    pub(super) fn clear_job_admission(&self, id: OperationId) {
+        self.set_job_admission(id, None);
+    }
+
+    fn set_job_admission(&self, id: OperationId, active_step: Option<AdmittedJobStep>) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(Submission::Program(program)) = entries.retained.get_mut(&id) {
+            program.active_step = active_step;
+        }
     }
 
     pub(super) fn reserve(
@@ -747,6 +893,7 @@ impl Operations {
                 outcome: outcome.clone(),
                 cancellation: cancellation.clone(),
                 progress: Weak::new(),
+                active_step: None,
             })),
         );
         ProgramReservation::New {
@@ -755,10 +902,7 @@ impl Operations {
         }
     }
 
-    pub(super) fn program_completion(
-        &self,
-        id: OperationId,
-    ) -> Option<watch::Receiver<ActionSequenceRecord>> {
+    pub(super) fn program_completion(&self, id: OperationId) -> Option<watch::Receiver<JobRun>> {
         let entries = self
             .entries
             .lock()
@@ -831,7 +975,7 @@ mod tests {
         SubmissionRequest, SubmissionReservation,
     };
     use hebbian_contracts::{
-        CommandAnswer, CommandSubmissionRequest, RejectionReason, StationCommand,
+        CommandAnswer, CommandSubmissionRequest, RejectionReason, RobotCommand,
     };
     use uuid::Uuid;
 
@@ -876,7 +1020,7 @@ mod tests {
         let id = Uuid::new_v4();
         let request = hebbian_contracts::LeaseAcquireRequest {
             request_id: id.to_string(),
-            station_instance_id: Uuid::new_v4().to_string(),
+            server_instance_id: Uuid::new_v4().to_string(),
             request: hebbian_contracts::LeaseRequest {
                 holder: hebbian_contracts::LeaseHolder::Agent,
                 label: "first".into(),
@@ -916,9 +1060,9 @@ mod tests {
         ));
         let request = CommandSubmissionRequest {
             operation_id: id.to_string(),
-            station_instance_id: Uuid::new_v4().to_string(),
+            server_instance_id: Uuid::new_v4().to_string(),
             arm: "left".into(),
-            command: StationCommand::Enable,
+            command: RobotCommand::Enable,
             lease_token: Some("lease".into()),
             expected_revision: None,
             trace_context: None,
@@ -935,9 +1079,9 @@ mod tests {
         let id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
         let request = CommandSubmissionRequest {
             operation_id: id.to_string(),
-            station_instance_id: "22222222-2222-4222-8222-222222222222".into(),
+            server_instance_id: "22222222-2222-4222-8222-222222222222".into(),
             arm: "left".into(),
-            command: StationCommand::Stop,
+            command: RobotCommand::Stop,
             lease_token: None,
             expected_revision: None,
             trace_context: None,
@@ -982,9 +1126,9 @@ mod tests {
         let operation = super::OperationId(id);
         let request = SubmissionRequest::Single(CommandSubmissionRequest {
             operation_id: id.to_string(),
-            station_instance_id: Uuid::new_v4().to_string(),
+            server_instance_id: Uuid::new_v4().to_string(),
             arm: "left".into(),
-            command: StationCommand::Enable,
+            command: RobotCommand::Enable,
             lease_token: Some("lease".into()),
             expected_revision: None,
             trace_context: None,
@@ -1022,9 +1166,9 @@ mod tests {
             let id = Uuid::new_v4();
             let request = CommandSubmissionRequest {
                 operation_id: id.to_string(),
-                station_instance_id: Uuid::nil().to_string(),
+                server_instance_id: Uuid::nil().to_string(),
                 arm: "left".into(),
-                command: StationCommand::Stop,
+                command: RobotCommand::Stop,
                 lease_token: None,
                 expected_revision: None,
                 trace_context: None,
@@ -1054,9 +1198,9 @@ mod tests {
         let request = |id: Uuid| {
             SubmissionRequest::Single(CommandSubmissionRequest {
                 operation_id: id.to_string(),
-                station_instance_id: Uuid::nil().to_string(),
+                server_instance_id: Uuid::nil().to_string(),
                 arm: "left".into(),
-                command: StationCommand::StreamJoints {
+                command: RobotCommand::StreamJoints {
                     joints: vec![0.2],
                     max_joint_speed: None,
                     gripper_opening: None,
@@ -1121,7 +1265,7 @@ mod tests {
             let id = Uuid::new_v4();
             let request = hebbian_contracts::LeaseAcquireRequest {
                 request_id: id.to_string(),
-                station_instance_id: Uuid::nil().to_string(),
+                server_instance_id: Uuid::nil().to_string(),
                 request: hebbian_contracts::LeaseRequest {
                     holder: hebbian_contracts::LeaseHolder::Agent,
                     label: "test".into(),
@@ -1150,9 +1294,9 @@ mod tests {
         let mut pending_admissions = Vec::new();
         let mut request = CommandSubmissionRequest {
             operation_id: String::new(),
-            station_instance_id: Uuid::nil().to_string(),
+            server_instance_id: Uuid::nil().to_string(),
             arm: "left".into(),
-            command: StationCommand::Stop,
+            command: RobotCommand::Stop,
             lease_token: Some("lease".into()),
             expected_revision: None,
             trace_context: None,

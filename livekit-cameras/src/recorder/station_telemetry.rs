@@ -1,7 +1,7 @@
 use super::{RecorderError, archive::RecordingArchive};
 use hebbian_contracts::server_sent_events::ServerSentEventDecoder;
 use hebbian_contracts::{
-    Backoff, Event, Frame, ServerMessage, StationEventSnapshot, unix_nanoseconds,
+    Backoff, Event, Frame, ServerEventSnapshot, ServerMessage, unix_nanoseconds,
 };
 use std::{collections::BTreeMap, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -212,7 +212,7 @@ impl Delivery {
     ) -> Result<Option<String>, RecorderError> {
         match self {
             Self::Snapshot => {
-                let snapshot: StationEventSnapshot<IncomingMessage> = serde_json::from_str(data)?;
+                let snapshot: ServerEventSnapshot<IncomingMessage> = serde_json::from_str(data)?;
                 if let Some(archive) = archive {
                     for message in snapshot.items {
                         record_message(message, archive, self)?;
@@ -220,7 +220,7 @@ impl Delivery {
                 }
                 Ok(Some(format!(
                     "{}:{}",
-                    snapshot.station_instance_id, snapshot.run_sequence
+                    snapshot.server_instance_id, snapshot.run_sequence
                 )))
             }
             Self::Event => {
@@ -258,6 +258,13 @@ fn record_message(
     match message {
         ServerMessage::State { state } => record_state(archive, &state)?,
         ServerMessage::Frame { arm, frame } => record_frame(&arm, &frame, archive, delivery)?,
+        ServerMessage::JobRunState {
+            job_run: Some(job_run),
+        } => archive.json(
+            "/station/job_runs",
+            &serde_json::to_value(&job_run)?,
+            unix_nanoseconds(),
+        )?,
         ServerMessage::Run { run } => archive.json(
             "/run/snapshot",
             &serde_json::to_value(&run)?,
@@ -492,7 +499,7 @@ fn one_per_joint(values: &[f64], joint_count: usize) -> &[f64] {
 
 fn record_state(
     archive: &RecordingArchive,
-    state: &hebbian_contracts::StationState,
+    state: &hebbian_contracts::RobotState,
 ) -> Result<(), RecorderError> {
     let now = unix_nanoseconds();
     archive.json("/station/state", &serde_json::to_value(state)?, now)?;
@@ -595,7 +602,7 @@ mod tests {
     async fn replay_resumes_after_the_last_applied_delivery()
     -> Result<(), Box<dyn std::error::Error>> {
         use axum::{Router, routing::get};
-        let snapshot = "id: applied\nevent: snapshot\ndata: {\"station_instance_id\":\"station\",\"sequence\":1,\"run_sequence\":0,\"items\":[]}\n\n";
+        let snapshot = "id: applied\nevent: snapshot\ndata: {\"server_instance_id\":\"station\",\"sequence\":1,\"run_sequence\":0,\"items\":[]}\n\n";
         for (next_event, expected_cursor, success) in [
             (
                 "id: gap\nevent: resync_required\ndata: lagged\n\n",

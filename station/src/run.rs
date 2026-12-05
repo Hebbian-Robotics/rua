@@ -194,6 +194,7 @@ pub(crate) fn run_supervised(
     let mut mounted = None;
     let media_status = web.media_status.clone();
     let remote_cameras = capabilities.remote_cameras();
+    let history_path = web.recordings_directory.join("history.sqlite3");
     let live_run = Arc::new(LiveRunStore::default());
     let server = HttpServer::start(
         http_address,
@@ -215,20 +216,24 @@ pub(crate) fn run_supervised(
                 .merge(controller_supervisor::router(supervisor)))
         },
     );
-    let server = match server {
-        Ok(server) => server,
+    let (server, mounted) = match server.and_then(|server| {
+        let mounted = mounted.context("The station routes were not mounted")?;
+        let recording = mounted.recording.clone();
+        server.attach_job_history(&history_path, move || recording.active_recording())?;
+        Ok((server, mounted))
+    }) {
+        Ok(started) => started,
         Err(error) => {
             shutdown_requested.store(true, Ordering::Release);
             let _ = supervisor_thread.join();
             return Err(error);
         }
     };
-    let mounted = mounted.context("The station routes were not mounted")?;
     let handles = links
         .iter()
         .map(|(name, link)| (name.clone(), link.handle()))
         .collect();
-    mounted.attach_sequence_cameras(&server);
+    mounted.attach_job_cameras(&server);
     mounted.attach_arms(&server.runtime_handle(), &handles);
     server.attach_arms(handles);
     let runtime = server.runtime_handle();

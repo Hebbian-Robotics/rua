@@ -7,7 +7,7 @@ import {
   ThreadPrimitive,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { StationState } from "hebbian-rua";
+import type { RobotState } from "hebbian-rua";
 import { ArrowUp, ImagePlus, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
@@ -69,7 +69,7 @@ export function AgentControl({
   onClearActivity,
   onViewRunDetails,
 }: {
-  stationState: StationState | null;
+  stationState: RobotState | null;
   cameraNames: string[];
   agent: ReturnType<typeof useAgentRun>;
   startingRun: boolean;
@@ -158,7 +158,7 @@ export function AgentControl({
     selectedArmState?.mode === "reconnected";
   let unavailable = "";
   if (!stationState) {
-    unavailable = "Connect to the station to start a task.";
+    unavailable = "Connect to the RUA server to start a task.";
   } else if (status === "unreachable") {
     unavailable = "Agent server unavailable.";
   } else if (providersError) {

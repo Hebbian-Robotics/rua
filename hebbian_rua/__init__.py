@@ -1,4 +1,14 @@
 from hebbian_rua.bindings._native import HttpError
+from hebbian_rua.client.contract.station_api import (
+    CompiledJob,
+    ExecutionTrace,
+    Job,
+    JobContinuation,
+    JobRun,
+    JobStep,
+    JobTraceContext,
+    RobotState,
+)
 from hebbian_rua.client.llm.response_format import (
     concise_output,
     concise_response,
@@ -11,18 +21,20 @@ from hebbian_rua.client.llm.response_format import (
 )
 from hebbian_rua.client.llm.robot_tools import RobotTools
 from hebbian_rua.client.llm.tool_catalog import (
-    ActionSequenceTool,
-    NamedArmSequence,
+    JobTool,
+    NamedArmJob,
     RobotToolConfiguration,
-    SingleArmSequence,
+    SingleArmJob,
     StandaloneTool,
     all_robot_tool_capabilities,
     create_robot_tool_catalog,
     default_robot_tool_mapping,
-    filter_sequence_actions,
+    filter_job_actions,
 )
 from hebbian_rua.client.llm.tool_turn import RobotToolTurn
 from hebbian_rua.client.llm.types import (
+    JobImage,
+    JobImageHistory,
     ModelContent,
     OutputFormatter,
     RobotObservation,
@@ -30,11 +42,9 @@ from hebbian_rua.client.llm.types import (
     RobotToolCall,
     RobotToolResult,
     RobotToolSpec,
-    SequenceImage,
-    SequenceImageHistory,
 )
-from hebbian_rua.client.station_client import SequenceExecution, StationClient
-from hebbian_rua.client.station_types import ActionSequenceUnavailable
+from hebbian_rua.client.rua_client import JobRunHandle, RuaClient
+from hebbian_rua.client.station_types import JobUnavailable, jobs_traced_with
 from hebbian_rua.client.units import (
     AngleUnit,
     LengthUnit,
@@ -45,28 +55,36 @@ from hebbian_rua.client.units import (
 )
 
 __all__ = [
-    "ActionSequenceTool",
-    "ActionSequenceUnavailable",
     "AngleUnit",
+    "CompiledJob",
+    "ExecutionTrace",
     "HttpError",
+    "Job",
+    "JobContinuation",
+    "JobImage",
+    "JobImageHistory",
+    "JobRun",
+    "JobRunHandle",
+    "JobStep",
+    "JobTool",
+    "JobTraceContext",
+    "JobUnavailable",
     "LengthUnit",
     "ModelContent",
-    "NamedArmSequence",
+    "NamedArmJob",
     "OutputFormatter",
     "RobotObservation",
     "RobotOutput",
+    "RobotState",
     "RobotToolCall",
     "RobotToolConfiguration",
     "RobotToolResult",
     "RobotToolSpec",
     "RobotToolTurn",
     "RobotTools",
-    "SequenceExecution",
-    "SequenceImage",
-    "SequenceImageHistory",
-    "SingleArmSequence",
+    "RuaClient",
+    "SingleArmJob",
     "StandaloneTool",
-    "StationClient",
     "all_robot_tool_capabilities",
     "angular_degrees",
     "angular_radians",
@@ -75,8 +93,9 @@ __all__ = [
     "create_robot_tool_catalog",
     "default_formatter",
     "default_robot_tool_mapping",
-    "filter_sequence_actions",
+    "filter_job_actions",
     "full_formatter",
+    "jobs_traced_with",
     "joint_radians",
     "model_response",
     "position_metres",

@@ -17,12 +17,8 @@ import {
   type SpanProcessor,
   TracerProvider,
 } from "@opentelemetry/sdk-trace";
-import type {
-  ClientMessage,
-  StationConnection,
-  TraceContext,
-} from "hebbian-rua";
-import { StationConnectionError } from "hebbian-rua";
+import type { ClientMessage, RuaClient, TraceContext } from "hebbian-rua";
+import { RuaConnectionError } from "hebbian-rua";
 
 export const KIND_ATTRIBUTE = "hebbian.kind";
 
@@ -43,7 +39,7 @@ function unixNanoseconds([seconds, nanoseconds]: HrTime): string {
   return (BigInt(seconds) * 1_000_000_000n + BigInt(nanoseconds)).toString();
 }
 
-function stationSpanProcessor(connection: StationConnection): SpanProcessor {
+function stationSpanProcessor(connection: RuaClient): SpanProcessor {
   function reportSpan(span: ReadableSpan, active: boolean): void {
     const { spanId, traceId } = span.spanContext();
     const start = unixNanoseconds(span.startTime);
@@ -67,7 +63,7 @@ function stationSpanProcessor(connection: StationConnection): SpanProcessor {
         },
       ]);
     } catch (error) {
-      if (!(error instanceof StationConnectionError)) throw error;
+      if (!(error instanceof RuaConnectionError)) throw error;
     }
   }
 
@@ -128,7 +124,7 @@ function spanRunner(tracer: Tracer, parent: Context) {
 export type SpanRunner = ReturnType<typeof spanRunner>;
 
 export async function withStationTrace<Result>(
-  connection: StationConnection,
+  connection: RuaClient,
   name: string,
   attributes: Attributes,
   work: (

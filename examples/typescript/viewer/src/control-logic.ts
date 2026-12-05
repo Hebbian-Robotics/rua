@@ -41,7 +41,7 @@ export function manualControlBlockedReason(
     )
     .with(
       { kind: "lapsed" },
-      () => "Waiting for the station to confirm manual control.",
+      () => "Waiting for the server to confirm manual control.",
     )
     .with(
       { kind: "elsewhere" },

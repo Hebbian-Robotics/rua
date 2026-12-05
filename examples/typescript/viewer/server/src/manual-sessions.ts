@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
-  createStationConnection,
+  type CommandAnswer,
+  createRuaClient,
+  type Job,
+  type JobRun,
   type Lease,
   LeaseHeldElsewhereError,
+  type RobotCommand,
 } from "hebbian-rua";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -12,18 +16,75 @@ import {
 } from "../../shared/manual-session.js";
 
 interface ManualSession {
-  connection: ReturnType<typeof createStationConnection>;
+  connection: ReturnType<typeof createRuaClient>;
   grant: { id: string; lease: Lease } | null;
   lastHeartbeat: number;
 }
 
-export function manualSessions(stationUrl: string) {
+function finishedJobAnswer(run: JobRun): CommandAnswer {
+  if (run.phase.state === "stopped") {
+    const failure = run.phase.failure;
+    return {
+      status: "refused",
+      reason: "reason" in failure ? failure.reason : "arm_busy",
+      detail: failure.detail,
+    };
+  }
+  return { status: "accepted", records: run.steps.flat() };
+}
+
+function manualJobCommand(
+  command: RobotCommand,
+): Job["steps"][number]["arms"][string] | undefined {
+  switch (command.kind) {
+    case "move_to_joints":
+    case "move_to_pose": {
+      const goal =
+        command.kind === "move_to_pose"
+          ? {
+              kind: "pose" as const,
+              position: command.position,
+              orientation: command.orientation,
+              max_joint_speed: null,
+            }
+          : {
+              kind: "joints" as const,
+              joints: command.joints,
+              max_joint_speed: null,
+            };
+      return {
+        goal,
+        gripper_opening: null,
+        max_joint_speed: command.max_joint_speed,
+        max_joint_acceleration: command.max_joint_acceleration,
+        max_joint_jerk: command.max_joint_jerk,
+      };
+    }
+    case "set_gripper":
+      return {
+        gripper_opening: command.opening,
+        max_joint_speed: command.max_joint_speed,
+      };
+    case "stream_joints":
+      return { ...command, kind: "joint_stream" };
+    case "rehome":
+      return { kind: "rehome" };
+    case "enable":
+    case "disable":
+    case "approve_recovery":
+    case "clear_fault":
+    case "stop":
+      return undefined;
+  }
+}
+
+export function manualSessions(serverUrl: string) {
   const sessions = new Map<string, ManualSession>();
   const app = new Hono();
   app.get("/events", (context) =>
     streamSSE(context, async (stream) => {
       const id = randomUUID();
-      const connection = createStationConnection(stationUrl, "manual");
+      const connection = createRuaClient(serverUrl, "manual");
       const session: ManualSession = {
         connection,
         grant: null,
@@ -48,7 +109,7 @@ export function manualSessions(stationUrl: string) {
       stream.onAbort(close);
       connection.onState((state) => publish({ kind: "state", state }));
       connection.onRun((run) => publish({ kind: "run", run }));
-      connection.onActionSequence((sequence) =>
+      connection.onJobRun((sequence) =>
         publish({ kind: "sequence", sequence }),
       );
       connection.onConnectionChange((connected) =>
@@ -145,6 +206,20 @@ export function manualSessions(stationUrl: string) {
       case "cancel":
         await grant.lease.cancelOperation(request.operationId);
         return context.body(null, 204);
+      case "finishStream": {
+        const signal = context.req.raw.signal;
+        const answer = await grant.lease.finishStream(
+          request.operationId,
+          signal,
+        );
+        if (answer.status === "accepted") {
+          await session.connection.waitForJobRun(request.operationId, {
+            signal,
+            timeoutMilliseconds: 2_000,
+          });
+        }
+        return context.json(answer);
+      }
       case "goal":
         return context.json(
           await grant.lease.updateStreamGoal(
@@ -153,28 +228,68 @@ export function manualSessions(stationUrl: string) {
             context.req.raw.signal,
           ),
         );
-      case "rehome":
-        return context.json(
-          await grant.lease.runCommand(
-            request.arm,
-            { kind: "rehome" },
-            undefined,
-            context.req.raw.signal,
-            undefined,
-            request.operationId,
-          ),
+      case "rehome": {
+        const signal = context.req.raw.signal;
+        const execution = await grant.lease.startJobExecution(
+          {
+            steps: [{ arms: { [request.arm]: { kind: "rehome" } } }],
+            expected_revisions: {},
+          },
+          undefined,
+          {
+            operationId: request.operationId,
+            signal,
+            demonstrationLabel: request.demonstrationLabel,
+          },
         );
-      case "send":
+        return context.json(
+          finishedJobAnswer(await execution.wait({ signal })),
+        );
+      }
+      case "send": {
+        const signal = context.req.raw.signal;
+        const armCommand = manualJobCommand(request.command);
+        if (armCommand) {
+          const execution = await grant.lease.startJobExecution(
+            {
+              steps: [
+                {
+                  arms: {
+                    [request.arm]: armCommand,
+                  },
+                },
+              ],
+              expected_revisions: {},
+            },
+            undefined,
+            {
+              operationId: request.operationId,
+              signal,
+              awaitFirstAdmission: true,
+              demonstrationLabel: request.demonstrationLabel,
+            },
+          );
+          const operation = await session.connection.getOperation(execution.id);
+          if (operation.state === "active")
+            return context.json({
+              status: "accepted",
+              records: operation.records,
+            });
+          return context.json(
+            finishedJobAnswer(await execution.wait({ signal })),
+          );
+        }
         return context.json(
           await grant.lease.sendCommand(
             request.arm,
             request.command,
             undefined,
             undefined,
-            context.req.raw.signal,
+            signal,
             request.operationId,
           ),
         );
+      }
     }
   });
   return app;
