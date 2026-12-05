@@ -37,20 +37,33 @@ pub fn json_value(value: &impl Serialize) -> Result<Value, Failure> {
     serde_json::to_value(value).map_err(|error| Failure::Io(error.to_string()))
 }
 
-// WHY: A server state keeps its description and lease holder, which an agent has no other way
-// to learn; no other CLI output has that shape.
 pub fn print_compactable(value: Value, raw: bool) -> String {
     if raw {
-        value.to_string()
-    } else {
-        concise_response_with(
-            value,
-            ConciseOptions {
-                keep_server_context: true,
-            },
-        )
-        .to_string()
+        return value.to_string();
     }
+
+    // WHY: Job IDs let CLI callers inspect or continue a run. Keep them at
+    // the top level while compacting the nested robot records.
+    let run_identity = value
+        .get("job_run_id")
+        .map(|id| ("job_run_id", id.clone()))
+        .or_else(|| {
+            value.get("requested_steps")?;
+            value.get("steps")?;
+            value.get("id").map(|id| ("id", id.clone()))
+        });
+    let mut output = concise_response_with(
+        value,
+        ConciseOptions {
+            keep_server_context: true,
+        },
+    );
+    if let Some((key, identity)) = run_identity
+        && let Some(fields) = output.as_object_mut()
+    {
+        fields.insert(key.to_owned(), identity);
+    }
+    output.to_string()
 }
 
 impl Failure {
