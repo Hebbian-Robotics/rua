@@ -12,6 +12,7 @@ import type { UsageSnapshot } from "./usage.js";
 
 export interface AgentConfig extends LoopConfig {
   serverUrl: string;
+  bearerToken?: string;
 
   apiKey: string;
 }
@@ -65,7 +66,7 @@ export async function runAgent(
   config: AgentConfig,
   options: RunAgentOptions = {},
 ): Promise<AgentOutcome> {
-  const { serverUrl, apiKey, ...loopConfig } = config;
+  const { serverUrl, apiKey, bearerToken, ...loopConfig } = config;
   if (
     !PROVIDERS.includes(config.provider) ||
     typeof config.model !== "string" ||
@@ -76,12 +77,14 @@ export async function runAgent(
     );
     return { kind: "failed", reason: cause.message, cause };
   }
-  const connection = createRuaClient(serverUrl, "agent");
-  connection.start();
+  const auth = bearerToken === undefined ? {} : { bearerToken };
+  let connection: ReturnType<typeof createRuaClient> | undefined;
   try {
+    connection = createRuaClient(serverUrl, "agent", auth);
+    connection.start();
     const driven = await drive(
       loopConfig,
-      { connection, serverUrl },
+      { connection, serverUrl, ...auth },
       {
         apiKey,
         print: (line) => options.onEvent?.({ type: "output", line }),
@@ -104,6 +107,6 @@ export async function runAgent(
       cause: error,
     };
   } finally {
-    connection.close();
+    connection?.close();
   }
 }

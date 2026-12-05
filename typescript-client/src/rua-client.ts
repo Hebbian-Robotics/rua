@@ -38,11 +38,7 @@ import {
   type ServerLifecycleEvent,
   transitionServerLifecycle,
 } from "./server-lifecycle.js";
-import {
-  provideServerHttpClient,
-  runServerEffect,
-  serverRouteUrl,
-} from "./server-request.js";
+import { createServerTransport, serverRouteUrl } from "./server-request.js";
 import {
   type ClientMessage,
   type CommandAnswer,
@@ -113,6 +109,8 @@ export interface RuaClientOptions {
    * everything retained, and without one the stream starts at the newest record.
    */
   readonly runAfter?: number;
+  /** Send this token as a bearer credential to the configured RUA server origin. */
+  readonly bearerToken?: string;
 }
 
 /** How a command is sent and what is waited for. */
@@ -421,6 +419,8 @@ export function createRuaClient(
   const leaseLostListeners = new Set<() => void>();
   const changeListeners = new Set<() => void>();
   const api = createServerEffectApi(serverAddress, serverAddress);
+  const { provide: provideServerHttpClient, run: runServerEffect } =
+    createServerTransport(serverAddress, options.bearerToken);
   let operationLifetime = new AbortController();
   let runAfter = options.runAfter;
   let runInstance: string | undefined;

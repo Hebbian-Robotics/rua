@@ -204,6 +204,26 @@ in the answer's records, not thrown. Timeouts: 10 s to connect, 30 s for a reply
 awaited state and every HTTP request. The server defaults to `http://127.0.0.1:8792`.
 The direct media address defaults to `http://127.0.0.1:8781`.
 
+### Connect through an authenticated gateway
+
+Use the gateway's HTTPS URL and pass its token as `bearerToken`. The SDK
+sends it to the server's origin on HTTP requests and event-stream reconnects.
+Requests carrying the token reject redirects. A direct `mediaUrl` on another
+origin receives no server token.
+
+```ts
+import { createRuaClient, createRuaHttpClient } from "hebbian-rua";
+
+const serverUrl = "https://rua.example.com";
+const bearerToken = process.env.HEBBIAN_RUA_BEARER_TOKEN;
+const auth = bearerToken === undefined ? {} : { bearerToken };
+const connection = createRuaClient(serverUrl, "agent", auth);
+const cameras = createRuaHttpClient({ serverUrl, ...auth });
+```
+
+Pass the same options to `createRecordingClient(serverUrl, auth)` when the
+gateway permits recording requests.
+
 ## Write a model loop
 
 Start with the [TypeScript reference agent](../examples/typescript/agent/README.md)
