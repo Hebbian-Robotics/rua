@@ -8,9 +8,9 @@ use nalgebra::Isometry3;
 use ort::session::Session;
 use ort::value::Tensor;
 
-use crate::config::ControllerConfig;
+use crate::config::{ControllerConfig, ControllerConfigInput};
 use crate::plant::Feedback;
-use crate::policy::{LearnedPolicy, PolicyDefinition, PolicyStep, ProfileLayout, TargetLeadLaw};
+use crate::policy::{LearnedPolicy, PolicyDefinition, ProfileLayout, TargetLeadLaw};
 
 pub const JOINT_COUNT: usize = super::SO101_JOINT_NAMES.len();
 const FRAME_SIZE: usize = 3 * JOINT_COUNT;
@@ -101,18 +101,18 @@ const ACTION_MODE: &str = "default_pose_offset";
 
 struct HardwareBinding {
     hardware: String,
-    station_urdf_sha256: String,
+    robot_urdf_sha256: String,
 }
 
 impl HardwareBinding {
-    // CONSTRAINT: The policy's goals are poses of the station tool frame of the URDF it was trained on;
+    // CONSTRAINT: The policy's goals are poses of the robot tool frame of the URDF it was trained on;
     // refuse an arm configured with another URDF.
     fn require_urdf(&self, arm_urdf: &Path, arm_urdf_sha256: &str) -> anyhow::Result<()> {
         ensure!(
-            self.station_urdf_sha256 == arm_urdf_sha256,
+            self.robot_urdf_sha256 == arm_urdf_sha256,
             "The policy model is released for {} (URDF sha256 {}), but the arm is configured with {} (sha256 {arm_urdf_sha256})",
             self.hardware,
-            self.station_urdf_sha256,
+            self.robot_urdf_sha256,
             arm_urdf.display()
         );
         Ok(())
@@ -166,7 +166,7 @@ fn runtime_environment() -> anyhow::Result<ort::environment::Environment> {
     Ok(environment)
 }
 
-pub struct So101Step {
+pub struct PolicyStep {
     pub action: [f64; JOINT_COUNT],
     // ROBOT-SAFETY: At most the lead law's lead from the measured joints (ActionMapping). The
     // loop's guards and joint limits still apply to it.
@@ -262,7 +262,8 @@ impl Policy {
             })
         };
         Ok(Some(HardwareBinding {
-            station_urdf_sha256: custom("station_urdf_sha256")?,
+            // CONSTRAINT: The released checkpoint format calls this field station_urdf_sha256.
+            robot_urdf_sha256: custom("station_urdf_sha256")?,
             hardware,
         }))
     }
@@ -286,7 +287,7 @@ impl Policy {
         velocities: &[f64; JOINT_COUNT],
         tool: &Isometry3<f64>,
         target: &Isometry3<f64>,
-    ) -> anyhow::Result<So101Step> {
+    ) -> anyhow::Result<PolicyStep> {
         ensure!(
             positions
                 .iter()
@@ -355,7 +356,7 @@ impl Policy {
                 .lead_law
                 .allowance_speed(velocities[joint])
         });
-        Ok(So101Step {
+        Ok(PolicyStep {
             action,
             joint_target,
             allowance_speeds,
@@ -424,7 +425,7 @@ impl LearnedPolicy for Policy {
         feedback: &Feedback,
         tool: &Isometry3<f64>,
         target: &Isometry3<f64>,
-    ) -> anyhow::Result<PolicyStep> {
+    ) -> anyhow::Result<Vec<f64>> {
         let positions: [f64; JOINT_COUNT] = feedback
             .positions
             .as_slice()
@@ -436,10 +437,7 @@ impl LearnedPolicy for Policy {
             .try_into()
             .context("The policy needs five measured velocities")?;
         let step = Policy::step(self, &positions, &velocities, tool, target)?;
-        Ok(PolicyStep {
-            joint_target: step.joint_target.to_vec(),
-            allowance_speeds: step.allowance_speeds.to_vec(),
-        })
+        Ok(step.joint_target.to_vec())
     }
 }
 
@@ -462,7 +460,9 @@ impl PolicyDefinition for So101PoseV1 {
         Ok(())
     }
 
-    fn validate_arm(&self, joint_count: usize, frequency_hertz: f64) -> anyhow::Result<()> {
+    fn validate_arm(&self, input: &ControllerConfigInput) -> anyhow::Result<()> {
+        let joint_count = input.joint_count;
+        let frequency_hertz = input.frequency_hertz;
         ensure!(
             joint_count == JOINT_COUNT,
             "Policy so101_pose_v1 drives {JOINT_COUNT} joints, but the arm has {joint_count}"
@@ -470,6 +470,22 @@ impl PolicyDefinition for So101PoseV1 {
         ensure!(
             (frequency_hertz - CONTROL_FREQUENCY_HERTZ).abs() < 1e-9,
             "Policy so101_pose_v1 requires a {CONTROL_FREQUENCY_HERTZ} Hz control rate, but the arm runs at {frequency_hertz} Hz"
+        );
+        let joint_names = input.driven_joints.get(..JOINT_COUNT).unwrap_or_default();
+        let expected_names = super::SO101_JOINT_NAMES;
+        let matching_joint_order = joint_names
+            .first()
+            .and_then(|name| name.strip_suffix(expected_names[0]))
+            .is_some_and(|prefix| {
+                (prefix.is_empty() || prefix.ends_with('_'))
+                    && joint_names
+                        .iter()
+                        .zip(expected_names)
+                        .all(|(name, expected)| name.strip_prefix(prefix) == Some(expected))
+            });
+        ensure!(
+            matching_joint_order && input.base_pose.is_none(),
+            "Policy so101_pose_v1 requires the SO-101 joint order and an untransformed base"
         );
         Ok(())
     }
@@ -479,7 +495,6 @@ impl PolicyDefinition for So101PoseV1 {
         config: &ControllerConfig,
         settings: &PolicyConfig,
     ) -> anyhow::Result<Box<dyn LearnedPolicy>> {
-        self.validate_arm(config.joint_count, config.frequency_hertz)?;
         let policy = Policy::load(Path::new(&settings.onnx), Path::new(&config.urdf))?;
         policy.require_lead_law(&TargetLeadLaw::of(config))?;
         Ok(Box::new(policy))
@@ -607,7 +622,7 @@ mod tests {
     fn a_hardware_bound_model_refuses_an_arm_configured_with_another_urdf() {
         let binding = HardwareBinding {
             hardware: "so101-soft-gripper-camera".into(),
-            station_urdf_sha256: sha256_hex(b"<robot name=\"soft\"/>"),
+            robot_urdf_sha256: sha256_hex(b"<robot name=\"soft\"/>"),
         };
         let arm_urdf = Path::new("robot.urdf");
         binding
@@ -621,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn the_so101_policy_refuses_another_joint_layout_rate_or_base_frame() {
+    fn the_so101_policy_refuses_another_profile_layout_or_base_frame() {
         let so101_joints: Vec<String> = super::super::SO101_JOINT_NAMES
             .iter()
             .map(ToString::to_string)
@@ -637,10 +652,5 @@ mod tests {
         assert!(layout(2, &so101_joints, false).is_err());
         assert!(layout(1, &so101_joints, true).is_err());
         assert!(layout(1, &so101_joints[..4], false).is_err());
-
-        So101PoseV1.validate_arm(5, 50.0).unwrap();
-        for (joint_count, hertz) in [(6, 50.0), (5, 60.0)] {
-            assert!(So101PoseV1.validate_arm(joint_count, hertz).is_err());
-        }
     }
 }

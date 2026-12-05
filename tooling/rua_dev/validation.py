@@ -48,7 +48,7 @@ def check_rust_architecture() -> None:
     )
     manifests = [
         ("server-core/Cargo.toml", "server"),
-        ("station/Cargo.toml", "server"),
+        ("server/Cargo.toml", "server"),
         *(
             (manifest, "client")
             for manifest in ("sdk/Cargo.toml",)

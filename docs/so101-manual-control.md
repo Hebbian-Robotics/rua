@@ -1,7 +1,7 @@
 # SO-101 manual viewer control
 
 Manual control is available in the viewer for a single SO-101 arm. It uses
-the station's control lease, so another program cannot command the arm while the
+the server's control lease, so another program cannot command the arm while the
 viewer holds control.
 
 Manual and agent operation use the same motor controller, hardware driver, feedback,
@@ -9,7 +9,7 @@ joint limits, trajectory checks and watchdogs.
 
 ## Start
 
-For the published station, follow [Getting started](getting-started.md).
+For the published server, follow [Getting started](getting-started.md).
 The commands below use a source checkout. Follow
 [source setup](install-from-source.md#prepare-the-checkout) and
 [build the viewer](install-from-source.md#optional-viewer).
@@ -31,15 +31,15 @@ uv run cargo run -p hebbian-rua-server -- so101-discover
 ```
 
 For a previously calibrated arm whose servo settings already match its profile,
-follow the [source station startup steps](install-from-source.md#start-the-station)
+follow the [source server startup steps](install-from-source.md#start-the-server)
 to build the media companion and choose the camera and recording options. Then
-start the station from the checkout root.
+start the server from the checkout root.
 
 ```sh
 uv run cargo run -p hebbian-rua-server -- serve
 ```
 
-The station selects the only registered USB adapter, uses its current
+The server selects the only registered USB adapter, uses its current
 serial port, and installs the registry calibration into LeRobot's calibration
 directory if absent. Matching local calibration is reused; differing or malformed
 local calibration stops startup without being overwritten. The motor controller's
@@ -74,7 +74,7 @@ The short form inherits the arm's model profile. If you omit
 `default_joint_speed`, the inherited default is capped at the new maximum.
 If you set it explicitly, it must be at or below the maximum. Rates must be
 positive and finite. Inspect the resolved values with
-`config --profile auto --arm arm`, then restart the disabled station.
+`config --profile auto --arm arm`, then restart the disabled server.
 
 A tracking trip reports the affected joint, tracking error and allowance,
 and commanded and measured joint speeds when available. Individual Feetech IK
@@ -91,11 +91,11 @@ reusing calibration.
 Use the [SO-101 calibration tool](so101-calibration.md) to create the registry entry
 and calibrate the arm. It records calibration, assembly-specific model alignment
 and gripper endpoints. Select the soft-gripper and camera model for that assembly. Apply and verify the servo gains as described
-in the setup guide, with the arm supported and the station stopped.
+in the setup guide, with the arm supported and the server stopped.
 
-Start the station as above. With torque off, compare each joint and the
+Start the server as above. With torque off, compare each joint and the
 gripper against the 3D model, and correct the registry entry's signs, offsets or
-endpoints if needed. Restart the disabled station after calibration changes.
+endpoints if needed. Restart the disabled server after calibration changes.
 The USB adapter serial identifies the registry entry.
 
 To supply your own port and calibration ID, see
@@ -118,7 +118,7 @@ model offsets, and applies those limits to planning, tracking, inverse kinematic
 gripper rotation range the preview reports. The bundled URDF limits remain the defaults for simulation. The
 controller refuses invalid/missing calibration; startup errors identify the joint
 and measured/model limits. A calibration file or profile change requires a
-restart of the disabled controller. A two-arm station uses a unique port and
+restart of the disabled controller. A two-arm server uses a unique port and
 calibration ID per arm. Compose a local profile and substitute the actual ports,
 calibration IDs and measured base poses. The signs and offsets are shared, so
 both assemblies must use the same joint mapping.
@@ -134,7 +134,7 @@ calibration_ids = { left = "left", right = "right" }
 
 To exercise the interface with a
 stand-in with no physics, add `--no-physics-stand-in` and use different ports from
-any real station. The stand-in checks the control interface and configured geometry guards;
+any real server. The stand-in checks the control interface and configured geometry guards;
 it has no physical contact, gravity or servo loads.
 
 Native registered-arm setup uses a 3-second independent guard heartbeat timeout
@@ -156,7 +156,7 @@ clears the goal and preview. To continue in Agent mode, follow the
 [viewer handoff](getting-started.md#enable-the-arm-in-agent-mode).
 If the viewer loses its lease while the arm is still enabled, the goal clears.
 Use **Reconnect manual control** when control is available again.
-The station checks [interlocks and command requirements](control-model.md).
+The server checks [interlocks and command requirements](control-model.md).
 
 - **Enable arm** saves and holds the measured starting pose. **Stop and hold**
   stops motion and is available even when another client holds the control lease.
@@ -173,63 +173,63 @@ The station checks [interlocks and command requirements](control-model.md).
   Previewing does not move the motors.
 - **Approach** lets the solver choose an orientation, or holds a downward,
   forward or current approach. **Jaw yaw** sets the gripper rotation. The
-  station reports unreachable yaw ranges and reasons when available.
+  server reports unreachable yaw ranges and reasons when available.
 - **Move to goal** sends the latest confirmed preview and then applies the
   previewed gripper opening. A constrained preview is a feasible local result,
   not a globally closest-pose guarantee. An IK arm moves to the previewed
   joints; a policy arm receives the requested pose. The ghost is a prediction,
   not proof of physical tracking or object clearance.
 - **Follow goal while dragging** is opt-in for IK arms. Dragging streams
-  previewed destinations through the station's motion smoother; releasing,
+  previewed destinations through the server's motion smoother; releasing,
   losing focus or stale feedback stops following. The gripper slider sends
   coalesced updates while follow is enabled. On release, the viewer waits for
   any in-flight command before stopping the arm that received it.
 - **Speed** sets the joint-speed cap for the next movement or drag. It does not
-  retime a movement already accepted by the station. Learned motion uses the
+  retime a movement already accepted by the server. Learned motion uses the
   profile's joint-speed limit.
 - **Clear goal** removes the goal and preview and stops following. An old
   preview response cannot authorize a move after the goal changes or clears.
 
-The preview checks the robot display meshes against the station's configured
+The preview checks the robot display meshes against the server's configured
 surface plane and leeway. A blocked preview cannot be used for a move or follow
-goal, and the last valid ghost remains visible. The station enforces its own
+goal, and the last valid ghost remains visible. The server enforces its own
 limits for every client. Verify physical clearance from objects and other arms
 before moving. See the [surface guard reference](control-invariants.md#table-surface-guard)
 for configuration.
 
 ## Recovering from a fault
 
-If an arm's bus stops answering for about half a second, the station interrupts
+If an arm's bus stops answering for about half a second, the server interrupts
 the command, raises the `arm_disconnected` interlock (motion is refused, and every
 arm's revision moves so stale commands are refused) and retries the serial connection. It does not
 deliberately turn torque off. Powered servos can continue toward their last goals
 while communication is unavailable, so the interrupted command is not a success.
 If servo power is lost, software cannot prevent the arm from falling.
 
-After the bus reconnects, the station reads motor positions, torque and health.
+After the bus reconnects, the server reads motor positions, torque and health.
 If all motors still have torque and the checks pass, it establishes and verifies a
 hold at the measured position and clears the interlock; a client continues with a
 fresh observation. If a motor lost torque or a recovery check fails, the arm raises
 the `recovery_approval_required` interlock and waits for an operator. Inspect and
 support the arm, check that the workspace is clear, and approve recovery only when it
-is safe; anyone may send `approve_recovery`. The station rechecks the arm and verifies
+is safe; anyone may send `approve_recovery`. The server rechecks the arm and verifies
 a hold before clearing the interlock. A lease acquired with
 `on_interruption: return_lease` is returned instead of kept; see the
 [control model](control-model.md).
 
-If the station reports a fault, inspect the arm and resolve the cause first. The
+If the server reports a fault, inspect the arm and resolve the cause first. The
 viewer offers **Clear fault** when an arm is faulted. It only clears the
 controller's fault after it has received recent feedback showing that all motors,
 including the gripper, are healthy and disabled. Clearing does not enable or move
 the arm. If feedback stays stale while the controller is still online, check the
 arm's power and USB connection and inspect the reported fault.
 
-If the motor controller stops responding or exits, the station and viewer stay
+If the motor controller stops responding or exits, the server and viewer stay
 available. A separate guard can take over the serial connection and supervise the
 arm's hold before releasing it. The viewer reports the controller and guard
 status; torque is unknown until the motors answer again. Support every affected
 arm before selecting **I have supported all affected arms** and **Reconnect arm**. The
-station waits for the guard to release the connection, then checks fresh motor
+server waits for the guard to release the connection, then checks fresh motor
 feedback, faults and torque. The arm returns disabled; select **Enable arm**
 separately when it is safe to do so.
 
@@ -237,8 +237,8 @@ If reconnect fails, inspect the displayed reason and guard report. Check the USB
 connection and power; with the arm supported, power cycle it if needed and retry.
 The controller's previous fault and leases do not survive reconnect. Inspect the
 original fault before enabling, and acquire a new lease before sending motion.
-For a station or profile change, support and disable the arm before restarting
-the station as described in [station operation](reference.md#station-server).
+For a server or profile change, support and disable the arm before restarting
+the server as described in [server operation](reference.md#rua-server).
 
 ## Troubleshooting physical tracking
 
@@ -266,5 +266,5 @@ Validate tracking, settling, bus timing, load, temperature and supply voltage on
 the actual arm before increasing speed. Encoder-based forward kinematics is not
 an independent measurement of Cartesian accuracy.
 
-Station code or profile changes require supporting and disabling the arm before
-restarting the station. See [station operation](reference.md#station-server).
+Server code or profile changes require supporting and disabling the arm before
+restarting the server. See [server operation](reference.md#rua-server).

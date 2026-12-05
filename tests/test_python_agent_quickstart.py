@@ -9,7 +9,7 @@ from examples.python.agent_quickstart import (
     next_observation_revisions,
 )
 from hebbian_rua import RobotToolCall, RobotToolResult
-from hebbian_rua.client.contract.station_api import ArmMode
+from hebbian_rua.client.contract.server_api import ArmMode
 
 
 def test_observation_is_reused_for_read_only_turns_and_refreshed_after_motion() -> None:
@@ -20,21 +20,21 @@ def test_observation_is_reused_for_read_only_turns_and_refreshed_after_motion() 
             ("update_plan", {"steps": []}),
             ("update_notes", {"notes": []}),
             ("preview_pose", {}),
-            ("observe", {"source": "last_sequence"}),
+            ("observe_robot", {"source": "last_job_run"}),
         ]
     ]
     assert next_observation_revisions(revisions, read_only) == revisions
 
     observed_revisions = {"arm": 2}
     observe = RobotToolResult(
-        RobotToolCall("live", "observe", {"source": "live"}),
+        RobotToolCall("live", "observe_robot", {"source": "live"}),
         "ok",
         False,
         data={},
         observed_revisions=observed_revisions,
     )
     move = RobotToolResult(
-        RobotToolCall("motion", "action_sequence", {}),
+        RobotToolCall("motion", "run_job", {}),
         "ok",
         False,
         data={},
@@ -52,11 +52,11 @@ def test_changed_arm_revision_rejects_the_batch_before_dispatch() -> None:
 
     robot = object.__new__(AgentRobotTools)
     robot.arm = "arm"
-    robot.station = SimpleNamespace(  # ty: ignore[invalid-assignment]
+    robot.server = SimpleNamespace(  # ty: ignore[invalid-assignment]
         arm=lambda _name: SimpleNamespace(state=state),
         lease_lost=asyncio.Event(),
     )
-    call = RobotToolCall("motion", "action_sequence", {})
+    call = RobotToolCall("motion", "run_job", {})
     [result] = asyncio.run(robot.execute([call], expected_revisions={"arm": 1}))
 
     assert result.is_error
@@ -101,7 +101,7 @@ def test_resume_requires_a_definite_refusal(
     data: object, interrupted: bool, must_stop: bool
 ) -> None:
     result = RobotToolResult(
-        RobotToolCall("motion", "action_sequence", {}),
+        RobotToolCall("motion", "run_job", {}),
         "Stopped",
         True,
         interrupted=interrupted,

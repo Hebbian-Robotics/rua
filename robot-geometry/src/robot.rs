@@ -366,7 +366,7 @@ impl Robot {
     }
 }
 
-// CONSTRAINT: A driven prismatic or fixed joint would be posed as stationary and make the
+// CONSTRAINT: A driven prismatic or fixed joint would be posed as serverary and make the
 // table guard check the wrong geometry.
 fn ensure_driven_joints_rotate(
     joints: &[urdf_rs::Joint],

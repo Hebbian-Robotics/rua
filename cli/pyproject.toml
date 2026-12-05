@@ -1,6 +1,6 @@
 [project]
 name = "hebbian-rua-cli"
-description = "The prebuilt hebbian-rua command-line client for a Hebbian robot-use station"
+description = "The prebuilt hebbian-rua command-line client for a Hebbian robot-use server"
 requires-python = ">=3.12"
 authors = [{ name = "Hebbian Robotics" }]
 license = "MIT"

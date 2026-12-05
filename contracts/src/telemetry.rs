@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Maximum number of run events and spans the station can replay per connection.
+/// Maximum number of run events and spans the server can replay per connection.
 pub const MAX_RUN_REPLAY_RECORDS: usize = 4096;
 
 /// Unix nanoseconds, written as a decimal string because they outgrow
@@ -177,4 +177,76 @@ impl UnixNanos {
     pub fn now() -> Self {
         Self(crate::unix_nanoseconds())
     }
+}
+
+/// Context supplied by the harness alongside a job dispatch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobTraceContext {
+    pub task_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub trace: Option<crate::TraceContext>,
+}
+
+/// One durable event reported by an agent harness.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHistoryEvent {
+    pub event_id: String,
+    pub task_id: String,
+    pub occurred_unix_nano: UnixNanos,
+    pub event: AgentHistoryPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentHistoryPayload {
+    TaskStarted {
+        description: String,
+    },
+    ModelTurn {
+        turn_id: String,
+        provider: String,
+        model: String,
+        provider_response_id: Option<String>,
+        settings: serde_json::Value,
+        input: serde_json::Value,
+        output: serde_json::Value,
+        reasoning_summary: Option<String>,
+        #[serde(default)]
+        tool_calls: Vec<AgentToolCall>,
+    },
+    ToolResult {
+        turn_id: String,
+        tool_call_id: String,
+        result: serde_json::Value,
+    },
+    TaskFinished {
+        outcome: TaskOutcome,
+        detail: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentToolCall {
+    pub tool_call_id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcome {
+    Succeeded,
+    Failed,
+    Abandoned,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentHistoryPage {
+    pub events: Vec<AgentHistoryEvent>,
+    /// Pass this cursor as the next page's after value.
+    pub next_after: Option<String>,
 }

@@ -225,7 +225,7 @@ pub enum Command {
     /// Acknowledge a fault once feedback shows every motor healthy and disabled.
     #[schemars(title = "ClearFaultCommand")]
     ClearFault,
-    /// Return to the rest pose and disable, as the station does when it shuts down.
+    /// Return to the rest pose and disable, as the server does when it shuts down.
     #[schemars(title = "ShutdownCommand")]
     Shutdown,
     /// Follow a planned path of straight joint-space segments between corners,
@@ -249,6 +249,8 @@ pub enum Command {
         joint_speed: Option<JointSpeed>,
         stream_command_id: Option<crate::CommandId>,
     },
+    /// Brake and hold at the end of an explicitly released stream.
+    FinishStream { stream_command_id: crate::CommandId },
     /// Reach this tool pose with the learned policy; later goals carry the id.
     #[schemars(title = "StreamPoseCommand")]
     StreamPose {

@@ -37,7 +37,7 @@ const JOINTS: [&str; 6] = [
     "gripper",
 ];
 const START: [f64; 5] = [0.0, -0.5, 0.8, 0.6, 0.0];
-// CONSTRAINT: The station's SO-101 tracking allowance, which the model was trained to lead by.
+// CONSTRAINT: The server's SO-101 tracking allowance, which the model was trained to lead by.
 const STATIC_MARGIN_RADIANS: f64 = 0.1;
 const FOLLOWING_LAG_SECONDS: f64 = 0.11;
 const MAX_JOINT_SPEED: f64 = 2.5;

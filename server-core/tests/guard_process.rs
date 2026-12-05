@@ -273,7 +273,7 @@ fn simulated_guard_takes_over_after_controller_stalls() {
 }
 
 #[test]
-fn guard_releases_the_arm_even_when_the_stations_report_pipe_disappears() {
+fn guard_releases_the_arm_even_when_the_servers_report_pipe_disappears() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

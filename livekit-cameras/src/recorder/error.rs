@@ -2,10 +2,10 @@
 pub enum RecorderError {
     #[error("video recorder: {0}")]
     Video(#[from] livekit_camera_recorder::RecorderError),
-    #[error("station HTTP: {0}")]
+    #[error("server HTTP: {0}")]
     Http(#[from] reqwest::Error),
     #[error(transparent)]
-    Access(#[from] station_access::AccessError),
+    Access(#[from] server_access::AccessError),
     #[error("LiveKit room: {0}")]
     Room(#[from] livekit::RoomError),
     #[error("recording I/O: {0}")]
@@ -27,8 +27,8 @@ pub enum RecorderError {
     },
     #[error("{0} timed out")]
     Timeout(&'static str),
-    #[error("the supervising station exited; the recording was finalized as incomplete")]
-    StationExited,
+    #[error("the supervising server exited; the recording was finalized as incomplete")]
+    ServerExited,
     #[error("MCAP writer lock was poisoned")]
     WriterPoisoned,
 }

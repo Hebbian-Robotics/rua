@@ -152,10 +152,10 @@ mod tests {
 
     #[test]
     fn a_command_reaches_only_its_controller_instance() {
-        let (station, controller) = UnixStream::pair().unwrap();
-        let mut station = ControllerTransport::new(station, ControllerInstanceId([1; 16]));
+        let (server, controller) = UnixStream::pair().unwrap();
+        let mut server = ControllerTransport::new(server, ControllerInstanceId([1; 16]));
         let mut controller = ControllerTransport::new(controller, ControllerInstanceId([1; 16]));
-        station
+        server
             .send(ControllerMessage::Request {
                 request_id: ControllerRequestId(3),
                 arm: "left".into(),
@@ -222,11 +222,11 @@ mod tests {
 
     #[test]
     fn a_message_from_an_earlier_instance_is_rejected() {
-        let (old_station, new_controller) = UnixStream::pair().unwrap();
-        let mut old_station = ControllerTransport::new(old_station, ControllerInstanceId([1; 16]));
+        let (old_server, new_controller) = UnixStream::pair().unwrap();
+        let mut old_server = ControllerTransport::new(old_server, ControllerInstanceId([1; 16]));
         let mut new_controller =
             ControllerTransport::new(new_controller, ControllerInstanceId([2; 16]));
-        old_station
+        old_server
             .send(ControllerMessage::Request {
                 request_id: ControllerRequestId(1),
                 arm: "left".into(),

@@ -11,8 +11,8 @@ use std::net::{SocketAddr, TcpStream};
 
 use std::sync::Arc;
 
-use hebbian_rua_core::station_api::DiscardTelemetry;
-use hebbian_rua_core::station_api::HttpServer;
+use hebbian_rua_core::server_api::DiscardTelemetry;
+use hebbian_rua_core::server_api::HttpServer;
 
 fn get(address: SocketAddr, path: &str) -> (u16, Vec<u8>) {
     let mut stream = TcpStream::connect(address).unwrap();
@@ -55,7 +55,7 @@ fn dechunk(mut chunked: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn station_without_arms_reports_unavailable() {
+fn server_without_arms_reports_unavailable() {
     let server = HttpServer::start(
         "127.0.0.1:0",
         Vec::new(),

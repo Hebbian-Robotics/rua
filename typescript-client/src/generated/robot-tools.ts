@@ -2,9 +2,9 @@
 export const robotToolSpecifications = [
   {
     description:
-      "Run steps in order, waiting for each to finish. A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. A waypoint gripper_opening starts at that crossing. A refusal, incomplete move, or limited goal ends the sequence; earlier steps may already have run.",
-    name: "action_sequence",
-    operation: "start_action_sequence",
+      "Run steps in order, waiting for each to finish. A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. A waypoint gripper_opening starts at that crossing. A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.",
+    name: "run_job",
+    operation: "start_job",
     parameters: {
       additionalProperties: false,
       properties: {
@@ -30,7 +30,7 @@ export const robotToolSpecifications = [
               },
             ],
             description:
-              "An arm action must name a goal or gripper opening. When both are present they start together.\nThe compiler validates the opening and motion limits with step and arm context.",
+              "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context.",
             properties: {
               at_seconds: {
                 anyOf: [
@@ -71,7 +71,7 @@ export const robotToolSpecifications = [
                       },
                     },
                     required: ["joints_degrees"],
-                    title: "ActionSequenceJointsMovement",
+                    title: "JobJointsGoal",
                     type: "object",
                   },
                   {
@@ -166,7 +166,7 @@ export const robotToolSpecifications = [
                       },
                     },
                     required: ["position_mm", "orientation"],
-                    title: "ActionSequencePoseMovement",
+                    title: "JobPoseGoal",
                     type: "object",
                   },
                 ],
@@ -372,7 +372,7 @@ export const robotToolSpecifications = [
   },
   {
     description:
-      "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the sequence path or clearance from workspace objects.",
+      "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the job path or clearance from workspace objects.",
     name: "preview_pose",
     operation: "preview",
     parameters: {
@@ -752,15 +752,15 @@ export const robotToolSpecifications = [
   },
   {
     description:
-      "Observe without moving. source=current (default) gets fresh state and camera images; source=last_sequence retrieves sampled images from the latest action sequence to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.",
-    name: "observe",
+      "Observe without moving. source=current (default) gets fresh state and camera images; source=last_job_run retrieves sampled images from the latest job to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.",
+    name: "observe_robot",
     operation: "observe",
     parameters: {
       $defs: {
         ObservationSource: {
           description:
-            "Select fresh observations or retained evidence from the latest action sequence.",
-          enum: ["current", "last_sequence"],
+            "Select fresh observations or retained evidence from the latest job.",
+          enum: ["current", "last_job_run"],
           type: "string",
         },
       },
@@ -780,10 +780,21 @@ export const robotToolSpecifications = [
       type: "object",
     },
   },
+  {
+    description:
+      "Read configured arms, available motion types, grippers, and cameras without moving the robot.",
+    name: "describe_robot",
+    operation: "describe_robot",
+    parameters: {
+      additionalProperties: false,
+      properties: {},
+      type: "object",
+    },
+  },
 ];
 export const robotToolContext = {
   frames:
-    "Positions are in the station world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
+    "Positions are in the server world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
   gripper:
     "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. The step speed applies to the arm and gripper and overrides the speed in the goal.",
   limitations:
@@ -793,40 +804,40 @@ export const robotToolContext = {
   orientation:
     "Approach points from palm toward fingertips: down (world -Z), forward (world +X), or a world vector. Jaw yaw describes the closing axis about minus approach; for down, 0 degrees closes along world X and 90 along world Y. Zero uses projected world +X, switching to +Y when the absolute normalized approach X exceeds 0.95. Quaternions are [x, y, z, w]. Pose moves require orientation; preview can choose it.",
   outcomes:
-    "A completed move with goal_status limited finished at an adjusted target; action sequences stop on pose or path limits. A stopped_short outcome means the arm settled outside tolerance and stopped closing on its target; achieved joint errors describe the remaining error. A refusal means the command was not accepted. Joint targets beyond limits are refused.",
+    "A completed move with goal_status limited finished at an adjusted target; jobs stop on pose or path limits. A stopped_short outcome means the arm settled outside tolerance and stopped closing on its target; achieved joint errors describe the remaining error. A refusal means the command was not accepted. Joint targets beyond limits are refused.",
   surface_guard:
     "The configured surface height is a nominal or measured table plane. Leeway permits modeled geometry below that plane; it does not lower the table. The guard checks the lowest moving geometry, not just the tool frame, and permits recovery upward from below its limit.",
 };
 export const robotToolInputUnits = [
   {
     model_field: "position_mm",
-    scale_to_station: 0.001,
-    station_field: "position",
+    scale_to_server: 0.001,
+    server_field: "position",
   },
   {
     model_field: "jaw_yaw_degrees",
-    scale_to_station: 0.017453292519943295,
-    station_field: "jaw_yaw_radians",
+    scale_to_server: 0.017453292519943295,
+    server_field: "jaw_yaw_radians",
   },
   {
     model_field: "joints_degrees",
-    scale_to_station: 0.017453292519943295,
-    station_field: "joints",
+    scale_to_server: 0.017453292519943295,
+    server_field: "joints",
   },
   {
     model_field: "max_joint_speed_degrees_per_second",
-    scale_to_station: 0.017453292519943295,
-    station_field: "max_joint_speed",
+    scale_to_server: 0.017453292519943295,
+    server_field: "max_joint_speed",
   },
   {
     model_field: "max_joint_acceleration_degrees_per_second_squared",
-    scale_to_station: 0.017453292519943295,
-    station_field: "max_joint_acceleration",
+    scale_to_server: 0.017453292519943295,
+    server_field: "max_joint_acceleration",
   },
   {
     model_field: "max_joint_jerk_degrees_per_second_cubed",
-    scale_to_station: 0.017453292519943295,
-    station_field: "max_joint_jerk",
+    scale_to_server: 0.017453292519943295,
+    server_field: "max_joint_jerk",
   },
 ] as const;
 export const modelOutputUnits = [
@@ -954,8 +965,7 @@ export const modelResponseFields = {
     "command_id",
     "group_id",
     "stream_command_id",
-    "sequence_id",
-    "action_sequence_id",
+    "job_run_id",
     "checkpoints",
     "trace_context",
     "model_points",
@@ -970,6 +980,6 @@ export const modelResponseFields = {
     "pose_limited",
     "path_limited",
   ],
+  server_context: ["description", "lease"],
   state: ["robot", "joint_names", "max_joint_speed", "surface_guard"],
-  station_context: ["description", "lease"],
 } as const;

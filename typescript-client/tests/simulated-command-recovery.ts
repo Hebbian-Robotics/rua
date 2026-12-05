@@ -1,20 +1,16 @@
 import assert from "node:assert/strict";
-import {
-  apiSchemas,
-  commandResult,
-  createStationConnection,
-} from "hebbian-rua";
+import { apiSchemas, commandResult, createRuaClient } from "hebbian-rua";
 
-const [stationUrl, arm, operation] = process.argv.slice(2);
-assert.ok(stationUrl && arm);
+const [serverUrl, arm, operation] = process.argv.slice(2);
+assert.ok(serverUrl && arm);
 assert.ok(
   operation === "command" ||
-    operation === "action_sequence" ||
+    operation === "run_job" ||
     operation === "compiled_sequence",
 );
 
-let selectedStation = stationUrl;
-const connection = createStationConnection(() => selectedStation, "agent");
+let selectedServer = serverUrl;
+const connection = createRuaClient(() => selectedServer, "agent");
 try {
   await connection.waitUntilConnected();
   const lease = await connection.acquireLease("lost reply test");
@@ -29,18 +25,13 @@ try {
       const revisions = { [arm]: currentArm.revision };
       let compilationId: string | undefined;
       const submissionPath =
-        operation === "compiled_sequence"
-          ? "/compilations/run"
-          : "/action_sequence";
+        operation === "compiled_sequence" ? "/jobs/compiled/run" : "/jobs";
       if (operation === "compiled_sequence") {
-        const response = await fetch(
-          new URL("/compilations/compile", stationUrl),
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(source),
-          },
-        );
+        const response = await fetch(new URL("/jobs/compile", serverUrl), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(source),
+        });
         assert.ok(response.ok);
         const compilation = apiSchemas.shape.CompilationOutcome.parse(
           await response.json(),
@@ -54,7 +45,7 @@ try {
           return await fetchFromNetwork(input, init);
         } catch (error) {
           if (new URL(String(input)).pathname === submissionPath) {
-            selectedStation = "http://127.0.0.1:1";
+            selectedServer = "http://127.0.0.1:1";
             gripper.gripper_opening = 0;
             revisions[arm] = currentArm.revision + 1;
           }
@@ -64,12 +55,12 @@ try {
       const sequence = await (async () => {
         try {
           const execution = compilationId
-            ? await lease.startCompiledExecution(compilationId, revisions)
-            : await lease.startSequenceExecution(source);
+            ? await lease.startCompiledJobExecution(compilationId, revisions)
+            : await lease.startJobExecution(source);
           return await execution.wait();
         } finally {
           globalThis.fetch = fetchFromNetwork;
-          selectedStation = stationUrl;
+          selectedServer = serverUrl;
         }
       })();
       assert.equal(sequence.phase.state, "completed");

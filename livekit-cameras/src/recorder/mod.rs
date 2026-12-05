@@ -1,6 +1,6 @@
 mod archive;
 mod error;
-mod station_telemetry;
+mod server_telemetry;
 #[cfg(test)]
 mod tests;
 mod video_output;
@@ -21,32 +21,32 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// Follow station telemetry independently of `LiveKit` publishing.
+/// Follow server telemetry independently of `LiveKit` publishing.
 /// # Errors
 /// Returns local telemetry errors; connection loss is retried with resume.
-pub async fn follow_station(url: &str, stopped: CancellationToken) -> Result<(), RecorderError> {
-    station_telemetry::subscribe(url, None, stopped).await
+pub async fn follow_server(url: &str, stopped: CancellationToken) -> Result<(), RecorderError> {
+    server_telemetry::subscribe(url, None, stopped).await
 }
 
 #[derive(Parser)]
-#[command(about = "Record every camera in a LiveKit room, with station telemetry, to one MCAP")]
+#[command(about = "Record every camera in a LiveKit room, with server telemetry, to one MCAP")]
 pub struct Arguments {
     #[arg(long)]
     room: String,
     #[arg(long)]
     directory: PathBuf,
     #[arg(long, default_value = "http://127.0.0.1:8792")]
-    pub(crate) station_url: String,
-    /// The launching station. If it exits, the recorder finalizes the file as incomplete.
+    pub(crate) server_url: String,
+    /// The launching server. If it exits, the recorder finalizes the file as incomplete.
     #[arg(long)]
-    pub(crate) station_pid: Option<u32>,
+    pub(crate) server_pid: Option<u32>,
 }
 
 /// Record until Ctrl-C or SIGTERM, then finish the encoders and MCAP index.
 ///
 /// # Errors
 /// Returns credential, room, file, encoding, or MCAP errors. A single camera's
-/// failure is logged to `/station/recording_errors` without stopping the others.
+/// failure is logged to `/server/recording_errors` without stopping the others.
 pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, RecorderError> {
     let archive = RecordingArchive::create(&arguments.directory)?;
     let interruption_marker = arguments.directory.join(CONTROLLER_INTERRUPTION_MARKER);
@@ -61,16 +61,16 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         tokio::select! { _ = interruption.recv() => {}, _ = termination.recv() => {} }
         signal_stopped.cancel();
     });
-    let station_exit_detected = Arc::new(AtomicBool::new(false));
-    let station_exit_watcher = arguments.station_pid.map(|station_pid| {
-        let station_exit_detected = station_exit_detected.clone();
+    let server_exit_detected = Arc::new(AtomicBool::new(false));
+    let server_exit_watcher = arguments.server_pid.map(|server_pid| {
+        let server_exit_detected = server_exit_detected.clone();
         let stopped = stopped.clone();
         tokio::spawn(async move {
             tokio::select! {
                 () = stopped.cancelled() => {}
-                () = crate::parent_process::wait_for_station_exit(Some(station_pid)) => {
-                    tracing::warn!(station_pid, "Supervising station is gone; finalizing recording");
-                    station_exit_detected.store(true, Ordering::SeqCst);
+                () = crate::parent_process::wait_for_server_exit(Some(server_pid)) => {
+                    tracing::warn!(server_pid, "Supervising server is gone; finalizing recording");
+                    server_exit_detected.store(true, Ordering::SeqCst);
                     stopped.cancel();
                 }
             }
@@ -86,8 +86,8 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     let state_archive = archive.clone();
     let state_stopped = stopped.clone();
     let state_task = tokio::spawn(async move {
-        let result = station_telemetry::subscribe(
-            &arguments.station_url,
+        let result = server_telemetry::subscribe(
+            &arguments.server_url,
             Some(&state_archive),
             state_stopped.clone(),
         )
@@ -99,20 +99,20 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     stopped.cancel();
     let state_result = state_task.await;
     signal_task.abort();
-    if let Some(station_exit_watcher) = station_exit_watcher {
-        station_exit_watcher.abort();
+    if let Some(server_exit_watcher) = server_exit_watcher {
+        server_exit_watcher.abort();
     }
-    let station_exited = station_exit_detected.load(Ordering::SeqCst);
+    let server_exited = server_exit_detected.load(Ordering::SeqCst);
     let state_result = state_result
         .map_err(RecorderError::from)
         .and_then(|state| state);
     let interruption_marker_exists = interruption_marker.try_exists()?;
     let controller_interrupted = archive.controller_interrupted()? || interruption_marker_exists;
     if interruption_marker_exists {
-        archive.json("/station/recording_errors", &json!({"source": "controller", "detail": "Motor controller unavailable during recording"}), unix_nanoseconds())?;
+        archive.json("/server/recording_errors", &json!({"source": "controller", "detail": "Motor controller unavailable during recording"}), unix_nanoseconds())?;
     }
     let status = recording_verdict(
-        station_exited,
+        server_exited,
         result.as_ref().err().or(state_result.as_ref().err()),
         controller_interrupted,
     );
@@ -121,9 +121,9 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     let finish_result = archive.finish();
     finish_result?;
     status_result?;
-    if station_exited {
+    if server_exited {
         // WHY: Distinct from a requested stop, so the exit status says it ended early.
-        return Err(RecorderError::StationExited);
+        return Err(RecorderError::ServerExited);
     }
     result?;
     state_result?;
@@ -131,12 +131,12 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
 }
 
 fn recording_verdict(
-    station_exited: bool,
+    server_exited: bool,
     capture_error: Option<&RecorderError>,
     controller_interrupted: bool,
 ) -> serde_json::Value {
-    if station_exited {
-        json!({"status": "incomplete", "reason": "The supervising station exited; the recording ended before it was asked to stop"})
+    if server_exited {
+        json!({"status": "incomplete", "reason": "The supervising server exited; the recording ended before it was asked to stop"})
     } else if let Some(error) = capture_error {
         json!({"status": "incomplete", "reason": error.to_string()})
     } else if controller_interrupted {
@@ -155,8 +155,8 @@ async fn record_cameras(
     let mut backoff = hebbian_contracts::Backoff::new(Duration::from_secs(3));
     loop {
         let result = async {
-            let credentials = station_access::Credentials::from_environment()?;
-            let access = credentials.watcher_access(room, station_access::WatcherRole::Recorder)?;
+            let credentials = server_access::Credentials::from_environment()?;
+            let access = credentials.watcher_access(room, server_access::WatcherRole::Recorder)?;
             Ok::<(), RecorderError>(
                 record_room(
                     &access.server_url,
@@ -177,7 +177,7 @@ async fn record_cameras(
             Err(error) => {
                 tracing::warn!(%error, "Recording cameras unavailable");
                 archive.json(
-                    "/station/recording_errors",
+                    "/server/recording_errors",
                     &json!({"detail": format!("cameras unavailable: {error}")}),
                     unix_nanoseconds(),
                 )?;

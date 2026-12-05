@@ -2,13 +2,13 @@ import { afterEach, expect, test, vi } from "vitest";
 import { apiSchemas } from "../src/generated/api-schemas.js";
 import {
   createRobotTools,
-  createStationConnection,
+  createRuaClient,
   type Lease,
   LeaseLostError,
-  type StationConnection,
-  type StationState,
+  type RobotState,
+  type RuaClient,
 } from "../src/index.js";
-import { fakeLease, stateMessage } from "./station-fakes.js";
+import { fakeLease, stateMessage } from "./server-fakes.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -19,15 +19,12 @@ type Mode = "holding" | "disconnected" | "faulted";
 
 /** A connection whose state is whatever the test sets, and wakes state waiters on demand. */
 function steerableConnection() {
-  const connection: StationConnection = createStationConnection(
-    "http://station",
-    "agent",
-  );
+  const connection: RuaClient = createRuaClient("http://server", "agent");
   let mode: Mode = "holding";
   let interlocks: { kind: string }[] = [];
-  const listeners = new Set<(state: StationState) => void>();
+  const listeners = new Set<(state: RobotState) => void>();
   const currentState = () =>
-    apiSchemas.shape.StationState.parse({
+    apiSchemas.shape.RobotState.parse({
       ...stateMessage([{ mode }]).state,
       robot: "sim",
       arms: stateMessage([{ mode }]).state.arms.map((arm) => ({
@@ -51,7 +48,7 @@ function steerableConnection() {
       const state = currentState();
       if (!options?.fresh && predicate(state)) return state;
       return new Promise((resolve) => {
-        const listener = (next: StationState) => {
+        const listener = (next: RobotState) => {
           if (!predicate(next)) return;
           listeners.delete(listener);
           resolve(next);
@@ -79,7 +76,7 @@ function stubCameras() {
   });
 }
 
-function toolsFor(connection: StationConnection, lease: Lease = fakeLease()) {
+function toolsFor(connection: RuaClient, lease: Lease = fakeLease()) {
   return createRobotTools({
     connection,
     lease,
@@ -87,7 +84,7 @@ function toolsFor(connection: StationConnection, lease: Lease = fakeLease()) {
   });
 }
 
-test("a station command is parented to the trace context the wrapper supplies", async () => {
+test("a server command is parented to the trace context the wrapper supplies", async () => {
   const { connection } = steerableConnection();
   const runCommand = vi.fn(async () => ({
     status: "refused" as const,

@@ -10,7 +10,7 @@ Reserve [MuJoCo simulation](../docs/simulation.md) for testing without hardware.
 | [Python examples](python/README.md) | Use the Python SDK to read arm state, preview a move, or write an agent loop. |
 | [TypeScript agent](typescript/agent/README.md) | Run the reference agent from the terminal or import its loop. |
 | [Example applications](applications/README.md) | Inspect blocks or answer questions about an image using the wrist camera. |
-| [MuJoCo](mujoco_sim/README.md) | Run a simulated station with one or two SO-101 arms. |
+| [MuJoCo](mujoco_sim/README.md) | Run the server with a simulated robot with one or two SO-101 arms. |
 
 Each example guide describes its scope, including behavior you would need to
 add when adapting the example.

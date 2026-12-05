@@ -1,21 +1,21 @@
 # Motor controller
 
-The controller runs the motor cycle separately from the station and its clients.
+The controller runs the motor cycle separately from the server and its clients.
 It is a soft-real-time loop on a general-purpose OS. Serial I/O, scheduling,
 torque changes and synchronous policy inference can all delay a cycle.
 Measure on the deployed host under representative load.
 
-- [Process and module ownership](architecture.md#station-and-companion-processes)
+- [Process and module ownership](architecture.md#server-and-companion-processes)
 - [Plan admission and failure responses](control-invariants.md)
 - [Hardware operation](hardware.md)
 - [Simulator adapter contract](simulators.md)
 
 ## Diagnostic logs
 
-The station, controller and media process write timestamped diagnostics to
-stderr. Set `RUST_LOG` when starting the station to choose levels by module.
+The server, controller and media process write timestamped diagnostics to
+stderr. Set `RUST_LOG` when starting the server to choose levels by module.
 For example, `RUST_LOG=warn,hebbian_rua_core::guard=debug` shows guard
-startup details alongside warnings and errors. The station's child processes
+startup details alongside warnings and errors. The server's child processes
 inherit the filter. Guard reports and the bound HTTP address are emitted
 independently of it.
 
@@ -69,7 +69,7 @@ requests it, then passes the result through the usual setpoint guards. See
 [learned-policy setup](hardware.md#learned-policies) for profile configuration.
 The [adapter](../server-core/src/so101/policy.rs) defines the model's inputs,
 observation history, action scaling and required metadata. Set
-`ORT_DYLIB_PATH` if the station needs an explicit path to ONNX Runtime.
+`ORT_DYLIB_PATH` if the server needs an explicit path to ONNX Runtime.
 
 For simulation, use the [MuJoCo policy profile](../examples/mujoco_sim/profiles/policy.toml)
 with a compatible model.
@@ -98,10 +98,10 @@ cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces pull --output ./tr
 The listing shows each trace's original name and its opaque ID. Pass one or more
 listed IDs to `traces pull` to select specific traces. Each download is saved as
 `<trace-id>.jsonl.gz`, so traces with the same name can share an output directory.
-Trace IDs remain stable across station restarts while the files stay at the same
+Trace IDs remain stable across server restarts while the files stay at the same
 paths.
 
-Upgrade the station and its CLI and SDK clients together. Trace downloads now
+Upgrade the server and its CLI and SDK clients together. Trace downloads now
 take the ID from the listing, including in `GET /traces/{id}`.
 The [release wheel](../cli/README.md) provides the same commands through
 `hebbian-rua`.
@@ -112,6 +112,20 @@ to the first later reading that moves. Compare `seconds` across consecutive
 cycle numbers to measure real intervals. The controller caps the integration
 interval in `cycleSeconds` while the deadline guard uses uncapped time.
 Trace drops create gaps. Phase timings include OS scheduling delays.
+
+Summarize the cycle intervals and the feedback, inference, and write phases
+from a completed trace without connecting to an arm. Pass the deadline from the
+profile used for that run. The bundled SO-101 profile uses 200 ms.
+
+```sh
+uv run --with numpy python scripts/estimate_following_lag.py --timing --deadline-ms 200 path/to/trace.jsonl.gz
+```
+
+The report counts only recorded actual intervals against the deadline.
+Missing rows reduce coverage, and a deadline miss that ends tracing can be
+absent from the trace. Check the controller logs for reported faults. Simulator
+traces may report nominal cycle intervals, so use hardware traces for hardware
+timing comparisons.
 
 To investigate a slow cycle, separate request admission, feedback read,
 reference computation and writes using the timing fields. The [motor loop](../server-core/src/control_loop/mod.rs) defines phase order and

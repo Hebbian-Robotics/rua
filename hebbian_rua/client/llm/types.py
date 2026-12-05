@@ -9,7 +9,7 @@ from pydantic import JsonValue
 
 
 @dataclass(frozen=True)
-class SequenceImage:
+class JobImage:
     """A JPEG with client retrieval timing, rather than synchronized robot state."""
 
     camera: str
@@ -20,11 +20,11 @@ class SequenceImage:
 
 
 @dataclass
-class SequenceImageHistory:
+class JobImageHistory:
     """Visual evidence for one model call, including gaps and retention loss."""
 
     call_id: str
-    images: list[SequenceImage] = field(default_factory=list)
+    images: list[JobImage] = field(default_factory=list)
     missed_samples: int = 0
     truncated: bool = False
 
@@ -59,11 +59,11 @@ class ModelContent:
 
 @dataclass(frozen=True)
 class RobotOutput:
-    """Station data and context passed through transforms before rendering.
+    """Server data and context passed through transforms before rendering.
 
     Payloads stay in original SI units until the final renderer.
 
-    Tool results carry their call and requested images or sequence history;
+    Tool results carry their call and requested images or job history;
     observations carry the selected arm, notes, camera JPEGs and retrieval
     intervals. Formatters must not mutate this data.
     """
@@ -76,7 +76,7 @@ class RobotOutput:
     notes: tuple[str, ...] = ()
     missing_optional_cameras: tuple[str, ...] = ()
     camera_intervals: dict[str, tuple[float, float]] = field(default_factory=dict)
-    sequence_images: SequenceImageHistory | None = None
+    job_images: JobImageHistory | None = None
 
 
 type OutputFormatter = Callable[[RobotOutput], ModelContent]
@@ -95,10 +95,10 @@ class RobotToolResult:
     halt: bool = False
     interrupted: bool = False
 
-    # INVARIANT: Full station payload in original units, or the original error text.
+    # INVARIANT: Full server payload in original units, or the original error text.
     data: object = field(kw_only=True)
     cameras: dict[str, bytes] = field(default_factory=dict, kw_only=True)
-    sequence_images: SequenceImageHistory | None = field(default=None, kw_only=True)
+    job_images: JobImageHistory | None = field(default=None, kw_only=True)
     observed_revisions: dict[str, int] | None = field(default=None, kw_only=True)
 
     @property

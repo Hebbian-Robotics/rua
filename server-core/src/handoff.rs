@@ -367,7 +367,7 @@ fn check_group_clearance(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<()
                 );
             }
             None => {
-                let joints = core.stationary_joints().ok_or_else(|| {
+                let joints = core.serverary_joints().ok_or_else(|| {
                     anyhow::anyhow!(
                         "Arm {} must be holding with joint feedback for grouped gripper motion",
                         action.arm

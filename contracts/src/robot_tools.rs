@@ -1,6 +1,6 @@
-//! Model-facing tool definitions derived from the station contract.
+//! Model-facing tool definitions derived from the server contract.
 //!
-//! The model supplies orientation fields without the station's `kind` tag;
+//! The model supplies orientation fields without the server's `kind` tag;
 //! SDK adapters add that tag before sending the request.
 
 use schemars::{JsonSchema, Schema, schema_for};
@@ -8,57 +8,53 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    ActionSequenceArmAction, ActionSequenceStep, DEGREES_PER_RADIAN, METRES_PER_MILLIMETRE,
-    MILLIMETRES_PER_METRE, MoveArmsCommand, PreviewPose, RADIANS_PER_DEGREE, StationCommand,
+    ArmCommand, DEGREES_PER_RADIAN, JobStep, METRES_PER_MILLIMETRE, MILLIMETRES_PER_METRE,
+    MoveArmsCommand, PreviewPose, RADIANS_PER_DEGREE, RobotCommand,
 };
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SequenceAction {
+pub enum JobAction {
     Pose,
     Joints,
     Gripper,
 }
 
 #[derive(Debug, Clone)]
-pub enum SequenceScope {
+pub enum JobScope {
     SingleArm,
     NamedArms(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
-pub struct SequenceToolConfiguration {
-    pub scope: SequenceScope,
-    pub actions: BTreeSet<SequenceAction>,
+pub struct JobToolConfiguration {
+    pub scope: JobScope,
+    pub actions: BTreeSet<JobAction>,
 }
 
-impl Default for SequenceToolConfiguration {
+impl Default for JobToolConfiguration {
     fn default() -> Self {
         Self {
-            scope: SequenceScope::SingleArm,
-            actions: BTreeSet::from([
-                SequenceAction::Pose,
-                SequenceAction::Joints,
-                SequenceAction::Gripper,
-            ]),
+            scope: JobScope::SingleArm,
+            actions: BTreeSet::from([JobAction::Pose, JobAction::Joints, JobAction::Gripper]),
         }
     }
 }
 
-impl SequenceToolConfiguration {
+impl JobToolConfiguration {
     /// # Errors
     /// No action is enabled, or named arms are empty, blank, or repeated.
     pub fn validate(&self) -> Result<(), String> {
         if self.actions.is_empty() {
-            return Err("A sequence needs at least one available action".into());
+            return Err("A job needs at least one available action".into());
         }
-        if let SequenceScope::NamedArms(arms) = &self.scope
+        if let JobScope::NamedArms(arms) = &self.scope
             && (arms.is_empty()
                 || arms.iter().any(String::is_empty)
                 || arms.iter().collect::<BTreeSet<_>>().len() != arms.len())
         {
-            return Err("Named-arm sequences need nonempty, unique arm names".into());
+            return Err("Named-arm jobs need nonempty, unique arm names".into());
         }
         Ok(())
     }
@@ -66,9 +62,9 @@ impl SequenceToolConfiguration {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SingleArmActionSequenceArguments {
+pub struct SingleArmJobArguments {
     #[schemars(length(min = 1))]
-    pub steps: Vec<ActionSequenceArmAction>,
+    pub steps: Vec<ArmCommand>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -86,18 +82,18 @@ pub struct ModelPreviewCandidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ActionSequenceArguments {
+pub struct JobArguments {
     #[schemars(length(min = 1))]
-    pub steps: Vec<ActionSequenceStep>,
+    pub steps: Vec<JobStep>,
 }
 
-/// Select fresh observations or retained evidence from the latest action sequence.
+/// Select fresh observations or retained evidence from the latest job.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ObservationSource {
     #[default]
     Current,
-    LastSequence,
+    LastJobRun,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -114,23 +110,24 @@ pub struct ObserveArguments {
 #[serde(deny_unknown_fields)]
 pub struct StopArguments {}
 
-/// Station operation, or local observation behavior, used by a model tool.
+/// Server operation, or local observation behavior, used by a model tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RobotToolOperation {
-    StartActionSequence,
+    StartJob,
     Preview,
     MoveArms,
     SetGripper,
     Rehome,
     Stop,
     Observe,
+    DescribeRobot,
 }
 
 #[must_use]
 pub fn default_robot_tool_operations() -> BTreeSet<RobotToolOperation> {
     BTreeSet::from([
-        RobotToolOperation::StartActionSequence,
+        RobotToolOperation::StartJob,
         RobotToolOperation::Preview,
         RobotToolOperation::Stop,
         RobotToolOperation::Observe,
@@ -140,33 +137,35 @@ pub fn default_robot_tool_operations() -> BTreeSet<RobotToolOperation> {
 /// Typed capabilities transformed before schemas and argument permissions are built.
 #[derive(Debug, Clone)]
 pub enum RobotToolCapability {
-    ActionSequence(SequenceToolConfiguration),
+    Job(JobToolConfiguration),
     PreviewPose,
     MoveArms,
     SetArmGripper,
     Rehome,
     Stop,
     Observe,
+    DescribeRobot,
 }
 
 impl RobotToolCapability {
     #[must_use]
     pub fn operation(&self) -> RobotToolOperation {
         match self {
-            Self::ActionSequence(_) => RobotToolOperation::StartActionSequence,
+            Self::Job(_) => RobotToolOperation::StartJob,
             Self::PreviewPose => RobotToolOperation::Preview,
             Self::MoveArms => RobotToolOperation::MoveArms,
             Self::SetArmGripper => RobotToolOperation::SetGripper,
             Self::Rehome => RobotToolOperation::Rehome,
             Self::Stop => RobotToolOperation::Stop,
             Self::Observe => RobotToolOperation::Observe,
+            Self::DescribeRobot => RobotToolOperation::DescribeRobot,
         }
     }
 
-    /// Return a capability with only the sequence actions accepted by the predicate.
+    /// Return a capability with only the job actions accepted by the predicate.
     #[must_use]
-    pub fn filter_sequence_actions(mut self, mut keep: impl FnMut(SequenceAction) -> bool) -> Self {
-        if let Self::ActionSequence(configuration) = &mut self {
+    pub fn filter_job_actions(mut self, mut keep: impl FnMut(JobAction) -> bool) -> Self {
+        if let Self::Job(configuration) = &mut self {
             configuration.actions.retain(|action| keep(*action));
         }
         self
@@ -177,13 +176,14 @@ impl RobotToolCapability {
 #[must_use]
 pub fn all_robot_tool_capabilities() -> Vec<RobotToolCapability> {
     vec![
-        RobotToolCapability::ActionSequence(SequenceToolConfiguration::default()),
+        RobotToolCapability::Job(JobToolConfiguration::default()),
         RobotToolCapability::PreviewPose,
         RobotToolCapability::MoveArms,
         RobotToolCapability::SetArmGripper,
         RobotToolCapability::Rehome,
         RobotToolCapability::Stop,
         RobotToolCapability::Observe,
+        RobotToolCapability::DescribeRobot,
     ]
 }
 
@@ -198,18 +198,18 @@ pub fn default_robot_tool_mapping(
         .collect()
 }
 
-pub fn filter_sequence_actions(
-    mut keep: impl FnMut(SequenceAction) -> bool,
+pub fn filter_job_actions(
+    mut keep: impl FnMut(JobAction) -> bool,
 ) -> impl FnOnce(Vec<RobotToolCapability>) -> Vec<RobotToolCapability> {
     move |capabilities| {
         capabilities
             .into_iter()
-            .map(|tool| tool.filter_sequence_actions(&mut keep))
+            .map(|tool| tool.filter_job_actions(&mut keep))
             .collect()
     }
 }
 
-/// Model-facing classification shared by command and sequence adapters.
+/// Model-facing classification shared by command and job adapters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelOutcome {
@@ -262,16 +262,16 @@ impl ModelOutcome {
 #[derive(Debug, Serialize)]
 pub struct ModelResponseFields {
     pub state: &'static [&'static str],
-    pub station_context: &'static [&'static str],
+    pub server_context: &'static [&'static str],
     pub arm: &'static [&'static str],
     pub diagnostic: &'static [&'static str],
     pub earlier_step: &'static [&'static str],
 }
 
-/// Shared field selections for station snapshots and command history.
+/// Shared field selections for server snapshots and command history.
 pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
     state: &["robot", "joint_names", "max_joint_speed", "surface_guard"],
-    station_context: &["description", "lease"],
+    server_context: &["description", "lease"],
     arm: &[
         "arm",
         "fixed_joint_origins",
@@ -291,8 +291,7 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
         "command_id",
         "group_id",
         "stream_command_id",
-        "sequence_id",
-        "action_sequence_id",
+        "job_run_id",
         "checkpoints",
         "trace_context",
         "model_points",
@@ -309,7 +308,7 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
     ],
 };
 
-/// Station field, model field, and multiplier for model-facing output.
+/// Server field, model field, and multiplier for model-facing output.
 pub const MODEL_OUTPUT_UNITS: &[(&str, &str, f64)] = &[
     ("origin_meters", "origin_mm", MILLIMETRES_PER_METRE),
     ("position", "position_mm", MILLIMETRES_PER_METRE),
@@ -421,45 +420,45 @@ pub const MODEL_OUTPUT_UNITS: &[(&str, &str, f64)] = &[
     ),
 ];
 
-/// A numeric tool argument whose model units differ from the station contract.
+/// A numeric tool argument whose model units differ from the server contract.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct ModelInputUnit {
     pub model_field: &'static str,
-    pub station_field: &'static str,
-    pub scale_to_station: f64,
+    pub server_field: &'static str,
+    pub scale_to_server: f64,
 }
 
 /// Unit conversions shared by the model tool schema and all SDK adapters.
 pub const MODEL_INPUT_UNITS: [ModelInputUnit; 6] = [
     ModelInputUnit {
         model_field: "position_mm",
-        station_field: "position",
-        scale_to_station: METRES_PER_MILLIMETRE,
+        server_field: "position",
+        scale_to_server: METRES_PER_MILLIMETRE,
     },
     ModelInputUnit {
         model_field: "jaw_yaw_degrees",
-        station_field: "jaw_yaw_radians",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "jaw_yaw_radians",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
     ModelInputUnit {
         model_field: "joints_degrees",
-        station_field: "joints",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "joints",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
     ModelInputUnit {
         model_field: "max_joint_speed_degrees_per_second",
-        station_field: "max_joint_speed",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "max_joint_speed",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
     ModelInputUnit {
         model_field: "max_joint_acceleration_degrees_per_second_squared",
-        station_field: "max_joint_acceleration",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "max_joint_acceleration",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
     ModelInputUnit {
         model_field: "max_joint_jerk_degrees_per_second_cubed",
-        station_field: "max_joint_jerk",
-        scale_to_station: RADIANS_PER_DEGREE,
+        server_field: "max_joint_jerk",
+        scale_to_server: RADIANS_PER_DEGREE,
     },
 ];
 
@@ -521,15 +520,15 @@ fn adapt(value: &mut Value) {
                 }
             }
             for ModelInputUnit {
-                station_field,
+                server_field,
                 model_field,
                 ..
             } in MODEL_INPUT_UNITS
             {
                 if let Some(Value::Object(properties)) = object.get_mut("properties")
-                    && let Some(mut property) = properties.remove(station_field)
+                    && let Some(mut property) = properties.remove(server_field)
                 {
-                    let description = match station_field {
+                    let description = match server_field {
                         "jaw_yaw_radians" => Some("Jaw yaw in degrees."),
                         "max_joint_speed" => Some(
                             "Peak speed in degrees per second; clamped to the profile maximum.",
@@ -550,7 +549,7 @@ fn adapt(value: &mut Value) {
                     properties.insert(model_field.into(), property);
                     if let Some(Value::Array(required)) = object.get_mut("required") {
                         for field in required {
-                            if field == station_field {
+                            if field == server_field {
                                 *field = json!(model_field);
                             }
                         }
@@ -586,8 +585,8 @@ fn gripper_arguments_schema() -> Result<Value, String> {
         keywords: serde_json::Map<String, Value>,
     }
 
-    let command = model_arguments::<StationCommand>();
-    let variant = schema_variant(&command, "oneOf", "StationSetGripperCommand")?;
+    let command = model_arguments::<RobotCommand>();
+    let variant = schema_variant(&command, "oneOf", "ServerSetGripperCommand")?;
     let mut arguments: CommandArguments = serde_json::from_value(variant.clone())
         .map_err(|error| format!("Invalid gripper command schema: {error}"))?;
     arguments.keywords.remove("title");
@@ -603,31 +602,27 @@ fn gripper_arguments_schema() -> Result<Value, String> {
 /// The explicit set of robot capabilities exposed to model frameworks.
 ///
 /// # Panics
-/// Panics if the built-in default sequence or generated command schemas are inconsistent.
+/// Panics if the built-in default job or generated command schemas are inconsistent.
 #[must_use]
 #[expect(
     clippy::expect_used,
-    reason = "The default sequence configuration is valid and covered by the catalog contract tests."
+    reason = "The default job configuration is valid and covered by the catalog contract tests."
 )]
 pub fn robot_tool_catalog() -> Vec<RobotToolDefinition> {
     all_robot_tool_capabilities()
         .into_iter()
-        .map(|capability| {
-            capability
-                .definition()
-                .expect("default sequence configuration")
-        })
+        .map(|capability| capability.definition().expect("default job configuration"))
         .collect()
 }
 
-fn action_sequence_description(configuration: &SequenceToolConfiguration) -> String {
-    let has_motion = configuration.actions.contains(&SequenceAction::Pose)
-        || configuration.actions.contains(&SequenceAction::Joints);
-    let has_gripper = configuration.actions.contains(&SequenceAction::Gripper);
+fn job_description(configuration: &JobToolConfiguration) -> String {
+    let has_motion = configuration.actions.contains(&JobAction::Pose)
+        || configuration.actions.contains(&JobAction::Joints);
+    let has_gripper = configuration.actions.contains(&JobAction::Gripper);
     let mut description = String::from("Run steps in order, waiting for each to finish. ");
     if has_motion {
         description.push_str("A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. ");
-        if matches!(configuration.scope, SequenceScope::NamedArms(_)) {
+        if matches!(configuration.scope, JobScope::NamedArms(_)) {
             description.push_str(
                 "Waypoints, timing, and per-move acceleration or jerk require a single-arm step. ",
             );
@@ -635,9 +630,9 @@ fn action_sequence_description(configuration: &SequenceToolConfiguration) -> Str
         if has_gripper {
             description.push_str("A waypoint gripper_opening starts at that crossing. ");
         }
-        description.push_str("A refusal, incomplete move, or limited goal ends the sequence; earlier steps may already have run.");
+        description.push_str("A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.");
     } else {
-        description.push_str("A refusal or incomplete action ends the sequence; earlier steps may already have run. Contact does not confirm a grasp.");
+        description.push_str("A refusal or incomplete action ends the job; earlier steps may already have run. Contact does not confirm a grasp.");
     }
     description
 }
@@ -647,28 +642,29 @@ impl RobotToolCapability {
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
-            Self::ActionSequence(_) => "action_sequence",
+            Self::Job(_) => "run_job",
             Self::PreviewPose => "preview_pose",
             Self::MoveArms => "move_arms",
             Self::SetArmGripper => "set_arm_gripper",
             Self::Rehome => "rehome",
             Self::Stop => "stop",
-            Self::Observe => "observe",
+            Self::Observe => "observe_robot",
+            Self::DescribeRobot => "describe_robot",
         }
     }
 
-    /// Build the model-facing definition with the selected sequence configuration.
+    /// Build the model-facing definition with the selected job configuration.
     ///
     /// # Errors
-    /// Returns an error for invalid sequence configuration or missing station schema fields.
+    /// Returns an error for invalid job configuration or missing server schema fields.
     pub fn definition(&self) -> Result<RobotToolDefinition, String> {
         let (description, parameters) = match self {
-            Self::ActionSequence(configuration) => (
-                action_sequence_description(configuration),
-                action_sequence_tool_schema(configuration)?,
+            Self::Job(configuration) => (
+                job_description(configuration),
+                job_tool_schema(configuration)?,
             ),
             Self::PreviewPose => (
-                "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the sequence path or clearance from workspace objects.".into(),
+                "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the job path or clearance from workspace objects.".into(),
                 model_arguments::<PreviewPoseArguments>(),
             ),
             Self::MoveArms => (
@@ -688,8 +684,12 @@ impl RobotToolCapability {
                 model_arguments::<StopArguments>(),
             ),
             Self::Observe => (
-                "Observe without moving. source=current (default) gets fresh state and camera images; source=last_sequence retrieves sampled images from the latest action sequence to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.".into(),
+                "Observe without moving. source=current (default) gets fresh state and camera images; source=last_job_run retrieves sampled images from the latest job to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.".into(),
                 model_arguments::<ObserveArguments>(),
+            ),
+            Self::DescribeRobot => (
+                "Read configured arms, available motion types, grippers, and cameras without moving the robot.".into(),
+                model_arguments::<StopArguments>(),
             ),
         };
         Ok(RobotToolDefinition {
@@ -701,16 +701,16 @@ impl RobotToolCapability {
     }
 }
 
-/// Robot conventions and limitations independent of a particular station.
+/// Robot conventions and limitations independent of a particular server.
 #[must_use]
 pub fn robot_tool_context() -> Value {
     json!({
-        "frames": "Positions are in the station world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
+        "frames": "Positions are in the server world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
         "orientation": format!("Approach points from palm toward fingertips: down (world -Z), forward (world +X), or a world vector. Jaw yaw describes the closing axis about minus approach; for down, 0 degrees closes along world X and 90 along world Y. Zero uses projected world +X, switching to +Y when the absolute normalized approach X exceeds {}. Quaternions are [x, y, z, w]. Pose moves require orientation; preview can choose it.", crate::JAW_REFERENCE_SWITCH_APPROACH_X),
         "motion": "A move passes through optional waypoints in order and settles at its goal. A waypoint gripper_opening starts at that waypoint. For one planned arm per step, optional at_seconds sets an earliest reference arrival from the start of that step. Time every waypoint and the goal in strictly increasing order. Motion limits can make each section take longer, and the next step starts after settling. A pose goal is solved to joints; the arm follows a joint-space path, not necessarily a straight Cartesian line. Use separate approach, descend and lift steps when clearance requires them. Tool position is the configured tool-frame origin, not the lowest point of the fingers or camera.",
         "surface_guard": "The configured surface height is a nominal or measured table plane. Leeway permits modeled geometry below that plane; it does not lower the table. The guard checks the lowest moving geometry, not just the tool frame, and permits recovery upward from below its limit.",
         "gripper": "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. The step speed applies to the arm and gripper and overrides the speed in the goal.",
-        "outcomes": "A completed move with goal_status limited finished at an adjusted target; action sequences stop on pose or path limits. A stopped_short outcome means the arm settled outside tolerance and stopped closing on its target; achieved joint errors describe the remaining error. A refusal means the command was not accepted. Joint targets beyond limits are refused.",
+        "outcomes": "A completed move with goal_status limited finished at an adjusted target; jobs stop on pose or path limits. A stopped_short outcome means the arm settled outside tolerance and stopped closing on its target; achieved joint errors describe the remaining error. A refusal means the command was not accepted. Joint targets beyond limits are refused.",
         "limitations": "Model guards can check self-collision and a horizontal surface. Grouped moves also check modeled clearance among participating arms. These checks do not detect workspace objects or establish physical clearance. The solver's projected pose is not necessarily the globally closest pose. Camera frames are not hardware-synchronized; retrieval timestamps are not exposure timestamps. Camera extrinsics, table plane and tool-to-fingertip offsets may be unverified."
     })
 }
@@ -749,13 +749,13 @@ fn inline_schema(value: &Value, definitions: &Value) -> Value {
     clippy::expect_used,
     reason = "Pose and joint schemas define the two goal variants."
 )]
-fn select_goal_variants(goal: &mut Value, configuration: &SequenceToolConfiguration) {
+fn select_goal_variants(goal: &mut Value, configuration: &JobToolConfiguration) {
     let mut variants = goal["oneOf"].as_array().expect("goal variants").clone();
     variants.retain(|variant| {
         let capability = if variant["properties"].get("joints_degrees").is_some() {
-            SequenceAction::Joints
+            JobAction::Joints
         } else {
-            SequenceAction::Pose
+            JobAction::Pose
         };
         configuration.actions.contains(&capability)
     });
@@ -766,15 +766,13 @@ fn select_goal_variants(goal: &mut Value, configuration: &SequenceToolConfigurat
     };
 }
 
-/// Compose the model's sequence schema without exposing unused actions or arm selectors.
+/// Compose the model's job schema without exposing unused actions or arm selectors.
 ///
 /// # Errors
-/// The configuration is invalid or the generated station schema lacks a selected action.
-pub fn action_sequence_tool_schema(
-    configuration: &SequenceToolConfiguration,
-) -> Result<Value, String> {
+/// The configuration is invalid or the generated server schema lacks a selected action.
+pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, String> {
     configuration.validate()?;
-    let source = model_arguments::<ActionSequenceArmAction>();
+    let source = model_arguments::<ArmCommand>();
     let variants = inline_schema(&source, &source["$defs"]);
     let mut action = variants["anyOf"]
         .as_array()
@@ -790,8 +788,8 @@ pub fn action_sequence_tool_schema(
     let properties = action["properties"]
         .as_object_mut()
         .ok_or("action properties")?;
-    if configuration.actions.contains(&SequenceAction::Pose)
-        || configuration.actions.contains(&SequenceAction::Joints)
+    if configuration.actions.contains(&JobAction::Pose)
+        || configuration.actions.contains(&JobAction::Joints)
     {
         let goal = properties.get_mut("goal").ok_or("goal schema")?;
         select_goal_variants(goal, configuration);
@@ -808,11 +806,11 @@ pub fn action_sequence_tool_schema(
             fields.get_mut("at").ok_or("waypoint configuration")?,
             configuration,
         );
-        if !configuration.actions.contains(&SequenceAction::Gripper) {
+        if !configuration.actions.contains(&JobAction::Gripper) {
             fields.remove("gripper_opening");
         }
     }
-    if configuration.actions.contains(&SequenceAction::Gripper) {
+    if configuration.actions.contains(&JobAction::Gripper) {
         let opening = properties
             .get_mut("gripper_opening")
             .ok_or("opening schema")?;
@@ -836,8 +834,8 @@ pub fn action_sequence_tool_schema(
         .collect();
     action["anyOf"] = json!(required_actions);
     let step = match &configuration.scope {
-        SequenceScope::SingleArm => action,
-        SequenceScope::NamedArms(arms) => json!({
+        JobScope::SingleArm => action,
+        JobScope::NamedArms(arms) => json!({
             "type": "object", "additionalProperties": false, "required": ["arms"],
             "properties": {"arms": {"type": "object", "minProperties": 1, "additionalProperties": false,
                 "properties": arms.iter().map(|arm| (arm.clone(), action.clone())).collect::<serde_json::Map<_,_>>()}}
@@ -849,71 +847,74 @@ pub fn action_sequence_tool_schema(
     )
 }
 
-/// Parse a specialized interface into the general station step representation.
+/// Parse a specialized interface into the general server step representation.
 ///
 /// # Errors
 /// The arguments use an unavailable arm/action, omit an action, or are malformed.
-pub fn parse_sequence_tool_arguments(
+pub fn parse_job_tool_arguments(
     arguments: Value,
-    configuration: &SequenceToolConfiguration,
+    configuration: &JobToolConfiguration,
     selected_arm: &str,
-) -> Result<Vec<ActionSequenceStep>, String> {
+) -> Result<Vec<JobStep>, String> {
     configuration.validate()?;
     let steps = match &configuration.scope {
-        SequenceScope::SingleArm => {
-            serde_json::from_value::<SingleArmActionSequenceArguments>(arguments)
-                .map_err(|error| error.to_string())?
-                .steps
-                .into_iter()
-                .map(|action| ActionSequenceStep::single(selected_arm, action))
-                .collect::<Vec<_>>()
-        }
-        SequenceScope::NamedArms(_) => {
-            serde_json::from_value::<ActionSequenceArguments>(arguments)
+        JobScope::SingleArm => serde_json::from_value::<SingleArmJobArguments>(arguments)
+            .map_err(|error| error.to_string())?
+            .steps
+            .into_iter()
+            .map(|action| JobStep::single(selected_arm, action))
+            .collect::<Vec<_>>(),
+        JobScope::NamedArms(_) => {
+            serde_json::from_value::<JobArguments>(arguments)
                 .map_err(|error| error.to_string())?
                 .steps
         }
     };
     if steps.is_empty() {
-        return Err("An action sequence needs at least one step".into());
+        return Err("A job needs at least one step".into());
     }
     for step in &steps {
         if step.arms.is_empty() {
             return Err("A step needs at least one arm".into());
         }
         for (arm, action) in &step.arms {
-            if let SequenceScope::NamedArms(arms) = &configuration.scope
+            if let JobScope::NamedArms(arms) = &configuration.scope
                 && !arms.contains(arm)
             {
-                return Err(format!("Arm {arm} is not available in this sequence"));
+                return Err(format!("Arm {arm} is not available in this job"));
             }
-            if let crate::ActionSequenceArmAction::Move { waypoints, .. } = action {
+            if matches!(action, crate::ArmCommand::Rehome { .. }) {
+                return Err("Use the dedicated rehome tool to restore the saved pose".into());
+            }
+            if matches!(action, crate::ArmCommand::JointStream { .. }) {
+                return Err("Joint streaming is available through direct job submission".into());
+            }
+            if let crate::ArmCommand::Move { waypoints, .. } = action {
                 for point in waypoints {
                     let capability = match point.at {
-                        crate::CompiledGoal::Joints { .. } => SequenceAction::Joints,
-                        crate::CompiledGoal::Pose { .. } => SequenceAction::Pose,
+                        crate::CompiledGoal::Joints { .. } => JobAction::Joints,
+                        crate::CompiledGoal::Pose { .. } => JobAction::Pose,
                     };
                     if !configuration.actions.contains(&capability)
                         || (point.gripper_opening.is_some()
-                            && !configuration.actions.contains(&SequenceAction::Gripper))
+                            && !configuration.actions.contains(&JobAction::Gripper))
                     {
                         return Err(
-                            "This waypoint action is not available in the configured sequence"
-                                .into(),
+                            "This waypoint action is not available in the configured job".into(),
                         );
                     }
                 }
             }
             let movement_capability = action.goal().map(|goal| match goal {
-                crate::ActionSequenceGoal::Pose { .. } => SequenceAction::Pose,
-                crate::ActionSequenceGoal::Joints { .. } => SequenceAction::Joints,
+                crate::JobMoveGoal::Pose { .. } => JobAction::Pose,
+                crate::JobMoveGoal::Joints { .. } => JobAction::Joints,
             });
             if movement_capability
                 .is_some_and(|capability| !configuration.actions.contains(&capability))
                 || (action.gripper_opening().is_some()
-                    && !configuration.actions.contains(&SequenceAction::Gripper))
+                    && !configuration.actions.contains(&JobAction::Gripper))
             {
-                return Err("This action is not available in the configured sequence".into());
+                return Err("This action is not available in the configured job".into());
             }
         }
     }
@@ -926,9 +927,9 @@ mod sequence_configuration_tests {
 
     #[test]
     fn sequence_description_matches_available_actions_and_scope() {
-        let single = RobotToolCapability::ActionSequence(SequenceToolConfiguration {
-            scope: SequenceScope::SingleArm,
-            actions: BTreeSet::from([SequenceAction::Pose]),
+        let single = RobotToolCapability::Job(JobToolConfiguration {
+            scope: JobScope::SingleArm,
+            actions: BTreeSet::from([JobAction::Pose]),
         })
         .definition()
         .unwrap();
@@ -936,18 +937,18 @@ mod sequence_configuration_tests {
         assert!(!single.description.contains("gripper_opening"));
         assert!(!single.description.contains("single-arm step"));
 
-        let named = RobotToolCapability::ActionSequence(SequenceToolConfiguration {
-            scope: SequenceScope::NamedArms(vec!["left".into(), "right".into()]),
-            actions: BTreeSet::from([SequenceAction::Joints, SequenceAction::Gripper]),
+        let named = RobotToolCapability::Job(JobToolConfiguration {
+            scope: JobScope::NamedArms(vec!["left".into(), "right".into()]),
+            actions: BTreeSet::from([JobAction::Joints, JobAction::Gripper]),
         })
         .definition()
         .unwrap();
         assert!(named.description.contains("single-arm step"));
         assert!(named.description.contains("gripper_opening"));
 
-        let gripper_only = RobotToolCapability::ActionSequence(SequenceToolConfiguration {
-            scope: SequenceScope::SingleArm,
-            actions: BTreeSet::from([SequenceAction::Gripper]),
+        let gripper_only = RobotToolCapability::Job(JobToolConfiguration {
+            scope: JobScope::SingleArm,
+            actions: BTreeSet::from([JobAction::Gripper]),
         })
         .definition()
         .unwrap();
@@ -966,27 +967,24 @@ mod sequence_configuration_tests {
             json!({"max_joint_speed": 0.5}),
             json!({"gripper_opening": null}),
         ] {
-            assert!(serde_json::from_value::<ActionSequenceArmAction>(action).is_err());
+            assert!(serde_json::from_value::<ArmCommand>(action).is_err());
         }
-        assert!(
-            serde_json::from_value::<ActionSequenceArmAction>(json!({"gripper_opening": 0.5}))
-                .is_ok()
-        );
+        assert!(serde_json::from_value::<ArmCommand>(json!({"gripper_opening": 0.5})).is_ok());
     }
 
     #[test]
     fn a_single_arm_pose_gripper_interface_has_no_joint_or_arm_choices_and_rejects_them() {
-        let configuration = SequenceToolConfiguration {
-            scope: SequenceScope::SingleArm,
-            actions: BTreeSet::from([SequenceAction::Pose, SequenceAction::Gripper]),
+        let configuration = JobToolConfiguration {
+            scope: JobScope::SingleArm,
+            actions: BTreeSet::from([JobAction::Pose, JobAction::Gripper]),
         };
-        let schema = action_sequence_tool_schema(&configuration).unwrap();
+        let schema = job_tool_schema(&configuration).unwrap();
         let fields = &schema["properties"]["steps"]["items"]["properties"];
         assert!(fields.get("arms").is_none());
         assert!(fields["goal"]["properties"].get("joints_degrees").is_none());
         assert!(fields["goal"]["properties"].get("position_mm").is_some());
         assert!(fields.get("gripper_opening").is_some());
-        let steps = parse_sequence_tool_arguments(
+        let steps = parse_job_tool_arguments(
             json!({"steps": [{"gripper_opening": 0.5}]}),
             &configuration,
             "follower",
@@ -998,23 +996,21 @@ mod sequence_configuration_tests {
             json!({"steps": [{"arms": {"right": {"gripper_opening": 0.5}}}]}),
             json!({"steps": [{}]}),
         ] {
-            assert!(
-                parse_sequence_tool_arguments(unavailable, &configuration, "follower").is_err()
-            );
+            assert!(parse_job_tool_arguments(unavailable, &configuration, "follower").is_err());
         }
     }
 
     #[test]
     fn named_arm_gripper_sequences_select_only_configured_arms_and_capabilities() {
-        let configuration = SequenceToolConfiguration {
-            scope: SequenceScope::NamedArms(vec!["left".into(), "right".into()]),
-            actions: BTreeSet::from([SequenceAction::Gripper]),
+        let configuration = JobToolConfiguration {
+            scope: JobScope::NamedArms(vec!["left".into(), "right".into()]),
+            actions: BTreeSet::from([JobAction::Gripper]),
         };
-        let schema = action_sequence_tool_schema(&configuration).unwrap();
+        let schema = job_tool_schema(&configuration).unwrap();
         let arm_fields =
             &schema["properties"]["steps"]["items"]["properties"]["arms"]["properties"];
         assert!(arm_fields["left"]["properties"].get("goal").is_none());
-        let steps = parse_sequence_tool_arguments(
+        let steps = parse_job_tool_arguments(
             json!({"steps": [{"arms": {
                 "left": {"gripper_opening": 0.2}, "right": {"gripper_opening": 0.8}
             }}]}),
@@ -1025,7 +1021,7 @@ mod sequence_configuration_tests {
         assert_eq!(steps[0].arms.len(), 2);
         assert_eq!(steps[0].arms["right"].gripper_opening(), Some(0.8));
         assert!(
-            parse_sequence_tool_arguments(
+            parse_job_tool_arguments(
                 json!({"steps": [{"arms": {"other": {"gripper_opening": 0.5}}}]}),
                 &configuration,
                 "left"
@@ -1033,8 +1029,8 @@ mod sequence_configuration_tests {
             .is_err()
         );
         assert!(
-            SequenceToolConfiguration {
-                scope: SequenceScope::NamedArms(vec![]),
+            JobToolConfiguration {
+                scope: JobScope::NamedArms(vec![]),
                 ..configuration
             }
             .validate()

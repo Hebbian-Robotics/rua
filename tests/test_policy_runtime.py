@@ -3,7 +3,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from tests.fixture_station import resolve_simulator_arm
+from tests.fixture_server import resolve_simulator_arm
 
 
 def test_missing_onnx_runtime_is_reported(server_binary: Path, tmp_path: Path) -> None:
@@ -16,7 +16,7 @@ def test_missing_onnx_runtime_is_reported(server_binary: Path, tmp_path: Path) -
         json.dumps(
             {
                 "urdf": str(config.urdf),
-                "arm_joints": config.driven_joints[: len(config.station.joint_names)],
+                "arm_joints": config.driven_joints[: len(config.server.joint_names)],
                 "tool_link": config.tool_link,
                 "onnx": str(tmp_path / "model.onnx"),
                 "steps": [],

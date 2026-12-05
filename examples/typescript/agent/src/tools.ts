@@ -16,7 +16,13 @@ const planStepSchema = z.object({
 });
 type PlanStep = z.infer<typeof planStepSchema>;
 
-export const finishInputSchema = z.object({ reason: z.string() }).strict();
+export const finishInputSchema = z
+  .object({
+    outcome: z.enum(["succeeded", "failed", "unknown"]),
+    reason: z.string(),
+  })
+  .strict();
+export type FinishInput = z.infer<typeof finishInputSchema>;
 
 export const updatePlanInputSchema = z
   .object({
@@ -102,7 +108,8 @@ export const AGENT_TOOLS: ToolSpec[] = [
   },
   {
     name: FINISH_TOOL,
-    description: "End the run.",
+    description:
+      "End the run and report the task outcome. Use unknown when you cannot verify it.",
     parametersSchema: jsonSchema(finishInputSchema),
   },
 ];
@@ -111,7 +118,7 @@ const AGENT_INSTRUCTIONS = `update_plan stores a task plan and may accompany mot
 Each update replaces the whole plan. update_notes stores run-local notes and replaces
 the whole notes list. Call finish, alone in its turn, to report the task outcome.
 Operate the configured SO-101 using Cartesian targets and gripper actions.
-Pose targets are in the station world frame. In the standard SO-101 layout,
+Pose targets are in the server world frame. In the standard SO-101 layout,
 +X is forward, +Y is left when facing +X, and +Z is up.
 Camera image directions depend on the camera pose.
 Choose the next useful action for the task. Preview answers a specific feasibility

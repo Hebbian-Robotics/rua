@@ -5,37 +5,36 @@ import { createRobotToolCatalog } from "../src/tool-catalog.js";
 describe("provider tool schema", () => {
   it("describes the actions and scope available to the model", () => {
     expect(
-      createRobotToolCatalog().tools.find(
-        (tool) => tool.name === "action_sequence",
-      )?.description,
+      createRobotToolCatalog().tools.find((tool) => tool.name === "run_job")
+        ?.description,
     ).toBe(
-      robotToolSpecifications.find((tool) => tool.name === "action_sequence")
+      robotToolSpecifications.find((tool) => tool.name === "run_job")
         ?.description,
     );
     const motion = createRobotToolCatalog({
-      sequenceActions: ["pose"],
-    }).tools.find((tool) => tool.name === "action_sequence")?.description;
+      jobActions: ["pose"],
+    }).tools.find((tool) => tool.name === "run_job")?.description;
     expect(motion).toContain("without stopping");
     expect(motion).not.toContain("gripper_opening");
     expect(motion).not.toContain("single-arm step");
 
     const named = createRobotToolCatalog({
-      sequenceActions: ["joints", "gripper"],
-      sequenceScope: { kind: "named", arms: ["left", "right"] },
-    }).tools.find((tool) => tool.name === "action_sequence")?.description;
+      jobActions: ["joints", "gripper"],
+      jobScope: { kind: "named", arms: ["left", "right"] },
+    }).tools.find((tool) => tool.name === "run_job")?.description;
     expect(named).toContain("single-arm step");
     expect(named).toContain("gripper_opening");
 
     const gripper = createRobotToolCatalog({
-      sequenceActions: ["gripper"],
-    }).tools.find((tool) => tool.name === "action_sequence")?.description;
+      jobActions: ["gripper"],
+    }).tools.find((tool) => tool.name === "run_job")?.description;
     expect(gripper).not.toContain("waypoint");
     expect(gripper).toContain("does not confirm a grasp");
   });
 
   it("declares every required field in the same schema object", () => {
     const tool = createRobotToolCatalog().tools.find(
-      (item) => item.name === "action_sequence",
+      (item) => item.name === "run_job",
     );
     expect(tool).toBeDefined();
     function verifyRequiredFields(value: unknown): void {

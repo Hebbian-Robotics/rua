@@ -1,6 +1,6 @@
 import type { PoseOrientation, PoseProjection, PreviewPose } from "hebbian-rua";
 import type { MotionLimits } from "../shared/run-api.js";
-import { stationConnection } from "./viewer-connection.js";
+import { serverConnection } from "./viewer-connection.js";
 
 export interface ProposedPose {
   joints: number[];
@@ -31,7 +31,7 @@ async function askForProjection(
   arm: string,
   request: PreviewPose,
 ): Promise<PoseProjection> {
-  const answer = await stationConnection.preview(arm, request);
+  const answer = await serverConnection.preview(arm, request);
   if (answer.status === "refused") throw new Error(answer.detail);
   return answer.projection;
 }
@@ -47,7 +47,7 @@ function grasp(orientation: {
   };
 }
 
-// WHY: Read approach and yaw back from the station at full precision rather than
+// WHY: Read approach and yaw back from the server at full precision rather than
 // reconstructing them locally; resubmission must reproduce the same orientation.
 export async function readCurrentOrientation(
   armName: string,

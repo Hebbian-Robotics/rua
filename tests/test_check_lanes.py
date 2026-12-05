@@ -67,7 +67,7 @@ def test_push_selects_the_live_viewer_across_the_whole_commit_range(
     checks = classify_push(checkout, before, after)
 
     assert checks["viewer"] == checks["typescript"] == checks["documentation"] == "true"
-    assert checks["station"] == checks["wheel"] == checks["contracts"] == "false"
+    assert checks["server"] == checks["wheel"] == checks["contracts"] == "false"
 
 
 def test_unavailable_push_base_preserves_all_validation(checkout: Path) -> None:
@@ -85,5 +85,5 @@ def test_sdk_source_changes_use_the_narrow_rust_check(checkout: Path) -> None:
 
     checks = classify_push(checkout, before, after)
 
-    assert checks["rust_sdk"] == checks["station"] == checks["wheel"] == "true"
+    assert checks["rust_sdk"] == checks["server"] == checks["wheel"] == "true"
     assert checks["rust"] == checks["contracts"] == "false"

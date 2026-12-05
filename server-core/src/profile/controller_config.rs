@@ -190,7 +190,7 @@ pub fn controller_config_input(
         stream_goal_timeout_seconds: STREAM_GOAL_TIMEOUT_SECONDS,
         joint_limit_recovery_tolerance_radians: profile.joint_limit_recovery_tolerance_radians,
         jaw_closing_axis: profile.jaw_closing_axis,
-        station: Some(crate::config::StationDescription {
+        server: Some(crate::config::RobotSetupDescription {
             robot: profile.name.clone(),
             description: profile.description.clone(),
             joint_names: profile.joint_names.clone(),

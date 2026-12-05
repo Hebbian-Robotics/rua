@@ -211,7 +211,7 @@ fn standalone_viewer_serves_the_bundle_and_api_then_stops_on_sigterm() {
 }
 
 #[tokio::test]
-async fn active_recording_guards_follow_the_station_lifecycle_callback() {
+async fn active_recording_guards_follow_the_server_lifecycle_callback() {
     let (root, library) = fixture();
     fs::remove_file(root.path().join(FILE)).unwrap();
     let active = std::sync::Arc::new(std::sync::Mutex::new(Some("take".to_owned())));

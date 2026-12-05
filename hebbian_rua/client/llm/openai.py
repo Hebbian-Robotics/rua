@@ -56,6 +56,18 @@ class OpenAIRobotTools:
             _image_message(observation.text, observation.cameras), observation.revisions
         )
 
+    @staticmethod
+    def tool_calls(response: Response) -> list[RobotToolCall]:
+        return [
+            RobotToolCall(
+                call_id=output.call_id,
+                name=output.name,
+                arguments=decode_arguments(output.arguments),
+            )
+            for output in response.output
+            if output.type == "function_call"
+        ]
+
     async def execute(
         self,
         response: Response,
@@ -68,15 +80,7 @@ class OpenAIRobotTools:
             raise ValueError(
                 f"Cannot execute an incomplete model response: {response.status}"
             )
-        calls = [
-            RobotToolCall(
-                call_id=output.call_id,
-                name=output.name,
-                arguments=decode_arguments(output.arguments),
-            )
-            for output in response.output
-            if output.type == "function_call"
-        ]
+        calls = self.tool_calls(response)
         messages: list[ResponseInputItemParam] = []
         if include_model_output:
             # CONSTRAINT: Materialize SDK Iterable fields before motion so the client can replay the response.

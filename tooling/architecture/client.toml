@@ -2,7 +2,7 @@
 multiple-versions = "allow"
 wildcards = "allow"
 deny = [
-    { crate = "hebbian-rua-core", reason = "Production clients use station contracts and HTTP, not server implementations." },
+    { crate = "hebbian-rua-core", reason = "Production clients use server contracts and HTTP, not server implementations." },
     "hebbian-rua-server",
     "libwebrtc",
     "webrtc-sys",

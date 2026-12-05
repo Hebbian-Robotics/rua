@@ -97,7 +97,7 @@ def build_component_wheels(repository: Path, output_directory: Path) -> None:
     check_release_versions(repository)
     target = host_target()
     with (
-        fresh_staging_directory(repository / "station/wheel-data") as server_staging,
+        fresh_staging_directory(repository / "server/wheel-data") as server_staging,
         fresh_staging_directory(
             repository / "livekit-cameras/wheel-data"
         ) as media_staging,
@@ -135,7 +135,7 @@ def build_component_wheels(repository: Path, output_directory: Path) -> None:
             "--out",
             str(output_directory),
         ]
-        for manifest_path in ("station/Cargo.toml",):
+        for manifest_path in ("server/Cargo.toml",):
             subprocess.run(
                 [*build_arguments, "--manifest-path", manifest_path],
                 cwd=repository,

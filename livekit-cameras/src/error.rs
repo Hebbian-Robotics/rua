@@ -7,7 +7,7 @@ pub enum PublisherError {
     #[error(transparent)]
     Recorder(#[from] crate::recorder::RecorderError),
     #[error(transparent)]
-    Access(#[from] station_access::AccessError),
+    Access(#[from] server_access::AccessError),
     #[error(transparent)]
     Camera(#[from] cameras::CameraError),
     #[error("LiveKit room: {0}")]

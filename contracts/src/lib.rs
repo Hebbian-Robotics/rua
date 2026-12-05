@@ -1,5 +1,5 @@
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Shared station state and command-record contracts.
+//! Shared server state and command-record contracts.
 
 #![warn(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
@@ -12,8 +12,8 @@ mod lease;
 pub use lease::*;
 mod ik_outcomes;
 pub use ik_outcomes::*;
-mod station_status;
-pub use station_status::*;
+mod server_status;
+pub use server_status::*;
 mod room_access;
 pub use room_access::*;
 mod sim_plant;
@@ -24,18 +24,18 @@ mod http_api;
 pub use http_api::*;
 mod motion;
 pub use motion::*;
-mod robot_program;
-pub use robot_program::*;
+mod job;
+pub use job::*;
 mod robot_tools;
 pub use robot_tools::*;
 mod protocol;
 pub use protocol::*;
-mod station_api;
-pub use station_api::*;
+mod server_api;
+pub use server_api::*;
 mod telemetry;
 pub use telemetry::*;
-mod station_message;
-pub use station_message::*;
+mod server_message;
+pub use server_message::*;
 mod units;
 pub use units::{
     DEGREES_PER_RADIAN, METRES_PER_MILLIMETRE, MILLIMETRES_PER_METRE, RADIANS_PER_DEGREE,
@@ -98,7 +98,7 @@ impl std::fmt::Display for CameraName {
     }
 }
 
-/// Camera address used by the station. Simulator views carry a sim_ prefix and an opaque renderer name.
+/// Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
 #[schemars(inline, transparent)]
 pub struct SnapshotName(#[schemars(regex(pattern = SnapshotName::PATTERN))] String);
@@ -237,7 +237,7 @@ pub struct GoalComparison {
     pub orientation_error_radians: f64,
 }
 
-/// The tool's pose at some joints, in the station's world frame.
+/// The tool's pose at some joints, in the server's world frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PoseDescription {
     pub position: [f64; 3],
@@ -382,7 +382,7 @@ pub struct TraceContext {
     pub tracestate: Option<String>,
 }
 
-/// The target pose or streamed goal in the station world frame.
+/// The target pose or streamed goal in the server world frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CommandPose {
@@ -440,7 +440,7 @@ pub enum RecordedCommand {
     Control { action: ControlAction },
 }
 
-/// Station identifier for one accepted command and its subsequent records.
+/// Server identifier for one accepted command and its subsequent records.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -799,12 +799,12 @@ pub struct ArmRecoveryIssue {
     pub detail: String,
 }
 
-/// A named arm joint origin fixed in the station world frame.
+/// A named arm joint origin fixed in the server world frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FixedJointOrigin {
-    /// Joint name as listed in station state.
+    /// Joint name as listed in server state.
     pub joint: String,
-    /// Origin in the station world frame, in metres.
+    /// Origin in the server world frame, in metres.
     pub origin_meters: [f64; 3],
 }
 
@@ -812,13 +812,13 @@ pub struct FixedJointOrigin {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ArmState {
     pub arm: String,
-    /// The arm's URDF root in the station world frame. None means the world origin.
+    /// The arm's URDF root in the server world frame. None means the world origin.
     #[serde(default)]
     pub base_pose: Option<BasePose>,
     /// Origins of arm joints whose upstream links are rigidly attached to the base.
     pub fixed_joint_origins: Vec<FixedJointOrigin>,
     pub mode: ArmMode,
-    /// Station receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.
+    /// Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.
     pub sampled_unix_nano: Option<UnixNanos>,
     pub measured_joints: Vec<f64>,
     /// Measured joint velocities in radians per second, in `measured_joints` order.
@@ -853,9 +853,9 @@ pub struct ArmState {
     pub revision: u64,
 }
 
-/// The whole station, as `GET /state` and the event stream provide it.
+/// The whole server, as `GET /state` and the event stream provide it.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct StationState {
+pub struct RobotState {
     /// The profile name, absent for a bare controller configuration.
     pub robot: Option<String>,
     /// What a model is told about this robot: layout, frames, reach.

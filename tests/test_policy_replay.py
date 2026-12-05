@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from examples.mujoco_sim.so101_model import So101MujocoModelPin
-from tests.fixture_station import resolve_simulator_arm
+from tests.fixture_server import resolve_simulator_arm
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 ACTION_TOLERANCE = 2e-4
@@ -51,7 +51,7 @@ def test_replay_matches_the_reference_controller(
         json.dumps(
             {
                 "urdf": str(config.urdf),
-                "arm_joints": config.driven_joints[: len(config.station.joint_names)],
+                "arm_joints": config.driven_joints[: len(config.server.joint_names)],
                 "tool_link": config.tool_link,
                 "onnx": str(onnx_path),
                 "steps": [
@@ -98,7 +98,7 @@ def test_replay_matches_the_reference_controller(
         np.asarray(recorded["action_offset_radians"])
         + np.asarray(recorded["action_scale_radians"]) * golden["action_unclamped"]
     )
-    station_unclipped = np.clip(
+    server_unclipped = np.clip(
         unclamped_target,
         golden["measured_joints"] - lead,
         golden["measured_joints"] + lead,
@@ -114,7 +114,7 @@ def test_replay_matches_the_reference_controller(
         (np.abs(unclamped_target - golden["joint_target"]) > 1e-5) & not_joint_limited
     )
     # CONSTRAINT: The reference computes its targets in single precision.
-    reference_formula_error = np.abs(golden["joint_target"] - station_unclipped)[
+    reference_formula_error = np.abs(golden["joint_target"] - server_unclipped)[
         not_joint_limited
     ].max()
     assert reference_formula_error < JOINT_TARGET_TOLERANCE, reference_formula_error

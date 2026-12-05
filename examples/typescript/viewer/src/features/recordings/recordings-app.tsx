@@ -24,7 +24,7 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select.js";
-import { stationJson } from "../../api.js";
+import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 import { recordedRunTelemetry } from "../../recorded-run.js";
 import {
@@ -318,7 +318,7 @@ export function RecordingsApp() {
   const recordingsQuery = useQuery({
     queryKey: ["recordings"],
     queryFn: async () =>
-      apiSchemas.shape.Recordings.parse(await stationJson("/api/recordings")),
+      apiSchemas.shape.Recordings.parse(await serverJson("/api/recordings")),
     retry: false,
   });
   const recordings = recordingsQuery.data ?? null;

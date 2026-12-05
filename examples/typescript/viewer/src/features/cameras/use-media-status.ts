@@ -3,13 +3,13 @@ import {
   type MediaStatus,
   mediaStatusSchema,
 } from "../../../shared/media-status-schema.js";
-import { stationJson } from "../../api.js";
+import { serverJson } from "../../api.js";
 
 export function useMediaStatus(): string {
   const query = useQuery<MediaStatus>({
     queryKey: ["media-status"],
     queryFn: async () =>
-      mediaStatusSchema.parse(await stationJson("/api/media/status")),
+      mediaStatusSchema.parse(await serverJson("/api/media/status")),
     refetchInterval: 5000,
     refetchIntervalInBackground: true,
     retry: false,

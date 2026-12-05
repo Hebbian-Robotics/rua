@@ -4,8 +4,7 @@ use super::{Activity, Loop, MotionOutput, MotionPlan, PolicyRequest, PolicySessi
 use crate::arm::ReachGoal;
 use crate::limits::Trip;
 use crate::plant::Feedback;
-use crate::policy::{ActiveReach, ReachStatus};
-use crate::policy::{PolicyStep, TargetLeadLaw};
+use crate::policy::{ActiveReach, ReachStatus, TargetLeadLaw};
 use anyhow::Context;
 use hebbian_contracts::CommandOutcome;
 
@@ -129,7 +128,7 @@ impl Loop<'_> {
     pub(in crate::control_loop) fn adopt_policy_step(
         &mut self,
         feedback: &Feedback,
-        step: &PolicyStep,
+        joint_targets: &[f64],
     ) -> Result<MotionOutput, Trip> {
         let _ = self
             .config
@@ -137,7 +136,7 @@ impl Loop<'_> {
             .as_ref()
             .ok_or_else(|| Trip::Policy("No policy execution settings".into()))?;
         for (joint, pending_full_lead) in self.pending_policy_at_full_lead.iter_mut().enumerate() {
-            let lead = (step.joint_target[joint] - feedback.positions[joint]).abs();
+            let lead = (joint_targets[joint] - feedback.positions[joint]).abs();
             let speed = feedback.velocities[joint].abs();
             *pending_full_lead = is_at_full_lead(joint, lead, speed, &self.policy_lead_law);
         }
@@ -145,9 +144,14 @@ impl Loop<'_> {
             stream.policy_session = PolicySession::Continue;
         }
         self.reference
-            .set_at_rest(&step.joint_target, Some(self.config.max_joint_speed));
-        self.pending_policy_issued_speeds
-            .copy_from_slice(&step.allowance_speeds);
+            .set_at_rest(joint_targets, Some(self.config.max_joint_speed));
+        for (allowance_speed, measured_velocity) in self
+            .pending_policy_issued_speeds
+            .iter_mut()
+            .zip(&feedback.velocities)
+        {
+            *allowance_speed = self.policy_lead_law.allowance_speed(*measured_velocity);
+        }
         self.pending_policy_command_issued = true;
         Ok(MotionOutput::None)
     }

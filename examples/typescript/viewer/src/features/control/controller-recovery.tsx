@@ -4,7 +4,7 @@ import { useState } from "react";
 import { z } from "zod";
 import { Alert } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
-import { stationJson } from "../../api.js";
+import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 
 const controllerStatusSchema = apiSchemas.shape.ControllerStatus;
@@ -26,7 +26,7 @@ export function ControllerRecovery() {
   const controllerQuery = useQuery({
     queryKey: ["controller-status"],
     queryFn: async () =>
-      controllerStatusSchema.parse(await stationJson("/api/controller")),
+      controllerStatusSchema.parse(await serverJson("/api/controller")),
     refetchInterval: 1000,
     refetchIntervalInBackground: true,
     retry: false,
@@ -38,7 +38,7 @@ export function ControllerRecovery() {
 
   const reconnect = useMutation({
     mutationFn: async () => {
-      await stationJson("/api/controller/reconnect", {
+      await serverJson("/api/controller/reconnect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ supported: true }),

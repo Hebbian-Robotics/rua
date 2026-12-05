@@ -29,7 +29,7 @@ use config::ServeArguments;
 use error::PublisherError;
 use hebbian_contracts::{RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingWarning};
 use livekit_camera_publisher::capture;
-use station_access::Credentials;
+use server_access::Credentials;
 use std::{io, process::ExitCode, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
@@ -53,9 +53,9 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
         let telemetry_stopped = stopped.clone();
         publishing_tasks.spawn(async move {
             if let Err(error) =
-                livekit_cameras::follow_station(&arguments.station_url, telemetry_stopped).await
+                livekit_cameras::follow_server(&arguments.server_url, telemetry_stopped).await
             {
-                tracing::warn!(%error, "Station telemetry stopped");
+                tracing::warn!(%error, "Server telemetry stopped");
             }
         });
     }
@@ -81,7 +81,7 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {},
                 _ = termination.recv() => {},
-                () = livekit_cameras::parent_process::wait_for_station_exit(arguments.station_pid) => {},
+                () = livekit_cameras::parent_process::wait_for_server_exit(arguments.server_pid) => {},
             }
             shutdown.cancel();
         })

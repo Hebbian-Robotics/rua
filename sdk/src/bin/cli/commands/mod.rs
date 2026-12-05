@@ -12,19 +12,15 @@ use clap::{ArgGroup, Args, Parser, Subcommand};
 use hebbian_rua::contracts::{Approach, NamedApproach, PoseOrientation, PreviewPose};
 use hebbian_rua::{AngleUnit, DEFAULT_SERVER, LengthUnit};
 
-fn default_station_url() -> String {
-    std::env::var("HEBBIAN_SERVER").unwrap_or_else(|_| DEFAULT_SERVER.to_owned())
-}
-
-/// A minimal `ActionSequenceRequest`, shown in `action-sequence run --help`; a unit test parses it so the
+/// A minimal `Job`, shown in `job run --help`; a unit test parses it so the
 /// help cannot drift from the contract.
-macro_rules! action_sequence_request_example {
+macro_rules! job_request_example {
     () => {
         r#"{"steps": [{"arms": {"arm": {"goal": {"joints_degrees": [0, -30, 30, 0, 0]}, "gripper_opening": 1.0}}}, {"arms": {"arm": {"gripper_opening": 0.0}}}]}"#
     };
 }
 
-const ABOUT: &str = "Drive a Hebbian robot-use station from bash.
+const ABOUT: &str = "Drive a Hebbian robot-use server from bash.
 
 Commands print one JSON value on stdout and exit. The phone-invite command prints its URL
 as plain text unless you pass --raw.
@@ -32,16 +28,15 @@ as plain text unless you pass --raw.
 Motion flags name their units. Use millimetres for world positions (+X forward, +Y left,
 +Z up) and degrees for joint angles and jaw yaw. Gripper opening is 0 (closed) to 1 (open).
 Motion JSON uses the SDK's model fields (position_mm, joints_degrees,
-max_joint_speed_degrees_per_second). Use --input-station for native station JSON.
+max_joint_speed_degrees_per_second). Use --input-native for native RUA server JSON.
 Output is the same concise model view the SDKs give their tools: positions in millimetres
 (`position_mm`), joint angles in degrees (`joints_degrees`), rounded, null fields omitted, and
 history and diagnostics left out (checkpoints, trace metadata, render geometry, a sequence's full
 steps, each arm's last command). `state` also keeps the robot `description` (frames) and the lease
-holder. Pass `--raw` for full records with the station's native field units.
+holder. Pass `--raw` for full records with the server's native field units.
 Motion commands wait for the outcome and exit 1 unless it completed.
 
-Lease: motion commands (`rehome`, `move-joints`, `move-pose`, `move-arms`, `gripper`, `action-sequence
-run`) acquire and renew the lease for the invocation; it is released when the command exits
+Lease: motion commands (`rehome`, `move-joints`, `move-pose`, `move-arms`, `gripper`, `job run`) acquire and renew the lease for the invocation; it is released when the command exits
 and expires if the process stops renewing it. Power (`enable`, `disable`, `clear-fault`) is separate and needs no lease of its own.
 While another holder (an agent, the viewer's manual controls) holds the lease, commands are
 refused with exit 4 and the holder in the error; `stop` is always accepted and `lease revoke`
@@ -55,13 +50,13 @@ Failures print {\"error\": {\"kind\", \"detail\", ...}} as JSON on stderr.";
 #[derive(Debug, Parser)]
 #[command(name = "hebbian-rua", version, about = ABOUT)]
 pub struct Cli {
-    /// The station's HTTP server.
-    #[arg(long, global = true, env = "HEBBIAN_STATION_URL", default_value_t = default_station_url(), value_name = "URL")]
+    /// The RUA server URL.
+    #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]
     pub server: String,
-    /// Direct media URL for cameras. Defaults to the station URL.
+    /// Direct media URL for cameras. Defaults to the RUA server URL.
     #[arg(long, global = true, env = "HEBBIAN_MEDIA_SERVER", value_name = "URL")]
     pub media_server: Option<String>,
-    /// Print the station's full records in their native units instead of the compact
+    /// Print the server's full records in their native units instead of the compact
     /// millimetre and degree form.
     #[arg(long, global = true)]
     pub raw: bool,
@@ -106,7 +101,7 @@ pub enum Command {
     },
     /// Inspect the retained status of an operation by ID.
     Operation { id: String },
-    /// Compile, inspect, import or run a retained action sequence.
+    /// Compile, inspect, import or run a retained job.
     #[command(subcommand)]
     Compilation(CompilationCommand),
     /// Preflight, then enable the arm holding its current pose.
@@ -114,7 +109,7 @@ pub enum Command {
     /// Example: hebbian-rua enable arm
     Enable { arm: String },
     /// Approve recovery after inspecting and supporting the arm, once it has faulted or been
-    /// disabled and the station is waiting for approval (`recovery_issue` in state).
+    /// disabled and the server is waiting for approval (`recovery_issue` in state).
     ///
     /// Example: hebbian-rua approve-recovery arm
     ApproveRecovery { arm: String },
@@ -196,13 +191,13 @@ pub enum Command {
         #[command(flatten)]
         input: MotionFileArgs,
     },
-    /// Run, cancel or read an ordered action sequence across one or more arms.
+    /// Run a job across one or more arms, cancel a run, or inspect it.
     #[command(subcommand)]
-    ActionSequence(ActionSequenceCommand),
+    Job(JobCommand),
     /// Who holds the lease, and the operator's override.
     #[command(subcommand)]
     Lease(LeaseCommand),
-    /// Record the station: spans, state and video.
+    /// Record the server: spans, state and video.
     #[command(subcommand)]
     Record(RecordCommand),
     /// Print an invite URL that streams a phone as camera `phone_<label>`.
@@ -215,13 +210,13 @@ pub enum Command {
     /// List the cameras, or save a JPEG frame.
     ///
     /// For live video, run `lk cloud auth` or set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET in the
-    /// station's environment or .env. Run `rua camera-devices` and start the station with
+    /// server's environment or .env. Run `rua camera-devices` and start the server with
     /// `rua serve --camera wrist=2 --camera overhead=4`, using your device selectors.
     /// Open Room viewer at https://hebbian-robotics.github.io/livekit-cameras/ and enter
     /// the server_url and token from `curl --fail http://127.0.0.1:8792/media/access-token`.
     ///
     /// If LiveKit Cloud is unavailable, run `livekit-server --dev` and point LIVEKIT_URL at
-    /// ws://127.0.0.1:7880, or restart the station with `--local-only-no-remote-cameras`.
+    /// ws://127.0.0.1:7880, or restart the server with `--local-only-no-remote-cameras`.
     /// See docs/cameras.md, "When LiveKit Cloud is unavailable".
     #[command(subcommand)]
     Camera(CameraCommand),
@@ -230,14 +225,14 @@ pub enum Command {
     Traces(TracesCommand),
 }
 
-/// A motion request in model units or an explicitly selected native station payload.
+/// A motion request in model units or an explicitly selected native RUA payload.
 #[derive(Debug, Args)]
 pub struct MotionFileArgs {
     /// A JSON file, or `-` for stdin.
     pub path: PathBuf,
-    /// Read JSON in the native station schema, using the units specified by each field.
+    /// Read JSON in the native RUA schema, using the units specified by each field.
     #[arg(long)]
-    pub input_station: bool,
+    pub input_native: bool,
 }
 
 /// A target pose. Orientation is one of `--quaternion` or `--approach` with `--jaw-yaw-degrees`.
@@ -261,7 +256,7 @@ pub struct PoseArgs {
     jaw_yaw_degrees: Option<f64>,
 }
 
-/// Joint angle inputs normalized to the station's radians.
+/// Joint angle inputs normalized to the server's radians.
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
 pub struct JointArgs {
@@ -285,10 +280,10 @@ impl JointArgs {
 #[derive(Debug, Args)]
 #[group(skip)]
 pub struct TrajectoryArgs {
-    /// Peak joint speed in degrees per second; the station clamps it.
+    /// Peak joint speed in degrees per second; the server clamps it.
     #[arg(long, conflicts_with = "speed_radians_per_second")]
     speed_degrees_per_second: Option<f64>,
-    /// Peak joint speed in radians per second; the station clamps it.
+    /// Peak joint speed in radians per second; the server clamps it.
     #[arg(long)]
     speed_radians_per_second: Option<f64>,
     /// Joint acceleration cap in degrees per second squared.
@@ -401,15 +396,15 @@ fn parse_approach(text: &str) -> Result<Approach, String> {
     }
 }
 #[derive(Debug, Subcommand)]
-pub enum ActionSequenceCommand {
-    /// Run an action sequence in SDK model units from a file or `-` for stdin and wait for it to
+pub enum JobCommand {
+    /// Run a job in SDK model units from a file or `-` for stdin and wait for it to
     /// end; exits 1 unless it completed. Acquires the lease for the run: it dies with the socket.
     ///
-    /// Example: hebbian-rua action-sequence run steps.json
+    /// Example: hebbian-rua job run steps.json
     #[command(after_long_help = concat!(
         "A request (steps run in order; arms within a step start together and settle before \
          the next step; goal and gripper targets on an arm start together):\n",
-        action_sequence_request_example!(),
+        job_request_example!(),
         "\nA pose goal is {\"position_mm\": [x, y, z], \"orientation\": ...}, \
          where orientation is {\"quaternion\": [x, y, z, w]} or \
          {\"approach\": [x, y, z], \"jaw_yaw_degrees\": d}.\nFor a timed single-arm move, set at_seconds beside each waypoint's at and the \
@@ -418,47 +413,49 @@ pub enum ActionSequenceCommand {
     Run {
         #[command(flatten)]
         input: MotionFileArgs,
-        /// Sample this camera during the sequence; repeat for multiple cameras.
+        /// Sample this camera during the job; repeat for multiple cameras.
         #[arg(long)]
         camera: Vec<String>,
     },
-    /// Cancel a running action sequence by id and print its final record.
+    /// Cancel a job run by ID and print its final record.
     ///
-    /// Example: hebbian-rua action-sequence cancel seq-1
+    /// Example: hebbian-rua job cancel <run-id>
     Cancel { id: String },
-    /// Print an action sequence's record by id.
+    /// Print a job run by ID.
     ///
-    /// Example: hebbian-rua action-sequence get seq-1
-    Get { id: String },
-    /// Save retained sequence images and print their timing and retention metadata.
+    /// Example: hebbian-rua job inspect <run-id>
+    Inspect { id: String },
+    /// Print the durable execution trace, including its recording references.
+    Trace { id: String },
+    /// Save retained job images and print their timing and retention metadata.
     /// Returns null if capture is pending or history is unavailable.
     Images {
         id: String,
         /// Directory for JPEG files.
-        #[arg(long, default_value = "sequence-images")]
+        #[arg(long, default_value = "job-images")]
         output: PathBuf,
     },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum CompilationCommand {
-    /// Compile an action sequence without moving the robot.
+    /// Compile a job without moving the robot.
     Compile {
         #[command(flatten)]
         input: MotionFileArgs,
     },
     /// Print a portable, native-unit compilation artifact.
     Inspect { id: String },
-    /// Import a native-unit artifact, recompiling its source for this station.
+    /// Import a native-unit artifact, recompiling its source for this server.
     Import { path: PathBuf },
     /// Run a retained compilation under a motion lease and wait for its outcome.
     Run {
         id: String,
         /// Prior finished execution whose prefix must match this compilation.
         #[arg(long, requires = "next_step")]
-        prior_execution: Option<String>,
+        prior_job_run: Option<String>,
         /// Zero-based index of the first unattempted step.
-        #[arg(long, requires = "prior_execution")]
+        #[arg(long, requires = "prior_job_run")]
         next_step: Option<usize>,
     },
 }
@@ -534,10 +531,10 @@ mod tests {
     }
 
     #[test]
-    fn the_action_sequence_example_in_the_help_is_a_valid_request() {
-        let request: hebbian_rua::contracts::ActionSequenceRequest = serde_json::from_value(
+    fn the_job_example_in_the_help_is_a_valid_request() {
+        let request: hebbian_rua::contracts::Job = serde_json::from_value(
             hebbian_rua::normalize_robot_tool_arguments(
-                serde_json::from_str(action_sequence_request_example!()).expect("valid JSON"),
+                serde_json::from_str(job_request_example!()).expect("valid JSON"),
             )
             .expect("valid model units"),
         )
@@ -744,7 +741,7 @@ mod tests {
             &["camera", "snapshot", "wrist", "--out", "wrist.jpg"],
             &["traces", "list"],
             &["traces", "pull", "a.gz", "b.gz", "--output", "out"],
-            &["action-sequence", "cancel", "seq-1"],
+            &["job", "cancel", "seq-1"],
         ] {
             parse(arguments).unwrap_or_else(|error| panic!("{arguments:?}: {error}"));
         }

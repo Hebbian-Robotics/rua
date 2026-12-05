@@ -1,7 +1,7 @@
 # Get started with an SO-101
 
 Use the browser viewer to verify manual control and run your first agent.
-This guide uses the published RUA 0.1.11 station and matching examples.
+This guide uses the published RUA 0.1.11 server and matching examples.
 For development, follow [Install from source](install-from-source.md).
 
 If you need to calibrate your arm, follow the [SO-101 calibration guide](so101-calibration.md).
@@ -15,7 +15,7 @@ See [Windows with WSL2](windows-wsl.md) for Windows setup considerations.
 ### Check out the examples
 
 Use [commit `84f219a`](https://github.com/Hebbian-Robotics/rua/tree/84f219aa6cd8033a4a15bf177cb12044171fc0b6)
-of the RUA repository with station version `0.1.11`. This commit pins the
+of the RUA repository with server version `0.1.11`. This commit pins the
 viewer, agent, Python examples and MuJoCo fixture to the published `0.1.11`
 packages. The release tag `v0.1.11` predates the example pin update.
 
@@ -32,14 +32,14 @@ git switch --detach 84f219a
 Support the arm before disabling it. Verify clearance from objects and other
 arms, supervise the first motions, and keep a physical power cutoff accessible.
 
-Configure LiveKit with `lk cloud auth` or set the three [LiveKit variables](cameras.md#connect-a-usb-camera). [Install FFmpeg](recording.md#install-ffmpeg) for recording, or add `--no-recording` to the command below. Then run the station from the repository root:
+Configure LiveKit with `lk cloud auth` or set the three [LiveKit variables](cameras.md#connect-a-usb-camera). [Install FFmpeg](recording.md#install-ffmpeg) for recording, or add `--no-recording` to the command below. Then run the server from the repository root:
 
 ```sh
 uvx --from hebbian-rua==0.1.11 rua serve
 ```
 
 Start the viewer in a second terminal with `pnpm start:viewer`. Manual control needs no model key.
-Wait for `measured_joints` to populate in [station state](http://127.0.0.1:8792/state).
+Wait for `measured_joints` to populate in [server state](http://127.0.0.1:8792/state).
 The API can respond before arm feedback arrives. With torque off, open the
 [viewer](http://127.0.0.1:8793/viewer/) and
 [check that its 3D view matches the arm](so101-manual-control.md#set-up-each-so-101).

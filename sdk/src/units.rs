@@ -1,4 +1,4 @@
-//! Explicit motion units for callers constructing native station values.
+//! Explicit motion units for callers constructing native server values.
 
 use hebbian_contracts::{DEGREES_PER_RADIAN, METRES_PER_MILLIMETRE, RADIANS_PER_DEGREE};
 
@@ -10,7 +10,7 @@ pub enum LengthUnit {
 }
 
 impl LengthUnit {
-    /// Convert a world position to the metres expected by station motion commands.
+    /// Convert a world position to the metres expected by server motion commands.
     #[must_use]
     pub fn position_metres(self, position: [f64; 3]) -> [f64; 3] {
         match self {

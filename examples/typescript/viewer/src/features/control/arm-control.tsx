@@ -3,7 +3,7 @@ import {
   type CommandRecord,
   commandResult,
   commandWasLimited,
-  type StationState,
+  type RobotState,
 } from "hebbian-rua";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button.js";
@@ -20,7 +20,7 @@ import {
   formatMotionDetail,
   isJointTargetOutsideLimits,
 } from "../../shared/measurements.js";
-import { stationConnection } from "../../viewer-connection.js";
+import { serverConnection } from "../../viewer-connection.js";
 import { InterlockStatus } from "./interlock-status.js";
 
 function completedArmCommand(
@@ -30,7 +30,7 @@ function completedArmCommand(
   if (answer.status === "refused") throw new Error(answer.detail);
   const record = answer.records.find((entry) => entry.arm === armName)?.record;
   if (!record)
-    throw new Error("The station did not return an arm command record.");
+    throw new Error("The server did not return an arm command record.");
   const completion = commandResult(record);
   if (completion?.outcome !== "completed")
     throw new Error(completion?.detail ?? "The command did not complete.");
@@ -39,10 +39,10 @@ function completedArmCommand(
   return record;
 }
 
-async function waitForStationState(
-  predicate: (state: StationState) => boolean,
+async function waitForServerState(
+  predicate: (state: RobotState) => boolean,
 ): Promise<void> {
-  const current = stationConnection.getState();
+  const current = serverConnection.getState();
   if (current && predicate(current)) return;
   await new Promise<void>((resolve, reject) => {
     const deadline = window.setTimeout(() => {
@@ -50,7 +50,7 @@ async function waitForStationState(
         reject(new Error("Timed out waiting for the arm or lease state.")),
       );
     }, 10000);
-    const unsubscribe = stationConnection.onState((state) => {
+    const unsubscribe = serverConnection.onState((state) => {
       if (predicate(state)) finish(resolve);
     });
     function finish(settle: () => void): void {
@@ -62,7 +62,7 @@ async function waitForStationState(
 }
 
 export function ArmControl({
-  stationState,
+  serverState,
   armName,
   onSelectArm,
   runActive,
@@ -74,7 +74,7 @@ export function ArmControl({
   stopControl,
   stopFeedback,
 }: {
-  stationState: StationState | null;
+  serverState: RobotState | null;
   armName: string;
   onSelectArm: (name: string) => void;
   runActive: boolean;
@@ -99,7 +99,7 @@ export function ArmControl({
     };
   }, [stopRehomeRef]);
   const busy = pending || rehoming;
-  const arm = stationState?.arms.find((candidate) => candidate.arm === armName);
+  const arm = serverState?.arms.find((candidate) => candidate.arm === armName);
   const lastOutcome = arm?.last_command
     ? describeCommandOutcome(arm.last_command)
     : null;
@@ -108,7 +108,7 @@ export function ArmControl({
     manualLease.holdsLease,
   );
   const leaseView = manualControlView(
-    stationState?.lease ?? null,
+    serverState?.lease ?? null,
     holdsLease,
     manualLease.label,
   );
@@ -163,7 +163,7 @@ export function ArmControl({
       cancellation.signal.throwIfAborted();
       if (disableAfterRehome) {
         completedArmCommand(
-          await stationConnection
+          await serverConnection
             .arm(arm.arm, { signal: cancellation.signal })
             .disable(),
           arm.arm,
@@ -211,8 +211,8 @@ export function ArmControl({
       const commandId = answer.records.find((item) => item.arm === arm.arm)
         ?.record.command_id;
       if (!commandId)
-        throw new Error("The station did not return an arm command record.");
-      await waitForStationState((state) =>
+        throw new Error("The server did not return an arm command record.");
+      await waitForServerState((state) =>
         state.arms.some(
           (item) =>
             item.arm === arm.arm &&
@@ -221,7 +221,7 @@ export function ArmControl({
         ),
       );
       const completion = commandResult(
-        stationConnection.getState()?.arms.find((item) => item.arm === arm.arm)
+        serverConnection.getState()?.arms.find((item) => item.arm === arm.arm)
           ?.last_command,
       );
       if (completion?.outcome !== "completed")
@@ -257,7 +257,7 @@ export function ArmControl({
         <h3>{arm?.arm ?? "Arm"}</h3>
         {arm && <span>{arm.mode}</span>}
       </div>
-      {(stationState?.arms.length ?? 0) > 1 && (
+      {(serverState?.arms.length ?? 0) > 1 && (
         <label htmlFor="selected-arm">
           Selected arm
           <NativeSelect
@@ -266,7 +266,7 @@ export function ArmControl({
             disabled={busy || runActive}
             onChange={(event) => onSelectArm(event.currentTarget.value)}
           >
-            {stationState?.arms.map((item) => (
+            {serverState?.arms.map((item) => (
               <NativeSelectOption key={item.arm} value={item.arm}>
                 {item.arm}
               </NativeSelectOption>

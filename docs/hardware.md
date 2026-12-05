@@ -19,12 +19,15 @@ with an untransformed base at 50 Hz. Supply a compatible model for the
 configured arm geometry, set `[policy].onnx` to its path (or pass
 `--policy-onnx`), and make ONNX Runtime available on the station host. The
 adapter checks the model's observation, action, lead-law and geometry contract.
-The shared controller still limits the policy's joint targets, decides when a
-reach is complete, runs the safety checks and writes to the arm.
+The shared controller limits the policy's joint targets, derives tracking
+allowances from measured joint speeds, decides when a reach is complete, and
+runs the safety checks before writing to the arm.
 
 Profiles that set `controller = "policy"` must now name `[policy].kind`;
 add `kind = "so101_pose_v1"` to an existing `[policy]` table. Profiles that
 extend the bundled `so101-policy-settings` fragment already include it.
+Regenerate any saved controller JSON from the updated profile so its
+`policy.kind` is populated.
 
 Use the [policy settings profile](../profiles/so101-policy-settings.toml) as a
 starting point and check the policy's behavior on your setup before powered
@@ -40,7 +43,7 @@ metadata entries:
 | `action_mode` | `default_pose_offset`: target = offset + scale × action |
 | `action_offset_radians`, `action_scale_radians` | JSON lists of 5: the target's offset and positive scale |
 | `target_lead_static_radians`, `target_lead_following_seconds`, `target_lead_max_joint_speed` | The lead law the model was trained under: a target leads its measured joint by at most static + following × speed (speed capped at the maximum). It must equal the profile's `[tracking] static_margin_radians`, `following_lag_seconds` and `[policy] max_joint_speed`, the allowance the tracking guard grants every controller |
-| `target_lead_load_limited_radians` | Per joint, the furthest a target may lead its joint regardless of speed: the profile's `[effort] joint_effort_limits` divided by `reported_load_percent_per_radian_of_lead`, the lead at which the servo would report the effort trip. It must equal the station's |
+| `target_lead_load_limited_radians` | Per joint, the furthest a target may lead its joint regardless of speed: the profile's `[effort] joint_effort_limits` divided by `reported_load_percent_per_radian_of_lead`, the lead at which the servo would report the effort trip. It must equal the server's |
 | `observation_joint_offset` | JSON list of 5 joint offsets subtracted from observations |
 | `hardware`, `station_urdf_sha256` | Optional binding to one URDF; other arms are refused |
 
@@ -59,7 +62,7 @@ or universal servo tune. Keep the arm supported with torque off during setup,
 and keep a physical power cutoff accessible.
 
 1. Find the robot ID you used in [LeRobot's SO-101 setup](https://huggingface.co/docs/lerobot/en/so101).
-   By default, the station reads
+   By default, the server reads
    `~/.cache/huggingface/lerobot/calibration/robots/so_follower/<id>.json`
    using that ID. Identify the arm's serial port. Prefer a stable
    `/dev/serial/by-id/` path on Linux. On macOS, use the arm's `/dev/cu.*` device.
@@ -77,33 +80,33 @@ and keep a physical power cutoff accessible.
    joint_offsets_radians = [0.0, 0.0, 0.0, 0.0, 0.0]
    ```
 
-   The key `arm` is the station name you will see in state and use in clients.
+   The key `arm` is the server name you will see in state and use in clients.
    Use the same name in `arms`, `ports` and `calibration_ids`.
    This example models the original-scale TPU gripper, camera bracket and
    HBVCAM-W20217 V22 wrist camera supplied with our setup. For the stock rigid
    gripper without that camera assembly, use `extends = "so101"`.
 
-3. With the station stopped and torque off, apply and verify the servo gains
+3. With the server stopped and torque off, apply and verify the servo gains
    using your hardware setup tools. The pinned so101 runtime defines the gains
-   by joint, not the station profile. Station startup verifies the gains
+   by joint, not the robot profile. Server startup verifies the gains
    but does not write them. Recheck them after calibration.
 4. For a source checkout, build the media companion and choose the camera and
-   recording options in the [source station setup](install-from-source.md#start-the-station).
-   Start the station with your profile.
+   recording options in the [source robot setup](install-from-source.md#start-the-server).
+   Start the server with your profile.
 
    ```sh
    uv run cargo run -p hebbian-rua-server -- serve --profile "$HOME/.config/rua/so101.toml"
    ```
 
    With an installed wheel, follow the
-   [published station setup](getting-started.md#2-verify-manual-control) and use
+   [published robot setup](getting-started.md#2-verify-manual-control) and use
    `uv run rua serve` with the same `--profile` argument.
    Before enabling, move each joint gently with
    torque off and compare SDK measured joints and tool poses to the physical
    arm and bundled model. Verify signs, offsets, calibrated endpoints and gripper
    travel on this assembly. Check the configured model in the viewer before motion.
 
-Profile and calibration changes take effect after a station restart. Support
+Profile and calibration changes take effect after a server restart. Support
 and disable the arm before restarting. Calibrated endpoints define joint limits;
 the URDF supplies geometry. Neither establishes physical clearance or support.
 Back up profiles and calibration privately; never include them in the public repo.
@@ -115,7 +118,7 @@ limits to conceal poor tracking. The controller is soft real time and its
 collision checks only cover configured geometry, not unknown workspace objects.
 
 To estimate following lag, run the trace analyzer on a completed run's JSONL
-file. Single-arm stations write `controller-*-trace.jsonl` files under
+file. Single-arm servers write `controller-*-trace.jsonl` files under
 `traces/controller/` by default. Substitute the path to the completed run below.
 If you set `--trace-directory`, look there. Multi-arm runs use per-arm
 subdirectories.

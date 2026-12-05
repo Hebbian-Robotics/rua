@@ -171,6 +171,14 @@ class GeminiInteractionRobotTools:
             observation.revisions,
         )
 
+    @staticmethod
+    def tool_calls(response: Interaction) -> list[RobotToolCall]:
+        return [
+            RobotToolCall(call_id=step.id, name=step.name, arguments=step.arguments)
+            for step in response.steps or ()
+            if step.type == "function_call"
+        ]
+
     async def execute(
         self, response: Interaction, *, expected_revisions: Mapping[str, int]
     ) -> RobotToolTurn[StepParam]:
@@ -179,11 +187,7 @@ class GeminiInteractionRobotTools:
             raise ValueError(
                 f"Cannot execute an incomplete Gemini interaction: {response.status}"
             )
-        calls = [
-            RobotToolCall(call_id=step.id, name=step.name, arguments=step.arguments)
-            for step in response.steps or ()
-            if step.type == "function_call"
-        ]
+        calls = self.tool_calls(response)
         results = await self.robot.execute(calls, expected_revisions=expected_revisions)
         messages: list[StepParam] = [
             {

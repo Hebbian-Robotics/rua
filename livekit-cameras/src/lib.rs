@@ -3,4 +3,4 @@ pub mod error;
 pub mod parent_process;
 pub mod recorder;
 
-pub use recorder::follow_station;
+pub use recorder::follow_server;

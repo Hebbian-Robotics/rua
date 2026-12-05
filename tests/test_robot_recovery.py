@@ -4,12 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from hebbian_rua import RobotTools, StationClient
-from hebbian_rua.client.contract.station_api import ObservationRequest
+from hebbian_rua import RobotTools, RuaClient
+from hebbian_rua.client.contract.server_api import ObservationRequest
 from hebbian_rua.client.llm.recovery import capture_when_ready
-from hebbian_rua.client.station_types import LeaseLost
-from tests.fixture_station import ARM, running_station
-from tests.fixture_station_http import scripted_http_station, state_message
+from hebbian_rua.client.server_types import LeaseLost
+from tests.fixture_server import ARM, running_server
+from tests.fixture_server_http import scripted_http_server, state_message
 
 
 @pytest.mark.parametrize("revision_changes_during_capture", [True, False])
@@ -39,12 +39,12 @@ def test_recovery_discards_a_capture_from_an_old_arm_revision(
                 "missing_optional_cameras": [],
             }
 
-        async with scripted_http_station(
+        async with scripted_http_server(
             capture_observation=capture_observation
-        ) as station:
-            station.grant_lease.set()
+        ) as server:
+            server.grant_lease.set()
             async with (
-                StationClient(station.url) as client,
+                RuaClient(server.url) as client,
                 client.holding_lease("recovery test") as lease,
                 asyncio.timeout(5),
                 asyncio.TaskGroup() as tasks,
@@ -52,7 +52,7 @@ def test_recovery_discards_a_capture_from_an_old_arm_revision(
                 robot = RobotTools(client, lease, "follower", cameras=["wrist"])
 
                 async def publish_current_revision() -> None:
-                    await station.event("station", state_message(revision=1))
+                    await server.event("server", state_message(revision=1))
                     await client.wait_for_state(
                         lambda state: state.arms[0].revision == 1
                     )
@@ -85,18 +85,18 @@ def test_recovery_rejects_capture_for_arm_missing_from_live_state() -> None:
                 "missing_optional_cameras": [],
             }
 
-        async with scripted_http_station(
+        async with scripted_http_server(
             capture_observation=capture_observation
-        ) as station:
-            station.grant_lease.set()
+        ) as server:
+            server.grant_lease.set()
             async with (
-                StationClient(station.url) as client,
+                RuaClient(server.url) as client,
                 client.holding_lease("recovery test") as lease,
                 asyncio.timeout(5),
             ):
                 robot = RobotTools(client, lease, "former_arm")
                 with pytest.raises(
-                    ValueError, match="The station has no arm former_arm"
+                    ValueError, match="The server has no arm former_arm"
                 ):
                     await capture_when_ready(robot)
 
@@ -107,15 +107,15 @@ def test_recovery_rejects_capture_for_arm_missing_from_live_state() -> None:
 def test_waiting_for_observation_times_out_and_detects_lease_takeover(
     server_binary: Path,
 ) -> None:
-    with running_station(server_binary) as station:
+    with running_server(server_binary) as server:
 
         async def exercise() -> None:
             selection = ObservationRequest(
                 arms=[ARM], required_cameras=["unavailable_test_camera"]
             )
             async with (
-                StationClient(station.server) as client,
-                StationClient(station.server) as replacement,
+                RuaClient(server.server) as client,
+                RuaClient(server.server) as replacement,
                 client.holding_lease(
                     "observation wait", required_cameras=["unavailable_test_camera"]
                 ) as lease,

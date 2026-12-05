@@ -1,0 +1,289 @@
+import hashlib
+import json
+import shutil
+import sqlite3
+from argparse import ArgumentParser
+from collections.abc import Generator, Sequence
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import TextIO
+
+DATABASE_NAME = "history.sqlite3"
+MCAP_MAGIC = b"\x89MCAP0\r\n"
+
+ARCHIVE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS history_archive_artifacts (
+    name TEXT PRIMARY KEY NOT NULL,
+    relative_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL
+) STRICT;
+CREATE VIEW IF NOT EXISTS history_archive_recordings AS
+SELECT events.run_id, events.payload ->> '$.name' AS name,
+       events.payload ->> '$.captured_unix_nano' AS captured_unix_nano,
+       artifacts.relative_path, artifacts.sha256, artifacts.size_bytes
+FROM job_events events
+LEFT JOIN history_archive_artifacts artifacts
+    ON artifacts.name = events.payload ->> '$.name'
+WHERE events.kind = 'recording';
+CREATE VIEW IF NOT EXISTS history_archive_job_trace AS
+WITH submissions AS (
+    SELECT events.run_id,
+           events.payload ->> '$.operator.holder' AS operator,
+           events.payload ->> '$.trace_context.task_id' AS task_id,
+           events.payload ->> '$.trace_context.turn_id' AS turn_id,
+           events.payload ->> '$.trace_context.tool_call_id' AS tool_call_id
+    FROM job_events events
+    WHERE events.kind = 'submitted'
+), links AS (
+    SELECT submissions.*,
+           (SELECT event_id FROM agent_events turn WHERE turn.task_id = submissions.task_id
+              AND turn.payload ->> '$.event.kind' = 'model_turn'
+              AND turn.payload ->> '$.event.turn_id' = submissions.turn_id
+            ORDER BY sequence DESC LIMIT 1) AS model_event_id,
+           (SELECT event_id FROM agent_events result WHERE result.task_id = submissions.task_id
+              AND result.payload ->> '$.event.kind' = 'tool_result'
+              AND result.payload ->> '$.event.turn_id' = submissions.turn_id
+              AND result.payload ->> '$.event.tool_call_id' = submissions.tool_call_id
+            ORDER BY sequence DESC LIMIT 1) AS tool_result_event_id,
+           (SELECT event_id FROM agent_events outcome WHERE outcome.task_id = submissions.task_id
+              AND outcome.payload ->> '$.event.kind' = 'task_finished'
+            ORDER BY sequence DESC LIMIT 1) AS task_outcome_event_id
+    FROM submissions
+)
+SELECT links.*,
+       CASE
+           WHEN operator = 'manual' AND task_id IS NULL THEN 'manual'
+           WHEN task_id IS NULL THEN 'robot_only'
+           WHEN model_event_id IS NULL OR tool_result_event_id IS NULL
+                OR task_outcome_event_id IS NULL THEN 'partial'
+           ELSE 'linked'
+       END AS capture
+FROM links;
+"""
+
+
+class HistoryArchiveError(ValueError):
+    pass
+
+
+@contextmanager
+def _new_archive(destination: Path) -> Generator[None]:
+    destination.mkdir()
+    try:
+        yield
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
+
+
+def _read_history(directory: Path) -> sqlite3.Connection:
+    database = directory / DATABASE_NAME
+    if not database.is_file() or database.is_symlink():
+        raise HistoryArchiveError(f"History database unavailable at {database}")
+    return sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+
+
+def _snapshot(source: Path, destination: Path) -> None:
+    with (
+        closing(_read_history(source)) as history,
+        closing(sqlite3.connect(destination / DATABASE_NAME)) as snapshot,
+    ):
+        history.backup(snapshot)
+        snapshot.execute("PRAGMA journal_mode = DELETE")
+
+
+def _finalized_recording(directory: Path, name: str) -> Path | None:
+    if not name or name.startswith(".") or Path(name).name != name or "\\" in name:
+        raise HistoryArchiveError(f"Invalid recording name {name!r}")
+    recording_directory = directory / name
+    recording = recording_directory / "recording.mcap"
+    if (
+        recording_directory.is_symlink()
+        or recording.is_symlink()
+        or not recording.is_file()
+    ):
+        return None
+    with recording.open("rb") as archive:
+        if archive.read(len(MCAP_MAGIC)) != MCAP_MAGIC:
+            return None
+        if archive.seek(-len(MCAP_MAGIC), 2) < len(MCAP_MAGIC):
+            return None
+        return recording if archive.read() == MCAP_MAGIC else None
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as data:
+        return hashlib.file_digest(data, "sha256").hexdigest()
+
+
+def _copy_recordings(
+    history: sqlite3.Connection, sources: Sequence[Path], destination: Path
+) -> None:
+    history.executescript(ARCHIVE_SCHEMA)
+    # INVARIANT: Index only files materialized in this archive.
+    with history:
+        history.execute("DELETE FROM history_archive_artifacts")
+        for (name,) in history.execute(
+            "SELECT DISTINCT payload ->> '$.name' FROM job_events WHERE kind = 'recording'"
+        ):
+            if not isinstance(name, str):
+                raise HistoryArchiveError("Recording reference is missing its name")
+            _copy_recording(history, sources, destination, name)
+
+
+def _copy_recording(
+    history: sqlite3.Connection,
+    sources: Sequence[Path],
+    destination: Path,
+    name: str,
+) -> None:
+    target = destination / name / "recording.mcap"
+    digest: str | None = None
+    for source in sources:
+        recording = _finalized_recording(source, name)
+        if recording is None:
+            continue
+        if digest is None:
+            target.parent.mkdir()
+            shutil.copyfile(recording, target)
+            digest = _sha256(target)
+        elif digest != _sha256(recording):
+            raise HistoryArchiveError(f"Conflicting recording contents for {name}")
+    if digest is not None:
+        history.execute(
+            "INSERT INTO history_archive_artifacts VALUES (?, ?, ?, ?)",
+            (
+                name,
+                target.relative_to(destination).as_posix(),
+                digest,
+                target.stat().st_size,
+            ),
+        )
+
+
+def _merge_agent_events(target: sqlite3.Connection, source: sqlite3.Connection) -> None:
+    for event_id, task_id, received, payload in source.execute(
+        "SELECT event_id, task_id, received_unix_nano, payload "
+        "FROM agent_events ORDER BY sequence"
+    ):
+        existing = target.execute(
+            "SELECT task_id, payload FROM agent_events WHERE event_id = ?", (event_id,)
+        ).fetchone()
+        if existing is None:
+            target.execute(
+                "INSERT INTO agent_events (event_id, task_id, received_unix_nano, payload) "
+                "VALUES (?, ?, ?, ?)",
+                (event_id, task_id, received, payload),
+            )
+        elif existing != (task_id, payload):
+            raise HistoryArchiveError(f"Conflicting agent event ID {event_id}")
+
+
+def _merge_job_events(
+    target: sqlite3.Connection, source: sqlite3.Connection, run_id: str
+) -> None:
+    # CONSTRAINT: The per-run prefix survives repeated exports. Database row IDs are local.
+    event_query = (
+        "SELECT received_unix_nano, kind, payload FROM job_events "
+        "WHERE run_id = ? ORDER BY sequence"
+    )
+    existing = iter(target.execute(event_query, (run_id,)))
+    for event in source.execute(event_query, (run_id,)):
+        stored = next(existing, None)
+        if stored is None:
+            target.execute(
+                "INSERT INTO job_events (run_id, received_unix_nano, kind, payload) "
+                "VALUES (?, ?, ?, ?)",
+                (run_id, *event),
+            )
+        elif stored != event:
+            raise HistoryArchiveError(f"Conflicting event history for job run {run_id}")
+
+
+def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> None:
+    for run_id, instance_id, submitted in source.execute(
+        "SELECT run_id, server_instance_id, submitted_unix_nano FROM job_submissions"
+    ):
+        existing = target.execute(
+            "SELECT server_instance_id, submitted_unix_nano FROM job_submissions "
+            "WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if existing is None:
+            target.execute(
+                "INSERT INTO job_submissions VALUES (?, ?, ?)",
+                (run_id, instance_id, submitted),
+            )
+        elif existing != (instance_id, submitted):
+            raise HistoryArchiveError(f"Conflicting job run ID {run_id}")
+        _merge_job_events(target, source, run_id)
+
+
+def _join_non_null(separator: str, *values: str | None) -> str:
+    # CONSTRAINT: Python's SQLite can predate concat_ws, which the archive triggers use.
+    return separator.join(value for value in values if value is not None)
+
+
+def export_history(source: Path, destination: Path) -> None:
+    with _new_archive(destination):
+        _snapshot(source, destination)
+        with closing(sqlite3.connect(destination / DATABASE_NAME)) as history:
+            _copy_recordings(history, (source,), destination)
+
+
+def merge_history(sources: Sequence[Path], destination: Path) -> None:
+    if len(sources) < 2:
+        raise HistoryArchiveError("Provide at least two history archives")
+    with _new_archive(destination):
+        _snapshot(sources[0], destination)
+        with closing(sqlite3.connect(destination / DATABASE_NAME)) as target:
+            target.execute("PRAGMA foreign_keys = ON")
+            target.create_function("concat_ws", -1, _join_non_null, deterministic=True)
+            with target:
+                for directory in sources[1:]:
+                    with closing(_read_history(directory)) as source:
+                        source.execute("BEGIN")
+                        _merge_agent_events(target, source)
+                        _merge_job_runs(target, source)
+            _copy_recordings(target, sources, destination)
+
+
+def query_history(directory: Path, statement: str, output: TextIO) -> None:
+    with closing(_read_history(directory)) as history:
+        history.execute("PRAGMA query_only = ON")
+        history.row_factory = sqlite3.Row
+        for row in history.execute(statement):
+            print(json.dumps(dict(row)), file=output)
+
+
+def history_command(arguments: list[str], output: TextIO) -> None:
+    parser = ArgumentParser(
+        prog="rua history",
+        description="Portable, offline copies of server-owned history and its finalized recordings.",
+    )
+    commands = parser.add_subparsers(dest="action", required=True)
+    export = commands.add_parser(
+        "export", help="Export history from a recordings directory"
+    )
+    export.add_argument("recordings", type=Path)
+    export.add_argument("destination", type=Path)
+    merge = commands.add_parser("merge", help="Merge two or more exported archives")
+    merge.add_argument("destination", type=Path)
+    merge.add_argument("archives", type=Path, nargs="+")
+    query = commands.add_parser(
+        "query", help="Run a read-only SQL query against an archive"
+    )
+    query.add_argument("archive", type=Path)
+    query.add_argument("sql")
+    options = parser.parse_args(arguments)
+    try:
+        match options.action:
+            case "export":
+                export_history(options.recordings, options.destination)
+            case "merge":
+                merge_history(options.archives, options.destination)
+            case "query":
+                query_history(options.archive, options.sql, output)
+    except (HistoryArchiveError, OSError, sqlite3.Error) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")

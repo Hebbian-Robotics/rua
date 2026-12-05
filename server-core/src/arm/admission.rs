@@ -303,6 +303,16 @@ impl ArmCore {
                 quaternion,
                 stream_command_id,
             } => self.submit_stream_pose(position, quaternion, stream_command_id, now),
+            Command::FinishStream { stream_command_id } => {
+                let id = stream_command_id.as_str();
+                let stream = self
+                    .stream
+                    .as_mut()
+                    .filter(|stream| stream.command_id.as_str() == id)
+                    .ok_or_else(|| rejection(RejectionReason::StreamEnded, "Stream has ended"))?;
+                stream.finish_requested = true;
+                Ok(self.records[id].clone())
+            }
             Command::ReachPose {
                 label,
                 position,
@@ -814,6 +824,7 @@ impl ArmCore {
             command_id: record.command_id.clone(),
             goal,
             last_goal_at: now.instant,
+            finish_requested: false,
         });
         let job = Job::Stream {
             command_id: record.command_id.clone(),
@@ -831,7 +842,7 @@ impl ArmCore {
         let running = self
             .stream
             .as_mut()
-            .filter(|stream| stream.command_id.as_str() == id);
+            .filter(|stream| stream.command_id.as_str() == id && !stream.finish_requested);
         let Some(stream) = running else {
             let ended = self.records.get(id);
             let outcome = ended.and_then(CommandRecord::outcome).map_or_else(

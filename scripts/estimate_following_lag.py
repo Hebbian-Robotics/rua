@@ -1,6 +1,8 @@
 import argparse
+import gzip
 import itertools
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -81,14 +83,107 @@ def report_joint(traces: list[dict[str, np.ndarray]], joint: int) -> None:
     print(f"  cross-correlation delay per run: {np.round(delays, 3)} s")
 
 
+def report_timing(path: Path, deadline_ms: float | None) -> None:
+    phase_fields = {
+        "Actual cycle interval": "actualCycleSeconds",
+        "Feedback read": "feedbackReadSeconds",
+        "Policy inference": "policyInferenceSeconds",
+        "Command write": "commandWriteSeconds",
+    }
+    timing_samples: dict[str, list[float]] = {label: [] for label in phase_fields}
+    timestamp_intervals: list[float] = []
+    recorded_rows = missing_rows = 0
+    previous_cycle: int | None = None
+    previous_seconds: float | None = None
+    open_trace = gzip.open if path.suffix == ".gz" else open
+    with open_trace(path, "rt", encoding="utf-8") as trace:
+        for line_number, line in enumerate(trace, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                cycle = row["cycle"]
+                seconds = row["seconds"]
+                if previous_cycle is not None and previous_seconds is not None:
+                    gap = cycle - previous_cycle
+                    if gap <= 0:
+                        raise ValueError("cycle numbers must increase")
+                    missing_rows += gap - 1
+                    if gap == 1:
+                        timestamp_intervals.append(seconds - previous_seconds)
+                previous_cycle, previous_seconds = cycle, seconds
+                timings = row.get("timings") or {}
+                for label, field in phase_fields.items():
+                    if field in timings:
+                        timing_samples[label].append(timings[field])
+                recorded_rows += 1
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                raise ValueError(f"line {line_number}: {error}") from error
+
+    if not recorded_rows:
+        raise ValueError("expected at least one recorded cycle")
+    print(
+        f"{path}: {recorded_rows} recorded cycles, {missing_rows} missing between rows"
+    )
+    # WHY: Older traces can estimate intervals from row timestamps. A timestamp
+    # gap across missing rows spans multiple cycles and cannot be used.
+    if not timing_samples["Actual cycle interval"]:
+        timing_samples["Interval from adjacent timestamps"] = timestamp_intervals
+    for label, samples in timing_samples.items():
+        if not samples:
+            continue
+        median, p95, p99, maximum = np.percentile(samples, [50, 95, 99, 100]) * 1000
+        print(
+            f"  {label}: p50 {median:.3f} ms, p95 {p95:.3f} ms, "
+            f"p99 {p99:.3f} ms, max {maximum:.3f} ms ({len(samples)} samples)"
+        )
+    if deadline_ms is not None:
+        actual_intervals = timing_samples["Actual cycle interval"]
+        if actual_intervals:
+            overruns = sum(
+                interval > deadline_ms / 1000 for interval in actual_intervals
+            )
+            print(
+                f"  Actual intervals over {deadline_ms:g} ms: "
+                f"{overruns}/{len(actual_intervals)}"
+            )
+        else:
+            print(
+                "  Deadline comparison unavailable without recorded actual intervals."
+            )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Estimate joint lag from controller traces."
+        description="Estimate joint lag or summarize cycle timing from controller traces."
     )
     parser.add_argument(
         "traces", type=Path, nargs="+", help="Completed JSONL trace files"
     )
+    parser.add_argument(
+        "--timing",
+        action="store_true",
+        help="Summarize cycle timing from JSONL or JSONL.gz",
+    )
+    parser.add_argument(
+        "--deadline-ms",
+        type=float,
+        help="Compare actual cycle intervals to this deadline",
+    )
     arguments = parser.parse_args()
+    if arguments.deadline_ms is not None and (
+        not arguments.timing
+        or not math.isfinite(arguments.deadline_ms)
+        or arguments.deadline_ms <= 0
+    ):
+        parser.error("--deadline-ms requires --timing and a positive, finite deadline")
+    if arguments.timing:
+        for trace_path in arguments.traces:
+            try:
+                report_timing(trace_path, arguments.deadline_ms)
+            except (OSError, EOFError, ValueError) as error:
+                parser.error(f"{trace_path}: {error}")
+        raise SystemExit(0)
     loaded = []
     for trace_path in arguments.traces:
         try:

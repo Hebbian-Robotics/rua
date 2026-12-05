@@ -49,13 +49,13 @@ try {
   writeFileSync(
     join(consumerDirectory, "consumer.mjs"),
     `import assert from "node:assert/strict";
-import { createStationConnection, apiSchemas } from "hebbian-rua";
+import { createRuaClient, apiSchemas } from "hebbian-rua";
 assert.ok(import.meta.resolve("hebbian-rua").endsWith("/dist/index.js"));
-assert.equal(typeof createStationConnection, "function");
-assert.ok(apiSchemas.shape.StationState);
-const stationUrl = process.env.RUA_PACKAGE_CHECK_STATION;
-if (stationUrl) {
-  const connection = createStationConnection(stationUrl, "agent");
+assert.equal(typeof createRuaClient, "function");
+assert.ok(apiSchemas.shape.RobotState);
+const serverUrl = process.env.RUA_PACKAGE_CHECK_SERVER;
+if (serverUrl) {
+  const connection = createRuaClient(serverUrl, "agent");
   try {
     connection.start();
     const state = await connection.state();
@@ -76,7 +76,7 @@ if (stationUrl) {
     } finally {
       await lease.return();
     }
-    const recording = await fetch(new URL("/recording/enabled", stationUrl));
+    const recording = await fetch(new URL("/recording/enabled", serverUrl));
     assert.equal(await recording.json(), false);
   } finally {
     connection.close();
@@ -91,9 +91,9 @@ if (stationUrl) {
   });
   writeFileSync(
     join(consumerDirectory, "consumer.mts"),
-    `import { createStationConnection, type StationState } from "hebbian-rua";
-const connection = createStationConnection("http://127.0.0.1:8792", "agent");
-const state: Promise<StationState> = connection.state();
+    `import { createRuaClient, type RobotState } from "hebbian-rua";
+const connection = createRuaClient("http://127.0.0.1:8792", "agent");
+const state: Promise<RobotState> = connection.state();
 void state;
 `,
   );

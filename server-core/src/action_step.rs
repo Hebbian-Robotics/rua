@@ -101,6 +101,7 @@ impl PreparedArmAction {
             | Command::ClearFault
             | Command::Shutdown
             | Command::StreamJoints { .. }
+            | Command::FinishStream { .. }
             | Command::StreamPose { .. }) => SingleCommandRoute::Direct(other),
         }
     }

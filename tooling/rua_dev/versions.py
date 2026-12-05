@@ -6,7 +6,7 @@ from pathlib import Path
 def check_release_versions(repository: Path, *, tag: str | None = None) -> None:
     manifests = {
         "rua": ("pyproject.toml", "project"),
-        "server": ("station/Cargo.toml", "package"),
+        "server": ("server/Cargo.toml", "package"),
         "server-core": ("server-core/Cargo.toml", "package"),
         "media": ("livekit-cameras/Cargo.toml", "package"),
         "python-bindings": ("python-bindings/Cargo.toml", "package"),

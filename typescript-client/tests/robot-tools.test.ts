@@ -5,31 +5,31 @@ import {
   angularDegrees,
   angularRadians,
   createRobotTools,
-  createStationConnection,
-  filterSequenceActions,
+  createRuaClient,
+  filterJobActions,
   jointRadians,
   positionMetres,
 } from "../src/index.js";
 import { parseRobotToolCall } from "../src/robot-tool-input.js";
-import { fakeLease } from "./station-fakes.js";
+import { fakeLease } from "./server-fakes.js";
 
-const connection = createStationConnection("http://localhost", "agent");
+const connection = createRuaClient("http://localhost", "agent");
 const robot = createRobotTools({
   tools: [
-    "action_sequence",
+    "run_job",
     "preview_pose",
     "move_arms",
     "set_arm_gripper",
     "rehome",
     "stop",
-    "observe",
+    "observe_robot",
   ],
   connection,
   lease: fakeLease(),
   arm: "follower",
 });
 
-test("public SDK units produce the same station inputs", () => {
+test("public SDK units produce the same server inputs", () => {
   expect(positionMetres([200, -100, 50], "mm")).toEqual([0.2, -0.1, 0.05]);
   expect(positionMetres([0.2, -0.1, 0.05], "m")).toEqual([0.2, -0.1, 0.05]);
   expect(angularRadians(90, "deg")).toBeCloseTo(Math.PI / 2);
@@ -37,7 +37,7 @@ test("public SDK units produce the same station inputs", () => {
   expect(jointRadians([90, -180], "deg")).toEqual([Math.PI / 2, -Math.PI]);
 });
 
-test("tool input units match the station contract", () => {
+test("tool input units match the server contract", () => {
   const fixture = JSON.parse(
     readFileSync(
       new URL("../../tests/fixtures/model-input-units.json", import.meta.url),
@@ -48,14 +48,14 @@ test("tool input units match the station contract", () => {
     { id: "units", name: "move_arms", arguments: fixture.arguments },
     {
       arm: "position",
-      sequenceScope: { kind: "single" },
-      sequenceActions: new Set(),
+      jobScope: { kind: "single" },
+      jobActions: new Set(),
       availableToolNames: new Map([["move_arms", "move_arms"]]),
     },
   );
   expect(parsed).toMatchObject({
     kind: "message",
-    message: { kind: "move_arms", command: fixture.station_command },
+    message: { kind: "move_arms", command: fixture.server_command },
   });
 });
 
@@ -63,7 +63,7 @@ test("timed sequences convert angles and retain waypoint and goal seconds", () =
   const parsed = parseRobotToolCall(
     {
       id: "timed-move",
-      name: "action_sequence",
+      name: "run_job",
       arguments: {
         steps: [
           {
@@ -81,16 +81,16 @@ test("timed sequences convert angles and retain waypoint and goal seconds", () =
     },
     {
       arm: "follower",
-      sequenceScope: { kind: "single" },
-      sequenceActions: new Set(["joints"]),
-      availableToolNames: new Map([["action_sequence", "action_sequence"]]),
+      jobScope: { kind: "single" },
+      jobActions: new Set(["joints"]),
+      availableToolNames: new Map([["run_job", "run_job"]]),
     },
   );
   expect(parsed).toMatchObject({
     kind: "message",
     message: {
-      kind: "start_action_sequence",
-      action_sequence: {
+      kind: "start_job",
+      job: {
         steps: [
           {
             arms: {
@@ -112,7 +112,7 @@ test("timed sequences convert angles and retain waypoint and goal seconds", () =
   });
 });
 
-test("pose previews convert degree-based joint caps to station units", () => {
+test("pose previews convert degree-based joint caps to server units", () => {
   const parsed = parseRobotToolCall(
     {
       id: "preview-caps",
@@ -131,8 +131,8 @@ test("pose previews convert degree-based joint caps to station units", () => {
     },
     {
       arm: "follower",
-      sequenceScope: { kind: "single" },
-      sequenceActions: new Set(),
+      jobScope: { kind: "single" },
+      jobActions: new Set(),
       availableToolNames: new Map([["preview_pose", "preview_pose"]]),
     },
   );
@@ -152,7 +152,7 @@ test("pose previews convert degree-based joint caps to station units", () => {
 
 test("model tools return invalid inputs as errors to the model", async () => {
   const results = await robot.execute([
-    { id: "1", name: "action_sequence", arguments: { steps: [] } },
+    { id: "1", name: "run_job", arguments: { steps: [] } },
     {
       id: "2",
       name: "set_arm_gripper",
@@ -175,23 +175,23 @@ test.each([
 ] as const)(
   "classifies a $reason refusal for the model",
   async ({ reason, halt, interrupted }) => {
-    const connection = createStationConnection("http://station", "agent");
+    const connection = createRuaClient("http://server", "agent");
     const lease = fakeLease({
       runCommand: async () => ({
         status: "refused",
         reason,
-        detail: "The station refused the command",
+        detail: "The server refused the command",
       }),
     });
     const robot = createRobotTools({
       tools: [
-        "action_sequence",
+        "run_job",
         "preview_pose",
         "move_arms",
         "set_arm_gripper",
         "rehome",
         "stop",
-        "observe",
+        "observe_robot",
       ],
       connection,
       lease,
@@ -242,13 +242,13 @@ test("concise views match the shared examples", async () => {
     ),
   ) as {
     name: string;
-    keep_station_context: boolean;
+    keep_server_context: boolean;
     input: unknown;
     concise: unknown;
     expected: unknown;
   }[];
   for (const fixture of fixtures) {
-    const options = { keepStationContext: fixture.keep_station_context };
+    const options = { keepServerContext: fixture.keep_server_context };
     expect(conciseOutput(fixture.input, options), fixture.name).toEqual(
       fixture.concise,
     );
@@ -274,17 +274,17 @@ test("group outcomes match the shared examples", async () => {
     expected_status: string;
   }[];
   for (const example of examples) {
-    const connection = createStationConnection("http://station", "agent");
+    const connection = createRuaClient("http://server", "agent");
     const record = apiSchemas.shape.CommandRecord.parse(example.record);
     const robot = createRobotTools({
       tools: [
-        "action_sequence",
+        "run_job",
         "preview_pose",
         "move_arms",
         "set_arm_gripper",
         "rehome",
         "stop",
-        "observe",
+        "observe_robot",
       ],
       connection,
       lease: fakeLease({
@@ -327,7 +327,7 @@ test("group outcomes match the shared examples", async () => {
 });
 
 test("tool calls run concurrently and results retain input order", async () => {
-  const connection = createStationConnection("http://station", "agent");
+  const connection = createRuaClient("http://server", "agent");
   const started: number[] = [];
   let releaseFirst: (() => void) | undefined;
   const firstFinished = new Promise<void>((resolve) => {
@@ -347,13 +347,13 @@ test("tool calls run concurrently and results retain input order", async () => {
   });
   const robot = createRobotTools({
     tools: [
-      "action_sequence",
+      "run_job",
       "preview_pose",
       "move_arms",
       "set_arm_gripper",
       "rehome",
       "stop",
-      "observe",
+      "observe_robot",
     ],
     connection,
     lease,
@@ -385,24 +385,23 @@ test("single-arm pose/gripper specialization hides and rejects joint targets and
   });
   const specialized = original
     .mapTools((capabilities) => capabilities.toReversed())
-    .mapTools(filterSequenceActions((action) => action !== "joints"));
+    .mapTools(filterJobActions((action) => action !== "joints"));
   expect(specialized.tools.map((tool) => tool.name)).toEqual([
-    "observe",
+    "observe_robot",
     "stop",
     "preview_pose",
-    "action_sequence",
+    "run_job",
   ]);
   expect(
     JSON.stringify(
-      original.tools.find((tool) => tool.name === "action_sequence")
-        ?.parameters,
+      original.tools.find((tool) => tool.name === "run_job")?.parameters,
     ),
   ).toContain("joints_degrees");
   expect(
     specialized.tools.find((tool) => tool.name === "preview_pose")?.description,
   ).toBe("Preview poses before moving");
   const schema = specialized.tools.find(
-    (tool) => tool.name === "action_sequence",
+    (tool) => tool.name === "run_job",
   )?.parameters;
   expect(JSON.stringify(schema)).toContain("position_mm");
   expect(JSON.stringify(schema)).not.toContain("joints_degrees");
@@ -410,7 +409,7 @@ test("single-arm pose/gripper specialization hides and rejects joint targets and
   const [hiddenJoint, standalone] = await specialized.execute([
     {
       id: "joint",
-      name: "action_sequence",
+      name: "run_job",
       arguments: { steps: [{ goal: { joints_degrees: [0, 0, 0, 0, 0] } }] },
     },
     {

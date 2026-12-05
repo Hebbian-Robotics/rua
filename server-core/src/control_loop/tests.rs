@@ -62,7 +62,7 @@ fn a_policy_must_remain_still_for_the_whole_settle_dwell() {
 }
 #[test]
 fn the_selected_policy_refuses_an_arm_it_was_not_made_for_before_loading_a_network() {
-    let policy_config = |joint_count: usize, frequency_hertz: f64| {
+    let policy_input = |joint_count: usize, frequency_hertz: f64| {
         let mut config = config().into_input();
         config.joint_count = joint_count;
         config.lower_limits = vec![-2.0; joint_count];
@@ -70,9 +70,33 @@ fn the_selected_policy_refuses_an_arm_it_was_not_made_for_before_loading_a_netwo
         config.joint_effort_limits = vec![10.0; joint_count];
         config.policy = Some(policy_settings());
         config.frequency_hertz = frequency_hertz;
-        ControllerConfig::try_from(config)
+        config.driven_joints = crate::so101::SO101_JOINT_NAMES
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        config
     };
+    let policy_config =
+        |joint_count, rate| ControllerConfig::try_from(policy_input(joint_count, rate));
     policy_config(5, 50.0).unwrap();
+    let mut reordered = policy_input(5, 50.0);
+    reordered.driven_joints.swap(0, 1);
+    let wrong_order = ControllerConfig::try_from(reordered).unwrap_err();
+    assert!(
+        wrong_order.to_string().contains("joint order"),
+        "{wrong_order:#}"
+    );
+    let mut transformed = policy_input(5, 50.0);
+    transformed.base_pose = Some(hebbian_contracts::BasePose {
+        position_meters: [0.0, 0.0, 0.1],
+        yaw_radians: 0.0,
+    });
+    let wrong_base = ControllerConfig::try_from(transformed).unwrap_err();
+    assert!(
+        wrong_base.to_string().contains("untransformed base"),
+        "{wrong_base:#}"
+    );
+
     let wrong_rate = policy_config(5, 60.0).unwrap_err();
     assert!(wrong_rate.to_string().contains("50 Hz"), "{wrong_rate:#}");
     let wrong_joint_count = policy_config(6, 50.0).unwrap_err();

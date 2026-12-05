@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.92"
 authors = ["Hebbian Robotics"]
 license = "MIT"
-description = "Robot control, profile resolution, and station HTTP services."
+description = "Robot control, profile resolution, and server HTTP services."
 publish = false
 
 [dependencies]
@@ -36,6 +36,7 @@ tokio-util = { version = "0.7.20", features = ["io"] }
 toml = "0.9.12"
 urdf-rs = "0.10.0"
 uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
 tempfile = "3"

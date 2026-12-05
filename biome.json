@@ -105,7 +105,7 @@
                   {
                     "group": [
                       "**/examples/**",
-                      "**/station/**",
+                      "**/server/**",
                       "**/server-core/**",
                       "**/tooling/**",
                       "@/**"
@@ -121,7 +121,7 @@
     },
     {
       "includes": [
-        "typescript-client/src/station-types.ts",
+        "typescript-client/src/server-types.ts",
         "typescript-client/src/tool-catalog.ts",
         "typescript-client/src/robot-tool-input.ts",
         "typescript-client/src/robot-tool-types.ts",
@@ -143,14 +143,14 @@
                       "!./generated/api-schemas.js",
                       "!./generated/arm-commands.js",
                       "!./generated/robot-tools.js",
-                      "!./station-types.js",
+                      "!./server-types.js",
                       "!./robot-tool-types.js",
                       "!./response-format.js",
                       "!./output-format.js",
                       "!./tool-catalog.js",
                       "!./robot-tool-input.js"
                     ],
-                    "message": "Tool transformations and data types must stay independent of live execution. Pass data in; perform station and camera operations in adapters."
+                    "message": "Tool transformations and data types must stay independent of live execution. Pass data in; perform server and camera operations in adapters."
                   }
                 ]
               }
@@ -159,7 +159,7 @@
               "level": "error",
               "options": {
                 "deniedGlobals": {
-                  "fetch": "Pass station data into transformations; perform network requests in adapters.",
+                  "fetch": "Pass server data into transformations; perform network requests in adapters.",
                   "WebSocket": "Keep live connections in adapters, outside tool transformations."
                 }
               }

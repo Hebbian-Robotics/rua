@@ -15,9 +15,9 @@ from hebbian_rua.client.llm.tool_catalog import (
     create_robot_tool_catalog,
 )
 from hebbian_rua.client.llm.types import RobotToolCall, RobotToolResult, RobotToolSpec
-from hebbian_rua.client.station_client import Lease, StationClient
-from tests.fixture_station import ARM
-from tests.fixture_station_http import scripted_http_station
+from hebbian_rua.client.rua_client import Lease, RuaClient
+from tests.fixture_server import ARM
+from tests.fixture_server_http import scripted_http_server
 
 # CONSTRAINT: The JSON Schema keywords the tools use today, all accepted by the Anthropic,
 # OpenAI and Gemini APIs. A new keyword fails here, so someone checks it against
@@ -80,10 +80,10 @@ def robot() -> Iterator[RobotTools]:
     runner = asyncio.Runner()
     stack = AsyncExitStack()
 
-    async def acquire() -> tuple[StationClient, Lease]:
-        station = await stack.enter_async_context(scripted_http_station())
-        station.grant_lease.set()
-        client = await stack.enter_async_context(StationClient(station.url))
+    async def acquire() -> tuple[RuaClient, Lease]:
+        server = await stack.enter_async_context(scripted_http_server())
+        server.grant_lease.set()
+        client = await stack.enter_async_context(RuaClient(server.url))
         lease = await stack.enter_async_context(client.holding_lease("model tools"))
         return client, lease
 
@@ -94,13 +94,13 @@ def robot() -> Iterator[RobotTools]:
         ARM,
         configuration=RobotToolConfiguration(
             tools=(
-                "action_sequence",
+                "run_job",
                 "preview_pose",
                 "move_arms",
                 "set_arm_gripper",
                 "rehome",
                 "stop",
-                "observe",
+                "observe_robot",
             )
         ),
     )
@@ -115,7 +115,7 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
                 RobotToolCall("unknown", "fly", {}),
                 RobotToolCall(
                     "invalid",
-                    "action_sequence",
+                    "run_job",
                     {
                         "steps": [
                             {"goal": {"kind": "pose", "position_mm": [200, 0, 50]}}
@@ -166,7 +166,7 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
 
 def test_custom_description_is_scoped_to_one_model_tool_view(robot: RobotTools) -> None:
     customized = RobotTools(
-        robot.station,
+        robot.server,
         robot.lease,
         ARM,
         descriptions={"set_arm_gripper": "Close the inspection gripper"},
@@ -215,15 +215,13 @@ def test_concise_views_match_the_shared_examples() -> None:
         (Path(__file__).parent / "fixtures/model-concise.json").read_text()
     )
     for fixture in fixtures:
-        keep_station_context = fixture["keep_station_context"]
+        keep_server_context = fixture["keep_server_context"]
         assert (
-            concise_output(fixture["input"], keep_station_context=keep_station_context)
+            concise_output(fixture["input"], keep_server_context=keep_server_context)
             == fixture["concise"]
         ), fixture["name"]
         assert (
-            concise_response(
-                fixture["input"], keep_station_context=keep_station_context
-            )
+            concise_response(fixture["input"], keep_server_context=keep_server_context)
             == fixture["expected"]
         ), fixture["name"]
 
@@ -296,30 +294,28 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
     robot: RobotTools,
 ) -> None:
     from hebbian_rua.client.llm.tool_catalog import (
-        NamedArmSequence,
+        NamedArmJob,
         default_robot_tool_mapping,
-        filter_sequence_actions,
+        filter_job_actions,
     )
 
     specialized = (
         robot.map_tools(default_robot_tool_mapping)
         .map_tools(reversed)
-        .map_tools(filter_sequence_actions(lambda action: action != "joints"))
+        .map_tools(filter_job_actions(lambda action: action != "joints"))
     )
     assert [tool.name for tool in specialized.tools] == [
-        "observe",
+        "observe_robot",
         "stop",
         "preview_pose",
-        "action_sequence",
+        "run_job",
     ]
     original_schema = next(
-        tool.parameters_schema for tool in robot.tools if tool.name == "action_sequence"
+        tool.parameters_schema for tool in robot.tools if tool.name == "run_job"
     )
     assert "joints_degrees" in json.dumps(original_schema)
     schema = next(
-        tool.parameters_schema
-        for tool in specialized.tools
-        if tool.name == "action_sequence"
+        tool.parameters_schema for tool in specialized.tools if tool.name == "run_job"
     )
     fields = schema
     for field in ("properties", "steps", "items", "properties"):
@@ -336,7 +332,7 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
     for call in (
         RobotToolCall(
             "hidden",
-            "action_sequence",
+            "run_job",
             {"steps": [{"goal": {"joints_degrees": [0, 0, 0, 0, 0]}}]},
         ),
         RobotToolCall("standalone", "set_arm_gripper", {"arm": ARM, "opening": 0.5}),
@@ -345,19 +341,19 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
         assert result.is_error
         assert "not available" in result.text
     named = RobotTools(
-        robot.station,
+        robot.server,
         robot.lease,
         ARM,
         configuration=RobotToolConfiguration(
-            sequence_actions=frozenset({"gripper"}),
-            sequence_scope=NamedArmSequence(("left", "right")),
+            job_actions=frozenset({"gripper"}),
+            job_scope=NamedArmJob(("left", "right")),
         ),
     )
     result = asyncio.run(
         named.execute_one(
             RobotToolCall(
                 "unknown-arm",
-                "action_sequence",
+                "run_job",
                 {"steps": [{"arms": {"other": {"gripper_opening": 0.5}}}]},
             )
         )
@@ -382,7 +378,7 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
             },
         ),
         ("set_arm_gripper", {"arm": "arm", "opening": True}),
-        ("action_sequence", {"steps": [{"gripper_opening": True}]}),
+        ("run_job", {"steps": [{"gripper_opening": True}]}),
     ],
 )
 def test_model_motion_inputs_reject_booleans(

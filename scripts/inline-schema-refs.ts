@@ -110,8 +110,8 @@ function requireNullableFields(node: Json): Json {
 
 const SENT_BY_CONTROLLER = new Set([
   "ServerMessage",
-  "ActionSequenceRecord",
-  "StationState",
+  "JobRun",
+  "RobotState",
   "CommandRecord",
   "LiveRun",
 ]);

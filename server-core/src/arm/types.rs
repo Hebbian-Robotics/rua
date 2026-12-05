@@ -146,6 +146,7 @@ pub(super) struct HeldStreamGoal {
     pub(super) command_id: hebbian_contracts::CommandId,
     pub(super) goal: StreamGoal,
     pub(super) last_goal_at: Instant,
+    pub(super) finish_requested: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

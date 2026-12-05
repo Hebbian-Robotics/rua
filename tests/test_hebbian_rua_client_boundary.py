@@ -9,6 +9,7 @@ DISTRIBUTION_DIRECTORY = ROOT
 PACKAGE_DIRECTORY = ROOT / "hebbian_rua/client"
 OWN_PACKAGE = "hebbian_rua"
 ALLOWED_THIRD_PARTY = {
+    "opentelemetry": "opentelemetry-api",
     "pydantic": "pydantic",
     "dotenv": "python-dotenv",
 }
@@ -74,7 +75,7 @@ def test_the_declared_dependencies_are_exactly_what_the_client_may_import() -> N
 def test_importing_the_client_loads_no_robot_solver_or_video_stack() -> None:
     # WHY: A fresh interpreter: this process has long since imported everything.
     script = (
-        "import sys, hebbian_rua.client, hebbian_rua.client.station_client\n"
+        "import sys, hebbian_rua.client, hebbian_rua.client.rua_client\n"
         "import hebbian_rua.client.llm\n"
         f"print(','.join(m for m in {HEAVY_MODULES!r} if m in sys.modules))"
     )

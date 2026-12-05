@@ -7,9 +7,9 @@ import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
 import {
   recordingStatusSchema,
-  type RecordingStatus as StationRecordingStatus,
+  type RecordingStatus as ServerRecordingStatus,
 } from "../../../shared/recording-status-schema.js";
-import { stationJson } from "../../api.js";
+import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 import type { Run } from "../../run-logic.js";
 
@@ -21,13 +21,13 @@ export function useControlRecording(recordWithControl: boolean) {
     useQuery({
       queryKey: ["recording-enabled"],
       queryFn: async () =>
-        z.boolean().parse(await stationJson("/api/recording/enabled")),
+        z.boolean().parse(await serverJson("/api/recording/enabled")),
       retry: false,
     }).data ?? false;
   const status = useQuery({
     queryKey: recordingStatusKey,
-    queryFn: async (): Promise<StationRecordingStatus> =>
-      recordingStatusSchema.parse(await stationJson("/api/recording/status")),
+    queryFn: async (): Promise<ServerRecordingStatus> =>
+      recordingStatusSchema.parse(await serverJson("/api/recording/status")),
     refetchInterval: 3000,
     refetchIntervalInBackground: true,
     retry: false,
@@ -40,11 +40,11 @@ export function useControlRecording(recordWithControl: boolean) {
   const change = useMutation({
     mutationFn: async (action: "start" | "stop") => {
       if (action === "stop") {
-        await stationJson("/api/recording/stop", { method: "POST" });
+        await serverJson("/api/recording/stop", { method: "POST" });
       } else {
         const recordingName = z
           .string()
-          .parse(await stationJson("/api/recording/start", { method: "POST" }));
+          .parse(await serverJson("/api/recording/start", { method: "POST" }));
         await queryClient.cancelQueries({ queryKey: recordingStatusKey });
         queryClient.setQueryData(recordingStatusKey, {
           state: "recording",

@@ -1,4 +1,4 @@
-import type { StationState, TraceContext } from "./station-types.js";
+import type { RobotState, TraceContext } from "./server-types.js";
 
 export interface RobotToolCall {
   id: string;
@@ -9,7 +9,7 @@ export interface RobotToolCall {
 export interface RobotToolResult {
   call: RobotToolCall;
   text: string;
-  /** Complete payload in original station units and precision. */
+  /** Complete payload in original server units and precision. */
   data: unknown;
   /** Selected model text parsed as JSON when possible. */
   readonly modelData: unknown;
@@ -18,12 +18,12 @@ export interface RobotToolResult {
   interrupted: boolean;
   /** Images explicitly requested by an observe call, labelled for model messages. */
   cameras?: Record<string, Uint8Array>;
-  sequenceImages?: SequenceImageHistory;
+  jobImages?: JobImageHistory;
 }
 
 export interface RobotObservation {
-  /** Complete station state in original units and precision. */
-  data: StationState;
+  /** Complete server state in original units and precision. */
+  data: RobotState;
   text: string;
   cameras: Record<string, Uint8Array>;
   /** Each arm's revision when observed; commands carry it as `expected_revision`. */
@@ -37,16 +37,22 @@ export interface ObservationText {
 }
 
 /**
- * Runs one tool call. `run` takes the W3C trace context its station commands
+ * Runs one tool call. `run` takes the W3C trace context its server commands
  * should be parented to; a loop uses this to put each call in a span.
  */
 export type ToolCallWrapper = (
   call: RobotToolCall,
-  run: (traceContext?: TraceContext) => Promise<RobotToolResult>,
+  run: (
+    traceContext?: TraceContext,
+    historyContext?: Pick<
+      import("./rua-client.js").JobTraceContext,
+      "task_id" | "turn_id"
+    >,
+  ) => Promise<RobotToolResult>,
 ) => Promise<RobotToolResult>;
 
-/** A camera sample retrieved during a model action sequence; timing is measured at the station. */
-export interface SequenceImage {
+/** A camera sample retrieved during a model job; timing is measured at the server. */
+export interface JobImage {
   camera: string;
   jpeg: Uint8Array;
   retrievedBetweenUnixSeconds: readonly [number, number];
@@ -54,10 +60,10 @@ export interface SequenceImage {
   boundary: "start" | "motion" | "step" | "end";
 }
 
-/** Bounded visual evidence, independent of station recording and motion outcomes. */
-export interface SequenceImageHistory {
+/** Bounded visual evidence, independent of server recording and motion outcomes. */
+export interface JobImageHistory {
   callId: string;
-  images: readonly SequenceImage[];
+  images: readonly JobImage[];
   missedSamples: number;
   truncated: boolean;
 }

@@ -3,10 +3,10 @@ import json
 import subprocess
 from pathlib import Path
 
-from tests.fixture_station import (
+from tests.fixture_server import (
     REPOSITORY_ROOT,
-    station_process,
-    wait_until_station_live,
+    server_process,
+    wait_until_server_live,
 )
 
 
@@ -21,14 +21,14 @@ def test_cli_pulls_same_named_traces_by_id_and_with_pull_all(
         arm_directory.mkdir(parents=True)
         (arm_directory / trace_name).write_bytes(payload)
 
-    with station_process(
+    with server_process(
         server_binary,
         "--trace-directory",
         str(trace_directory),
         profile=REPOSITORY_ROOT / "examples/mujoco_sim/profiles/bimanual.toml",
-    ) as station:
-        server = station.http_server()
-        wait_until_station_live(server)
+    ) as server:
+        server = server.http_server()
+        wait_until_server_live(server)
 
         def run_trace_command(*arguments: str) -> str:
             result = subprocess.run(

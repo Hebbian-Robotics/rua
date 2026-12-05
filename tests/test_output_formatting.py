@@ -9,7 +9,7 @@ from hebbian_rua import (
     select_output_cameras,
     summarize_output,
 )
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     Achieved,
     Checkpoint,
     CommandCompletion,

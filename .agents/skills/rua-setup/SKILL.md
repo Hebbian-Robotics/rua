@@ -6,10 +6,10 @@ description: Set up a physical SO-101 arm with RUA, cameras, and the browser vie
 # Set up a physical arm with RUA
 
 Help the user get a physical SO-101 running with a matching published RUA
-station and checkout. Default to the browser viewer; use the coding-agent CLI
+server and checkout. Default to the browser viewer; use the coding-agent CLI
 or another supported example if requested. Use the checkout's
 `docs/getting-started.md`, `docs/so101-calibration.md`, `docs/cameras.md`, and
-`docs/recording.md` for release-specific details. The station host must be macOS
+`docs/recording.md` for release-specific details. The server host must be macOS
 or Ubuntu; on Windows follow `docs/windows-wsl.md` and verify USB access in
 Ubuntu. Ask the user to connect hardware and enter credentials privately.
 
@@ -27,13 +27,13 @@ and examples. If there is already a checkout, verify its remote and preserve its
 changes; use a separate checkout if switching versions would affect work. If
 not, clone `https://github.com/Hebbian-Robotics/rua.git`.
 
-Use the example commit and published station version listed under **Check out
+Use the example commit and published server version listed under **Check out
 the examples** in `docs/getting-started.md` on the default branch. Check out
 that commit in a clean checkout and set `rua_version` to the documented package
 version. Verify the wheel with `uvx --from "hebbian-rua==$rua_version" rua serve --help`. If the
 commit or wheel is unavailable, use a published wheel and a checkout whose
 example manifests and lockfiles pin that version. Use the same wheel version
-for station and CLI commands.
+for server and CLI commands.
 
 ## Find the arm configuration
 
@@ -67,7 +67,7 @@ the user perform the physical steps. Save their arm's configuration in their
 own registry, not the shared checkout, and rerun discovery. Diagnose invalid
 entries and USB failures before proceeding.
 
-## Prepare and start the station
+## Prepare and start the server
 
 Ask which camera and recording features the user wants. For LiveKit, follow
 `docs/cameras.md`: install the LiveKit CLI and have the user authenticate or
@@ -86,7 +86,7 @@ checkout's `.agents/skills/rua-cli/SKILL.md` for operation.
 Start `uvx --from "hebbian-rua==$rua_version" rua serve` from the checkout root,
 adding `--so101-config-directory "$arm_config_directory"` for the verified
 shared registry or the appropriate option for a custom registry. Use the camera
-and recording options from the matching release's guides. Keep the station
+and recording options from the matching release's guides. Keep the server
 running. If the wrist camera is not detected, inspect
 `uvx --from "hebbian-rua==$rua_version" rua camera-devices` and configure the
 reported device as documented.
@@ -95,7 +95,7 @@ reported device as documented.
 
 Run `uvx --from "hebbian-rua==$rua_version" rua status --camera wrist`, using
 the configured camera name if different. Allow for startup and retry briefly.
-Check that the station responds, arm feedback is fresh, and the camera returns
+Check that the server responds, arm feedback is fresh, and the camera returns
 a frame. When LiveKit is configured, also verify it reports connected and video
 published; a successful exit alone does not establish publication. Diagnose
 and rerun failed checks. Report unavailable features separately when using the
@@ -108,7 +108,7 @@ and enter any API key locally. Point to the matching getting-started guide for
 checking the physical arm against the 3D model and enabling Agent mode. Suggest
 “Describe what you can observe. Keep the arm and gripper still.” as the first
 task, and explain that the agent can still command motion and needs supervision.
-For the CLI, point to the bundled CLI skill and the same stationary first task.
+For the CLI, point to the bundled CLI skill and the same serverary first task.
 
 Show where to inspect activity, how to record and replay if configured, and how
 to add a phone camera if LiveKit is available. Point to the examples and

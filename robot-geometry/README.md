@@ -2,7 +2,7 @@
 
 Internal Rust package for URDF loading, serial-chain forward and inverse
 kinematics, collision hull queries and lowest-point calculations. It has no
-station, hardware-driver, profile or control-loop dependencies.
+server, hardware-driver, profile or control-loop dependencies.
 
 `Robot::load` reads geometry and an ordered list of driven revolute joints.
 `Robot::serial_chain` builds a tool chain; `IkSolver::new` takes that chain,

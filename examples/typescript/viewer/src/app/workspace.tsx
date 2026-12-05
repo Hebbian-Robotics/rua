@@ -1,4 +1,4 @@
-import type { LiveRun, StationState } from "hebbian-rua";
+import type { LiveRun, RobotState } from "hebbian-rua";
 import { commandPlan, commandWasLimited } from "hebbian-rua";
 import { BotIcon, HandIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import {
@@ -26,6 +26,7 @@ import { ArmControl } from "../features/control/arm-control.js";
 import { controlModeLockReason } from "../features/control/control-mode.js";
 import { ControllerRecovery } from "../features/control/controller-recovery.js";
 import { ManualControl } from "../features/control/manual-control.js";
+import { HistoryPanel } from "../features/history/history-panel.js";
 import {
   RobotScene,
   type SceneProjection,
@@ -41,8 +42,8 @@ import {
   type ViewerNavigationLink,
   ViewerShell,
 } from "../shared/navigation.js";
-import { useStationState } from "../use-station-state.js";
-import { stationConnection } from "../viewer-connection.js";
+import { useServerState } from "../use-server-state.js";
+import { serverConnection } from "../viewer-connection.js";
 import "./ui.css";
 import "./workspace.css";
 
@@ -56,7 +57,7 @@ const CONTROL_MODE_KEY = "hebbian-viewer-control-mode:v1";
 const EMPTY_SPANS: LiveRun["spans"] = [];
 const noSeek = (): void => {};
 
-function RecoveryControls({ state }: { state: StationState | null }) {
+function RecoveryControls({ state }: { state: RobotState | null }) {
   const [messages, setMessages] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<string | null>(null);
   async function recover(armName: string): Promise<void> {
@@ -176,7 +177,7 @@ export function WorkspaceApp({
   });
   const [selectedArm, setSelectedArm] = useState("");
   const [telemetryOpen, setTelemetryOpen] = useState(false);
-  const { stationState, connected } = useStationState();
+  const { serverState, connected } = useServerState();
   const [liveRun, setLiveRun] = useState<LiveRun | null>(null);
   const [currentTime, setCurrentTime] = useState(() => Date.now() / 1000);
   const [target, setTarget] = useState<Position | null>(null);
@@ -203,7 +204,7 @@ export function WorkspaceApp({
   const { run, setRun } = agent;
   const runActive = isRunActive(run);
   const controlModeLocked = controlModeLockReason(
-    connected ? (stationState?.arms ?? []) : [],
+    connected ? (serverState?.arms ?? []) : [],
     startingRun || runActive,
     changingArmPower,
   );
@@ -211,7 +212,7 @@ export function WorkspaceApp({
   useEffect(() => {
     if (canSwitchMode) void manualLease.returnLease();
   }, [canSwitchMode]);
-  const armNames = stationState?.arms.map((arm) => arm.arm) ?? [];
+  const armNames = serverState?.arms.map((arm) => arm.arm) ?? [];
   const armName = armNames.includes(selectedArm)
     ? selectedArm
     : (armNames[0] ?? "");
@@ -246,8 +247,8 @@ export function WorkspaceApp({
     [setProjection],
   );
   useEffect(() => {
-    const unsubscribeRun = stationConnection.onRun(setLiveRun);
-    stationConnection.start();
+    const unsubscribeRun = serverConnection.onRun(setLiveRun);
+    serverConnection.start();
     const interval = setInterval(() => setCurrentTime(Date.now() / 1000), 1000);
     const onHashChange = () => {
       navigatedWithinViewer.current = true;
@@ -286,8 +287,8 @@ export function WorkspaceApp({
     if (
       value === controlMode ||
       controlModeLockReason(
-        stationConnection.isConnected()
-          ? (stationConnection.getState()?.arms ?? [])
+        serverConnection.isConnected()
+          ? (serverConnection.getState()?.arms ?? [])
           : [],
         startingRun || runActive,
         changingArmPower,
@@ -315,7 +316,7 @@ export function WorkspaceApp({
       stopFollowing();
       await manualLease.returnLease();
       if (beforeAgentStart) await beforeAgentStart();
-      const controller = stationState?.arms.find(
+      const controller = serverState?.arms.find(
         ({ arm }) => arm === request.arm,
       )?.controller;
       setRun(
@@ -368,7 +369,7 @@ export function WorkspaceApp({
         <ArmControl
           stopControl={stopControl}
           stopFeedback={stopFeedback}
-          stationState={connected ? stationState : null}
+          serverState={connected ? serverState : null}
           armName={armName}
           onSelectArm={(name) => {
             stopFollowing();
@@ -382,7 +383,7 @@ export function WorkspaceApp({
               !(
                 run?.phase.state === "stopping" &&
                 connected &&
-                stationState?.lease === null
+                serverState?.lease === null
               ))
           }
           manualSelected={controlMode === "manual"}
@@ -394,7 +395,7 @@ export function WorkspaceApp({
       )}
     >
       <ControllerRecovery />
-      <RecoveryControls state={connected ? stationState : null} />
+      <RecoveryControls state={connected ? serverState : null} />
       <main
         ref={workspacePage}
         hidden={page !== "workspace"}
@@ -469,10 +470,10 @@ export function WorkspaceApp({
                   <div className="grid gap-1">
                     <h3>Local camera</h3>
                     <p className="m-0 text-sm text-muted-foreground">
-                      Plug the wrist camera into the station laptop. The station
+                      Plug the wrist camera into the server laptop. The server
                       detects the arm’s registered wrist camera automatically.
                       To use a different camera, run{" "}
-                      <code>rua camera-devices</code> on the station and pass{" "}
+                      <code>rua camera-devices</code> on the RUA server and pass{" "}
                       <code>--camera wrist=DEVICE</code> at startup.
                     </p>
                   </div>
@@ -492,14 +493,14 @@ export function WorkspaceApp({
                 <Alert role="status" variant="destructive">
                   <TriangleAlertIcon aria-hidden="true" />
                   <p className="m-0">
-                    <strong>Local camera fallback.</strong> The station was
+                    <strong>Local camera fallback.</strong> The server was
                     started with <code>--local-only-no-remote-cameras</code>,
                     which is only for when LiveKit is unavailable. Prefer
                     LiveKit whenever possible: set <code>LIVEKIT_URL</code>,{" "}
                     <code>LIVEKIT_API_KEY</code>, and{" "}
-                    <code>LIVEKIT_API_SECRET</code> on the station for LiveKit
-                    Cloud or a local <code>livekit-server</code>, then restart
-                    it without that flag.
+                    <code>LIVEKIT_API_SECRET</code> on the RUA server for
+                    LiveKit Cloud or a local <code>livekit-server</code>, then
+                    restart it without that flag.
                   </p>
                 </Alert>
               )}
@@ -517,9 +518,9 @@ export function WorkspaceApp({
             </section>
             <RobotScene
               colorScheme={colorScheme}
-              jointNames={stationState?.joint_names ?? []}
+              jointNames={serverState?.joint_names ?? []}
               arms={
-                stationState?.arms.map((arm) => ({
+                serverState?.arms.map((arm) => ({
                   arm: arm.arm,
                   basePose: arm.base_pose,
                   measuredJoints: arm.measured_joints,
@@ -534,7 +535,7 @@ export function WorkspaceApp({
               showCommanded={preferences.showCommandedJoints}
               target={target}
               projection={projection}
-              surfaceGuard={stationState?.surface_guard ?? null}
+              surfaceGuard={serverState?.surface_guard ?? null}
               onTargetChange={setTarget}
               onTargetDrag={setDragging}
               onProjectionValidityChange={onProjectionValidityChange}
@@ -615,7 +616,7 @@ export function WorkspaceApp({
                     heading.scrollIntoView({ block: "start" });
                   }
                 }}
-                stationState={connected ? stationState : null}
+                serverState={connected ? serverState : null}
                 cameraNames={cameraNames}
               />
             </div>
@@ -627,7 +628,7 @@ export function WorkspaceApp({
                   armName={armName}
                   changingArmPower={changingArmPower}
                   active={controlMode === "manual"}
-                  stationState={stationState}
+                  serverState={serverState}
                   target={target}
                   setTarget={setTarget}
                   projection={projection}
@@ -643,7 +644,7 @@ export function WorkspaceApp({
                 />
               ) : (
                 <p className="manual-unavailable">
-                  Connect to the station to use manual controls.
+                  Connect to the RUA server to use manual controls.
                 </p>
               )}
             </div>
@@ -679,13 +680,14 @@ export function WorkspaceApp({
             live
           />
         </details>
+        <HistoryPanel />
       </main>
       {page === "settings" && (
         <SettingsPage
           focusOnMount={navigatedWithinViewer.current}
           preferences={preferences}
           update={updatePreferences}
-          arms={connected ? (stationState?.arms ?? null) : null}
+          arms={connected ? (serverState?.arms ?? null) : null}
           agent={agent}
           section={settingsSection}
         />

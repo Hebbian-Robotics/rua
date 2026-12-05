@@ -1,12 +1,12 @@
 import {
   type CommandAnswer,
-  type Lease,
   type LeaseAnswer,
   LeaseHeldElsewhereError,
   type LeaseStatus,
 } from "hebbian-rua";
 import { test } from "vitest";
 import { createManualLease } from "../src/manual-lease.js";
+import type { ViewerLease } from "../src/viewer-connection.js";
 
 const holder: LeaseStatus = {
   holder: "manual",
@@ -25,13 +25,12 @@ function fakeConnection() {
   let returns = 0;
   const endedListeners: Array<() => void> = [];
   const sent: string[] = [];
-  function answered(): Lease {
+  function answered(): ViewerLease {
     if (state.answer instanceof Error) throw state.answer;
     if (state.answer.kind !== "granted")
       throw new LeaseHeldElsewhereError(state.answer);
     return {
       leaseSeconds: state.answer.lease_seconds,
-      status: state.answer.status,
       return: async () => {
         returns += 1;
       },
@@ -39,7 +38,10 @@ function fakeConnection() {
         sent.push(arm);
         return state.commandAnswer;
       },
-    } as unknown as Lease;
+      rehome: async () => state.commandAnswer,
+      updateStreamGoal: async () => state.commandAnswer,
+      finishStream: async () => state.commandAnswer,
+    };
   }
   const state: { answer: LeaseAnswer | Error; commandAnswer: CommandAnswer } = {
     answer: {
@@ -86,7 +88,7 @@ test("a granted lease is held, announced once and returned on request", async ()
   assert(lease.holdsLease() && changes === 1, "Held, and announced once");
   assert(
     fake.claims[0] === lease.label,
-    "The station receives the viewer label",
+    "The server receives the viewer label",
   );
 
   await lease.returnLease();
@@ -122,12 +124,12 @@ test("a refused or unreachable acquire holds nothing", async () => {
   const failed = await lease.acquire();
   assert(
     failed.kind === "failed" && failed.message.includes("network down"),
-    "An unreachable station is a failure with the reason",
+    "An unreachable server is a failure with the reason",
   );
   assert(!lease.holdsLease(), "Nothing was granted");
 });
 
-test("the lease ends when the station says so or a command is refused for it", async () => {
+test("the lease ends when the server says so or a command is refused for it", async () => {
   const fake = fakeConnection();
   const lease = createManualLease(fake.connection);
   await lease.acquire();

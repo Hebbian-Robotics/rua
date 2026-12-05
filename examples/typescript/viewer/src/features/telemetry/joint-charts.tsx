@@ -1,9 +1,9 @@
 import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
-import { commandPlan, commandWasLimited, type StationState } from "hebbian-rua";
+import { commandPlan, commandWasLimited, type RobotState } from "hebbian-rua";
 import { radiansToDegrees } from "../../shared/measurements.js";
-import { stationConnection } from "../../viewer-connection.js";
+import { serverConnection } from "../../viewer-connection.js";
 import type { StateTrack } from "./state-track.js";
 
 const JOINT_TICK_INCREMENTS = [15, 30, 45, 90, 180].map(
@@ -310,7 +310,7 @@ export function JointCharts({
 
 function appendState(
   track: StateTrack | null,
-  state: StationState,
+  state: RobotState,
   now: number,
 ): StateTrack {
   const compatible =
@@ -377,7 +377,7 @@ export const LiveTelemetry = memo(function LiveTelemetry({
   const lastSample = useRef(0);
   useEffect(
     () =>
-      stationConnection.onState((state) => {
+      serverConnection.onState((state) => {
         const now = Date.now() / 1000;
         if (now - lastSample.current < 0.1) return;
         lastSample.current = now;

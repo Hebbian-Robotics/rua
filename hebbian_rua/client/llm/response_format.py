@@ -1,4 +1,4 @@
-"""Readable model responses; station records retain their original SI values."""
+"""Readable model responses; server records retain their original SI values."""
 
 import json
 from collections.abc import Collection
@@ -7,11 +7,11 @@ from typing import Literal
 
 from hebbian_rua.bindings import ToolDisposition, _native
 from hebbian_rua.client.llm.types import (
+    JobImageHistory,
     ModelContent,
     RobotOutput,
     RobotToolCall,
     RobotToolResult,
-    SequenceImageHistory,
 )
 
 concise_response = _native.concise_response
@@ -32,15 +32,13 @@ def select_output_cameras(output: RobotOutput, names: Collection[str]) -> RobotO
     return replace(
         output,
         cameras={name: jpeg for name, jpeg in output.cameras.items() if name in names},
-        sequence_images=replace(
-            output.sequence_images,
+        job_images=replace(
+            output.job_images,
             images=[
-                image
-                for image in output.sequence_images.images
-                if image.camera in names
+                image for image in output.job_images.images if image.camera in names
             ],
         )
-        if output.sequence_images is not None
+        if output.job_images is not None
         else None,
         camera_intervals={
             name: interval
@@ -61,11 +59,11 @@ def render_output(
         else json.dumps(data, separators=(",", ":") if units == "model" else None)
     )
     cameras = {}
-    if output.sequence_images is not None:
-        history = output.sequence_images
+    if output.job_images is not None:
+        history = output.job_images
         for index, image in enumerate(history.images):
             label = (
-                f"Sequence {history.call_id} image {index + 1}: {image.camera}, "
+                f"Job run {history.call_id} image {index + 1}: {image.camera}, "
                 f"+{image.elapsed_seconds:.3f}s, {image.boundary}; "
                 f"retrieved {image.retrieved_between_unix_seconds} Unix seconds"
             )
@@ -99,7 +97,7 @@ def render_output(
 
 
 def default_formatter(output: RobotOutput) -> ModelContent:
-    """A concise model view; full station data remains on the result/observation."""
+    """A concise model view; full server data remains on the result/observation."""
     return render_output(summarize_output(output))
 
 
@@ -114,7 +112,7 @@ def result_from_data(
     *,
     disposition: ToolDisposition,
     cameras: dict[str, bytes] | None = None,
-    sequence_images: SequenceImageHistory | None = None,
+    job_images: JobImageHistory | None = None,
     observed_revisions: dict[str, int] | None = None,
 ) -> RobotToolResult:
     """Retain a full result alongside its default model view and control flags."""
@@ -124,7 +122,7 @@ def result_from_data(
             data,
             call=call,
             cameras=cameras or {},
-            sequence_images=sequence_images,
+            job_images=job_images,
         )
     )
     return RobotToolResult(
@@ -135,6 +133,6 @@ def result_from_data(
         interrupted=disposition == "interrupted",
         data=data,
         cameras=content.cameras,
-        sequence_images=sequence_images,
+        job_images=job_images,
         observed_revisions=observed_revisions,
     )

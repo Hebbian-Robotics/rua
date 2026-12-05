@@ -6,9 +6,14 @@ import {
   type ToolCallWrapper,
 } from "hebbian-rua";
 import { z } from "zod";
-import { type RunEnvironment, reportEvent } from "./environment.js";
+import {
+  type RunEnvironment,
+  reportEvent,
+  saveHistory,
+} from "./environment.js";
 import {
   FINISH_TOOL,
+  type FinishInput,
   finishInputSchema,
   isMemoryTool,
   type MemoryToolName,
@@ -181,8 +186,8 @@ function tracedCall(
 }
 
 type BatchOutcome = { results: RobotToolResult[] } & (
-  | { kind: "finished"; reason: string }
-  | { kind: "observe" }
+  | { kind: "finished"; finish: FinishInput }
+  | { kind: "observe_robot" }
   | { kind: "continue" }
 );
 
@@ -190,10 +195,11 @@ export async function runToolBatch(
   environment: RunEnvironment,
   calls: readonly RobotToolCall[],
   revisions: Record<string, number>,
+  turnId: string,
 ): Promise<BatchOutcome> {
   const plan = planToolBatch(calls);
   let results: RobotToolResult[];
-  let finish: string | null = null;
+  let finish: FinishInput | null = null;
   if (plan.kind === "reject_finish") {
     results = calls.map((call) =>
       createAgentToolResult(
@@ -212,7 +218,7 @@ export async function runToolBatch(
           : invalidInput(call, parsed.error),
       ),
     ];
-    if (parsed.success) finish = parsed.data.reason;
+    if (parsed.success) finish = parsed.data;
   } else {
     const resultsByCallIndex = new Map<number, RobotToolResult>();
     for (const { index, call } of plan.memoryCalls) {
@@ -224,7 +230,12 @@ export async function runToolBatch(
       );
     }
     const wrap: ToolCallWrapper = (call, run) =>
-      tracedCall(environment, call, (span) => run(traceContextForSpan(span)));
+      tracedCall(environment, call, (span) =>
+        run(traceContextForSpan(span), {
+          task_id: environment.taskId,
+          turn_id: turnId,
+        }),
+      );
     const robotCalls = plan.robotCalls.map(({ call }) => call);
     if (new Set(robotCalls.map((call) => call.id)).size !== robotCalls.length)
       throw new Error("Robot tool call IDs must be unique within a batch");
@@ -247,29 +258,54 @@ export async function runToolBatch(
       return result;
     });
   }
-  for (const result of results)
-    reportEvent(environment.connection, {
-      type: "tool_result",
-      result: wireResult(result),
-    });
-  if (finish !== null) return { kind: "finished", reason: finish, results };
+  await saveToolResults(environment, turnId, results);
+  if (finish !== null) return { kind: "finished", finish, results };
   if (
     plan.kind === "run" &&
     plan.robotCalls.some(({ call }) => needsObservationAfter(call))
   )
-    return { kind: "observe", results };
+    return { kind: "observe_robot", results };
   return { kind: "continue", results };
+}
+
+export async function saveToolResults(
+  environment: RunEnvironment,
+  turnId: string,
+  results: readonly RobotToolResult[],
+): Promise<void> {
+  for (const result of results) {
+    const wire = wireResult(result);
+    reportEvent(environment.connection, {
+      type: "tool_result",
+      result: wire,
+    });
+    await saveHistory(environment, {
+      kind: "tool_result",
+      turn_id: turnId,
+      tool_call_id: result.call.id,
+      result: {
+        ...wire,
+        data: result.data,
+        cameras: Object.fromEntries(
+          Object.entries(result.cameras ?? {}).map(([name, jpeg]) => [
+            name,
+            Buffer.from(jpeg).toString("base64"),
+          ]),
+        ),
+      },
+    });
+  }
 }
 
 function needsObservationAfter(call: RobotToolCall): boolean {
   if (call.name === "preview_pose") return false;
   const argumentsValue = call.arguments;
   const historyOnly =
-    call.name === "observe" &&
+    call.name === "observe_robot" &&
     typeof argumentsValue === "object" &&
     argumentsValue !== null &&
     "source" in argumentsValue &&
-    argumentsValue.source === "last_sequence";
+    argumentsValue.source === "last_job_run";
   return !historyOnly;
 }
 

@@ -3,7 +3,7 @@ import {
   type CommandAnswer,
   type Lease,
   LeaseHeldElsewhereError,
-  type StationCommand,
+  type RobotCommand,
 } from "hebbian-rua";
 import {
   type AcquireOutcome,
@@ -11,24 +11,27 @@ import {
   newManualLabel,
 } from "./control-logic.js";
 import { errorMessage } from "./errors.js";
-import { stationConnection, type ViewerLease } from "./viewer-connection.js";
+import { serverConnection, type ViewerLease } from "./viewer-connection.js";
 
 export interface ManualLease {
   readonly label: string;
+  readonly demonstrationLabel: string;
   holdsLease(): boolean;
 
   acquire(): Promise<AcquireOutcome>;
 
   returnLease(): Promise<void>;
+  setDemonstrationLabel(label: string): void;
 
   send(
     arm: string,
-    command: StationCommand,
+    command: RobotCommand,
     signal?: AbortSignal,
     operationId?: string,
   ): Promise<CommandAnswer>;
 
   updateStreamGoal: Lease["updateStreamGoal"];
+  finishStream: Lease["finishStream"];
 
   rehome(arm: string, signal: AbortSignal): Promise<CommandAnswer>;
 
@@ -36,7 +39,7 @@ export interface ManualLease {
 }
 
 export function createManualLease(
-  connection: Pick<typeof stationConnection, "acquireLease" | "onLeaseLost">,
+  connection: Pick<typeof serverConnection, "acquireLease" | "onLeaseLost">,
   randomHex: () => string = () =>
     Math.floor(Math.random() * 0x10000)
       .toString(16)
@@ -45,6 +48,7 @@ export function createManualLease(
   const label = newManualLabel(randomHex());
   let held = false;
   let current: ViewerLease | null = null;
+  let demonstrationLabel = "";
   let returningLease: Promise<void> | null = null;
   const listeners = new Set<() => void>();
 
@@ -75,7 +79,7 @@ export function createManualLease(
         }
         return {
           kind: "failed",
-          message: `Could not reach the station: ${errorMessage(error)}`,
+          message: `Could not reach the server: ${errorMessage(error)}`,
         };
       }
     },
@@ -94,21 +98,24 @@ export function createManualLease(
       setHeld(false);
       return returningLease;
     },
+    get demonstrationLabel() {
+      return demonstrationLabel;
+    },
+    setDemonstrationLabel(label) {
+      demonstrationLabel = label;
+    },
     async send(
       arm: string,
-      command: StationCommand,
+      command: RobotCommand,
       signal?: AbortSignal,
       operationId?: string,
     ): Promise<CommandAnswer> {
       if (current === null) throw new Error("Manual control is not connected");
-      const answer = await current.sendCommand(
-        arm,
-        command,
-        undefined,
-        undefined,
+      const answer = await current.sendCommand(arm, command, {
         signal,
         operationId,
-      );
+        demonstrationLabel: demonstrationLabel.trim() || undefined,
+      });
       if (isLeaseHeldElsewhere(answer)) setHeld(false);
       return answer;
     },
@@ -118,9 +125,18 @@ export function createManualLease(
       if (isLeaseHeldElsewhere(answer)) setHeld(false);
       return answer;
     },
+    async finishStream(operationId, signal) {
+      if (current === null) throw new Error("Manual control is not connected");
+      const answer = await current.finishStream(operationId, signal);
+      if (isLeaseHeldElsewhere(answer)) setHeld(false);
+      return answer;
+    },
     async rehome(arm: string, signal: AbortSignal): Promise<CommandAnswer> {
       if (current === null) throw new Error("Manual control is not connected");
-      const answer = await current.arm(arm, { signal }).rehome();
+      const answer = await current.rehome(arm, {
+        signal,
+        demonstrationLabel: demonstrationLabel.trim() || undefined,
+      });
       if (isLeaseHeldElsewhere(answer)) setHeld(false);
       return answer;
     },
@@ -133,11 +149,11 @@ export function createManualLease(
   };
 }
 
-export const manualLease: ManualLease = createManualLease(stationConnection);
+export const manualLease: ManualLease = createManualLease(serverConnection);
 
 export function sendArmCommand(
   arm: string,
-  command: StationCommand,
+  command: RobotCommand,
   lease: ManualLease = manualLease,
 ): Promise<CommandAnswer> {
   return lease.send(arm, command);
@@ -154,5 +170,5 @@ export function armMotion(
 }
 
 export function armControl(arm: string) {
-  return stationConnection.arm(arm, { waitForOutcome: false });
+  return serverConnection.arm(arm, { waitForOutcome: false });
 }
