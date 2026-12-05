@@ -485,6 +485,26 @@
     ]
   },
   {
+    "name": "tonic-prost",
+    "version": "0.14.9",
+    "repository": "https://github.com/grpc/grpc-rust",
+    "commit": "4c0f455c264fe2ec9f9ab5d0cc7fd2824d5daf70",
+    "directory": "sources/grpc-rust-4c0f455c264f",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
+    "name": "tonic-prost-build",
+    "version": "0.14.9",
+    "repository": "https://github.com/grpc/grpc-rust",
+    "commit": "4c0f455c264fe2ec9f9ab5d0cc7fd2824d5daf70",
+    "directory": "sources/grpc-rust-4c0f455c264f",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
     "name": "v4l2-sys-mit",
     "version": "0.3.0",
     "repository": "https://github.com/raymanfx/libv4l-rs",

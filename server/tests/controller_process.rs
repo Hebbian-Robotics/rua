@@ -87,6 +87,17 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
     };
     let mut server = socket;
     let instance = child.0.instance();
+    let timed_connection = server.duplicate().unwrap();
+    let (finished, watch_test) = std::sync::mpsc::channel::<()>();
+    let watchdog = thread::spawn(move || {
+        if watch_test.recv_timeout(Duration::from_secs(5)).is_err() {
+            let _ = timed_connection.close();
+        }
+    });
+    assert!(matches!(
+        server.receive_message(instance).unwrap(),
+        ControllerMessage::Ready
+    ));
     loop {
         if matches!(server.receive_message(instance).unwrap(), ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ArmMode::Disabled))
         {
@@ -124,6 +135,8 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
         assert!(Instant::now() < deadline, "controller did not enable");
     }
     server.close().unwrap();
+    let _ = finished.send(());
+    watchdog.join().unwrap();
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
             assert!(!status.success());

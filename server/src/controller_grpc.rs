@@ -418,3 +418,85 @@ pub async fn connect_controller(
         .into_inner();
     Ok(GrpcConnection::new(incoming, outgoing, instance))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_stream::wrappers::TcpListenerStream;
+    use tonic::transport::{Endpoint, Server};
+    use wire::controller_link_server::ControllerLinkServer;
+
+    #[tokio::test]
+    async fn a_station_only_accepts_its_assigned_controller() -> anyhow::Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
+        let arm = String::from("arm");
+        let credential = uuid::Uuid::new_v4().to_string();
+        let (ingress, accepted) = ControllerIngress::new(
+            credential.clone(),
+            ControllerAssignment::Provisioned,
+            [arm.clone()].into(),
+        );
+        let listener_task = tokio::spawn(
+            Server::builder()
+                .add_service(ControllerLinkServer::new(ingress))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        let instance = ControllerInstanceId([1; 16]);
+        let cases = [
+            (
+                "other credential",
+                arm.clone(),
+                tonic::Code::Unauthenticated,
+            ),
+            (
+                credential.as_str(),
+                "other_arm".into(),
+                tonic::Code::PermissionDenied,
+            ),
+        ];
+        for (credential, arm, expected) in cases {
+            let refused =
+                connect_controller(endpoint.clone(), credential, instance, vec![arm]).await;
+            assert_eq!(
+                refused
+                    .err()
+                    .and_then(|error| error.downcast::<Status>().ok())
+                    .map(|status| status.code()),
+                Some(expected)
+            );
+            assert!(matches!(
+                accepted.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ));
+        }
+        let controller =
+            connect_controller(endpoint.clone(), &credential, instance, vec![arm.clone()]).await?;
+        let session = accepted.try_recv()?;
+        assert_eq!(session.instance(), instance);
+
+        let replacement = ControllerInstanceId([2; 16]);
+        let refused = connect_controller(
+            endpoint.clone(),
+            &credential,
+            replacement,
+            vec![arm.clone()],
+        )
+        .await;
+        assert_eq!(
+            refused
+                .err()
+                .and_then(|error| error.downcast::<Status>().ok())
+                .map(|status| status.code()),
+            Some(tonic::Code::AlreadyExists)
+        );
+        session.close()?;
+        drop(session);
+        drop(controller);
+        let _replacement =
+            connect_controller(endpoint, &credential, replacement, vec![arm]).await?;
+        assert_eq!(accepted.try_recv()?.instance(), replacement);
+        listener_task.abort();
+        Ok(())
+    }
+}
