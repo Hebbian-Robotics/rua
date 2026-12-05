@@ -57,6 +57,10 @@ Run `uv run agent_quickstart.py --help` for arm, camera, server, and model
 options. See [Write your own loop](../../docs/write-your-own-loop.md) and
 [Model output](../../docs/model-output.md) when adapting the example.
 
+For an authenticated RUA gateway, set `HEBBIAN_RUA_SERVER_URL` to its HTTPS
+URL and `HEBBIAN_RUA_BEARER_TOKEN` to the team key in the environment or
+`.env`. The agent quickstart passes the token to the SDK.
+
 The agent continues each run using OpenAI Responses, Claude Message Threads,
 or Gemini Interactions. Each provider holds the conversation history. Subsequent
 turns send the new tool results and observations. The Claude SDK can replay

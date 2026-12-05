@@ -16,7 +16,11 @@ class Telemetry:
 
 class NativeRuaClient:
     def __init__(
-        self, server: str, media_server: str, run_after: int | None = None
+        self,
+        server: str,
+        media_server: str,
+        run_after: int | None = None,
+        bearer_token: str | None = None,
     ) -> None: ...
     def close(self) -> None: ...
     def telemetry(self) -> Telemetry: ...

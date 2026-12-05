@@ -868,7 +868,11 @@ async def main(
         span_context = span.get_span_context()
         if span_context.is_valid:
             print(f"Trace ID: {span_context.trace_id:032x}", file=sys.stderr)
-        async with RuaClient(server, media_server=media_server) as client:
+        async with RuaClient(
+            server,
+            media_server=media_server,
+            bearer_token=os.environ.get("HEBBIAN_RUA_BEARER_TOKEN"),
+        ) as client:
             try:
                 arm_name = await client.resolve_arm_name(arm)
             except ValueError as error:
