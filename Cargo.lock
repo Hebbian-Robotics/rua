@@ -1473,6 +1473,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dotenvy",
+ "h2",
  "hdrhistogram",
  "hebbian-rua",
  "hebbian-rua-contracts",

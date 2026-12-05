@@ -8,7 +8,7 @@ pub mod wire {
     tonic::include_proto!("rua.controller.v1");
 }
 
-use std::io;
+use std::{error::Error, io};
 
 use hebbian_rua_core::controller_transport::{
     ControllerEvent, ControllerMessage, ControllerRequestId,
@@ -199,9 +199,25 @@ fn disconnected() -> io::Error {
 fn stream_error(error: Status) -> io::Error {
     let kind = match error.code() {
         tonic::Code::Cancelled | tonic::Code::Unavailable => io::ErrorKind::BrokenPipe,
-        _ => io::ErrorKind::InvalidData,
+        _ => transport_io_kind(&error).unwrap_or(io::ErrorKind::InvalidData),
     };
     io::Error::new(kind, error)
+}
+
+// WHY: Tonic can wrap an HTTP/2 disconnect in an Unknown gRPC status.
+fn transport_io_kind(mut error: &(dyn Error + 'static)) -> Option<io::ErrorKind> {
+    loop {
+        if let Some(io_error) = error.downcast_ref::<io::Error>() {
+            return Some(io_error.kind());
+        }
+        if let Some(io_error) = error
+            .downcast_ref::<h2::Error>()
+            .and_then(h2::Error::get_io)
+        {
+            return Some(io_error.kind());
+        }
+        error = error.source()?;
+    }
 }
 
 impl<Incoming, Outgoing> ControllerConnection for GrpcConnection<Incoming, Outgoing>
