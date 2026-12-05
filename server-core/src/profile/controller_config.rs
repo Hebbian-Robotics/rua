@@ -52,6 +52,7 @@ fn policy_config(
             )
         })?;
     Ok(PolicyConfig {
+        kind: policy.kind,
         reach_deadline_seconds: policy.reach_deadline_seconds,
         settle_dwell_seconds: policy.settle_dwell_seconds,
         settled_velocity_radians_per_second: policy.settled_velocity_radians_per_second,

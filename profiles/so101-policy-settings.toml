@@ -3,6 +3,8 @@
 controller = "policy"
 
 [policy]
+# The policy implementation, which defines the joint layout, control rate and model format.
+kind = "so101_pose_v1"
 # Operating choices for this policy, not defaults for other arms/controllers.
 reach_deadline_seconds = 8.0
 settle_dwell_seconds = 0.1

@@ -11,7 +11,7 @@ use crate::motion_guards::{
     build_guard, build_self_collision, clamp_setpoint, guard_command, load_shared_robot,
 };
 use crate::plant::Feedback;
-use crate::policy::{ActiveReach, PolicyRuntime};
+use crate::policy::{ActiveReach, PolicyRuntime, TargetLeadLaw};
 use crate::reference_filter::{Reference, ReferenceFilter};
 use crate::self_collision::SelfCollisionGuard;
 use crate::surface_guard::SurfaceGuard;
@@ -109,6 +109,7 @@ pub(super) struct Loop<'a> {
     pub(super) self_collision: Option<std::sync::Arc<SelfCollisionGuard>>,
     pub(super) policy: Option<PolicyRuntime>,
     pub(super) policy_stall_limit: Option<PolicyStallLimit>,
+    pub(super) policy_lead_law: TargetLeadLaw,
     pub(super) tool: Option<ToolPose>,
     pub(super) activity: Activity,
     pub(super) previous_command: Vec<f64>,
@@ -562,7 +563,8 @@ pub(super) fn initialize_loop<'a>(
         filter: ReferenceFilter::new(config, &first.positions)?,
         guard: build_guard(config, robot.as_ref())?,
         self_collision,
-        policy: PolicyRuntime::new(config, robot.as_ref())?,
+        policy: crate::policy::build_runtime(config, robot.as_ref())?,
+        policy_lead_law: TargetLeadLaw::of(config),
         policy_stall_limit: config.policy.as_ref().map(|settings| PolicyStallLimit {
             stall_seconds: settings.stall_seconds,
             settled_speed: settings.settled_velocity_radians_per_second,

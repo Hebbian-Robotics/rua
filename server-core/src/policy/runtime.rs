@@ -1,37 +1,30 @@
-use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::Context;
-
+use anyhow::ensure;
 use nalgebra::Isometry3;
 
+use super::{LearnedPolicy, PolicyStep};
 use crate::config::ControllerConfig;
 use crate::plant::Feedback;
 use crate::robot::Robot;
-use crate::so101::policy::{JOINT_COUNT, Policy, PolicyStep, TargetLeadLaw};
 
 pub(crate) struct PolicyRuntime {
-    policy: Policy,
+    policy: Box<dyn LearnedPolicy>,
     robot: Arc<Robot>,
     tool_link: String,
 }
 
 impl PolicyRuntime {
     pub(crate) fn new(
-        config: &ControllerConfig,
-        robot: Option<&Arc<Robot>>,
-    ) -> anyhow::Result<Option<Self>> {
-        let Some(settings) = &config.policy else {
-            return Ok(None);
-        };
-        crate::so101::policy::validate_control_rate(config.frequency_hertz)?;
-        let policy = Policy::load(Path::new(&settings.onnx), Path::new(&config.urdf))?;
-        policy.require_lead_law(&TargetLeadLaw::of(config))?;
-        Ok(Some(Self {
+        policy: Box<dyn LearnedPolicy>,
+        robot: Arc<Robot>,
+        tool_link: String,
+    ) -> Self {
+        Self {
             policy,
-            robot: Arc::clone(robot.context("A policy needs the robot model")?),
-            tool_link: settings.tool_link.clone(),
-        }))
+            robot,
+            tool_link,
+        }
     }
 
     pub(crate) fn take_inference_seconds(&mut self) -> f64 {
@@ -53,20 +46,15 @@ impl PolicyRuntime {
         feedback: &Feedback,
         target: &Isometry3<f64>,
     ) -> anyhow::Result<PolicyStep> {
-        let positions: [f64; JOINT_COUNT] = feedback
-            .positions
-            .as_slice()
-            .try_into()
-            .context("The policy needs five measured joints")?;
-        let velocities: [f64; JOINT_COUNT] = feedback
-            .velocities
-            .as_slice()
-            .try_into()
-            .context("The policy needs five measured velocities")?;
         let tool_pose = self.tool_pose(feedback)?;
-        let mut step = self
-            .policy
-            .step(&positions, &velocities, &tool_pose, target)?;
+        let mut step = self.policy.step(feedback, &tool_pose, target)?;
+        ensure!(
+            step.joint_target.len() == config.joint_count
+                && step.allowance_speeds.len() == config.joint_count,
+            "The policy produced targets for {} joints, but the arm has {}",
+            step.joint_target.len(),
+            config.joint_count
+        );
         for ((target, lower), upper) in step
             .joint_target
             .iter_mut()

@@ -100,10 +100,20 @@ pub struct EnableChecks {
     pub enable_drift_limit_radians: f64,
 }
 
-/// The learned pose policy, loaded from an ONNX model.
+/// The learned pose policy implementation a profile selects. Each owns its joint
+/// layout, control rate, model format and profile restrictions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyKind {
+    /// The SO-101 supermimic pose policy, exported as ONNX.
+    So101PoseV1,
+}
+
+/// The learned pose policy, loaded from a model.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyConfig {
+    pub kind: PolicyKind,
     pub reach_deadline_seconds: f64,
     pub settle_dwell_seconds: f64,
     pub settled_velocity_radians_per_second: f64,

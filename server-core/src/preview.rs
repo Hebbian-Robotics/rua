@@ -65,7 +65,7 @@ impl Preview {
             return Ok(None);
         }
         let robot = load_shared_robot(config)?;
-        let Some(runtime) = PolicyRuntime::new(config, robot.as_ref())? else {
+        let Some(runtime) = crate::policy::build_runtime(config, robot.as_ref())? else {
             return Ok(None);
         };
         Ok(Some(Self {

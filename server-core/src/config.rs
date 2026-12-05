@@ -284,12 +284,8 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
             bail!("The gripper's range is empty or not finite");
         }
     }
-    if input.policy.is_some() {
-        let expected_joint_count = hebbian_so101::SO101_JOINT_NAMES.len();
-        anyhow::ensure!(
-            n == expected_joint_count,
-            "The policy drives {expected_joint_count} joints"
-        );
+    if let Some(policy) = &input.policy {
+        crate::policy::definition(policy.kind).validate_arm(n, input.frequency_hertz)?;
     }
     validate_policy_settings(input)?;
     if input.sim_plant.is_some() && input.feetech.is_some() {

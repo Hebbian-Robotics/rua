@@ -84,6 +84,7 @@ fn config_with_following_lag(assets: &Path, following_lag_seconds: f64) -> Contr
         "feetech": null,
         "tool_link": TOOL_LINK,
         "policy": {
+            "kind": "so101_pose_v1",
             "reach_deadline_seconds":8.0,"settle_dwell_seconds":0.1,
             "settled_velocity_radians_per_second":0.15,"preview_lag_seconds":0.05,
             "stall_seconds": 0.25,

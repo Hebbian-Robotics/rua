@@ -3,9 +3,14 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use anyhow::{Context, ensure};
+use hebbian_contracts::PolicyConfig;
 use nalgebra::Isometry3;
 use ort::session::Session;
 use ort::value::Tensor;
+
+use crate::config::ControllerConfig;
+use crate::plant::Feedback;
+use crate::policy::{LearnedPolicy, PolicyDefinition, PolicyStep, ProfileLayout, TargetLeadLaw};
 
 pub const JOINT_COUNT: usize = super::SO101_JOINT_NAMES.len();
 const FRAME_SIZE: usize = 3 * JOINT_COUNT;
@@ -13,111 +18,34 @@ const HISTORY_FRAMES: usize = 10;
 const HISTORY_SIZE: usize = FRAME_SIZE * HISTORY_FRAMES;
 const GOAL_SIZE: usize = 21;
 
-// CONSTRAINT: How far ahead of a measured joint the policy may set its target: the tracking
-// guard's allowance at the joint's measured speed (capped at the policy's top speed), so a
-// policy trails its command exactly as far as the guard allows any controller.
-// WHY: The servo's speed is proportional to the lead (about 9 rad/s per rad, measured on the
-// follower and in simulation, i.e. 1 / following lag), so a fixed lead caps the joint's speed;
-// at rest or blocked the policy may lead only by the static margin, like a held command.
-// ROBOT-SAFETY: The servo reports load in proportion to the lead ([effort]
-// reported_load_percent_per_radian_of_lead), so no joint leads further than its effort limit
-// allows by that slope; a station without the slope allows no policy lead law.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TargetLeadLaw {
-    pub(crate) static_radians: f64,
-    pub(crate) following_seconds: f64,
-    pub(crate) max_joint_speed: f64,
-    pub(crate) load_limited_radians: [f64; JOINT_COUNT],
-}
-
-impl TargetLeadLaw {
-    pub(crate) fn of(config: &crate::config::ControllerConfig) -> Self {
-        let mut load_limited_radians = [f64::INFINITY; JOINT_COUNT];
-        if let Some(slopes) = &config.reported_load_percent_per_radian_of_lead {
-            for ((limit, effort_limit), slope) in load_limited_radians
-                .iter_mut()
-                .zip(&config.joint_effort_limits)
-                .zip(slopes)
-            {
-                *limit = effort_limit / slope;
-            }
-        }
-        Self {
-            static_radians: config.tracking_static_margin_radians,
-            following_seconds: config.tracking_following_lag_seconds,
-            max_joint_speed: config.max_joint_speed,
-            load_limited_radians,
-        }
-    }
-
-    fn parse(
-        static_radians: &str,
-        following_seconds: &str,
-        max_joint_speed: &str,
-        load_limited_radians: &str,
-    ) -> anyhow::Result<Self> {
-        let number = |name: &str, metadata: &str| -> anyhow::Result<f64> {
-            let value: f64 = metadata
-                .parse()
-                .with_context(|| format!("Invalid `{name}` metadata"))?;
-            ensure!(
-                value.is_finite() && value >= 0.0,
-                "The policy's `{name}` must be finite and not negative"
-            );
-            Ok(value)
-        };
-        Ok(Self {
-            static_radians: number("target_lead_static_radians", static_radians)?,
-            following_seconds: number("target_lead_following_seconds", following_seconds)?,
-            max_joint_speed: number("target_lead_max_joint_speed", max_joint_speed)?,
-            load_limited_radians: {
-                let limits =
-                    parse_joint_vector("target_lead_load_limited_radians", load_limited_radians)?;
-                ensure!(
-                    limits.iter().all(|limit| *limit > 0.0),
-                    "The policy's `target_lead_load_limited_radians` must be positive"
-                );
-                limits
-            },
-        })
-    }
-
-    pub(crate) fn allowance_speed(&self, measured_velocity: f64) -> f64 {
-        measured_velocity.abs().min(self.max_joint_speed)
-    }
-
-    pub(crate) fn lead(&self, joint: usize, measured_velocity: f64) -> f64 {
-        (self.static_radians + self.following_seconds * self.allowance_speed(measured_velocity))
-            .min(self.load_limited_radians[joint])
-    }
-
-    // ROBOT-SAFETY: The model learned to move under its training law; under any other the
-    // station's clip and guard would not be the plant it was trained on.
-    fn require(&self, station: &Self) -> anyhow::Result<()> {
-        let matches = |left: f64, right: f64| (left - right).abs() <= 1e-9;
+fn parse_lead_law(
+    static_radians: &str,
+    following_seconds: &str,
+    max_joint_speed: &str,
+    load_limited_radians: &str,
+) -> anyhow::Result<TargetLeadLaw> {
+    let number = |name: &str, metadata: &str| -> anyhow::Result<f64> {
+        let value: f64 = metadata
+            .parse()
+            .with_context(|| format!("Invalid `{name}` metadata"))?;
         ensure!(
-            self.load_limited_radians
-                .iter()
-                .zip(&station.load_limited_radians)
-                .all(|(trained, allowed)| matches(*trained, *allowed)),
-            "The policy model was trained to lead its targets at most {:?} rad by the servos' reported load, but this station allows {:?} rad: [effort] joint_effort_limits / reported_load_percent_per_radian_of_lead",
-            self.load_limited_radians,
-            station.load_limited_radians
+            value.is_finite() && value >= 0.0,
+            "The policy's `{name}` must be finite and not negative"
         );
-        ensure!(
-            matches(self.static_radians, station.static_radians)
-                && matches(self.following_seconds, station.following_seconds)
-                && matches(self.max_joint_speed, station.max_joint_speed),
-            "The policy model was trained to lead its targets by {} rad + {} s x speed (up to {} rad/s), but this station allows {} rad + {} s x speed (up to {} rad/s): [tracking] static_margin_radians, following_lag_seconds and [policy] max_joint_speed",
-            self.static_radians,
-            self.following_seconds,
-            self.max_joint_speed,
-            station.static_radians,
-            station.following_seconds,
-            station.max_joint_speed
-        );
-        Ok(())
-    }
+        Ok(value)
+    };
+    let load_limited_radians =
+        parse_joint_vector("target_lead_load_limited_radians", load_limited_radians)?;
+    ensure!(
+        load_limited_radians.iter().all(|limit| *limit > 0.0),
+        "The policy's `target_lead_load_limited_radians` must be positive"
+    );
+    Ok(TargetLeadLaw {
+        static_radians: number("target_lead_static_radians", static_radians)?,
+        following_seconds: number("target_lead_following_seconds", following_seconds)?,
+        max_joint_speed: number("target_lead_max_joint_speed", max_joint_speed)?,
+        load_limited_radians: load_limited_radians.to_vec(),
+    })
 }
 
 // CONSTRAINT: Per-joint vectors in the model's metadata, as JSON arrays of five numbers.
@@ -238,7 +166,7 @@ fn runtime_environment() -> anyhow::Result<ort::environment::Environment> {
     Ok(environment)
 }
 
-pub struct PolicyStep {
+pub struct So101Step {
     pub action: [f64; JOINT_COUNT],
     // ROBOT-SAFETY: At most the lead law's lead from the measured joints (ActionMapping). The
     // loop's guards and joint limits still apply to it.
@@ -303,7 +231,7 @@ impl Policy {
             action_mode == ACTION_MODE,
             "Unsupported SO-101 policy action mode `{action_mode}`"
         );
-        let lead_law = TargetLeadLaw::parse(
+        let lead_law = parse_lead_law(
             &custom("target_lead_static_radians")?,
             &custom("target_lead_following_seconds")?,
             &custom("target_lead_max_joint_speed")?,
@@ -340,7 +268,7 @@ impl Policy {
     }
 
     pub(crate) fn require_lead_law(&self, station: &TargetLeadLaw) -> anyhow::Result<()> {
-        self.action_mapping.lead_law.require(station)
+        self.action_mapping.lead_law.require_trained_under(station)
     }
 
     pub fn reset(&mut self) {
@@ -358,7 +286,7 @@ impl Policy {
         velocities: &[f64; JOINT_COUNT],
         tool: &Isometry3<f64>,
         target: &Isometry3<f64>,
-    ) -> anyhow::Result<PolicyStep> {
+    ) -> anyhow::Result<So101Step> {
         ensure!(
             positions
                 .iter()
@@ -427,7 +355,7 @@ impl Policy {
                 .lead_law
                 .allowance_speed(velocities[joint])
         });
-        Ok(PolicyStep {
+        Ok(So101Step {
             action,
             joint_target,
             allowance_speeds,
@@ -482,46 +410,104 @@ fn policy_float32_features(name: &str, features: &[f64]) -> anyhow::Result<Vec<f
     Ok(input)
 }
 
-// CONSTRAINT: Rate and action scale are part of the trained model, not shared loop policy.
-pub(crate) fn validate_control_rate(frequency_hertz: f64) -> anyhow::Result<()> {
-    ensure!(
-        (frequency_hertz - CONTROL_FREQUENCY_HERTZ).abs() < 1e-9,
-        "The selected SO-101 policy requires a {CONTROL_FREQUENCY_HERTZ} Hz control rate"
-    );
-    Ok(())
+impl LearnedPolicy for Policy {
+    fn reset(&mut self) {
+        Policy::reset(self);
+    }
+
+    fn take_inference_seconds(&mut self) -> f64 {
+        Policy::take_inference_seconds(self)
+    }
+
+    fn step(
+        &mut self,
+        feedback: &Feedback,
+        tool: &Isometry3<f64>,
+        target: &Isometry3<f64>,
+    ) -> anyhow::Result<PolicyStep> {
+        let positions: [f64; JOINT_COUNT] = feedback
+            .positions
+            .as_slice()
+            .try_into()
+            .context("The policy needs five measured joints")?;
+        let velocities: [f64; JOINT_COUNT] = feedback
+            .velocities
+            .as_slice()
+            .try_into()
+            .context("The policy needs five measured velocities")?;
+        let step = Policy::step(self, &positions, &velocities, tool, target)?;
+        Ok(PolicyStep {
+            joint_target: step.joint_target.to_vec(),
+            allowance_speeds: step.allowance_speeds.to_vec(),
+        })
+    }
 }
 
-// CONSTRAINT: The current policy was trained for one SO-101 in its original base frame.
-pub(crate) fn validate_profile(
-    arm_count: usize,
-    joint_names: &[String],
-    has_base_poses: bool,
-) -> anyhow::Result<()> {
-    ensure!(
-        arm_count == 1 && joint_names == super::SO101_JOINT_NAMES && !has_base_poses,
-        "Policy selection requires SO-101 policy settings and an untransformed base"
-    );
-    Ok(())
+// CONSTRAINT: Rate, joint layout and base frame are part of the trained model, not shared loop
+// policy: it was trained for one SO-101 at 50 Hz in its original base frame.
+pub(crate) struct So101PoseV1;
+
+impl PolicyDefinition for So101PoseV1 {
+    fn control_frequency_hertz(&self) -> f64 {
+        CONTROL_FREQUENCY_HERTZ
+    }
+
+    fn validate_profile(&self, layout: &ProfileLayout<'_>) -> anyhow::Result<()> {
+        ensure!(
+            layout.arm_count == 1
+                && layout.joint_names == super::SO101_JOINT_NAMES
+                && !layout.has_base_poses,
+            "Policy so101_pose_v1 requires one SO-101 arm with its {JOINT_COUNT} joints and an untransformed base"
+        );
+        Ok(())
+    }
+
+    fn validate_arm(&self, joint_count: usize, frequency_hertz: f64) -> anyhow::Result<()> {
+        ensure!(
+            joint_count == JOINT_COUNT,
+            "Policy so101_pose_v1 drives {JOINT_COUNT} joints, but the arm has {joint_count}"
+        );
+        ensure!(
+            (frequency_hertz - CONTROL_FREQUENCY_HERTZ).abs() < 1e-9,
+            "Policy so101_pose_v1 requires a {CONTROL_FREQUENCY_HERTZ} Hz control rate, but the arm runs at {frequency_hertz} Hz"
+        );
+        Ok(())
+    }
+
+    fn load(
+        &self,
+        config: &ControllerConfig,
+        settings: &PolicyConfig,
+    ) -> anyhow::Result<Box<dyn LearnedPolicy>> {
+        self.validate_arm(config.joint_count, config.frequency_hertz)?;
+        let policy = Policy::load(Path::new(&settings.onnx), Path::new(&config.urdf))?;
+        policy.require_lead_law(&TargetLeadLaw::of(config))?;
+        Ok(Box::new(policy))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ActionMapping, HardwareBinding, TargetLeadLaw, policy_float32_features, sha256_hex,
+        ActionMapping, HardwareBinding, So101PoseV1, parse_lead_law, policy_float32_features,
+        sha256_hex,
     };
+    use crate::policy::{PolicyDefinition, ProfileLayout, TargetLeadLaw};
     use std::path::Path;
 
-    const STATION_LAW: TargetLeadLaw = TargetLeadLaw {
-        static_radians: 0.1,
-        following_seconds: 0.11,
-        max_joint_speed: 2.5,
-        load_limited_radians: [0.4, 0.4, 0.25, 0.4, 0.4],
-    };
+    fn station_law() -> TargetLeadLaw {
+        TargetLeadLaw {
+            static_radians: 0.1,
+            following_seconds: 0.11,
+            max_joint_speed: 2.5,
+            load_limited_radians: vec![0.4, 0.4, 0.25, 0.4, 0.4],
+        }
+    }
     const STATION_LOAD_LIMITS: &str = "[0.4, 0.4, 0.25, 0.4, 0.4]";
 
     fn mapping() -> ActionMapping {
         ActionMapping::parse(
-            STATION_LAW,
+            station_law(),
             "[0.1, 0, 0, 0, 0]",
             "[0.4, 0.4, 0.4, 0.4, 0.4]",
         )
@@ -549,35 +535,38 @@ mod tests {
 
     #[test]
     fn a_model_trained_under_another_lead_law_or_with_malformed_metadata_is_refused() {
-        let trained = TargetLeadLaw::parse("0.1", "0.11", "2.5", STATION_LOAD_LIMITS).unwrap();
-        trained.require(&STATION_LAW).unwrap();
+        let trained = parse_lead_law("0.1", "0.11", "2.5", STATION_LOAD_LIMITS).unwrap();
+        trained.require_trained_under(&station_law()).unwrap();
         for station in [
             TargetLeadLaw {
                 static_radians: 0.12,
-                ..STATION_LAW
+                ..station_law()
             },
             TargetLeadLaw {
                 following_seconds: 0.05,
-                ..STATION_LAW
+                ..station_law()
             },
             TargetLeadLaw {
                 max_joint_speed: 1.0,
-                ..STATION_LAW
+                ..station_law()
             },
             TargetLeadLaw {
-                load_limited_radians: [0.4, 0.4, 0.3, 0.4, 0.4],
-                ..STATION_LAW
+                load_limited_radians: vec![0.4, 0.4, 0.3, 0.4, 0.4],
+                ..station_law()
             },
             TargetLeadLaw {
-                load_limited_radians: [f64::INFINITY; 5],
-                ..STATION_LAW
+                load_limited_radians: vec![f64::INFINITY; 5],
+                ..station_law()
             },
         ] {
-            assert!(trained.require(&station).is_err(), "accepted {station:?}");
+            assert!(
+                trained.require_trained_under(&station).is_err(),
+                "accepted {station:?}"
+            );
         }
         for invalid in ["", "not-a-number", "NaN", "inf", "-0.12"] {
             assert!(
-                TargetLeadLaw::parse(invalid, "0.11", "2.5", STATION_LOAD_LIMITS).is_err(),
+                parse_lead_law(invalid, "0.11", "2.5", STATION_LOAD_LIMITS).is_err(),
                 "accepted {invalid}"
             );
         }
@@ -587,7 +576,7 @@ mod tests {
             "[0.4, 0.4, 0.4, 0.4, NaN]",
         ] {
             assert!(
-                TargetLeadLaw::parse("0.1", "0.11", "2.5", invalid).is_err(),
+                parse_lead_law("0.1", "0.11", "2.5", invalid).is_err(),
                 "accepted {invalid}"
             );
         }
@@ -597,7 +586,7 @@ mod tests {
             ("[0, 0, 0, 0, NaN]", "[1, 1, 1, 1, 1]"),
         ] {
             assert!(
-                ActionMapping::parse(STATION_LAW, offset, scale).is_err(),
+                ActionMapping::parse(station_law(), offset, scale).is_err(),
                 "accepted {offset} {scale}"
             );
         }
@@ -629,5 +618,29 @@ mod tests {
                 .require_urdf(arm_urdf, &sha256_hex(b"<robot name=\"stock\"/>"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn the_so101_policy_refuses_another_joint_layout_rate_or_base_frame() {
+        let so101_joints: Vec<String> = super::super::SO101_JOINT_NAMES
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let layout = |arm_count, joint_names: &[String], has_base_poses| {
+            So101PoseV1.validate_profile(&ProfileLayout {
+                arm_count,
+                joint_names,
+                has_base_poses,
+            })
+        };
+        layout(1, &so101_joints, false).unwrap();
+        assert!(layout(2, &so101_joints, false).is_err());
+        assert!(layout(1, &so101_joints, true).is_err());
+        assert!(layout(1, &so101_joints[..4], false).is_err());
+
+        So101PoseV1.validate_arm(5, 50.0).unwrap();
+        for (joint_count, hertz) in [(6, 50.0), (5, 60.0)] {
+            assert!(So101PoseV1.validate_arm(joint_count, hertz).is_err());
+        }
     }
 }
