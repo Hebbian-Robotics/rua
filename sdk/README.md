@@ -105,7 +105,7 @@ After [source setup](../docs/install-from-source.md#prepare-the-checkout), run
 `cargo test --locked -p hebbian-rua-server --test sdk` for SDK and CLI tests
 against the simulated SO-101.
 
-### Connect through an authenticated gateway
+## Connect through an authenticated gateway
 
 Pass the token to `RuaClient::connect_with_token` and use the gateway's HTTPS URL. The SDK
 sends the token with HTTP and event-stream requests to the server origin,
