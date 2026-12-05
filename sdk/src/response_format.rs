@@ -1,4 +1,4 @@
-//! Format model-facing results while retaining SI values in station records.
+//! Format model-facing results while retaining SI values in server records.
 
 use hebbian_contracts::MODEL_RESPONSE_FIELDS;
 use serde_json::{Map, Number, Value};
@@ -27,12 +27,12 @@ fn scaled(value: Value, factor: f64, round: bool) -> Value {
 }
 
 /// What the concise layer keeps. The default is the model view; the CLI's `state` also keeps
-/// the station context an agent has no other way to learn.
+/// the server context an agent has no other way to learn.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ConciseOptions {
-    /// Keep a station state's `description` (frames and conventions) and `lease` holder.
+    /// Keep a server state's `description` (frames and conventions) and `lease` holder.
     /// Observations leave them out because the model is given the conventions separately.
-    pub keep_station_context: bool,
+    pub keep_server_context: bool,
 }
 
 fn keep_fields(object: &Map<String, Value>, kept: &[&str]) -> Map<String, Value> {
@@ -153,8 +153,8 @@ pub fn concise_output(value: Value, options: ConciseOptions) -> Value {
             if object.contains_key("arms") && object.contains_key("joint_names") =>
         {
             let mut state = keep_fields(&object, MODEL_RESPONSE_FIELDS.state);
-            if options.keep_station_context {
-                state.extend(keep_fields(&object, MODEL_RESPONSE_FIELDS.station_context));
+            if options.keep_server_context {
+                state.extend(keep_fields(&object, MODEL_RESPONSE_FIELDS.server_context));
             }
             let arms = object
                 .get("arms")
@@ -215,8 +215,8 @@ pub fn concise_output(value: Value, options: ConciseOptions) -> Value {
     }
 }
 
-/// The model view of a station record: the concise layer, then millimetres and degrees,
-/// rounded, with null fields dropped. Inputs to the station stay in metres and radians.
+/// The model view of a server record: the concise layer, then millimetres and degrees,
+/// rounded, with null fields dropped. Inputs to the server stay in metres and radians.
 #[must_use]
 pub fn concise_response(value: Value) -> Value {
     concise_response_with(value, ConciseOptions::default())
@@ -236,11 +236,11 @@ pub fn model_response(value: Value) -> Value {
 }
 
 fn model_unit_field(field: &str) -> Option<(&'static str, f64)> {
-    hebbian_contracts::MODEL_OUTPUT_UNITS.iter().find_map(
-        |&(station_field, model_field, factor)| {
-            (station_field == field).then_some((model_field, factor))
-        },
-    )
+    hebbian_contracts::MODEL_OUTPUT_UNITS
+        .iter()
+        .find_map(|&(server_field, model_field, factor)| {
+            (server_field == field).then_some((model_field, factor))
+        })
 }
 
 fn format_model_field(value: Value, field: &str) -> Value {
@@ -311,7 +311,7 @@ mod tests {
     fn concise_views_match_the_shared_examples() {
         for fixture in fixtures(include_str!("../../tests/fixtures/model-concise.json")) {
             let options = ConciseOptions {
-                keep_station_context: fixture["keep_station_context"].as_bool().unwrap(),
+                keep_server_context: fixture["keep_server_context"].as_bool().unwrap(),
             };
             let name = &fixture["name"];
             assert_eq!(

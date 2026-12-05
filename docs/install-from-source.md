@@ -24,12 +24,12 @@ need no network access for builds or runs. Installed wheels need no setup step.
 Sync the separate [Python example environment](../examples/python/README.md)
 when you want to run those examples.
 
-## Start the station
+## Start the server
 
 For a physical SO-101, [calibrate your arm](so101-calibration.md).
 [Install the native dependencies and build the media companion](cameras.md#rua-configuration)
-from the checkout root. The station starts `hebbian-rua-media` from beside its
-own binary. The server command below builds the station binary separately.
+from the checkout root. The server starts `hebbian-rua-media` from beside its
+own binary. The server command below builds the server binary separately.
 
 For the default setup, [configure LiveKit credentials](cameras.md#connect-a-usb-camera)
 and [install FFmpeg](recording.md#install-ffmpeg). Then run this command from
@@ -44,7 +44,7 @@ Add `--no-recording` after `serve` to use LiveKit without FFmpeg. Add
 credentials or FFmpeg. This mode disables remote cameras and recording and
 still uses the media companion for snapshots.
 
-This source command checks and rebuilds the station before starting it.
+This source command checks and rebuilds the server before starting it.
 `uv run rua serve` launches an existing binary. Use it for installed wheels
 or explicitly selected builds.
 
@@ -78,12 +78,12 @@ Run commands from the repository root. After pulling dependency changes, run
 
 | What changed | Command | When the change takes effect |
 | --- | --- | --- |
-| Rust station or hardware profile | `uv run cargo run -p hebbian-rua-server -- serve` | Support and disable the arm, then stop the station. This builds and starts the current source. To use a custom profile, add `--profile` with its path. |
-| Media companion | [Build the companion for your OS](cameras.md#rua-configuration) | Restart the station to run the new companion. |
+| Rust server or hardware profile | `uv run cargo run -p hebbian-rua-server -- serve` | Support and disable the arm, then stop the server. This builds and starts the current source. To use a custom profile, add `--profile` with its path. |
+| Media companion | [Build the companion for your OS](cameras.md#rua-configuration) | Restart the server to run the new companion. |
 | Rust CLI | `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state` | Each invocation checks and builds the current source. An installed `hebbian-rua` stays at its installed version. |
 | Viewer and agent backend | `pnpm start:viewer` | Restart the viewer backend to load example changes. |
 | TypeScript agent during development | `pnpm dev:agent` | Watches the agent and restarts on changes. |
-| Viewer served by the example backend | `pnpm build` | Refresh the browser; no station restart is needed. |
+| Viewer served by the example backend | `pnpm build` | Refresh the browser; no server restart is needed. |
 | Viewer during development | `pnpm dev` | Viewer hot reload and agent server watch mode. |
 | Rust SDK or PyO3 bindings | Run `uv sync` and restart the Python process to load the rebuilt extension. | The next Python process imports the new native module. |
 | Python examples | Rerun the example command | Example changes load on the next process start. |

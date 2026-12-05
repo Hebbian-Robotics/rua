@@ -16,7 +16,7 @@ OUTCOMES_PATH = Path("schemas/robot-tool-outcomes.json")
 OUTPUT_UNITS_PATH = Path("schemas/robot-tool-output-units.json")
 INPUT_UNITS_PATH = Path("schemas/robot-tool-input-units.json")
 SIM_MODELS_PATH = Path("hebbian_rua/simulator/contract.py")
-PYTHON_MODELS_PATH = Path("hebbian_rua/client/contract/station_api.py")
+PYTHON_MODELS_PATH = Path("hebbian_rua/client/contract/server_api.py")
 TYPESCRIPT_MODELS_PATH = Path("typescript-client/src/generated/api-schemas.ts")
 VIEWER_MEDIA_STATUS_PATH = Path(
     "examples/typescript/viewer/shared/media-status-schema.ts"
@@ -90,11 +90,11 @@ def generated_paths(targets: frozenset[SdkTarget]) -> list[Path]:
 
 
 def write_contracts(targets: frozenset[SdkTarget]) -> None:
-    station_manifest = tomllib.loads(Path("station/Cargo.toml").read_text())
-    station_version = station_manifest["package"]["version"]
+    server_manifest = tomllib.loads(Path("server/Cargo.toml").read_text())
+    server_version = server_manifest["package"]["version"]
     for schema_arguments, destination in (
         (["--sim-plant"], SIM_SCHEMA_PATH),
-        (["--openapi", station_version], OPENAPI_PATH),
+        (["--openapi", server_version], OPENAPI_PATH),
     ):
         result = subprocess.run(
             [

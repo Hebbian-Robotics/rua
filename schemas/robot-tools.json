@@ -1,8 +1,8 @@
 [
   {
-    "description": "Run steps in order, waiting for each to finish. A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. A waypoint gripper_opening starts at that crossing. A refusal, incomplete move, or limited goal ends the sequence; earlier steps may already have run.",
-    "name": "action_sequence",
-    "operation": "start_action_sequence",
+    "description": "Run steps in order, waiting for each to finish. A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. A waypoint gripper_opening starts at that crossing. A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.",
+    "name": "run_job",
+    "operation": "start_job",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -31,7 +31,7 @@
                 ]
               }
             ],
-            "description": "An arm action must name a goal or gripper opening. When both are present they start together.\nThe compiler validates the opening and motion limits with step and arm context.",
+            "description": "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context.",
             "properties": {
               "at_seconds": {
                 "anyOf": [
@@ -72,7 +72,7 @@
                     "required": [
                       "joints_degrees"
                     ],
-                    "title": "ActionSequenceJointsMovement",
+                    "title": "JobJointsGoal",
                     "type": "object"
                   },
                   {
@@ -172,7 +172,7 @@
                       "position_mm",
                       "orientation"
                     ],
-                    "title": "ActionSequencePoseMovement",
+                    "title": "JobPoseGoal",
                     "type": "object"
                   }
                 ]
@@ -379,7 +379,7 @@
     }
   },
   {
-    "description": "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the sequence path or clearance from workspace objects.",
+    "description": "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the job path or clearance from workspace objects.",
     "name": "preview_pose",
     "operation": "preview",
     "parameters": {
@@ -769,16 +769,16 @@
     }
   },
   {
-    "description": "Observe without moving. source=current (default) gets fresh state and camera images; source=last_sequence retrieves sampled images from the latest action sequence to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.",
-    "name": "observe",
+    "description": "Observe without moving. source=current (default) gets fresh state and camera images; source=last_job_run retrieves sampled images from the latest job to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.",
+    "name": "observe_robot",
     "operation": "observe",
     "parameters": {
       "$defs": {
         "ObservationSource": {
-          "description": "Select fresh observations or retained evidence from the latest action sequence.",
+          "description": "Select fresh observations or retained evidence from the latest job.",
           "enum": [
             "current",
-            "last_sequence"
+            "last_job_run"
           ],
           "type": "string"
         }
@@ -796,6 +796,16 @@
           "type": "number"
         }
       },
+      "type": "object"
+    }
+  },
+  {
+    "description": "Read configured arms, available motion types, grippers, and cameras without moving the robot.",
+    "name": "describe_robot",
+    "operation": "describe_robot",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {},
       "type": "object"
     }
   }

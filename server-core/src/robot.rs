@@ -38,7 +38,7 @@ impl Robot {
         joints
     }
 
-    pub(crate) fn station_fixed_joint_origins(
+    pub(crate) fn server_fixed_joint_origins(
         config: &crate::config::ControllerConfig,
         robot: Option<&Self>,
     ) -> Vec<hebbian_contracts::FixedJointOrigin> {
@@ -60,7 +60,7 @@ impl Robot {
             nalgebra::Isometry3::identity,
             crate::kinematics::base_pose_isometry,
         );
-        let joint_names = config.station_joint_names();
+        let joint_names = config.server_joint_names();
         origins
             .into_iter()
             .filter(|(slot, _)| *slot < config.joint_count)

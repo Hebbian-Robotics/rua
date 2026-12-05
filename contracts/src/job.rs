@@ -1,0 +1,416 @@
+//! Job source, inspectable compilations, and execution records.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use crate::{ArmRecord, GripperOpening, JointSpeed, PoseOrientation};
+
+/// The final pose or joint configuration where this move settles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobMoveGoal {
+    #[schemars(title = "JobJointsGoal")]
+    Joints {
+        joints: Vec<f64>,
+        #[serde(default)]
+        max_joint_speed: Option<f64>,
+    },
+    #[schemars(title = "JobPoseGoal")]
+    Pose {
+        position: [f64; 3],
+        orientation: PoseOrientation,
+        #[serde(default)]
+        max_joint_speed: Option<f64>,
+    },
+}
+
+/// An intermediate configuration along one continuous move.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobWaypoint {
+    pub at: CompiledGoal,
+    /// Earliest reference crossing in seconds from the start of this move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("minimum" = 0.0, "x-omit-when-none" = true))]
+    pub at_seconds: Option<f64>,
+    /// Start moving the gripper when passing this waypoint.
+    #[schemars(extend("x-omit-when-none" = true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gripper_opening: Option<GripperOpening>,
+}
+
+/// An arm command can move, set a gripper opening, or return to the saved home pose.
+/// A move with a gripper opening starts both resources together.
+/// The compiler validates the opening and motion limits with step and arm context.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ArmCommand {
+    #[schemars(title = "JobRehome")]
+    Rehome { kind: RehomeKind },
+    #[schemars(title = "JobJointStream")]
+    JointStream {
+        kind: JointStreamKind,
+        joints: Vec<f64>,
+        #[serde(default)]
+        gripper_opening: Option<GripperOpening>,
+        #[serde(default)]
+        max_joint_speed: Option<JointSpeed>,
+    },
+    #[schemars(title = "JobMove")]
+    Move {
+        goal: JobMoveGoal,
+        /// Pass through these intermediate configurations before settling at the goal.
+        #[serde(default)]
+        waypoints: Vec<JobWaypoint>,
+        /// Earliest reference arrival in seconds from the start of this move.
+        /// For one planned arm per step. Time every waypoint and the goal in increasing order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("minimum" = 0.0, "x-omit-when-none" = true))]
+        at_seconds: Option<f64>,
+        #[serde(default)]
+        #[schemars(range(min = 0.0, max = 1.0))]
+        gripper_opening: Option<f64>,
+        /// Speed for both resources in rad/s; overrides the goal speed when provided.
+        #[serde(default)]
+        max_joint_speed: Option<f64>,
+        /// Joint acceleration cap in rad/s²; defaults to the arm profile.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
+        max_joint_acceleration: Option<f64>,
+        /// Joint jerk cap in rad/s³; defaults to the arm profile.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
+        max_joint_jerk: Option<f64>,
+    },
+    #[schemars(title = "JobGripper")]
+    Gripper {
+        #[schemars(range(min = 0.0, max = 1.0))]
+        gripper_opening: f64,
+        /// Gripper speed in rad/s.
+        #[serde(default)]
+        max_joint_speed: Option<f64>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RehomeKind {
+    Rehome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JointStreamKind {
+    JointStream,
+}
+
+impl ArmCommand {
+    #[must_use]
+    pub fn goal(&self) -> Option<&JobMoveGoal> {
+        match self {
+            Self::Move { goal, .. } => Some(goal),
+            Self::Gripper { .. } | Self::Rehome { .. } | Self::JointStream { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub fn gripper_opening(&self) -> Option<f64> {
+        match self {
+            Self::Move {
+                gripper_opening, ..
+            } => *gripper_opening,
+            Self::Gripper {
+                gripper_opening, ..
+            } => Some(*gripper_opening),
+            Self::Rehome { .. } | Self::JointStream { .. } => None,
+        }
+    }
+}
+
+/// One synchronized step; a single-arm action is a map with one entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobStep {
+    pub arms: BTreeMap<String, ArmCommand>,
+}
+
+impl JobStep {
+    #[must_use]
+    pub fn single(arm: impl Into<String>, action: ArmCommand) -> Self {
+        Self {
+            arms: BTreeMap::from([(arm.into(), action)]),
+        }
+    }
+}
+
+/// An ordered set of steps to execute under the caller's lease.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub steps: Vec<JobStep>,
+    /// Revisions fence every participating arm throughout the job.
+    #[serde(default)]
+    pub expected_revisions: BTreeMap<String, u64>,
+}
+
+pub type CompiledStep = BTreeMap<String, CompiledOperation>;
+
+/// A source identity remains stable while this step, arm and requested action are unchanged.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompiledOperation {
+    pub source_operation_id: String,
+    pub action: CompiledArmCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CompiledGoal {
+    Joints {
+        joints: Vec<f64>,
+    },
+    Pose {
+        position: [f64; 3],
+        orientation: PoseOrientation,
+    },
+}
+
+/// A finite, non-negative lower bound on a section's duration in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct MinimumSectionDuration(f64);
+
+impl MinimumSectionDuration {
+    #[must_use]
+    pub fn seconds(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for MinimumSectionDuration {
+    type Error = &'static str;
+
+    fn try_from(seconds: f64) -> Result<Self, Self::Error> {
+        if seconds.is_finite() && seconds >= 0.0 {
+            Ok(Self(seconds))
+        } else {
+            Err("A section duration must be finite and non-negative")
+        }
+    }
+}
+
+impl From<MinimumSectionDuration> for f64 {
+    fn from(duration: MinimumSectionDuration) -> Self {
+        duration.seconds()
+    }
+}
+
+impl JsonSchema for MinimumSectionDuration {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "MinimumSectionDuration".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"type": "number", "minimum": 0.0})
+    }
+}
+
+/// A pass-through configuration with the lower bound for the section ending there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledWaypoint {
+    pub at: CompiledGoal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-omit-when-none" = true))]
+    pub minimum_duration_seconds: Option<MinimumSectionDuration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-omit-when-none" = true))]
+    pub gripper_opening: Option<GripperOpening>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CompiledArmCommand {
+    Rehome,
+    JointStream {
+        joints: Vec<f64>,
+        gripper_opening: Option<GripperOpening>,
+        max_joint_speed: Option<JointSpeed>,
+    },
+    Move {
+        goal: CompiledGoal,
+        /// Pass through these intermediate configurations before settling at the goal.
+        #[serde(default)]
+        waypoints: Vec<CompiledWaypoint>,
+        /// Lower bound for the final section, from the preceding configuration to the goal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("x-omit-when-none" = true))]
+        minimum_duration_seconds: Option<MinimumSectionDuration>,
+        gripper_opening: Option<GripperOpening>,
+        max_joint_speed: Option<JointSpeed>,
+        /// Joint acceleration cap in rad/s²; defaults to the arm profile.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
+        max_joint_acceleration: Option<f64>,
+        /// Joint jerk cap in rad/s³; defaults to the arm profile.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
+        max_joint_jerk: Option<f64>,
+    },
+    Gripper {
+        opening: GripperOpening,
+        max_joint_speed: Option<JointSpeed>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompiledJobPlan {
+    pub steps: Vec<CompiledStep>,
+    pub arms: Vec<String>,
+    pub reused_operations: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CompilationTarget {
+    pub configuration_identity: String,
+    pub joint_count: usize,
+    pub jaw_closing_axis: crate::JawClosingAxis,
+    pub supports_joints: bool,
+    pub supports_pose: bool,
+    pub has_gripper: bool,
+}
+
+/// A structural diagnostic located in the submitted source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CompilationDiagnostic {
+    pub step: Option<usize>,
+    pub arm: Option<String>,
+    pub detail: String,
+}
+
+impl std::fmt::Display for CompilationDiagnostic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(step) = self.step {
+            write!(formatter, "Step {}", step + 1)?;
+            if let Some(arm) = &self.arm {
+                write!(formatter, ", arm {arm}")?;
+            }
+            write!(formatter, ": ")?;
+        }
+        formatter.write_str(&self.detail)
+    }
+}
+
+/// Structural operations still require preparation from live measured state.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompiledJob {
+    pub schema_version: u32,
+    pub compiler_version: String,
+    pub structural_compilation_seconds: f64,
+    pub compilation_id: String,
+    pub server_instance_id: String,
+    pub targets: BTreeMap<String, CompilationTarget>,
+    pub source: Job,
+    pub compiled: CompiledJobPlan,
+    pub diagnostics: Vec<CompilationDiagnostic>,
+}
+
+/// Compilation does not acquire a lease or command hardware.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[schemars(rename = "CompilationOutcome")]
+pub enum CompilationOutcome<Artifact = Box<CompiledJob>> {
+    #[schemars(title = "JobCompiled")]
+    Compiled { artifact: Artifact },
+    #[schemars(title = "JobCompilationRejected")]
+    Rejected {
+        diagnostics: Vec<CompilationDiagnostic>,
+    },
+}
+
+/// Explicitly select the unattempted suffix of a finished execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobContinuation {
+    pub prior_job_run_id: String,
+    pub next_step: usize,
+}
+
+/// The boundary where an execution stopped; uncertain admission may already have acted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum ExecutionFailure {
+    #[schemars(title = "PreparationFailure")]
+    Preparation {
+        step: usize,
+        arm: String,
+        reason: crate::RejectionReason,
+        detail: String,
+        /// All zero-based indices in the failed arm's waypoint list that require a stop or
+        /// reversal, in ascending order. Present only for this continuous-path failure.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("x-omit-when-none" = true))]
+        stop_required_waypoint_indices: Option<Vec<usize>>,
+    },
+    #[schemars(title = "AdmissionFailure")]
+    Admission {
+        step: usize,
+        reason: crate::RejectionReason,
+        detail: String,
+    },
+    #[schemars(title = "UncertainAdmission")]
+    AdmissionUnknown { step: usize, detail: String },
+    #[schemars(title = "MotionFailure")]
+    Execution { step: usize, detail: String },
+    #[schemars(title = "ExecutionCanceled")]
+    Cancellation { step: usize, detail: String },
+    #[schemars(title = "ExecutionAuthorityLost")]
+    Authority { step: usize, detail: String },
+    #[schemars(title = "RuntimeFailure")]
+    Runtime { step: usize, detail: String },
+}
+
+impl ExecutionFailure {
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::Preparation { detail, .. }
+            | Self::Admission { detail, .. }
+            | Self::AdmissionUnknown { detail, .. }
+            | Self::Execution { detail, .. }
+            | Self::Cancellation { detail, .. }
+            | Self::Authority { detail, .. }
+            | Self::Runtime { detail, .. } => detail,
+        }
+    }
+}
+
+/// Progress of a job, including the records of each finished step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum JobRunPhase {
+    #[schemars(title = "JobRunRunning")]
+    Running { step: usize },
+    #[schemars(title = "JobRunCompleted")]
+    Completed,
+    #[schemars(title = "JobRunStopped")]
+    Stopped { failure: ExecutionFailure },
+}
+
+/// The server's retained job state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct JobRun {
+    pub continuation: Option<JobContinuation>,
+    pub id: String,
+    pub compilation_id: String,
+    pub arms: Vec<String>,
+    /// The submitted steps, including those not yet executed.
+    pub requested_steps: Vec<JobStep>,
+    pub phase: JobRunPhase,
+    /// Command records for steps that have finished or been interrupted.
+    pub steps: Vec<Vec<ArmRecord>>,
+}

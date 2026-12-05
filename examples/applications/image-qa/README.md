@@ -14,7 +14,7 @@ on earlier answers are outside the example's scope.
 
 ## Run
 
-[Set up the arm](../../../docs/getting-started.md), start the station with a
+[Set up the arm](../../../docs/getting-started.md), start the server with a
 [registered wrist camera](../../../docs/cameras.md#connect-a-usb-camera), and set
 `OPENAI_API_KEY`. Use a supported resting pose and verify clearance for
 `VIEW_JOINTS` and the gestures in [`image_qa.py`](image_qa.py).

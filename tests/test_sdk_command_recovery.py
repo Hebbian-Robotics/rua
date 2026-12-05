@@ -2,6 +2,7 @@ import asyncio
 import json
 import socket
 import subprocess
+from contextlib import closing
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,38 +12,61 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
+from opentelemetry import trace
 
-from hebbian_rua import HttpError
-from hebbian_rua.client.contract.station_api import (
-    ActionSequenceCompleted,
-    ActionSequenceGripper,
-    ActionSequenceRequest,
-    ActionSequenceStep,
+from hebbian_rua import HttpError, RobotToolCall, RobotTools
+from hebbian_rua.client.contract.server_api import (
+    AgentHistoryEvent,
     CommandRecord,
+    HistoryQuery,
+    Job,
+    JobCompiled,
+    JobGripper,
+    JobRun,
+    JobRunCompleted,
+    JobStep,
+    JobTraceContext,
+    LeaseHolder,
 )
-from hebbian_rua.client.station_client import SequenceExecution, StationClient
-from tests.fixture_station import (
+from hebbian_rua.client.rua_client import JobRunHandle, RuaClient
+from hebbian_rua.client.server_types import jobs_traced_with
+from tests.fixture_server import (
     ARM,
     REPOSITORY_ROOT,
-    running_station,
-    station_process,
-    wait_until_station_live,
+    running_server,
+    server_process,
+    wait_until_server_live,
 )
 
 
 async def run_python_operation(
-    station_url: str, operation: Literal["command", "action_sequence"]
+    server_url: str, operation: Literal["command", "run_job", "history"]
 ) -> str:
+    if operation == "history":
+        event = AgentHistoryEvent.model_validate(
+            {
+                "event_id": str(uuid4()),
+                "task_id": str(uuid4()),
+                "occurred_unix_nano": "1",
+                "event": {
+                    "kind": "task_started",
+                    "description": "Check lost acknowledgement",
+                },
+            }
+        )
+        async with RuaClient(server_url) as client:
+            await client.record_agent_history_event(event)
+            page = await client.read_task_history_events(event.task_id)
+            assert page.events == [event]
+        return event.event_id
     async with (
-        StationClient(station_url) as client,
+        RuaClient(server_url) as client,
         client.holding_lease("lost reply test") as lease,
     ):
         arm = lease.arm(ARM)
-        if operation == "action_sequence":
-            sequence = await arm.run_action_sequence(
-                [ActionSequenceGripper(gripper_opening=1)]
-            )
-            assert isinstance(sequence.phase, ActionSequenceCompleted)
+        if operation == "run_job":
+            sequence = await arm.run_job([JobGripper(gripper_opening=1)])
+            assert isinstance(sequence.phase, JobRunCompleted)
             assert len(sequence.steps) == 1
             return sequence.id
         result = await arm.set_gripper(1)
@@ -60,24 +84,27 @@ async def run_python_operation(
     ("client", "operation"),
     [
         ("python", "command"),
-        ("python", "action_sequence"),
+        ("python", "run_job"),
+        ("python", "history"),
         pytest.param("typescript", "command", marks=pytest.mark.typescript),
-        pytest.param("typescript", "action_sequence", marks=pytest.mark.typescript),
+        pytest.param("typescript", "run_job", marks=pytest.mark.typescript),
         pytest.param("typescript", "compiled_sequence", marks=pytest.mark.typescript),
     ],
 )
 def test_sdk_recovers_the_original_operation_after_losing_its_reply(
     server_binary: Path,
     client: str,
-    operation: Literal["command", "action_sequence", "compiled_sequence"],
+    operation: Literal["command", "run_job", "compiled_sequence", "history"],
 ) -> None:
     submission_path = {
         "command": "/commands",
-        "action_sequence": "/action_sequence",
-        "compiled_sequence": "/compilations/run",
+        "run_job": "/jobs",
+        "compiled_sequence": "/jobs/compiled/run",
+        "history": "/history/events",
     }[operation]
-    with running_station(server_binary) as station:
-        upstream_address = urlsplit(station.server)
+    success_status = 204 if operation == "history" else 200
+    with running_server(server_binary) as server:
+        upstream_address = urlsplit(server.server)
         submissions: list[tuple[str, str]] = []
         submissions_lock = Lock()
 
@@ -102,17 +129,19 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
                     if (
                         self.command == "POST"
                         and self.path == submission_path
-                        and response.status == 200
+                        and response.status == success_status
                     ):
                         answer_body = response.read()
                         request = json.loads(body)
-                        answer = json.loads(answer_body)
                         if operation == "command":
+                            answer = json.loads(answer_body)
                             operation_id = request["operation_id"]
                             result_id = answer["records"][0]["record"]["command_id"]
+                        elif operation == "history":
+                            operation_id = result_id = request["event_id"]
                         else:
                             operation_id = request["request_id"]
-                            result_id = answer
+                            result_id = json.loads(answer_body)
                         with submissions_lock:
                             drop_reply = not submissions
                             submissions.append((operation_id, result_id))
@@ -185,71 +214,250 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
 def test_foreign_instance_cannot_read_wait_or_cancel_an_existing_execution(
     server_binary: Path,
 ) -> None:
-    async def check(station_url: str) -> None:
+    async def check(server_url: str) -> None:
         async with (
-            StationClient(station_url) as client,
+            RuaClient(server_url) as client,
             client.holding_lease("execution identity test") as lease,
         ):
-            execution = await lease.start_sequence_execution(
-                ActionSequenceRequest(
-                    steps=[
-                        ActionSequenceStep(
-                            arms={ARM: ActionSequenceGripper(gripper_opening=1)}
-                        )
-                    ]
-                )
+            execution = await lease.start_job_execution(
+                Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})])
             )
-            foreign = SequenceExecution(client, str(uuid4()), execution.id)
+            foreign = JobRunHandle(client, str(uuid4()), execution.id)
             for operation in (foreign.status, foreign.wait, foreign.cancel):
                 with pytest.raises(
-                    HttpError, match="Station instance changed"
+                    HttpError, match="Server instance changed"
                 ) as refusal:
                     await operation()
                 assert refusal.value.status == 409
-            assert isinstance((await execution.wait()).phase, ActionSequenceCompleted)
+            assert isinstance((await execution.wait()).phase, JobRunCompleted)
             assert (await execution.status()).id == execution.id
 
-    with running_station(server_binary) as station:
-        asyncio.run(check(station.server))
+    with running_server(server_binary) as server:
+        asyncio.run(check(server.server))
 
 
 @pytest.mark.server
-def test_execution_handle_detects_station_restart_at_same_url(
+def test_execution_handle_detects_server_restart_at_same_url(
     server_binary: Path,
+    tmp_path: Path,
 ) -> None:
+    recordings = tmp_path / "recordings"
+    turn = AgentHistoryEvent.model_validate(
+        {
+            "event_id": str(uuid4()),
+            "task_id": "restart-recovery-task",
+            "occurred_unix_nano": "1730000000000000000",
+            "event": {
+                "kind": "model_turn",
+                "turn_id": "turn-1",
+                "provider": "example",
+                "model": "fixture",
+                "provider_response_id": "response-1",
+                "settings": {"temperature": 0},
+                "input": [{"role": "user", "content": "Open the gripper"}],
+                "output": {},
+                "reasoning_summary": "The arm is ready.",
+            },
+        }
+    )
+    context = JobTraceContext.model_validate(
+        {
+            "task_id": turn.task_id,
+            "turn_id": "turn-1",
+            "tool_call_id": "gripper-1",
+            "trace": {
+                "traceparent": "00-11223344556677889900aabbccddeeff-1122334455667788-01"
+            },
+        }
+    )
+
+    def assert_replay_is_refused(url: str, job: Job, run_id: str) -> None:
+        address = urlsplit(url)
+        with closing(HTTPConnection(address.netloc, timeout=5)) as http:
+            http.request("GET", "/instance")
+            current = json.loads(http.getresponse().read())
+            headers = {"Content-Type": "application/json"}
+            http.request(
+                "POST",
+                "/leases",
+                json.dumps(
+                    {
+                        "request_id": str(uuid4()),
+                        "server_instance_id": current["id"],
+                        "take": False,
+                        "request": {"holder": "agent", "label": "restart retry"},
+                    }
+                ),
+                headers,
+            )
+            receipt = http.getresponse()
+            assert receipt.status == 200
+            token = json.loads(receipt.read())["lease_token"]
+            http.request(
+                "POST",
+                "/jobs",
+                json.dumps(
+                    {
+                        "request_id": run_id,
+                        "server_instance_id": current["id"],
+                        "lease_token": token,
+                        "job": job.model_dump(mode="json"),
+                    }
+                ),
+                headers,
+            )
+            rejected = http.getresponse()
+            assert rejected.status == 409
+            assert b"already submitted" in rejected.read()
+
     async def check() -> None:
-        with station_process(server_binary) as original:
+        with server_process(server_binary, recordings_directory=recordings) as original:
             url = original.http_server()
-            wait_until_station_live(url)
-            async with StationClient(url) as client:
+            wait_until_server_live(url)
+            async with RuaClient(url) as client:
+                await client.record_agent_history_event(turn)
+                await client.record_agent_history_event(turn)
                 await client.arm(ARM).enable()
                 async with client.holding_lease("restart test") as lease:
-                    execution = await lease.start_sequence_execution(
-                        ActionSequenceRequest(
-                            steps=[
-                                ActionSequenceStep(
-                                    arms={ARM: ActionSequenceGripper(gripper_opening=1)}
-                                )
-                            ]
-                        )
+                    job = Job(
+                        steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})]
                     )
-                    assert isinstance(
-                        (await execution.wait()).phase, ActionSequenceCompleted
+                    execution = await lease.start_job_execution(
+                        job, trace_context=context
                     )
+                    completed = await execution.wait()
+                    assert isinstance(completed.phase, JobRunCompleted)
+                    assert completed.steps[0][0].record.trace_context == context.trace
                 original.stop()
-                with station_process(
-                    server_binary, http_address=urlsplit(url).netloc
+                with server_process(
+                    server_binary,
+                    recordings_directory=recordings,
+                    http_address=urlsplit(url).netloc,
                 ) as replacement:
                     assert replacement.http_server() == url
+                    await asyncio.to_thread(wait_until_server_live, url)
+                    async with RuaClient(url) as replacement_client:
+                        assert (
+                            await replacement_client.inspect_run(execution.id)
+                            == completed
+                        )
+                        events = await replacement_client.read_task_history_events(
+                            turn.task_id
+                        )
+                        assert events.events == [turn]
+                        saved = await replacement_client.inspect_execution_trace(
+                            execution.id
+                        )
+                        assert saved.submission is not None
+                        assert saved.submission.trace_context == context
+                        matches = await replacement_client.search_history(
+                            HistoryQuery(
+                                text="ARM ready",
+                                model="fixture",
+                                operator=LeaseHolder.agent,
+                            )
+                        )
+                        assert [task.task_id for task in matches.tasks] == [
+                            turn.task_id
+                        ]
+                        assert [job.run_id for job in matches.jobs] == [execution.id]
+                        unmatched = await replacement_client.search_history(
+                            HistoryQuery(
+                                text="ARM ready",
+                                model="fixture",
+                                operator=LeaseHolder.manual,
+                            )
+                        )
+                        assert not unmatched.tasks
+                        assert not unmatched.jobs
+                        assert (await replacement_client.arm(ARM).enable()).completed
+                    await asyncio.to_thread(
+                        assert_replay_is_refused, url, job, execution.id
+                    )
                     for operation in (
                         execution.status,
                         execution.wait,
                         execution.cancel,
                     ):
                         with pytest.raises(
-                            HttpError, match="Station instance changed"
+                            HttpError, match="Server instance changed"
                         ) as refusal:
                             await operation()
                         assert refusal.value.status == 409
 
     asyncio.run(check())
+
+
+@pytest.mark.server
+def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None:
+    trace_id = int("11223344556677889900aabbccddeeff", 16)
+    span_id = int("1122334455667788", 16)
+    parent = trace.NonRecordingSpan(
+        trace.SpanContext(
+            trace_id=trace_id,
+            span_id=span_id,
+            is_remote=False,
+            trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
+        )
+    )
+    expected_parent = f"00-{trace_id:032x}-{span_id:016x}-01"
+    context = JobTraceContext(task_id="task-a", turn_id="turn-b")
+    explicit_metadata = JobTraceContext(
+        task_id="explicit-task", turn_id="explicit-turn", tool_call_id="compile-tool"
+    )
+
+    async def exercise(url: str) -> None:
+        async with (
+            RuaClient(url) as client,
+            client.holding_lease("trace dispatch") as lease,
+        ):
+            robot = RobotTools(client, lease, ARM)
+            with jobs_traced_with(context), trace.use_span(parent):
+                [result] = await robot.execute(
+                    [
+                        RobotToolCall(
+                            "tool-c", "run_job", {"steps": [{"gripper_opening": 0.8}]}
+                        ),
+                    ]
+                )
+                assert not result.is_error
+                source_run = JobRun.model_validate(result.data)
+                replacement = Job(
+                    steps=[
+                        JobStep(arms={ARM: JobGripper(gripper_opening=0.6)}),
+                    ]
+                )
+                continuation = await lease.continue_job_execution(
+                    source_run.id, replacement
+                )
+                continued = await continuation.wait()
+                compiled = await client.compile_job(replacement)
+                assert isinstance(compiled, JobCompiled)
+                execution = await lease.start_compiled_job_execution(
+                    compiled.artifact.compilation_id
+                )
+                compiled_run = await execution.wait()
+                explicit_execution = await lease.start_compiled_job_execution(
+                    compiled.artifact.compilation_id, trace_context=explicit_metadata
+                )
+                explicit_run = await explicit_execution.wait()
+            for run, expected_context in (
+                (source_run, context.model_copy(update={"tool_call_id": "tool-c"})),
+                (continued, context),
+                (compiled_run, context),
+                (explicit_run, explicit_metadata),
+            ):
+                assert run.phase.state == "completed"
+                saved = await client.inspect_execution_trace(run.id)
+                assert saved.submission is not None
+                metadata = saved.submission.trace_context
+                assert metadata is not None
+                assert metadata.task_id == expected_context.task_id
+                assert metadata.turn_id == expected_context.turn_id
+                assert metadata.tool_call_id == expected_context.tool_call_id
+                assert metadata.trace is not None
+                assert metadata.trace.traceparent == expected_parent
+                assert run.steps[0][0].record.trace_context == metadata.trace
+
+    with running_server(server_binary) as server:
+        asyncio.run(exercise(server.server))

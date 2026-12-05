@@ -1,12 +1,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use crate::{error::station_error, lease::NativeLease};
+use crate::{error::server_error, lease::NativeLease};
 use hebbian_rua::{
     LeaseGuard, RobotToolCall, RobotToolOutcome, RobotTools,
-    contracts::{
-        RejectionReason, RobotToolCapability, SequenceAction, SequenceScope,
-        SequenceToolConfiguration,
-    },
+    contracts::{JobAction, JobScope, JobToolConfiguration, RejectionReason, RobotToolCapability},
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -20,16 +17,14 @@ use std::collections::BTreeSet;
 #[derive(serde::Deserialize)]
 struct ToolConfiguration {
     tools: Vec<String>,
-    actions: BTreeSet<SequenceAction>,
+    actions: BTreeSet<JobAction>,
     arms: Option<Vec<String>>,
 }
 
 impl ToolConfiguration {
     fn capabilities(self) -> PyResult<Vec<RobotToolCapability>> {
-        let sequence = SequenceToolConfiguration {
-            scope: self
-                .arms
-                .map_or(SequenceScope::SingleArm, SequenceScope::NamedArms),
+        let sequence = JobToolConfiguration {
+            scope: self.arms.map_or(JobScope::SingleArm, JobScope::NamedArms),
             actions: self.actions,
         };
         let available: BTreeMap<_, _> = hebbian_rua::contracts::all_robot_tool_capabilities()
@@ -39,9 +34,9 @@ impl ToolConfiguration {
         self.tools
             .into_iter()
             .map(|name| match available.get(name.as_str()) {
-                Some(RobotToolCapability::ActionSequence(_)) => {
+                Some(RobotToolCapability::Job(_)) => {
                     sequence.validate().map_err(PyValueError::new_err)?;
-                    Ok(RobotToolCapability::ActionSequence(sequence.clone()))
+                    Ok(RobotToolCapability::Job(sequence.clone()))
                 }
                 Some(capability) => Ok(capability.clone()),
                 None => Err(PyValueError::new_err(format!("Unknown tool {name}"))),
@@ -102,13 +97,13 @@ impl NativeTools {
     }
 
     fn history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        Ok(pythonize(py, &self.tools.sequence_images())?)
+        Ok(pythonize(py, &self.tools.job_images())?)
     }
 
     fn context<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let tools = self.tools.clone();
         future_into_py(py, async move {
-            let context = tools.context().await.map_err(station_error)?;
+            let context = tools.context().await.map_err(server_error)?;
             Python::attach(|py| Ok(pythonize(py, &context)?.unbind()))
         })
     }
@@ -129,7 +124,7 @@ impl NativeTools {
         let options = depythonize(options)?;
         let tools = self.tools.clone();
         future_into_py(py, async move {
-            let result = tools.execute(call, options).await.map_err(station_error)?;
+            let result = tools.execute(call, options).await.map_err(server_error)?;
             let disposition = match &result.outcome {
                 RobotToolOutcome::Returned(_) => "returned",
                 RobotToolOutcome::Faulted(_)
@@ -165,7 +160,7 @@ impl NativeTools {
                     .map(|(name, jpeg)| (name, PyBytes::new(py, jpeg)))
                     .collect::<BTreeMap<_, _>>();
                 output.set_item("cameras", cameras)?;
-                output.set_item("sequence_images", pythonize(py, &result.sequence_images)?)?;
+                output.set_item("job_images", pythonize(py, &result.job_images)?)?;
                 Ok(output.unbind())
             })
         })

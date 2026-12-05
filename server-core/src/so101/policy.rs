@@ -21,7 +21,7 @@ const GOAL_SIZE: usize = 21;
 // at rest or blocked the policy may lead only by the static margin, like a held command.
 // ROBOT-SAFETY: The servo reports load in proportion to the lead ([effort]
 // reported_load_percent_per_radian_of_lead), so no joint leads further than its effort limit
-// allows by that slope; a station without the slope allows no policy lead law.
+// allows by that slope; a server without the slope allows no policy lead law.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TargetLeadLaw {
     pub(crate) static_radians: f64,
@@ -92,29 +92,29 @@ impl TargetLeadLaw {
     }
 
     // ROBOT-SAFETY: The model learned to move under its training law; under any other the
-    // station's clip and guard would not be the plant it was trained on.
-    fn require(&self, station: &Self) -> anyhow::Result<()> {
+    // server's clip and guard would not be the plant it was trained on.
+    fn require(&self, server: &Self) -> anyhow::Result<()> {
         let matches = |left: f64, right: f64| (left - right).abs() <= 1e-9;
         ensure!(
             self.load_limited_radians
                 .iter()
-                .zip(&station.load_limited_radians)
+                .zip(&server.load_limited_radians)
                 .all(|(trained, allowed)| matches(*trained, *allowed)),
-            "The policy model was trained to lead its targets at most {:?} rad by the servos' reported load, but this station allows {:?} rad: [effort] joint_effort_limits / reported_load_percent_per_radian_of_lead",
+            "The policy model was trained to lead its targets at most {:?} rad by the servos' reported load, but this server allows {:?} rad: [effort] joint_effort_limits / reported_load_percent_per_radian_of_lead",
             self.load_limited_radians,
-            station.load_limited_radians
+            server.load_limited_radians
         );
         ensure!(
-            matches(self.static_radians, station.static_radians)
-                && matches(self.following_seconds, station.following_seconds)
-                && matches(self.max_joint_speed, station.max_joint_speed),
-            "The policy model was trained to lead its targets by {} rad + {} s x speed (up to {} rad/s), but this station allows {} rad + {} s x speed (up to {} rad/s): [tracking] static_margin_radians, following_lag_seconds and [policy] max_joint_speed",
+            matches(self.static_radians, server.static_radians)
+                && matches(self.following_seconds, server.following_seconds)
+                && matches(self.max_joint_speed, server.max_joint_speed),
+            "The policy model was trained to lead its targets by {} rad + {} s x speed (up to {} rad/s), but this server allows {} rad + {} s x speed (up to {} rad/s): [tracking] static_margin_radians, following_lag_seconds and [policy] max_joint_speed",
             self.static_radians,
             self.following_seconds,
             self.max_joint_speed,
-            station.static_radians,
-            station.following_seconds,
-            station.max_joint_speed
+            server.static_radians,
+            server.following_seconds,
+            server.max_joint_speed
         );
         Ok(())
     }
@@ -173,18 +173,18 @@ const ACTION_MODE: &str = "default_pose_offset";
 
 struct HardwareBinding {
     hardware: String,
-    station_urdf_sha256: String,
+    robot_urdf_sha256: String,
 }
 
 impl HardwareBinding {
-    // CONSTRAINT: The policy's goals are poses of the station tool frame of the URDF it was trained on;
+    // CONSTRAINT: The policy's goals are poses of the robot tool frame of the URDF it was trained on;
     // refuse an arm configured with another URDF.
     fn require_urdf(&self, arm_urdf: &Path, arm_urdf_sha256: &str) -> anyhow::Result<()> {
         ensure!(
-            self.station_urdf_sha256 == arm_urdf_sha256,
+            self.robot_urdf_sha256 == arm_urdf_sha256,
             "The policy model is released for {} (URDF sha256 {}), but the arm is configured with {} (sha256 {arm_urdf_sha256})",
             self.hardware,
-            self.station_urdf_sha256,
+            self.robot_urdf_sha256,
             arm_urdf.display()
         );
         Ok(())
@@ -334,13 +334,14 @@ impl Policy {
             })
         };
         Ok(Some(HardwareBinding {
-            station_urdf_sha256: custom("station_urdf_sha256")?,
+            // CONSTRAINT: The released checkpoint format calls this field station_urdf_sha256.
+            robot_urdf_sha256: custom("station_urdf_sha256")?,
             hardware,
         }))
     }
 
-    pub(crate) fn require_lead_law(&self, station: &TargetLeadLaw) -> anyhow::Result<()> {
-        self.action_mapping.lead_law.require(station)
+    pub(crate) fn require_lead_law(&self, server: &TargetLeadLaw) -> anyhow::Result<()> {
+        self.action_mapping.lead_law.require(server)
     }
 
     pub fn reset(&mut self) {
@@ -511,21 +512,16 @@ mod tests {
     };
     use std::path::Path;
 
-    const STATION_LAW: TargetLeadLaw = TargetLeadLaw {
+    const SERVER_LAW: TargetLeadLaw = TargetLeadLaw {
         static_radians: 0.1,
         following_seconds: 0.11,
         max_joint_speed: 2.5,
         load_limited_radians: [0.4, 0.4, 0.25, 0.4, 0.4],
     };
-    const STATION_LOAD_LIMITS: &str = "[0.4, 0.4, 0.25, 0.4, 0.4]";
+    const SERVER_LOAD_LIMITS: &str = "[0.4, 0.4, 0.25, 0.4, 0.4]";
 
     fn mapping() -> ActionMapping {
-        ActionMapping::parse(
-            STATION_LAW,
-            "[0.1, 0, 0, 0, 0]",
-            "[0.4, 0.4, 0.4, 0.4, 0.4]",
-        )
-        .unwrap()
+        ActionMapping::parse(SERVER_LAW, "[0.1, 0, 0, 0, 0]", "[0.4, 0.4, 0.4, 0.4, 0.4]").unwrap()
     }
 
     #[test]
@@ -549,35 +545,35 @@ mod tests {
 
     #[test]
     fn a_model_trained_under_another_lead_law_or_with_malformed_metadata_is_refused() {
-        let trained = TargetLeadLaw::parse("0.1", "0.11", "2.5", STATION_LOAD_LIMITS).unwrap();
-        trained.require(&STATION_LAW).unwrap();
-        for station in [
+        let trained = TargetLeadLaw::parse("0.1", "0.11", "2.5", SERVER_LOAD_LIMITS).unwrap();
+        trained.require(&SERVER_LAW).unwrap();
+        for server in [
             TargetLeadLaw {
                 static_radians: 0.12,
-                ..STATION_LAW
+                ..SERVER_LAW
             },
             TargetLeadLaw {
                 following_seconds: 0.05,
-                ..STATION_LAW
+                ..SERVER_LAW
             },
             TargetLeadLaw {
                 max_joint_speed: 1.0,
-                ..STATION_LAW
+                ..SERVER_LAW
             },
             TargetLeadLaw {
                 load_limited_radians: [0.4, 0.4, 0.3, 0.4, 0.4],
-                ..STATION_LAW
+                ..SERVER_LAW
             },
             TargetLeadLaw {
                 load_limited_radians: [f64::INFINITY; 5],
-                ..STATION_LAW
+                ..SERVER_LAW
             },
         ] {
-            assert!(trained.require(&station).is_err(), "accepted {station:?}");
+            assert!(trained.require(&server).is_err(), "accepted {server:?}");
         }
         for invalid in ["", "not-a-number", "NaN", "inf", "-0.12"] {
             assert!(
-                TargetLeadLaw::parse(invalid, "0.11", "2.5", STATION_LOAD_LIMITS).is_err(),
+                TargetLeadLaw::parse(invalid, "0.11", "2.5", SERVER_LOAD_LIMITS).is_err(),
                 "accepted {invalid}"
             );
         }
@@ -597,7 +593,7 @@ mod tests {
             ("[0, 0, 0, 0, NaN]", "[1, 1, 1, 1, 1]"),
         ] {
             assert!(
-                ActionMapping::parse(STATION_LAW, offset, scale).is_err(),
+                ActionMapping::parse(SERVER_LAW, offset, scale).is_err(),
                 "accepted {offset} {scale}"
             );
         }
@@ -618,7 +614,7 @@ mod tests {
     fn a_hardware_bound_model_refuses_an_arm_configured_with_another_urdf() {
         let binding = HardwareBinding {
             hardware: "so101-soft-gripper-camera".into(),
-            station_urdf_sha256: sha256_hex(b"<robot name=\"soft\"/>"),
+            robot_urdf_sha256: sha256_hex(b"<robot name=\"soft\"/>"),
         };
         let arm_urdf = Path::new("robot.urdf");
         binding

@@ -1,4 +1,4 @@
-import { StationHttpError } from "hebbian-rua";
+import { RuaHttpError } from "hebbian-rua";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
@@ -38,7 +38,7 @@ export function createApp({
   app.use("/api/*", cors({ origin: allowedOrigins }));
   app.onError((error, context) => {
     if (error instanceof HTTPException) return error.getResponse();
-    if (error instanceof StationHttpError)
+    if (error instanceof RuaHttpError)
       return Response.json({ detail: error.message }, { status: error.status });
     if (error instanceof RunConflictError)
       return context.json({ detail: error.message }, 409);
@@ -61,16 +61,9 @@ export function createApp({
     ),
   );
   app.get("/api/runs/current", (context) => context.json(manager.current()));
-  app.get("/api/runs", (context) => context.json(manager.history()));
   app.get("/api/runs/:id", (context) =>
     context.json(manager.get(context.req.param("id"))),
   );
-  app.get("/api/runs/:id/output", async (context) => {
-    const output = await manager.output(context.req.param("id"));
-    return context.body(output, 200, {
-      "Content-Type": "application/x-ndjson; charset=utf-8",
-    });
-  });
   app.post(
     "/api/runs",
     bodyLimit({

@@ -27,24 +27,35 @@ and control SO-101 robot arms.</p>
   </a>
 </p>
 
-RUA provides a robot station and Python, TypeScript and Rust SDKs. Your agent
-can read arm state and camera images, then send commands or run action
-sequences through the station. Bring your own model and agent loop, or start
-with the examples for OpenAI, Claude and Gemini.
+Agents observe the robot and submit **typed jobs** to the RUA server. The
+compiler checks a job and produces an **immutable compiled job**. The runtime
+uses live robot feedback to check and execute each step. Every run produces
+an **execution trace**.
+
+Use the Python, TypeScript, or Rust SDK with your own model and agent loop, or
+start with the examples for OpenAI, Claude, and Gemini.
+
+## How it works
+
+The controller uses measured arm state to carry out motion. The agent uses
+observations and job outcomes to decide what to do next. For example, it can
+submit a reach and gripper close as one job, then inspect the grasp before
+submitting a lift. The server saves those decisions alongside the robot's
+execution traces so the viewer can reconstruct the task.
 
 See the [RUA documentation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/README.md)
-for setup, SDK guides and the station reference.
+for setup, SDK guides and the server reference.
 
 ## Get started
 
 | I want to | Start here |
 | --- | --- |
 | Set up and control a physical SO-101 | [SO-101 quickstart](docs/getting-started.md) for calibration, manual control and running your first agent in the browser viewer |
-| Try RUA without a robot | [SO-101 MuJoCo quickstart](docs/simulation.md) for running a simulated station with one or two arms |
+| Try RUA without a robot | [SO-101 MuJoCo quickstart](docs/simulation.md) for running RUA with one or two simulated arms |
 | Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
-| Record and replay a session | [MCAP recording guide](docs/recording.md) for saving station telemetry and camera video |
+| Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |
 
-Use the [example checkout that matches your installed station](docs/getting-started.md#check-out-the-examples).
+Use the [example checkout that matches your installed server](docs/getting-started.md#check-out-the-examples).
 For development on the current checkout,
 see [Install from source](docs/install-from-source.md).
 
@@ -63,9 +74,9 @@ registry and helps with local calibration when needed.
 
 | SDK | Install | Guide |
 | --- | --- | --- |
-| Python | `uv add hebbian-rua` | [Python SDK](hebbian_rua/client/README.md) for station access and model adapters |
+| Python | `uv add hebbian-rua` | [Python SDK](hebbian_rua/client/README.md) for robot access and model adapters |
 | TypeScript | `pnpm add hebbian-rua` | [TypeScript SDK](typescript-client/README.md) for browsers and Node.js |
-| Rust | `cargo add hebbian-rua` | [Rust SDK](sdk/README.md) for async station access |
+| Rust | `cargo add hebbian-rua` | [Rust SDK](sdk/README.md) for async robot access |
 
 For coding-agent help using these APIs in your application, use the
 [`rua-sdk` skill](.agents/skills/rua-sdk/SKILL.md). To use it from another project,
@@ -102,7 +113,7 @@ automatically compacts the conversation as it grows. The
 for OpenAI, Claude and Gemini.
 Choose what reaches the model with [output formatters](docs/model-output.md).
 
-RUA compiles action sequences automatically. The Robot Use Compiler checks and
+RUA compiles jobs automatically. The Robot Use Compiler checks and
 translates the requested actions. The Robot Use Runtime prepares each step
 against live robot state and admits it for execution. Advanced users can
 [compile and inspect before running](docs/control-model.md#compile-before-running).
@@ -124,7 +135,7 @@ See [architecture](docs/architecture.md) for component boundaries.
 ## Python package
 
 The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) includes
-the Python SDK, model adapters, RUA station, media companion,
+the Python SDK, model adapters, RUA server, media companion,
 [`hebbian-rua` CLI](cli/README.md), and SO-101 profiles and geometry.
 The release includes the SO-101 setup CLI. Install only the model SDK extras you need.
 Prebuilt wheels support Linux x86-64
@@ -135,8 +146,8 @@ such as `uv add 'hebbian-rua[openai]'`.
 For a standalone install, run `uv tool install hebbian-rua`. Use `rua update`
 to upgrade that install through uv. In a uv project, run
 `uv lock --upgrade-package hebbian-rua` and `uv sync` to update the dependency.
-Run `uv run rua serve --help` for station options. The [hardware profile guide](docs/hardware.md)
-shows how to configure a station with an existing calibration.
+Run `uv run rua serve --help` for server options. The [hardware profile guide](docs/hardware.md)
+shows how to configure a robot setup with an existing calibration.
 
 ## Robot support
 

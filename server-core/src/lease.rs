@@ -1,4 +1,4 @@
-// INVARIANT: All arms share one lease, including requests that bypass the station. See docs/control-model.md for admission and interlock behavior.
+// INVARIANT: All arms share one lease, including requests that bypass the server. See docs/control-model.md for admission and interlock behavior.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -86,6 +86,7 @@ impl CommandAuthority {
             Command::Enable
             | Command::Move { .. }
             | Command::StreamJoints { .. }
+            | Command::FinishStream { .. }
             | Command::StreamPose { .. }
             | Command::ReachPose { .. }
             | Command::SetGripper { .. } => Self::Lease(LeaseAdmission::Normal),
@@ -735,7 +736,7 @@ impl Lease {
                     claim.phase = LeasePhase::ExpiredManual(pending);
                 }
                 self.authority_changes.send_replace(());
-                // WHY: Even a station with no registered arms has completed its stop.
+                // WHY: Even a server with no registered arms has completed its stop.
                 let LeasePhase::ExpiredManual(pending) = &mut claim.phase else {
                     return;
                 };
@@ -778,6 +779,17 @@ impl Lease {
             .held
             .as_ref()
             .map(|held| held.status(now))
+    }
+
+    pub(crate) fn job_operator(&self, token: &str) -> Option<hebbian_contracts::JobOperator> {
+        let authority = self.authority.lock_unpoisoned();
+        let held = authority.held.as_ref()?;
+        authority
+            .authorizes_captured_lease(Some(token), Instant::now())
+            .then(|| hebbian_contracts::JobOperator {
+                holder: held.request.holder,
+                label: held.request.label.clone(),
+            })
     }
 
     #[must_use]
@@ -1187,7 +1199,7 @@ impl Lease {
             return Err(Rejection {
                 reason: RejectionReason::Interlocked,
                 detail: "A camera the lease requires is unavailable. Motion resumes when it gives a fresh frame. \
-                         If LiveKit is down, restart the station with --local-only-no-remote-cameras"
+                         If LiveKit is down, restart the server with --local-only-no-remote-cameras"
                     .to_owned(),
             });
         }

@@ -339,6 +339,9 @@ importers:
 
   typescript-client:
     dependencies:
+      '@opentelemetry/api':
+        specifier: 1.10.0
+        version: 1.10.0
       effect:
         specifier: ^4.1.5
         version: 4.1.7

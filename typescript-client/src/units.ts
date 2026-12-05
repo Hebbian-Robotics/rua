@@ -6,13 +6,13 @@ export type AngleUnit = "rad" | "deg";
 function modelInputScale(field: "position_mm" | "jaw_yaw_degrees"): number {
   const unit = robotToolInputUnits.find((entry) => entry.model_field === field);
   if (unit === undefined) throw new Error(`Missing motion unit for ${field}`);
-  return unit.scale_to_station;
+  return unit.scale_to_server;
 }
 
 const metresPerMillimetre = modelInputScale("position_mm");
 const radiansPerDegree = modelInputScale("jaw_yaw_degrees");
 
-/** Convert a world position to the metres expected by station motion commands. */
+/** Convert a world position to the metres expected by server motion commands. */
 export function positionMetres(
   position: readonly [number, number, number],
   unit: LengthUnit,

@@ -11,11 +11,11 @@ use crate::controller_transport::{
 };
 use crate::handoff::{ArmHandle, ArmInbox, ArmRequest, GroupRequest, SingleArmRequest};
 
-pub struct StationArm {
+pub struct ServerArm {
     inbox: ArmInbox,
 }
 
-impl StationArm {
+impl ServerArm {
     pub(crate) fn new(inbox: ArmInbox) -> Self {
         Self { inbox }
     }
@@ -37,15 +37,15 @@ impl StationArm {
     }
 
     #[must_use]
-    pub fn next_request(&self) -> Option<(ControllerRequest, PendingStationAnswer)> {
+    pub fn next_request(&self) -> Option<(ControllerRequest, PendingServerAnswer)> {
         self.inbox.next().map(|request| match request {
             ArmRequest::Single(SingleArmRequest::ControlHandoffReadiness { reply }) => (
                 ControllerRequest::ControlHandoffReadiness,
-                PendingStationAnswer(PendingStationAnswerKind::Readiness(reply)),
+                PendingServerAnswer(PendingServerAnswerKind::Readiness(reply)),
             ),
             ArmRequest::Single(SingleArmRequest::CancelCommand { command_id, reply }) => (
                 ControllerRequest::CancelCommand { command_id },
-                PendingStationAnswer(PendingStationAnswerKind::CancelCommand(reply)),
+                PendingServerAnswer(PendingServerAnswerKind::CancelCommand(reply)),
             ),
             ArmRequest::Single(SingleArmRequest::Submit {
                 command,
@@ -57,7 +57,7 @@ impl StationArm {
                     command: *command,
                     trace_context,
                 },
-                PendingStationAnswer(PendingStationAnswerKind::Submit(reply)),
+                PendingServerAnswer(PendingServerAnswerKind::Submit(reply)),
             ),
             ArmRequest::Group(GroupRequest::ActionStep {
                 actions,
@@ -69,7 +69,7 @@ impl StationArm {
                     actions,
                     trace_context,
                 },
-                PendingStationAnswer(PendingStationAnswerKind::ActionStep(reply)),
+                PendingServerAnswer(PendingServerAnswerKind::ActionStep(reply)),
             ),
         })
     }
@@ -77,15 +77,15 @@ impl StationArm {
 
 const MAXIMUM_IN_FLIGHT_REQUESTS: usize = 128;
 
-// INVARIANT: The station's handoffs persist across controller instances. Only a fresh,
+// INVARIANT: The server's handoffs persist across controller instances. Only a fresh,
 // verified controller may activate them; disconnect fences and drains them.
-pub struct StationSession {
-    arms: BTreeMap<String, StationArm>,
-    active: Option<ActiveStationSession>,
+pub struct ServerSession {
+    arms: BTreeMap<String, ServerArm>,
+    active: Option<ActiveServerSession>,
     used_instances: HashSet<ControllerInstanceId>,
 }
 
-struct ActiveStationSession {
+struct ActiveServerSession {
     instance: ControllerInstanceId,
     next_request: u64,
     pending: HashMap<ControllerRequestId, PendingRequest>,
@@ -93,12 +93,12 @@ struct ActiveStationSession {
 
 struct PendingRequest {
     arms: Vec<String>,
-    answer: PendingStationAnswer,
+    answer: PendingServerAnswer,
 }
 
-impl StationSession {
+impl ServerSession {
     #[must_use]
-    pub fn new(arms: BTreeMap<String, StationArm>) -> Self {
+    pub fn new(arms: BTreeMap<String, ServerArm>) -> Self {
         for arm in arms.values() {
             arm.suspend();
         }
@@ -116,7 +116,7 @@ impl StationSession {
         if !self.used_instances.insert(instance) {
             return Err("A controller instance cannot be reused");
         }
-        self.active = Some(ActiveStationSession {
+        self.active = Some(ActiveServerSession {
             instance,
             next_request: 0,
             pending: HashMap::new(),
@@ -149,21 +149,21 @@ impl StationSession {
                     command,
                     trace_context,
                 },
-                PendingStationAnswerKind::Submit(reply),
+                PendingServerAnswerKind::Submit(reply),
             ) => match PreparedArmAction::from_single_command(arm.clone(), command) {
                 SingleCommandRoute::Prepared(action) => (
                     ControllerRequest::ActionStep {
                         actions: vec![action],
                         trace_context,
                     },
-                    PendingStationAnswerKind::SingleAction(reply),
+                    PendingServerAnswerKind::SingleAction(reply),
                 ),
                 SingleCommandRoute::Direct(command) => (
                     ControllerRequest::Submit {
                         command,
                         trace_context,
                     },
-                    PendingStationAnswerKind::Submit(reply),
+                    PendingServerAnswerKind::Submit(reply),
                 ),
             },
             (request, answer) => (request, answer),
@@ -188,7 +188,7 @@ impl StationSession {
             request_id,
             PendingRequest {
                 arms: record_arms,
-                answer: PendingStationAnswer(answer),
+                answer: PendingServerAnswer(answer),
             },
         );
         Some(ControllerMessage::Request {
@@ -214,13 +214,13 @@ impl StationSession {
             return false;
         };
         match (&waiter.answer.0, &answer) {
-            (PendingStationAnswerKind::Submit(_), ControllerAnswer::Submitted(record))
+            (PendingServerAnswerKind::Submit(_), ControllerAnswer::Submitted(record))
                 if waiter.arms.len() == 1 =>
             {
                 remember_record(&waiter.arms[0], record);
             }
             (
-                PendingStationAnswerKind::ActionStep(_) | PendingStationAnswerKind::SingleAction(_),
+                PendingServerAnswerKind::ActionStep(_) | PendingServerAnswerKind::SingleAction(_),
                 ControllerAnswer::ActionStep(records),
             ) if records.len() == waiter.arms.len()
                 && records
@@ -233,10 +233,10 @@ impl StationSession {
                 }
             }
             (
-                PendingStationAnswerKind::Readiness(_),
+                PendingServerAnswerKind::Readiness(_),
                 ControllerAnswer::ControlHandoffReadiness(_),
             )
-            | (PendingStationAnswerKind::CancelCommand(_), ControllerAnswer::CancelledCommand)
+            | (PendingServerAnswerKind::CancelCommand(_), ControllerAnswer::CancelledCommand)
             | (_, ControllerAnswer::Refused { .. }) => {}
             _ => {
                 waiter.answer.answer(ControllerAnswer::Refused {
@@ -270,15 +270,15 @@ impl StationSession {
     }
 }
 
-impl Drop for StationSession {
+impl Drop for ServerSession {
     fn drop(&mut self) {
         self.disconnect();
     }
 }
 
-pub struct PendingStationAnswer(PendingStationAnswerKind);
+pub struct PendingServerAnswer(PendingServerAnswerKind);
 
-enum PendingStationAnswerKind {
+enum PendingServerAnswerKind {
     Readiness(Sender<Result<bool, Rejection>>),
     CancelCommand(Sender<Result<(), Rejection>>),
     Submit(crate::handoff::CommandReply<Result<CommandRecord, Rejection>>),
@@ -286,33 +286,29 @@ enum PendingStationAnswerKind {
     ActionStep(crate::handoff::CommandReply<Result<Vec<ArmRecord>, Rejection>>),
 }
 
-impl PendingStationAnswer {
-    // INVARIANT: Deliver an answer to the waiting station request. An answer of the wrong
+impl PendingServerAnswer {
+    // INVARIANT: Deliver an answer to the waiting server request. An answer of the wrong
     // kind is refused instead of being attributed to a different operation.
     pub fn answer(self, answer: ControllerAnswer) {
         let refusal = |reason, detail| Rejection { reason, detail };
         match (self.0, answer) {
             (
-                PendingStationAnswerKind::Readiness(reply),
+                PendingServerAnswerKind::Readiness(reply),
                 ControllerAnswer::ControlHandoffReadiness(ready),
             ) => {
                 let _ = reply.send(Ok(ready));
             }
-            (
-                PendingStationAnswerKind::CancelCommand(reply),
-                ControllerAnswer::CancelledCommand,
-            ) => {
+            (PendingServerAnswerKind::CancelCommand(reply), ControllerAnswer::CancelledCommand) => {
                 let _ = reply.send(Ok(()));
             }
-            (PendingStationAnswerKind::Submit(reply), ControllerAnswer::Submitted(record)) => {
+            (PendingServerAnswerKind::Submit(reply), ControllerAnswer::Submitted(record)) => {
                 reply.send(Ok(*record));
             }
+            (PendingServerAnswerKind::ActionStep(reply), ControllerAnswer::ActionStep(records)) => {
+                reply.send(Ok(records));
+            }
             (
-                PendingStationAnswerKind::ActionStep(reply),
-                ControllerAnswer::ActionStep(records),
-            ) => reply.send(Ok(records)),
-            (
-                PendingStationAnswerKind::SingleAction(reply),
+                PendingServerAnswerKind::SingleAction(reply),
                 ControllerAnswer::ActionStep(records),
             ) => {
                 let mut records = records.into_iter();
@@ -336,7 +332,7 @@ impl PendingStationAnswer {
     }
 }
 
-impl PendingStationAnswerKind {
+impl PendingServerAnswerKind {
     fn refuse(self, refusal: Rejection) {
         match self {
             Self::Readiness(reply) => {
@@ -462,53 +458,53 @@ mod tests {
     use crate::handoff::{apply_single_request, arm_channel};
 
     #[test]
-    fn an_admitted_command_reaches_the_loop_and_its_record_returns_to_the_station() {
-        let (station_handle, station_inbox) = arm_channel();
+    fn an_admitted_command_reaches_the_loop_and_its_record_returns_to_the_server() {
+        let (server_handle, server_inbox) = arm_channel();
         let (loop_handle, loop_inbox) = arm_channel();
-        let station_arm = StationArm::new(station_inbox);
+        let server_arm = ServerArm::new(server_inbox);
         let loop_arm = LoopArm::new(loop_handle);
-        let waiting = station_handle
+        let waiting = server_handle
             .submit_unawaited(Command::Enable, None)
             .unwrap();
-        let (request, station_answer) = station_arm.next_request().unwrap();
+        let (request, server_answer) = server_arm.next_request().unwrap();
         let loop_answer = loop_arm.submit(request).unwrap();
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
         let mut core = ArmCore::new(crate::arm::Limits::from(&config), |_| {});
         apply_single_request(loop_inbox.next().unwrap(), &mut core);
-        station_answer.answer(loop_answer.wait());
+        server_answer.answer(loop_answer.wait());
         assert_eq!(waiting.recv().unwrap().unwrap().label, "enable");
     }
 
     #[test]
     fn losing_a_controller_wakes_the_waiter_without_accepting_a_command() {
-        let (station_handle, station_inbox) = arm_channel();
-        let station_arm = StationArm::new(station_inbox);
-        let waiting = station_handle
+        let (server_handle, server_inbox) = arm_channel();
+        let server_arm = ServerArm::new(server_inbox);
+        let waiting = server_handle
             .submit_unawaited(Command::Enable, None)
             .unwrap();
-        let (_, pending_answer) = station_arm.next_request().unwrap();
+        let (_, pending_answer) = server_arm.next_request().unwrap();
         drop(pending_answer);
         assert!(waiting.recv().is_err());
     }
 
     #[test]
     fn a_disconnected_controller_rejects_queued_and_new_commands_before_reconnect() {
-        let (station_handle, station_inbox) = arm_channel();
-        let station_arm = StationArm::new(station_inbox);
-        let queued = station_handle
+        let (server_handle, server_inbox) = arm_channel();
+        let server_arm = ServerArm::new(server_inbox);
+        let queued = server_handle
             .submit_unawaited(Command::Enable, None)
             .unwrap();
-        station_arm.suspend();
+        server_arm.suspend();
         assert!(queued.recv().unwrap().is_err());
         assert!(
-            station_handle
+            server_handle
                 .submit_unawaited(Command::Enable, None)
                 .is_err()
         );
-        station_arm.resume();
-        assert!(station_arm.next_request().is_none());
+        server_arm.resume();
+        assert!(server_arm.next_request().is_none());
         assert!(
-            station_handle
+            server_handle
                 .submit_unawaited(Command::Enable, None)
                 .is_ok()
         );
@@ -518,7 +514,7 @@ mod tests {
     fn a_single_gripper_target_crosses_the_controller_boundary_as_an_action_step() {
         let (handle, inbox) = arm_channel();
         let mut session =
-            StationSession::new(BTreeMap::from([("arm".into(), StationArm::new(inbox))]));
+            ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();
         let reply = handle
@@ -559,7 +555,7 @@ mod tests {
     fn reconnect_fences_unsent_commands_and_rejects_old_instance_answers() {
         let (handle, inbox) = arm_channel();
         let mut session =
-            StationSession::new(BTreeMap::from([("arm".into(), StationArm::new(inbox))]));
+            ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
         let first = ControllerInstanceId([1; 16]);
         let second = ControllerInstanceId([2; 16]);
         session.activate(first).unwrap();

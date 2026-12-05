@@ -28,7 +28,7 @@ function displayAngle(radians: string): string {
   return String(Number(radiansToDegrees(Number(radians)).toFixed(3)));
 }
 
-// CONSTRAINT: The station sends diagnostics as text. Convert the quantities
+// CONSTRAINT: The server sends diagnostics as text. Convert the quantities
 // where the viewer presents them while retaining the original diagnostic on the wire.
 export function formatMotionDetail(detail: string): string {
   return detail

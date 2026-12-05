@@ -21,7 +21,7 @@ class PlantArm:
     command_delay_seconds: float = 0.0
     step_timeout_seconds: float = DEFAULT_STEP_TIMEOUT_SECONDS
     gripper_actuator: str | None = None
-    # Scale MuJoCo's actuator effort to the units expected by the station.
+    # Scale MuJoCo's actuator effort to the units expected by the server.
     effort_per_newton_metre: float = 1.0
     # Report each joint's load as this many percent per radian its latest commanded target
     # leads the joint, capped at 100, as the SO-101's servos do; None reports actuator force.

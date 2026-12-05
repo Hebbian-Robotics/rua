@@ -11,18 +11,25 @@ The archive stores H.264 video as `foxglove.CompressedVideo` on
 `sensor_msgs/msg/JointState` on `/arms/<arm>/joint_states`. The
 [archive writer](../livekit-cameras/src/recorder/archive.rs) owns the encodings.
 
+For recordings made before the job API migration, convert the legacy topic
+namespace before opening them with the current viewer.
+
+Use `/server/job_runs` for job run IDs, steps, and outcomes,
+`/server/command_records` for admitted commands and streamed target updates,
+and `/server/control/<arm>` for controller samples.
+
 Joint positions are in radians and velocities in radians per second. Effort
 uses the hardware profile’s units. Unreported velocity or effort arrays are
 empty.
 
 A recording can contain telemetry even when video is unavailable. Check
-`/station/recording_errors` and `/recording/metadata` for interruptions. Run
-events and span revisions can replay while their sequence history is retained.
+`/server/recording_errors` and `/recording/metadata` for interruptions. Run
+events and span revisions can replay while their job history is retained.
 Unsequenced control samples and decimated state lost during disconnects leave
 gaps. The controller’s cycle trace can provide additional evidence for that
 interval.
 
-Arm-frame log times use the controller's emission timestamp. Station snapshots
+Arm-frame log times use the controller's emission timestamp. Server snapshots
 use recorder arrival time. Run-span log times use server receipt time while the
 span payload retains the original start and end. Camera capture timestamps and robot telemetry do not
 establish a synchronized measurement.

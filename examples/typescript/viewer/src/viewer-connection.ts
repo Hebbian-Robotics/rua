@@ -1,13 +1,14 @@
 import {
-  type ActionSequenceRecord,
   type ArmCommandOptions,
   apiSchemas,
+  type JobRun,
   type Lease,
   LeaseHeldElsewhereError,
   type LiveRun,
   newOperationId,
   type PreviewPose,
-  type StationState,
+  type RobotCommand,
+  type RobotState,
 } from "hebbian-rua";
 import {
   type ManualRequest,
@@ -29,13 +30,13 @@ function subscriptions<T>() {
     },
   };
 }
-const states = subscriptions<StationState>();
+const states = subscriptions<RobotState>();
 const connectivity = subscriptions<boolean>();
 const leasesLost = subscriptions<void>();
-const sequences = subscriptions<ActionSequenceRecord | null>();
+const sequences = subscriptions<JobRun | null>();
 const runs = subscriptions<LiveRun>();
-let latestState: StationState | null = null;
-let latestSequence: ActionSequenceRecord | null = null;
+let latestState: RobotState | null = null;
+let latestSequence: JobRun | null = null;
 let connected = false;
 let sessionId: string | null = null;
 let events: EventSource | null = null;
@@ -167,15 +168,26 @@ function start() {
     }
   };
 }
+interface ManualMotionOptions {
+  signal?: AbortSignal;
+  operationId?: string;
+  demonstrationLabel?: string;
+}
+
 export interface ViewerLease
   extends Pick<
     Lease,
-    "leaseSeconds" | "return" | "sendCommand" | "updateStreamGoal"
+    "leaseSeconds" | "return" | "updateStreamGoal" | "finishStream"
   > {
-  arm(
+  sendCommand(
     arm: string,
-    options: ArmCommandOptions,
-  ): Pick<ReturnType<Lease["arm"]>, "rehome">;
+    command: RobotCommand,
+    options?: ManualMotionOptions,
+  ): ReturnType<Lease["sendCommand"]>;
+  rehome(
+    arm: string,
+    options: ManualMotionOptions,
+  ): ReturnType<Lease["sendCommand"]>;
 }
 async function acquireLease(label: string): Promise<ViewerLease> {
   const acquiringSession = sessionId;
@@ -213,25 +225,42 @@ async function acquireLease(label: string): Promise<ViewerLease> {
     sendCommand: (
       arm,
       command,
-      _revision,
-      _trace,
-      signal,
-      operationId = newOperationId(),
-    ) => motion({ kind: "send", arm, command, operationId, leaseId }, signal),
+      {
+        signal,
+        operationId = newOperationId(),
+        demonstrationLabel,
+      }: ManualMotionOptions = {},
+    ) =>
+      motion(
+        {
+          kind: "send",
+          arm,
+          command,
+          operationId,
+          leaseId,
+          demonstrationLabel,
+        },
+        signal,
+      ),
     updateStreamGoal: async (operationId, goal, signal) =>
       commandAnswer(
         await request({ kind: "goal", leaseId, operationId, goal }, signal),
       ),
-    arm: (arm, options) => ({
-      rehome: () =>
-        motion(
-          { kind: "rehome", arm, leaseId, operationId: newOperationId() },
-          options.signal,
-        ),
-    }),
+    finishStream: async (operationId, signal) =>
+      commandAnswer(
+        await request({ kind: "finishStream", leaseId, operationId }, signal),
+      ),
+    rehome: (
+      arm,
+      { signal, demonstrationLabel, operationId = newOperationId() },
+    ) =>
+      motion(
+        { kind: "rehome", arm, leaseId, operationId, demonstrationLabel },
+        signal,
+      ),
   };
 }
-export const stationConnection = {
+export const serverConnection = {
   start,
   acquireLease,
   getState: () => latestState,
@@ -240,7 +269,7 @@ export const stationConnection = {
   onConnectionChange: connectivity.subscribe,
   onLeaseLost: leasesLost.subscribe,
   onRun: runs.subscribe,
-  onActionSequence(listener: (sequence: ActionSequenceRecord | null) => void) {
+  onJobRun(listener: (sequence: JobRun | null) => void) {
     listener(latestSequence);
     return sequences.subscribe(listener);
   },

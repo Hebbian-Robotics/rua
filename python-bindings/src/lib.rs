@@ -1,7 +1,7 @@
 mod error;
 mod lease;
 mod model_tools;
-mod station;
+mod server;
 use hebbian_rua::ConciseOptions;
 use hebbian_rua::contracts::{METRES_PER_MILLIMETRE, RADIANS_PER_DEGREE};
 use pyo3::prelude::*;
@@ -13,29 +13,29 @@ fn model_response<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     Ok(pythonize(value.py(), &response)?)
 }
 
-#[pyfunction(signature = (value, *, keep_station_context = false))]
+#[pyfunction(signature = (value, *, keep_server_context = false))]
 fn concise_output<'py>(
     value: &Bound<'py, PyAny>,
-    keep_station_context: bool,
+    keep_server_context: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let response = hebbian_rua::concise_output(
         depythonize(value)?,
         ConciseOptions {
-            keep_station_context,
+            keep_server_context,
         },
     );
     Ok(pythonize(value.py(), &response)?)
 }
 
-#[pyfunction(signature = (value, *, keep_station_context = false))]
+#[pyfunction(signature = (value, *, keep_server_context = false))]
 fn concise_response<'py>(
     value: &Bound<'py, PyAny>,
-    keep_station_context: bool,
+    keep_server_context: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let response = hebbian_rua::concise_response_with(
         depythonize(value)?,
         ConciseOptions {
-            keep_station_context,
+            keep_server_context,
         },
     );
     Ok(pythonize(value.py(), &response)?)
@@ -63,8 +63,8 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<model_tools::NativeTools>()?;
     module.add_function(wrap_pyfunction!(model_tools::tool_catalog, module)?)?;
     module.add_class::<lease::NativeLease>()?;
-    module.add_class::<station::NativeStation>()?;
-    module.add_class::<station::Telemetry>()?;
+    module.add_class::<server::NativeRuaClient>()?;
+    module.add_class::<server::Telemetry>()?;
     module.add_function(wrap_pyfunction!(model_response, module)?)?;
     module.add_function(wrap_pyfunction!(concise_response, module)?)?;
     module.add_function(wrap_pyfunction!(concise_output, module)?)?;

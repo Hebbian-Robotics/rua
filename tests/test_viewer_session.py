@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from tests.fixture_station import REPOSITORY_ROOT, running_station
+from tests.fixture_server import REPOSITORY_ROOT, running_server
 from tests.fixture_wait import wait_until
 
 VIEWER_COMMAND = [
@@ -21,10 +21,10 @@ VIEWER_COMMAND = [
 
 
 @contextmanager
-def viewer_backend(station_url: str, run_directory: Path) -> Generator[str]:
+def viewer_backend(server_url: str, run_directory: Path) -> Generator[str]:
     environment = {
         **os.environ,
-        "HEBBIAN_STATION_URL": station_url,
+        "HEBBIAN_RUA_SERVER_URL": server_url,
         "AGENT_HOST": "127.0.0.1",
         "AGENT_PORT": "0",
         "AGENT_RUNS_DIR": str(run_directory),
@@ -78,7 +78,7 @@ def ready_session(lines: Iterator[str]) -> str:
         if event["kind"] == "state" and event["state"]["arms"]:
             assert isinstance(session_id, str)
             return session_id
-    pytest.fail("Viewer stream ended before it reported station state")
+    pytest.fail("Viewer stream ended before it reported server state")
 
 
 @pytest.mark.typescript
@@ -93,8 +93,8 @@ def test_manual_sessions_release_control_on_disconnect(
     ):
         monkeypatch.setenv(variable, "")
     with (
-        running_station(server_binary, enabled=False) as station,
-        viewer_backend(station.server, tmp_path) as viewer,
+        running_server(server_binary, enabled=False) as server,
+        viewer_backend(server.server, tmp_path) as viewer,
         httpx2.Client(base_url=viewer, timeout=10) as client,
         client.stream("GET", "/api/manual/events") as observer,
     ):
@@ -119,10 +119,10 @@ def test_manual_sessions_release_control_on_disconnect(
                 request(observer_id, kind="acquire", label="observer").status_code
                 == 409
             )
-            assert station.get("/state").json()["lease"]["label"] == "operator"
+            assert server.get("/state").json()["lease"]["label"] == "operator"
 
         wait_until(
-            lambda: station.get("/state").json()["lease"] is None,
+            lambda: server.get("/state").json()["lease"] is None,
             timeout=5,
             interval=0.05,
             message="Closing the tab did not release its lease",
@@ -136,8 +136,8 @@ def test_recording_controls_reject_cross_site_form_posts(
     server_binary: Path, tmp_path: Path
 ) -> None:
     with (
-        running_station(server_binary, enabled=False) as station,
-        viewer_backend(station.server, tmp_path) as viewer,
+        running_server(server_binary, enabled=False) as server,
+        viewer_backend(server.server, tmp_path) as viewer,
         httpx2.Client(base_url=viewer, timeout=10) as client,
     ):
         for route in ("/api/recording/start", "/api/recording/stop"):
@@ -164,8 +164,8 @@ def test_viewer_abort_stops_an_admitted_move(
     server_binary: Path, tmp_path: Path
 ) -> None:
     with (
-        running_station(server_binary) as station,
-        viewer_backend(station.server, tmp_path) as viewer,
+        running_server(server_binary) as server,
+        viewer_backend(server.server, tmp_path) as viewer,
     ):
         subprocess.run(
             [
@@ -176,7 +176,7 @@ def test_viewer_abort_stops_an_admitted_move(
                 "--conditions=development",
                 "examples/typescript/viewer/tests/simulated-viewer-cancellation.ts",
                 viewer,
-                station.server,
+                server.server,
             ],
             cwd=REPOSITORY_ROOT,
             check=True,

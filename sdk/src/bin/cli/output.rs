@@ -11,7 +11,7 @@ pub enum Failure {
         error: Error,
         holder: Option<Box<LeaseStatus>>,
     },
-    ActionSequenceStopped {
+    JobRunStopped {
         detail: String,
         record: Value,
     },
@@ -37,27 +37,40 @@ pub fn json_value(value: &impl Serialize) -> Result<Value, Failure> {
     serde_json::to_value(value).map_err(|error| Failure::Io(error.to_string()))
 }
 
-// WHY: A station state keeps its description and lease holder, which an agent has no other way
-// to learn; no other CLI output has that shape.
 pub fn print_compactable(value: Value, raw: bool) -> String {
     if raw {
-        value.to_string()
-    } else {
-        concise_response_with(
-            value,
-            ConciseOptions {
-                keep_station_context: true,
-            },
-        )
-        .to_string()
+        return value.to_string();
     }
+
+    // WHY: Job IDs let CLI callers inspect or continue a run. Keep them at
+    // the top level while compacting the nested robot records.
+    let run_identity = value
+        .get("job_run_id")
+        .map(|id| ("job_run_id", id.clone()))
+        .or_else(|| {
+            value.get("requested_steps")?;
+            value.get("steps")?;
+            value.get("id").map(|id| ("id", id.clone()))
+        });
+    let mut output = concise_response_with(
+        value,
+        ConciseOptions {
+            keep_server_context: true,
+        },
+    );
+    if let Some((key, identity)) = run_identity
+        && let Some(fields) = output.as_object_mut()
+    {
+        fields.insert(key.to_owned(), identity);
+    }
+    output.to_string()
 }
 
 impl Failure {
     pub fn exit_code(&self) -> ExitCode {
         ExitCode::from(match self {
             Self::Usage(_) => 2,
-            Self::Io(_) | Self::ActionSequenceStopped { .. } | Self::Rejected { .. } => 1,
+            Self::Io(_) | Self::JobRunStopped { .. } | Self::Rejected { .. } => 1,
             Self::Sdk { error, .. } => match error {
                 Error::Connection(_) | Error::Timeout(_) => 3,
                 Error::LeaseHeldElsewhere(_) => 4,
@@ -92,11 +105,11 @@ impl Failure {
                 put("kind", json!("usage"));
                 put("detail", json!(detail));
             }
-            Self::ActionSequenceStopped { detail, record } => {
+            Self::JobRunStopped { detail, record } => {
                 put("kind", json!("incomplete"));
                 put("detail", json!(detail));
                 if let Some(id) = record.get("id") {
-                    put("execution_id", id.clone());
+                    put("job_run_id", id.clone());
                 }
                 put("record", record.clone());
             }

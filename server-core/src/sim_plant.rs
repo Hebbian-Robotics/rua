@@ -121,7 +121,7 @@ fn read_hello(
             "The simulator did not answer within {} s",
             timeout.as_secs_f64()
         );
-        // WHY: Retain partial bytes and check for station loss even when a peer
+        // WHY: Retain partial bytes and check for server loss even when a peer
         // connects but never finishes sending its hello.
         reader
             .get_ref()

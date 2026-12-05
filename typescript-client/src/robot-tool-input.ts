@@ -7,24 +7,20 @@ import {
 } from "./generated/arm-commands.js";
 import { robotToolInputUnits } from "./generated/robot-tools.js";
 import type { RobotToolCall } from "./robot-tool-types.js";
-import type { StationCommand } from "./station-types.js";
-import type {
-  RobotToolName,
-  SequenceAction,
-  SequenceScope,
-} from "./tool-catalog.js";
+import type { RobotCommand } from "./server-types.js";
+import type { JobAction, JobScope, RobotToolName } from "./tool-catalog.js";
 
 interface ToolInputContext {
   readonly arm: string;
-  readonly sequenceScope: SequenceScope;
-  readonly sequenceActions: ReadonlySet<SequenceAction>;
+  readonly jobScope: JobScope;
+  readonly jobActions: ReadonlySet<JobAction>;
   readonly availableToolNames: ReadonlyMap<string, RobotToolName>;
   readonly revisions?: Readonly<Record<string, number>>;
 }
 
 type PreparedMessage = Extract<
   z.infer<typeof apiSchemas.shape.ClientMessage>,
-  { kind: "command" | "move_arms" | "start_action_sequence" }
+  { kind: "command" | "move_arms" | "start_job" }
 >;
 type ParsedRobotToolCall =
   | {
@@ -42,12 +38,13 @@ type ParsedRobotToolCall =
       >[];
     }
   | {
-      readonly kind: "observe";
+      readonly kind: "observe_robot";
       readonly call: RobotToolCall;
       readonly wait: number;
-      readonly source: "current" | "last_sequence";
+      readonly source: "current" | "last_job_run";
     }
   | { readonly kind: "rehome"; readonly call: RobotToolCall }
+  | { readonly kind: "describe_robot"; readonly call: RobotToolCall }
   | {
       readonly kind: "invalid";
       readonly call: RobotToolCall;
@@ -58,7 +55,7 @@ const argumentsObject = z.record(z.string(), z.unknown());
 const observeArguments = z
   .object({
     wait_seconds: z.number().min(0).max(10).default(0),
-    source: z.enum(["current", "last_sequence"]).default("current"),
+    source: z.enum(["current", "last_job_run"]).default("current"),
   })
   .strict();
 const gripperArguments = z
@@ -68,7 +65,7 @@ const gripperArguments = z
     max_joint_speed: z.number().nullish(),
   })
   .strict();
-const action_sequenceArguments = z
+const runJobArguments = z
   .object({ steps: z.array(z.unknown()).min(1) })
   .strict();
 const stopArguments = z.object({}).strict();
@@ -78,7 +75,7 @@ function clientMessage(input: unknown) {
 }
 
 function commandMessageForArm(arm: string) {
-  const message = (command: StationCommand, expectedRevision?: number) =>
+  const message = (command: RobotCommand, expectedRevision?: number) =>
     clientMessage({
       kind: "command",
       request_id: null,
@@ -89,9 +86,9 @@ function commandMessageForArm(arm: string) {
   return { ...armMotionCommands(message), ...armPowerCommands(message) };
 }
 
-function convertModelArgumentsToStationUnits(value: unknown): unknown {
+function convertModelArgumentsToServerUnits(value: unknown): unknown {
   if (Array.isArray(value))
-    return value.map(convertModelArgumentsToStationUnits);
+    return value.map(convertModelArgumentsToServerUnits);
   if (typeof value !== "object" || value === null) return value;
   const converted: Record<string, unknown> = {};
   function scaleModelInputNumbers(value: unknown, factor: number): unknown {
@@ -100,13 +97,13 @@ function convertModelArgumentsToStationUnits(value: unknown): unknown {
     return typeof value === "number" ? value * factor : value;
   }
   for (const [key, item] of Object.entries(value)) {
-    if (robotToolInputUnits.some((unit) => unit.station_field === key))
+    if (robotToolInputUnits.some((unit) => unit.server_field === key))
       throw new Error(`Use explicit model units for ${key}`);
     const unit = robotToolInputUnits.find((unit) => unit.model_field === key);
     if (unit !== undefined) {
-      converted[unit.station_field] = scaleModelInputNumbers(
+      converted[unit.server_field] = scaleModelInputNumbers(
         item,
-        unit.scale_to_station,
+        unit.scale_to_server,
       );
     } else if (
       (key === "arms" || key === "goals") &&
@@ -117,11 +114,11 @@ function convertModelArgumentsToStationUnits(value: unknown): unknown {
       converted[key] = Object.fromEntries(
         Object.entries(item).map(([arm, target]) => [
           arm,
-          convertModelArgumentsToStationUnits(target),
+          convertModelArgumentsToServerUnits(target),
         ]),
       );
     } else {
-      converted[key] = convertModelArgumentsToStationUnits(item);
+      converted[key] = convertModelArgumentsToServerUnits(item);
     }
   }
   return converted;
@@ -159,22 +156,22 @@ export function parseRobotToolCall(
 ): ParsedRobotToolCall {
   try {
     const args = argumentsObject.parse(
-      convertModelArgumentsToStationUnits(call.arguments),
+      convertModelArgumentsToServerUnits(call.arguments),
     );
     const toolName = context.availableToolNames.get(call.name);
     if (toolName === undefined)
       throw new Error(`Tool ${call.name} is not available`);
     return match(toolName)
       .returnType<ParsedRobotToolCall>()
-      .with("action_sequence", () => {
-        const input = action_sequenceArguments.parse(args);
+      .with("run_job", () => {
+        const input = runJobArguments.parse(args);
         const message = clientMessage({
-          kind: "start_action_sequence",
+          kind: "start_job",
           request_id: null,
-          action_sequence: {
+          job: {
             steps: input.steps.map((step) => {
               const armActions =
-                context.sequenceScope.kind === "single"
+                context.jobScope.kind === "single"
                   ? { [context.arm]: step }
                   : z.object({ arms: argumentsObject }).strict().parse(step)
                       .arms;
@@ -184,47 +181,52 @@ export function parseRobotToolCall(
                 arms: Object.fromEntries(
                   Object.entries(armActions).map(([name, rawAction]) => {
                     if (
-                      context.sequenceScope.kind === "named" &&
-                      !context.sequenceScope.arms.includes(name)
+                      context.jobScope.kind === "named" &&
+                      !context.jobScope.arms.includes(name)
                     )
                       throw new Error(
-                        `Arm ${name} is not available in this sequence`,
+                        `Arm ${name} is not available in this job`,
                       );
                     const raw = argumentsObject.parse(rawAction);
-                    const action =
-                      apiSchemas.shape.ActionSequenceArmAction.parse({
-                        ...raw,
-                        ...(Array.isArray(raw["waypoints"])
-                          ? {
-                              waypoints: raw["waypoints"].map(
-                                (value: unknown) => {
-                                  const point = argumentsObject.parse(value);
-                                  return {
-                                    ...point,
-                                    at: addMovementKind(point["at"]),
-                                  };
-                                },
-                              ),
-                            }
-                          : {}),
-                        ...("goal" in raw
-                          ? { goal: addMovementKind(raw["goal"]) }
-                          : {}),
-                      });
+                    const action = apiSchemas.shape.ArmCommand.parse({
+                      ...raw,
+                      ...(Array.isArray(raw["waypoints"])
+                        ? {
+                            waypoints: raw["waypoints"].map(
+                              (value: unknown) => {
+                                const point = argumentsObject.parse(value);
+                                return {
+                                  ...point,
+                                  at: addMovementKind(point["at"]),
+                                };
+                              },
+                            ),
+                          }
+                        : {}),
+                      ...("goal" in raw
+                        ? { goal: addMovementKind(raw["goal"]) }
+                        : {}),
+                    });
+                    if ("kind" in action)
+                      throw new Error(
+                        action.kind === "rehome"
+                          ? "Use the dedicated rehome tool to restore the saved pose"
+                          : "Joint streaming is available through direct job submission",
+                      );
                     if (
                       ("goal" in action &&
-                        (!context.sequenceActions.has(action.goal.kind) ||
+                        (!context.jobActions.has(action.goal.kind) ||
                           action.waypoints?.some(
                             (point) =>
-                              !context.sequenceActions.has(point.at.kind) ||
+                              !context.jobActions.has(point.at.kind) ||
                               (point.gripper_opening != null &&
-                                !context.sequenceActions.has("gripper")),
+                                !context.jobActions.has("gripper")),
                           ))) ||
                       (action.gripper_opening != null &&
-                        !context.sequenceActions.has("gripper"))
+                        !context.jobActions.has("gripper"))
                     )
                       throw new Error(
-                        "This action is not available in the configured sequence",
+                        "This action is not available in the configured job",
                       );
                     return [name, action];
                   }),
@@ -234,8 +236,7 @@ export function parseRobotToolCall(
             expected_revisions: context.revisions ?? {},
           },
         });
-        if (message.kind !== "start_action_sequence")
-          throw new Error("Invalid action_sequence");
+        if (message.kind !== "start_job") throw new Error("Invalid job");
         return { kind: "message", call, message };
       })
       .with("preview_pose", () => {
@@ -307,10 +308,14 @@ export function parseRobotToolCall(
         stopArguments.parse(args);
         return { kind: "rehome", call };
       })
-      .with("observe", () => {
+      .with("describe_robot", () => {
+        stopArguments.parse(args);
+        return { kind: "describe_robot", call };
+      })
+      .with("observe_robot", () => {
         const input = observeArguments.parse(args);
         return {
-          kind: "observe",
+          kind: "observe_robot",
           call,
           wait: input.wait_seconds,
           source: input.source,

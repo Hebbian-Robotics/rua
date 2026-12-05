@@ -17,11 +17,11 @@ const MAXIMUM_EVENTS = 5000;
 const NANOSECONDS_PER_SECOND = 1_000_000_000;
 const EVENT_TOPICS = new Set([
   "/recording/metadata",
-  "/station/requests",
-  "/station/command_records",
-  "/station/rejections",
-  "/station/recording_errors",
-  "/station/recording_statistics",
+  "/server/requests",
+  "/server/command_records",
+  "/server/rejections",
+  "/server/recording_errors",
+  "/server/recording_statistics",
   "/model/events",
 ]);
 
@@ -57,7 +57,7 @@ const armSampleSchema = z.object({
   gripper_opening: z.number().nullish(),
   active_command: apiSchemas.shape.CommandRecord.nullish(),
 });
-const stationSampleSchema = z.object({
+const serverSampleSchema = z.object({
   joint_names: z.array(z.string()),
   arms: z.array(armSampleSchema),
 });
@@ -331,7 +331,7 @@ async function buildTimeline(
     const isSegment = segmentTopic.test(topic);
     if (
       !isSegment &&
-      topic !== "/station/state" &&
+      topic !== "/server/state" &&
       topic !== "/trace/spans" &&
       !EVENT_TOPICS.has(topic)
     )
@@ -364,8 +364,8 @@ async function buildTimeline(
             NANOSECONDS_PER_SECOND;
         }
         clips.set(marker.segment, clip);
-      } else if (topic === "/station/state") {
-        const sample = stationSampleSchema.parse(value);
+      } else if (topic === "/server/state") {
+        const sample = serverSampleSchema.parse(value);
         samples.push({
           time,
           jointNames: sample.joint_names,
@@ -379,7 +379,7 @@ async function buildTimeline(
       }
     } catch (error: unknown) {
       truncated = true;
-      addEvent(time, "/station/recording_errors", {
+      addEvent(time, "/server/recording_errors", {
         source: "playback",
         topic,
         detail: `Invalid recording data: ${error instanceof Error ? error.message : String(error)}; sample skipped`,
@@ -449,7 +449,7 @@ export function recordingBounds(timeline: RecordingTimeline): {
   start: number;
   end: number;
 } {
-  // CONSTRAINT: The station snapshot can replay command records from before recording began.
+  // CONSTRAINT: The server snapshot can replay command records from before recording began.
   // Metadata is written at recorder startup, so those records cannot extend playback.
   const recordingStartedAt = timeline.events.find(
     (event) => event.topic === "/recording/metadata",

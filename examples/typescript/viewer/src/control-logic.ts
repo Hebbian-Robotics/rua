@@ -15,19 +15,19 @@ export type ManualControlView =
   | { kind: "elsewhere"; heldBy: LeaseStatus };
 
 export function manualControlView(
-  stationLease: LeaseStatus | null,
+  serverLease: LeaseStatus | null,
   holdsToken: boolean,
   ownLabel: string,
 ): ManualControlView {
-  if (stationLease === null)
+  if (serverLease === null)
     return holdsToken ? { kind: "lapsed" } : { kind: "available" };
   const namesThisViewer =
-    stationLease.holder === "manual" && stationLease.label === ownLabel;
+    serverLease.holder === "manual" && serverLease.label === ownLabel;
   if (namesThisViewer)
     // WHY: Without the lease the report is a leftover of this viewer's own lease (it
     // just returned it, and the state stream has not caught up): nobody else.
     return holdsToken ? { kind: "holding" } : { kind: "available" };
-  return { kind: "elsewhere", heldBy: stationLease };
+  return { kind: "elsewhere", heldBy: serverLease };
 }
 
 export function manualControlBlockedReason(
@@ -41,7 +41,7 @@ export function manualControlBlockedReason(
     )
     .with(
       { kind: "lapsed" },
-      () => "Waiting for the station to confirm manual control.",
+      () => "Waiting for the server to confirm manual control.",
     )
     .with(
       { kind: "elsewhere" },

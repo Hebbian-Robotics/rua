@@ -1,4 +1,4 @@
-import { apiSchemas, StationHttpError } from "hebbian-rua";
+import { apiSchemas, RuaHttpError } from "hebbian-rua";
 import {
   ConnectionState,
   type RemoteParticipant,
@@ -12,7 +12,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { createActor } from "xstate";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
-import { stationJson } from "../../api.js";
+import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 import { createCameraConnectionMachine } from "./camera-connection-machine.js";
 
@@ -139,7 +139,7 @@ export function useCameraRoom(): CameraRoomState {
         });
       try {
         const access = apiSchemas.shape.RoomAccess.parse(
-          await stationJson("/api/media/access-token"),
+          await serverJson("/api/media/access-token"),
         );
         if (!active) return;
         await connecting.connect(access.server_url, access.token);
@@ -169,7 +169,7 @@ export function useCameraRoom(): CameraRoomState {
         await connecting.disconnect();
         if (!active) return;
         feeds.clear();
-        if (error instanceof StationHttpError && error.status === 409) {
+        if (error instanceof RuaHttpError && error.status === 409) {
           setState((previous) => ({
             ...previous,
             feeds: [],
@@ -203,7 +203,7 @@ export function useCameraRoom(): CameraRoomState {
     queryKey: ["local-cameras"],
     queryFn: async ({ signal }) =>
       apiSchemas.shape.CameraListing.array().parse(
-        await stationJson("/api/media/local-cameras", { signal }),
+        await serverJson("/api/media/local-cameras", { signal }),
       ),
     enabled: localCamerasOnly,
     refetchInterval: 2000,

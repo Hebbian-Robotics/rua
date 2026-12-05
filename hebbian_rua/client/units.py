@@ -1,4 +1,4 @@
-"""Explicit motion units for constructing native station values."""
+"""Explicit motion units for constructing native server values."""
 
 from collections.abc import Sequence
 from typing import Literal
@@ -10,7 +10,7 @@ AngleUnit = Literal["rad", "deg"]
 
 
 def position_metres(position: Sequence[float], *, unit: LengthUnit) -> list[float]:
-    """Convert an XYZ position to metres for station motion commands."""
+    """Convert an XYZ position to metres for server motion commands."""
     if len(position) != 3:
         raise ValueError("A position requires three coordinates")
     match unit:

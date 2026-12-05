@@ -354,6 +354,10 @@ impl LinkHandle {
         self.shared.lease.status(Instant::now())
     }
 
+    pub(crate) fn job_operator(&self, token: &str) -> Option<hebbian_contracts::JobOperator> {
+        self.shared.lease.job_operator(token)
+    }
+
     #[must_use]
     pub(crate) fn fixed_joint_origins(&self) -> &[FixedJointOrigin] {
         &self.shared.fixed_joint_origins
@@ -560,7 +564,7 @@ impl LinkHandle {
         self.shared.lease.retain(Some(token), Instant::now())
     }
 
-    // INVARIANT: Release a current lease and cancel its action sequences under the lease lock.
+    // INVARIANT: Release a current lease and cancel its jobs under the lease lock.
     pub(crate) fn release_lease_with(
         &self,
         token: &str,
@@ -582,7 +586,7 @@ pub struct Link {
 }
 
 impl Link {
-    // INVARIANT: Preserve an accepted record before answering a station client.
+    // INVARIANT: Preserve an accepted record before answering a server client.
     pub fn ensure_controller_record(&self, record: CommandRecord) {
         let _ = self.shared.outgoing.send(Outgoing::EnsureRecord(record));
     }
@@ -603,14 +607,14 @@ impl Link {
         Self::with_planning(config, lease)
     }
 
-    pub fn for_station(
+    pub fn for_server(
         config: &ControllerConfig,
         lease: Arc<Lease>,
-    ) -> anyhow::Result<(Self, crate::controller_bridge::StationArm)> {
+    ) -> anyhow::Result<(Self, crate::controller_bridge::ServerArm)> {
         let (link, endpoint) = Self::with_planning(config, lease)?;
         Ok((
             link,
-            crate::controller_bridge::StationArm::new(endpoint.inbox),
+            crate::controller_bridge::ServerArm::new(endpoint.inbox),
         ))
     }
 
@@ -629,7 +633,7 @@ impl Link {
         let robot = crate::motion_guards::load_shared_robot(config)?;
         let planner = Planner::with_robot(config, robot.as_ref())?.map(Arc::new);
         let fixed_joint_origins =
-            crate::robot::Robot::station_fixed_joint_origins(config, robot.as_deref());
+            crate::robot::Robot::server_fixed_joint_origins(config, robot.as_deref());
         Ok(Self::with_handoff(
             config,
             lease,
@@ -1073,8 +1077,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn station_feedback_timestamp_only_changes_with_a_new_sample() {
-        use crate::station_api::station_state;
+    async fn server_feedback_timestamp_only_changes_with_a_new_sample() {
+        use crate::server_api::server_state;
         use std::collections::BTreeMap;
 
         let config =
@@ -1084,14 +1088,14 @@ mod tests {
             Link::new(&config, Arc::new(Lease::new(crate::lease::LEASE))).unwrap();
         let links = BTreeMap::from([("arm".to_owned(), link.handle())]);
         link.publish_sample(Sample::blank());
-        let first = station_state(&links).await.unwrap();
+        let first = server_state(&links).await.unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let unchanged = station_state(&links).await.unwrap();
+        let unchanged = server_state(&links).await.unwrap();
         let sampled_at = first.arms[0].sampled_unix_nano.unwrap();
         assert_eq!(unchanged.arms[0].sampled_unix_nano, Some(sampled_at));
 
         link.publish_sample(Sample::blank());
-        let next = station_state(&links).await.unwrap();
+        let next = server_state(&links).await.unwrap();
         assert!(next.arms[0].sampled_unix_nano.unwrap() > sampled_at);
         link.close();
     }

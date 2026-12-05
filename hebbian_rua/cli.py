@@ -67,6 +67,12 @@ def so101_main() -> None:
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "history":
+        from hebbian_rua.history_archive import history_command
+
+        history_command(sys.argv[2:], sys.stdout)
+        return
+
     if len(sys.argv) > 1 and sys.argv[1] == "update":
         update_tool(sys.argv[2:])
         return

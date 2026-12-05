@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::error::station_error;
+use crate::error::server_error;
 use hebbian_rua::LeaseGuard;
 use pyo3::{exceptions::PyRuntimeError, prelude::*};
 use pyo3_async_runtimes::tokio::future_into_py;
@@ -35,7 +35,7 @@ impl NativeLease {
     {
         let guard = self.current()?;
         future_into_py(py, async move {
-            let value = operation(guard).await.map_err(station_error)?;
+            let value = operation(guard).await.map_err(server_error)?;
             Python::attach(|py| Ok(pythonize(py, &value)?.unbind()))
         })
     }
@@ -55,7 +55,7 @@ impl NativeLease {
     fn release<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let release = self.guard.take().map(|guard| {
             pyo3_async_runtimes::tokio::get_runtime()
-                .spawn(async move { guard.return_lease().await.map_err(station_error) })
+                .spawn(async move { guard.return_lease().await.map_err(server_error) })
         });
         future_into_py(py, async move {
             if let Some(release) = release {
@@ -106,52 +106,81 @@ impl NativeLease {
             guard.run_arms_records(command, options).await
         })
     }
-    fn start_sequence_execution<'py>(
+    #[pyo3(signature = (request, demonstration_label=None, trace_context=None))]
+    fn start_job_execution<'py>(
         &self,
         py: Python<'py>,
         request: &Bound<'_, PyAny>,
+        demonstration_label: Option<String>,
+        trace_context: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let request = depythonize(request)?;
-        self.operation(py, move |guard| async move {
-            let execution = guard.start_sequence_execution(request, Vec::new()).await?;
-            Ok((
-                execution.station_instance_id().to_owned(),
-                execution.id().to_owned(),
-            ))
-        })
-    }
-    fn continue_sequence_execution<'py>(
-        &self,
-        py: Python<'py>,
-        prior_execution_id: String,
-        remaining: &Bound<'_, PyAny>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let remaining = depythonize(remaining)?;
+        let trace_context = trace_context.map(depythonize).transpose()?;
         self.operation(py, move |guard| async move {
             let execution = guard
-                .continue_sequence_execution(&prior_execution_id, remaining, Vec::new())
+                .start_job_execution_with(
+                    request,
+                    hebbian_rua::JobSubmissionOptions {
+                        demonstration_label,
+                        trace_context,
+                        ..Default::default()
+                    },
+                )
                 .await?;
             Ok((
-                execution.station_instance_id().to_owned(),
+                execution.server_instance_id().to_owned(),
                 execution.id().to_owned(),
             ))
         })
     }
-    fn start_compiled_execution<'py>(
+    #[pyo3(signature = (prior_job_run_id, remaining, trace_context=None))]
+    fn continue_job_execution<'py>(
+        &self,
+        py: Python<'py>,
+        prior_job_run_id: String,
+        remaining: &Bound<'_, PyAny>,
+        trace_context: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let remaining = depythonize(remaining)?;
+        let trace_context = trace_context.map(depythonize).transpose()?;
+        self.operation(py, move |guard| async move {
+            let execution = guard
+                .continue_job_execution_with_trace(
+                    &prior_job_run_id,
+                    remaining,
+                    Vec::new(),
+                    trace_context,
+                )
+                .await?;
+            Ok((
+                execution.server_instance_id().to_owned(),
+                execution.id().to_owned(),
+            ))
+        })
+    }
+    #[pyo3(signature = (identifier, revisions, continuation, trace_context=None))]
+    fn start_compiled_job_execution<'py>(
         &self,
         py: Python<'py>,
         identifier: String,
         revisions: &Bound<'_, PyAny>,
         continuation: &Bound<'_, PyAny>,
+        trace_context: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let revisions = depythonize(revisions)?;
         let continuation = depythonize(continuation)?;
+        let trace_context = trace_context.map(depythonize).transpose()?;
         self.operation(py, move |guard| async move {
             let execution = guard
-                .start_compiled_execution(&identifier, revisions, continuation)
+                .start_compiled_job_execution_with_trace(
+                    &identifier,
+                    revisions,
+                    continuation,
+                    trace_context,
+                )
                 .await?;
             Ok((
-                execution.station_instance_id().to_owned(),
+                execution.server_instance_id().to_owned(),
                 execution.id().to_owned(),
             ))
         })
@@ -201,6 +230,16 @@ impl NativeLease {
         let identifier = depythonize(identifier)?;
         self.operation(py, move |guard| async move {
             guard.cancel_operation(identifier).await
+        })
+    }
+    fn finish_stream<'py>(
+        &self,
+        py: Python<'py>,
+        identifier: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let identifier = depythonize(identifier)?;
+        self.operation(py, move |guard| async move {
+            guard.finish_stream(identifier).await
         })
     }
     fn report_camera<'py>(

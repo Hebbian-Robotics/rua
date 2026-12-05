@@ -1,4 +1,4 @@
-//! Shared scales between native station units and human-facing motion units.
+//! Shared scales between native server units and human-facing motion units.
 
 /// Metres in one millimetre.
 pub const METRES_PER_MILLIMETRE: f64 = 0.001;

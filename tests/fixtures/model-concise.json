@@ -1,7 +1,7 @@
 [
   {
-    "name": "station state without station context",
-    "keep_station_context": false,
+    "name": "server state without server context",
+    "keep_server_context": false,
     "input": {
       "robot": "so101-test",
       "description": "SO-101 arm. World +X forward, +Z up.",
@@ -299,8 +299,8 @@
     }
   },
   {
-    "name": "station state keeping station context",
-    "keep_station_context": true,
+    "name": "server state keeping server context",
+    "keep_server_context": true,
     "input": {
       "robot": "so101-test",
       "description": "SO-101 arm. World +X forward, +Z up.",
@@ -602,8 +602,8 @@
     }
   },
   {
-    "name": "action sequence includes each step outcome",
-    "keep_station_context": false,
+    "name": "job includes each step outcome",
+    "keep_server_context": false,
     "input": {
       "id": "sequence-1",
       "phase": {
@@ -807,7 +807,7 @@
   },
   {
     "name": "grouped command record without diagnostics",
-    "keep_station_context": false,
+    "keep_server_context": false,
     "input": {
       "group_id": "group-1",
       "status": "stopped_short",
@@ -1052,7 +1052,7 @@
   },
   {
     "name": "sequence report with unavailable step lists",
-    "keep_station_context": false,
+    "keep_server_context": false,
     "input": {
       "arms": ["follower"],
       "phase": { "state": "interrupted" },
@@ -1076,7 +1076,7 @@
   },
   {
     "name": "stop-required waypoint indices reach the model",
-    "keep_station_context": false,
+    "keep_server_context": false,
     "input": {
       "arms": [
         "arm"
@@ -1139,7 +1139,7 @@
   },
   {
     "name": "unrelated preparation error",
-    "keep_station_context": false,
+    "keep_server_context": false,
     "input": {
       "arms": [
         "arm"
@@ -1199,7 +1199,7 @@
   },
   {
     "name": "legacy waypoint text passes through unchanged",
-    "keep_station_context": false,
+    "keep_server_context": false,
     "input": {
       "arms": [
         "arm"

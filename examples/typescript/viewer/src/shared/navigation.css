@@ -59,7 +59,7 @@
   background: var(--accent-soft);
   font-weight: 700;
 }
-.viewer-station-status {
+.viewer-server-status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -123,7 +123,7 @@
     flex-direction: column;
     flex-wrap: nowrap;
   }
-  .viewer-station-status {
+  .viewer-server-status {
     flex-direction: column;
     flex-wrap: nowrap;
     align-items: stretch;

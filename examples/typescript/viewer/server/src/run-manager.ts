@@ -1,6 +1,3 @@
-// WHY: Owns the one active agent run: runs the loop in this process, keeps its output, aborts it
-// and persists every run. The store and clock are injected so tests need no files or real time.
-
 import { type ActorRefFrom, createActor } from "xstate";
 import {
   type AgentOutcome,
@@ -26,24 +23,16 @@ import {
   terminalRunOutcome,
 } from "./run-lifecycle.js";
 
-export interface RunStore {
-  loadAll(): Promise<Run[]>;
-  save(run: Run): Promise<void>;
-  appendOutput(id: string, line: string, timestamp: number): Promise<void>;
-  readOutput(id: string): Promise<string>;
-}
-
 export class RunConflictError extends Error {}
 export class RunNotFoundError extends Error {}
 export class RunSettingsError extends Error {}
 
 export interface RunManagerOptions {
-  stationUrl: string;
+  serverUrl: string;
 
   environment: NodeJS.ProcessEnv;
 
   now: () => number;
-  store: RunStore;
   newId: () => string;
 
   openConversation?: RunAgentOptions["openConversation"];
@@ -57,7 +46,6 @@ interface LiveRun {
   finished: Promise<void> | null;
   lifecycle: ActorRefFrom<typeof runLifecycle>;
   listeners: Set<(event: RunEvent) => void>;
-  outputWriteFailed: boolean;
 }
 
 function resolveSettings(settings: ParsedRunRequest["settings"]) {
@@ -75,30 +63,9 @@ type RunnableRequest = Omit<ParsedRunRequest, "settings"> & {
 };
 
 export class RunManager {
-  private readonly runs = new Map<string, LiveRun>();
-  private writes: Promise<void> = Promise.resolve();
+  private latest: LiveRun | null = null;
 
   constructor(private readonly options: RunManagerOptions) {}
-
-  async open(): Promise<void> {
-    for (const saved of await this.options.store.loadAll()) {
-      const run =
-        saved.phase.state === "ended"
-          ? saved
-          : {
-              ...saved,
-              phase: {
-                state: "ended" as const,
-                startedAt: saved.phase.startedAt,
-                endedAt: this.options.now(),
-                outcome: { kind: "interrupted" as const },
-              },
-            };
-      this.runs.set(run.id, this.live(run));
-      if (run !== saved) this.persist(run);
-    }
-    await this.writes;
-  }
 
   start(request: ParsedRunRequest, browserApiKey?: string): Run {
     if (this.activeRun() !== null)
@@ -134,8 +101,7 @@ export class RunManager {
       output: [],
     };
     const entry = this.live(run);
-    this.runs.set(run.id, entry);
-    this.persist(entry.run);
+    this.latest = entry;
     const started = entry.run;
     entry.finished = this.execute(entry, { ...request, settings }, apiKey);
     return started;
@@ -153,23 +119,11 @@ export class RunManager {
   }
 
   current(): Run | null {
-    return this.activeRun()?.run ?? this.history()[0] ?? null;
-  }
-
-  history(): Run[] {
-    return [...this.runs.values()]
-      .map((entry) => entry.run)
-      .sort((first, second) => second.createdAt - first.createdAt);
+    return this.latest?.run ?? null;
   }
 
   get(id: string): Run {
     return this.entry(id).run;
-  }
-
-  async output(id: string): Promise<string> {
-    this.entry(id);
-    await this.writes;
-    return this.options.store.readOutput(id);
   }
 
   subscribe(id: string, listener: (event: RunEvent) => void): () => void {
@@ -185,7 +139,6 @@ export class RunManager {
       active.abort.abort();
       await active.finished;
     }
-    await this.writes;
   }
 
   private live(run: Run): LiveRun {
@@ -198,7 +151,6 @@ export class RunManager {
       finished: null,
       lifecycle,
       listeners: new Set(),
-      outputWriteFailed: run.persistenceError !== undefined,
     };
     lifecycle.subscribe((snapshot) => {
       if (snapshot.context.phase !== entry.run.phase)
@@ -209,17 +161,13 @@ export class RunManager {
   }
 
   private entry(id: string): LiveRun {
-    const entry = this.runs.get(id);
-    if (entry === undefined) throw new RunNotFoundError(`No run ${id}`);
+    const entry = this.latest;
+    if (entry?.run.id !== id) throw new RunNotFoundError(`No run ${id}`);
     return entry;
   }
 
   private activeRun(): LiveRun | null {
-    return (
-      [...this.runs.values()].find(
-        (entry) => entry.run.phase.state !== "ended",
-      ) ?? null
-    );
+    return this.latest?.run.phase.state === "ended" ? null : this.latest;
   }
 
   private emit(entry: LiveRun, event: RunEvent): void {
@@ -228,23 +176,13 @@ export class RunManager {
 
   private setPhase(entry: LiveRun, phase: RunPhase): void {
     entry.run = { ...entry.run, phase };
-    this.persist(entry.run);
-    if (phase.state === "ended") {
-      // WHY: The terminal event closes the stream. Report final persistence first.
-      void this.writes.then(() => this.emit(entry, { type: "phase", phase }));
-    } else {
-      this.emit(entry, { type: "phase", phase });
-    }
+    this.emit(entry, { type: "phase", phase });
   }
 
   private appendLine(entry: LiveRun, line: string): void {
     entry.run.output.push(line);
     if (entry.run.output.length > RUN_OUTPUT_LINE_LIMIT)
       entry.run.output.shift();
-    const timestamp = this.options.now();
-    this.enqueueWrite(entry.run.id, "output", () =>
-      this.options.store.appendOutput(entry.run.id, line, timestamp),
-    );
     this.emit(entry, { type: "output", line });
   }
 
@@ -280,7 +218,7 @@ export class RunManager {
           inferenceMode,
           onInterruption: "wait_for_approval",
           record: false,
-          stationUrl: this.options.stationUrl,
+          serverUrl: this.options.serverUrl,
           apiKey,
         },
         {
@@ -320,47 +258,5 @@ export class RunManager {
         ...terminal,
       },
     });
-  }
-
-  private persist(run: Run): void {
-    const snapshot = structuredClone(run);
-    this.enqueueWrite(run.id, "metadata", () => {
-      const entry = this.runs.get(run.id);
-      snapshot.persistenceError = entry?.outputWriteFailed
-        ? entry.run.persistenceError
-        : undefined;
-      return this.options.store.save(snapshot);
-    });
-  }
-
-  private enqueueWrite(
-    id: string,
-    kind: "metadata" | "output",
-    write: () => Promise<void>,
-  ): void {
-    this.writes = this.writes
-      .then(async () => {
-        await write();
-        const entry = this.runs.get(id);
-        if (
-          kind === "metadata" &&
-          entry?.run.persistenceError !== undefined &&
-          !entry.outputWriteFailed
-        ) {
-          entry.run = { ...entry.run, persistenceError: undefined };
-          this.emit(entry, { type: "persistence_error", detail: null });
-        }
-      })
-      .catch((error: unknown) => {
-        const entry = this.runs.get(id);
-        const detail = error instanceof Error ? error.message : String(error);
-        console.error(`Could not save run ${id}:`, error);
-        if (entry) {
-          if (kind === "output") entry.outputWriteFailed = true;
-          if (kind === "metadata" && entry.outputWriteFailed) return;
-          entry.run = { ...entry.run, persistenceError: detail };
-          this.emit(entry, { type: "persistence_error", detail });
-        }
-      });
   }
 }

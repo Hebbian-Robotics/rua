@@ -90,7 +90,7 @@ def compile_scene(
         scene_options.integrator = arm_options.integrator
         apply_joint_stops(
             arm_spec,
-            config.station.joint_names,
+            config.server.joint_names,
             config.lower_limits,
             config.upper_limits,
         )
@@ -148,13 +148,13 @@ def build_scene(
     model = compile_scene(configs, settings)
     data = mujoco.MjData(model)
     for arm, config in configs.items():
-        joint_names = config.station.joint_names
+        joint_names = config.server.joint_names
         start_pose = config.simulation_model.initial_joint_positions_radians
         actuator_ids = [
             int(model.actuator(scene_name(arm, name)).id) for name in joint_names
         ]
         # WHY: An arm whose load is reported by its target lead keeps its servos' full stall
-        # torque, as on hardware: the station's effort guard trips on that reported load.
+        # torque, as on hardware: the server's effort guard trips on that reported load.
         if config.reported_load_percent_per_radian_of_lead is None:
             apply_profile_effort_limits(model, actuator_ids, config, settings)
         for name, angle in zip(

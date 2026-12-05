@@ -1,23 +1,23 @@
 # Simulate the SO-101 with MuJoCo
 
-This fixture runs one or two virtual SO-101 arms using the same station and
+This fixture runs one or two virtual SO-101 arms using the same server and
 control APIs as hardware. Follow the [MuJoCo quickstart](../../docs/simulation.md)
-to start the station, launch MuJoCo, and try an example. The fixture's Python
+to start the server, launch MuJoCo, and try an example. The fixture's Python
 environment installs the published Python SDK.
 
-- [`profiles/`](profiles/) contains the single-arm and bimanual station profiles.
+- [`profiles/`](profiles/) contains the single-arm and bimanual robot profiles.
 - [`scene.py`](scene.py) assembles the arm and table from the SO-101 model.
-- [`sim_plant.py`](sim_plant.py) connects the MuJoCo plant to the station.
+- [`sim_plant.py`](sim_plant.py) connects the MuJoCo plant to the server.
 - [`camera_server.py`](camera_server.py) serves overview and wrist snapshots.
 
 ## Example scope
 
 The fixture supplies simulated arm state, motion, and camera snapshots to a
-station. Bring a separate client or agent to send commands. Physical hardware
+server. Bring a separate client or agent to send commands. Physical hardware
 validation is outside the fixture's scope, including real camera behavior
-and motion clearance on your station.
+and motion clearance on your server.
 
-The fixture caps simulated actuator effort below the station's configured
+The fixture caps simulated actuator effort below the server's configured
 effort limit. It therefore cannot reproduce effort-limit trips from motor load.
 
 For another simulator, see the [simulator adapter contract](../../docs/simulators.md).

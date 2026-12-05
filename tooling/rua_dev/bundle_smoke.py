@@ -17,16 +17,16 @@ import time
 import tomllib
 from pathlib import Path
 
-from hebbian_rua import StationClient
-from hebbian_rua.client.contract.station_api import (
-    ActionSequenceJointsMovement,
-    ActionSequenceMove,
-    ActionSequenceRequest,
-    ActionSequenceStep,
-    ActionSequenceStopped,
-    CompilationArtifact,
+from hebbian_rua import RuaClient
+from hebbian_rua.client.contract.server_api import (
+    CompiledJob,
+    Job,
+    JobCompiled,
+    JobJointsGoal,
+    JobMove,
+    JobRunStopped,
+    JobStep,
     PreparationFailure,
-    ProgramCompiled,
     RejectionReason,
 )
 
@@ -71,36 +71,24 @@ def simulator_peer(socket_path: Path, stopped: threading.Event) -> None:
                     return
 
 
-async def check_compiler(station: StationClient, joints: list[float]) -> None:
-    source = ActionSequenceRequest(
-        steps=[
-            ActionSequenceStep(
-                arms={
-                    "arm": ActionSequenceMove(
-                        goal=ActionSequenceJointsMovement(joints=joints)
-                    )
-                }
-            )
-        ],
+async def check_compiler(server: RuaClient, joints: list[float]) -> None:
+    source = Job(
+        steps=[JobStep(arms={"arm": JobMove(goal=JobJointsGoal(joints=joints))})],
     )
-    outcome = await station.compile_action_sequence(source)
-    if not isinstance(outcome, ProgramCompiled):
+    outcome = await server.compile_job(source)
+    if not isinstance(outcome, JobCompiled):
         raise RuntimeError(f"Installed compiler rejected valid source: {outcome}")
-    exported = CompilationArtifact.model_validate_json(
-        outcome.artifact.model_dump_json()
-    )
-    imported = await station.import_compilation(exported)
-    if not isinstance(imported, ProgramCompiled):
+    exported = CompiledJob.model_validate_json(outcome.artifact.model_dump_json())
+    imported = await server.import_compiled_job(exported)
+    if not isinstance(imported, JobCompiled):
         raise RuntimeError(f"Installed compiler rejected its export: {imported}")
     if imported.artifact.compilation_id == exported.compilation_id:
         raise RuntimeError("Imported source reused a foreign compilation identity")
-    async with station.holding_lease("installed compiler check") as lease:
-        execution_id = await lease.start_compiled_sequence(
-            imported.artifact.compilation_id
-        )
-        execution = await station.wait_for_action_sequence(execution_id)
+    async with server.holding_lease("installed compiler check") as lease:
+        job_run_id = await lease.start_compiled_job(imported.artifact.compilation_id)
+        execution = await server.wait_for_job_run(job_run_id)
         if not (
-            isinstance(execution.phase, ActionSequenceStopped)
+            isinstance(execution.phase, JobRunStopped)
             and isinstance(execution.phase.failure, PreparationFailure)
             and execution.phase.failure.reason == RejectionReason.not_enabled
         ):
@@ -111,23 +99,31 @@ async def check_compiler(station: StationClient, joints: list[float]) -> None:
 
 
 async def check_client(address: str) -> None:
-    async with StationClient(address) as station:
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            state = await station.arm("arm").state()
-            if state.measured_joints:
-                print(
-                    "Installed SDK received arm feedback from a user-owned socket connection"
-                )
-                await check_compiler(station, list(state.measured_joints))
-                return
-            await asyncio.sleep(0.05)
-        raise RuntimeError("No simulator feedback reached the Python client")
+    deadline = time.monotonic() + 20
+    last_connection_error: ConnectionError | None = None
+    while time.monotonic() < deadline:
+        async with RuaClient(address) as server:
+            try:
+                state = await server.arm("arm").state()
+            except ConnectionError as error:
+                # WHY: The HTTP socket can answer before the simulator finishes its handshake.
+                last_connection_error = error
+            else:
+                if state.measured_joints:
+                    print(
+                        "Installed SDK received arm feedback from a user-owned socket connection"
+                    )
+                    await check_compiler(server, list(state.measured_joints))
+                    return
+        await asyncio.sleep(0.05)
+    raise RuntimeError(
+        "No simulator feedback reached the Python client"
+    ) from last_connection_error
 
 
-def check_station_cli(station_cli: str, address: str) -> None:
+def check_server_cli(server_cli: str, address: str) -> None:
     result = subprocess.run(
-        [station_cli, "--server", address, "state"],
+        [server_cli, "--server", address, "state"],
         capture_output=True,
         text=True,
         check=True,
@@ -135,7 +131,7 @@ def check_station_cli(station_cli: str, address: str) -> None:
     arm_names = [arm["arm"] for arm in json.loads(result.stdout)["arms"]]
     if arm_names != ["arm"]:
         raise RuntimeError(f"Installed CLI did not report the arm: {result.stdout}")
-    print("Installed CLI read station state")
+    print("Installed CLI read server state")
 
 
 def check_so101_setup(command: str, shared_data: Path) -> None:
@@ -171,10 +167,10 @@ def main() -> None:
             raise RuntimeError(f"Unexpected runtime dependency: {unwanted}")
     command = shutil.which("rua")
     media = shutil.which("hebbian-rua-media")
-    station_cli = shutil.which("hebbian-rua")
-    if command is None or media is None or station_cli is None:
+    server_cli = shutil.which("hebbian-rua")
+    if command is None or media is None or server_cli is None:
         raise RuntimeError("The installed wheel is missing its commands")
-    for executable in (command, media, station_cli):
+    for executable in (command, media, server_cli):
         subprocess.run([executable, "--help"], check=True, stdout=subprocess.DEVNULL)
     subprocess.run([command, "--version"], check=True)
     shared_data = Path(sysconfig.get_path("data")) / "share"
@@ -207,7 +203,7 @@ def main() -> None:
             for name, value in os.environ.items()
             if not name.startswith(("HEBBIAN_", "LIVEKIT_"))
         }
-        with (directory / "station.log").open("w+") as log:
+        with (directory / "server.log").open("w+") as log:
             process = subprocess.Popen(
                 [
                     command,
@@ -235,7 +231,7 @@ def main() -> None:
                 while not socket_path.exists():
                     if process.poll() is not None or time.monotonic() > deadline:
                         raise RuntimeError(
-                            "Installed station did not open the simulator socket"
+                            "Installed server did not open the simulator socket"
                         )
                     time.sleep(0.05)
                 peer = threading.Thread(
@@ -243,7 +239,7 @@ def main() -> None:
                 )
                 peer.start()
                 asyncio.run(check_client(f"http://127.0.0.1:{port}"))
-                check_station_cli(station_cli, f"http://127.0.0.1:{port}")
+                check_server_cli(server_cli, f"http://127.0.0.1:{port}")
             except Exception:
                 log.flush()
                 log.seek(0)

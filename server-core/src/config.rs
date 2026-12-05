@@ -9,7 +9,7 @@ use crate::numeric::positive_clock_duration;
 pub use hebbian_contracts::default_trace_directory;
 pub use hebbian_contracts::{
     BasePose, EnableChecks, GripperLimits, GuardConfig, MotionLimits, PolicyConfig,
-    SelfCollisionConfig, SimPlantConfig, StationDescription,
+    RobotSetupDescription, SelfCollisionConfig, SimPlantConfig,
 };
 pub use hebbian_so101::config::{
     FeetechConfig, FeetechGripper, FeetechMotor, Gains, MotorCalibration,
@@ -176,14 +176,14 @@ impl ControllerConfig {
     }
 
     #[must_use]
-    pub(crate) fn station_joint_names(&self) -> &[String] {
-        self.station.as_ref().map_or_else(
+    pub(crate) fn server_joint_names(&self) -> &[String] {
+        self.server.as_ref().map_or_else(
             || {
                 self.driven_joints
                     .get(..self.joint_count)
                     .unwrap_or_default()
             },
-            |station| station.joint_names.as_slice(),
+            |server| server.joint_names.as_slice(),
         )
     }
 

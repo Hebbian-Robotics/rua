@@ -1,4 +1,4 @@
-import { type ArmState, newOperationId } from "hebbian-rua";
+import { type ArmState, type CommandAnswer, newOperationId } from "hebbian-rua";
 import { createActor } from "xstate";
 import { errorMessage } from "./errors.js";
 import { createLatestOnly } from "./lib/latest-only.js";
@@ -10,7 +10,7 @@ export type FollowArm = Pick<ArmState, "arm" | "mode"> & {
   sampled_unix_nano?: string | null;
 };
 
-// CONSTRAINT: The station ends a stream that gets no goal for `stream_goal_timeout_seconds`
+// CONSTRAINT: The server ends a stream that gets no goal for `stream_goal_timeout_seconds`
 // (0.5 s). A held drag has nothing new to say once the arm catches up, so the
 // newest goal is repeated well inside that deadline to keep the stream open.
 const GOAL_KEEPALIVE_MILLISECONDS = 200;
@@ -27,13 +27,18 @@ export function createLivePoseFollow(
   onDisarmed: () => void = () => {},
 ) {
   const lifecycle = createActor(
-    createLivePoseFollowMachine(stopMotion),
+    createLivePoseFollowMachine(stopMotion, finishMotion),
   ).start();
   let stream: {
     arm: string;
     operationId: string;
     nextGoalSequence: number;
     lifetime: AbortController;
+    admission: Promise<CommandAnswer>;
+  } | null = null;
+  let releasing: {
+    lifetime: AbortController;
+    completion: Promise<void>;
   } | null = null;
   let newestGoal: { arm: string; joints: number[] } | null = null;
   let keepAlive: ReturnType<typeof setInterval> | null = null;
@@ -45,6 +50,9 @@ export function createLivePoseFollow(
 
   const latestGoal = createLatestOnly<{ arm: string; joints: number[] }>(
     async (goal) => {
+      const goalEpoch = epoch;
+      if (releasing) await releasing.completion;
+      if (goalEpoch !== epoch) return;
       const arm = getArm();
       if (!isFollowing() || !arm) return;
       if (goal.arm !== arm.arm) {
@@ -67,12 +75,22 @@ export function createLivePoseFollow(
       }
       const sentInEpoch = epoch;
       const existingStream = stream;
-      const operation = existingStream ?? {
-        arm: arm.arm,
-        operationId: newOperationId(),
-        nextGoalSequence: 1,
-        lifetime: new AbortController(),
-      };
+      const operation = existingStream ?? startStream();
+      function startStream() {
+        const operationId = newOperationId();
+        const lifetime = new AbortController();
+        return {
+          arm: goal.arm,
+          operationId,
+          nextGoalSequence: 1,
+          lifetime,
+          admission: armMotion(
+            goal.arm,
+            lifetime.signal,
+            operationId,
+          ).streamJoints(goal.joints, undefined, getJointSpeed()),
+        };
+      }
       stream = operation;
       const answer = await (existingStream
         ? manualLease.updateStreamGoal(
@@ -83,11 +101,7 @@ export function createLivePoseFollow(
             },
             operation.lifetime.signal,
           )
-        : armMotion(
-            arm.arm,
-            operation.lifetime.signal,
-            operation.operationId,
-          ).streamJoints(goal.joints, undefined, getJointSpeed())
+        : operation.admission
       ).catch((error: unknown) => {
         if (sentInEpoch !== epoch) return null;
         throw error;
@@ -104,7 +118,7 @@ export function createLivePoseFollow(
         return;
       }
       const record = answer.records[0]?.record;
-      if (!record) throw new Error("The station accepted no stream");
+      if (!record) throw new Error("The server accepted no stream");
       keepAlive ??= setInterval(() => {
         if (isFollowing() && newestGoal) latestGoal.push(newestGoal);
       }, GOAL_KEEPALIVE_MILLISECONDS);
@@ -115,18 +129,54 @@ export function createLivePoseFollow(
     (error) => disarm(`Follow stopped: ${errorMessage(error)}`),
   );
 
-  function endStream(): void {
+  function takeStream() {
     if (keepAlive !== null) clearInterval(keepAlive);
     keepAlive = null;
     const operation = stream;
     stream = null;
-    operation?.lifetime.abort();
+    return operation;
+  }
+
+  function endStream(): void {
+    takeStream()?.lifetime.abort();
   }
 
   function stopMotion(): void {
     epoch += 1;
     latestGoal.cancel();
     endStream();
+    releasing?.lifetime.abort();
+  }
+
+  function finishMotion(): void {
+    epoch += 1;
+    latestGoal.cancel();
+    const operation = takeStream();
+    if (!operation) return;
+    const { lifetime } = operation;
+    if (getArm()?.arm !== operation.arm) {
+      lifetime.abort();
+      return;
+    }
+    const completion = operation.admission
+      .then(async (admission) => {
+        if (lifetime.signal.aborted || admission.status === "refused") return;
+        const answer = await manualLease.finishStream(
+          operation.operationId,
+          lifetime.signal,
+        );
+        if (answer.status === "refused" && answer.reason !== "stream_ended")
+          throw new Error(answer.detail);
+      })
+      .catch((error: unknown) => {
+        if (lifetime.signal.aborted) return;
+        lifetime.abort();
+        disarm(`Could not finish follow: ${errorMessage(error)}`);
+      })
+      .finally(() => {
+        if (releasing?.lifetime === lifetime) releasing = null;
+      });
+    releasing = { lifetime, completion };
   }
 
   function disarm(reason: string): void {

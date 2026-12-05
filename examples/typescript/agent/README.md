@@ -4,7 +4,7 @@ Run an example robot-use agent built with the
 [TypeScript SDK](../../../typescript-client/README.md). Give it a task and
 the LLM uses robot observations and tools to decide what to do.
 The example supports Anthropic, OpenAI and Gemini. It uses the workspace
-TypeScript SDK and expects a station built from the same checkout.
+TypeScript SDK and expects a server built from the same checkout.
 
 ## Example scope
 
@@ -15,7 +15,7 @@ outside the example's scope.
 
 ## Run the agent
 
-Start a station with [a real arm connected](../../../docs/getting-started.md)
+Start a server with [a real arm connected](../../../docs/getting-started.md)
 whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware. Use the Node.js version in the repository's `.nvmrc`
 and the pnpm version in `package.json`.
@@ -23,7 +23,7 @@ and the pnpm version in `package.json`.
 Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` in the environment
 or `.env`. [Enable the arm in Agent mode](../../../docs/getting-started.md#enable-the-arm-in-agent-mode).
 Confirm that the arm is holding and no client holds the lease. Check the
-`lease` field in [station state](http://127.0.0.1:8792/state) for `null`. The
+`lease` field in [server state](http://127.0.0.1:8792/state) for `null`. The
 terminal agent acquires its own lease when it starts. From the repository root:
 
 ```sh
@@ -32,14 +32,24 @@ pnpm --filter @hebbian/agent start --provider openai --model gpt-6.2-astra \
   --max-turns 3 -- "Describe the robot state. Keep the arm still."
 ```
 
-Run `pnpm --filter @hebbian/agent start --help` for arm, station, provider,
+Run `pnpm --filter @hebbian/agent start --help` for arm, server, provider,
 model, camera, and recording options.
 
+For an authenticated RUA gateway, set `HEBBIAN_RUA_SERVER_URL` to the
+gateway's HTTPS URL and supply its team key through
+`HEBBIAN_RUA_BEARER_TOKEN` in the environment or `.env`.
+
 The example uses OpenTelemetry for model and tool spans. It sends span updates
-to the station as work starts and finishes. The viewer shows them live, and
-station recording saves them for playback.
+to the server as work starts and finishes. The viewer shows them live, and
+server recording saves them for playback.
 
 The Anthropic SDK adds metadata-only request spans under Claude model turns.
+
+The agent also saves task history to the RUA server. It records provider
+response IDs, model inputs and outputs, available reasoning summaries, and
+tool results. Jobs submitted by tools carry the task and turn IDs. OpenAI and
+Gemini inputs include the previous-response reference when present. Claude
+inputs use the conversation and settings exposed by the thread SDK.
 
 ## Use the loop in your own code
 
@@ -47,10 +57,7 @@ The Anthropic SDK adds metadata-only request spans under Claude model turns.
 [Write your own loop](../../../docs/write-your-own-loop.md) for SDK patterns or
 [Model output](../../../docs/model-output.md) to customize what the model sees.
 
+## Inspect model inputs
 
-## Save the images sent to the model
-
-Set `HEBBIAN_RUA_MODEL_INPUTS_DIR=/tmp/rua-model-inputs` when launching the CLI
-or viewer backend. The agent saves JPEGs and an `index.json` for each model
-turn with images. The model-turn span links to the index through
-`hebbian.model_inputs.path`. See the [file layout and retention notes](../../python/README.md#save-the-images-sent-to-the-model).
+Open a task in **History** and expand a model turn's **Model input** to see
+the request, including the images sent to the model in that turn.

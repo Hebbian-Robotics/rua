@@ -1,0 +1,44 @@
+.history-panel {
+  .history-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 12px;
+    margin-block: 16px;
+
+    label {
+      display: block;
+    }
+
+    .history-failures {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+  }
+
+  .history-results {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap: 16px;
+
+    > * {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .history-timeline > li {
+    margin-block: 12px;
+
+    time {
+      color: var(--muted);
+      font-size: 0.85em;
+    }
+  }
+
+  pre {
+    overflow: auto;
+    max-height: 24rem;
+  }
+}

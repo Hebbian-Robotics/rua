@@ -9,7 +9,7 @@
     },
     "max_joint_speed_degrees_per_second": 45
   },
-  "station_command": {
+  "server_command": {
     "goals": {
       "position": {
         "position": [0.25, -0.125, 0.0],

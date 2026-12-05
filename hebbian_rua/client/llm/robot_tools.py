@@ -10,12 +10,12 @@ from typing import Self, assert_never
 from pydantic import TypeAdapter
 
 from hebbian_rua.bindings import _native
-from hebbian_rua.client.contract.station_api import (
+from hebbian_rua.client.contract.server_api import (
     ObservationAnswer1,
     ObservationAnswer2,
     ObservationAnswer3,
     ObservationRequest,
-    StationState,
+    RobotState,
 )
 from hebbian_rua.client.llm.response_format import (
     default_formatter,
@@ -32,18 +32,18 @@ from hebbian_rua.client.llm.tool_catalog import (
     native_configuration,
 )
 from hebbian_rua.client.llm.types import (
+    JobImageHistory,
     OutputFormatter,
     RobotObservation,
     RobotOutput,
     RobotToolCall,
     RobotToolResult,
     RobotToolSpec,
-    SequenceImageHistory,
 )
-from hebbian_rua.client.station_client import (
+from hebbian_rua.client.rua_client import (
     CameraJpeg,
     Lease,
-    StationClient,
+    RuaClient,
     _command_options,
 )
 
@@ -64,7 +64,7 @@ class ArmRecoveryEnded(Exception):
 
 
 class ObservationWaitTimedOut(Exception):
-    """The station reached the deadline before the observation was ready."""
+    """The server reached the deadline before the observation was ready."""
 
 
 class ArmCommunicationInterrupted(Exception):
@@ -77,15 +77,15 @@ class CapturedObservation:
     captures: dict[str, CameraJpeg] = field(default_factory=dict)
 
 
-_history = TypeAdapter(SequenceImageHistory | None)
+_history = TypeAdapter(JobImageHistory | None)
 
 
 class RobotTools:
-    """Model tools backed by the async station client."""
+    """Model tools backed by the async server client."""
 
     def __init__(
         self,
-        station: StationClient,
+        server: RuaClient,
         lease: Lease,
         arm: str,
         cameras: Sequence[str] = (),
@@ -98,7 +98,7 @@ class RobotTools:
         if len(set(names)) != len(names):
             raise ValueError(f"Camera names repeat: {names}")
         self._output_formatter: OutputFormatter = default_formatter
-        self.station = station
+        self.server = server
         self.lease = lease
         self.arm = arm
         self.cameras = list(cameras)
@@ -133,7 +133,7 @@ class RobotTools:
         """Return a view using this formatter on full data; share the connection.
 
         The formatter replaces the previous formatter. It does not alter
-        execution, leases or fault/interruption flags. Close the shared station
+        execution, leases or fault/interruption flags. Close the shared server
         only when all views are finished with it.
         """
         mapped = copy(self)
@@ -141,7 +141,7 @@ class RobotTools:
         return mapped
 
     async def context(self) -> dict[str, object]:
-        """Return factual conventions and the current station's robot description."""
+        """Return factual conventions and the current server's robot description."""
         return await self._native.context()
 
     @property
@@ -155,8 +155,8 @@ class RobotTools:
             for tool in self._catalog
         ]
 
-    def sequence_images(self) -> SequenceImageHistory | None:
-        """Selected images from the latest sequence, available for five minutes."""
+    def job_images(self) -> JobImageHistory | None:
+        """Selected images from the latest job run, available for five minutes."""
         return _history.validate_python(self._native.history())
 
     async def observe(self, note: str = "") -> RobotObservation:
@@ -192,7 +192,7 @@ class RobotTools:
             optional_cameras=list(self.optional_cameras),
         )
         answer = (
-            await self.station.capture_observation(selection)
+            await self.server.capture_observation(selection)
             if wait_milliseconds is None
             else await self.lease.wait_for_observation(
                 selection, self.arm, wait_milliseconds
@@ -213,7 +213,7 @@ class RobotTools:
             assert_never(capture)
         state = capture.state
         if not any(arm.arm == self.arm for arm in state.arms):
-            raise ValueError(f"The station has no arm {self.arm}")
+            raise ValueError(f"The server has no arm {self.arm}")
         captures = {
             name: CameraJpeg(
                 jpeg=b64decode(frame.jpeg_base64, validate=True),
@@ -271,22 +271,22 @@ class RobotTools:
                     current_call.arguments,
                     _command_options(revisions),
                 )
-                history = _history.validate_python(outcome["sequence_images"])
+                history = _history.validate_python(outcome["job_images"])
                 data = outcome["data"]
                 observed_revisions = None
                 if (
-                    current_call.name == "observe"
+                    current_call.name == "observe_robot"
                     and isinstance(data, dict)
                     and "arms" in data
                 ):
-                    state = StationState.model_validate(data)
+                    state = RobotState.model_validate(data)
                     observed_revisions = {arm.arm: arm.revision for arm in state.arms}
                 return result_from_data(
                     current_call,
                     data,
                     disposition=outcome["disposition"],
                     cameras=outcome["cameras"] if history is None else None,
-                    sequence_images=history,
+                    job_images=history,
                     observed_revisions=observed_revisions,
                 )
 
@@ -329,9 +329,9 @@ class RobotTools:
                     deepcopy(raw_data),
                     call=result.call,
                     cameras=deepcopy(result.cameras)
-                    if result.sequence_images is None
+                    if result.job_images is None
                     else {},
-                    sequence_images=deepcopy(result.sequence_images),
+                    job_images=deepcopy(result.job_images),
                 )
             )
             formatted_results.append(

@@ -34,8 +34,8 @@ def test_unpowered_actuators_release_and_powered_commands_restore_torque(
         </mujoco>
     """)
     data = mujoco.MjData(model)
-    simulator_socket, station_socket = socket.socketpair()
-    with station_socket, PlantConnection(simulator_socket) as transport:
+    simulator_socket, server_socket = socket.socketpair()
+    with server_socket, PlantConnection(simulator_socket) as transport:
         connection = plant._open(
             model,
             data,

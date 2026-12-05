@@ -18,8 +18,8 @@ use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::control_loop::ArmSetup;
 use hebbian_rua_core::lease::{LEASE, Lease};
 use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Plant, PlantWritePermit};
-use hebbian_rua_core::station_api::DiscardTelemetry;
-use hebbian_rua_core::station_api::HttpServer;
+use hebbian_rua_core::server_api::DiscardTelemetry;
+use hebbian_rua_core::server_api::HttpServer;
 use serde_json::{Value, json};
 
 mod support;
@@ -50,7 +50,7 @@ fn wait_for_state(address: SocketAddr, predicate: impl Fn(&Value) -> bool) {
         }
         assert!(
             Instant::now() < deadline,
-            "station state did not arrive: {state}"
+            "server state did not arrive: {state}"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -62,7 +62,7 @@ fn acquire(address: SocketAddr, instance: &str, label: &str, take: bool) -> Valu
         "POST",
         "/leases",
         Some(&json!({
-            "request_id": uuid::Uuid::new_v4().to_string(), "station_instance_id": instance,
+            "request_id": uuid::Uuid::new_v4().to_string(), "server_instance_id": instance,
             "request": {"holder":"agent", "label":label}, "take":take
         })),
     );
@@ -77,7 +77,7 @@ fn submit(address: SocketAddr, instance: &str, token: &str, arm: &str, command: 
         "POST",
         "/commands",
         Some(&json!({
-            "operation_id":operation_id, "station_instance_id":instance,
+            "operation_id":operation_id, "server_instance_id":instance,
             "lease_token":token, "arm":arm, "command":command
         })),
     );
@@ -131,7 +131,7 @@ impl Plant for OverloadedPlant {
 }
 
 #[test]
-fn station_state_reports_and_clears_a_non_hardware_protective_trip() {
+fn server_state_reports_and_clears_a_non_hardware_protective_trip() {
     let config = ControllerConfig::parse(CONFIG).unwrap();
     let (link, link_endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
     let mut link_endpoint = Some(link_endpoint);

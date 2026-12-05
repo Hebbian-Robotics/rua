@@ -9,7 +9,7 @@ use livekit_camera_publisher::{
     capture::CaptureWorker,
     publisher::{self, PublicationEvent},
 };
-use station_access::{CameraLifetime, Credentials};
+use server_access::{CameraLifetime, Credentials};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -152,7 +152,7 @@ async fn publish(
             let access = room.credentials.camera_access(
                 &room.room,
                 camera.name(),
-                CameraLifetime::Station,
+                CameraLifetime::Server,
             )?;
             let retry_policy = &mut retry_policy;
             let updates = &updates;

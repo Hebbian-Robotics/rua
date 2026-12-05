@@ -120,7 +120,7 @@ fn release_and_confirm<A: GuardedArm>(arm: &mut A) -> anyhow::Result<()> {
 }
 
 fn report(message: &str) {
-    // INVARIANT: The station may have died and closed the report pipe. Reporting must
+    // INVARIANT: The server may have died and closed the report pipe. Reporting must
     // never prevent the independent guard from taking over the arm.
     let _ = writeln!(
         std::io::stderr().lock(),

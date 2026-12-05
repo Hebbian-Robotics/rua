@@ -12,7 +12,7 @@ import {
   loadRecording,
 } from "../src/recording-timeline.js";
 
-// CONSTRAINT: Written by the recorder's production writer: camera "chest", three segments
+// CONSTRAINT: Migrated from the recorder's production output: camera "chest", three segments
 // of 3, 1 and 1 frames at irregular times, the second one rotated.
 const bytes = new Uint8Array(
   readFileSync(new URL("fixtures/with-video.mcap", import.meta.url)),

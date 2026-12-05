@@ -30,7 +30,7 @@ test("a stale snapshot of the viewer's own lease does not block reacquisition", 
   });
 });
 
-test("manual motion requires both the local token and current station ownership", () => {
+test("manual motion requires both the local token and current server ownership", () => {
   const holding = manualControlView(ownLease, true, ownLabel);
   expect(holding).toEqual({ kind: "holding" });
   expect(manualControlBlockedReason(holding)).toBeNull();

@@ -52,7 +52,7 @@ descent below the configured boundary and allows upward recovery. See the
 | Protective trip with trusted feedback | Stop the affected motion and hold. |
 | Missing or malformed feedback | Preserve the last trusted sample. Reconnect and verify a hold or require operator recovery. |
 | Hard motor fault | Release torque where appropriate. An unsupported arm can fall. |
-| Controller loss | Keep the station available for inspection. The watchdog can supervise a hold and release if required. |
+| Controller loss | Keep the server available for inspection. The watchdog can supervise a hold and release if required. |
 
 See the [runner](../server-core/src/control_loop/runner.rs),
 [recovery checks](../server-core/src/control_loop/recovery.rs), and

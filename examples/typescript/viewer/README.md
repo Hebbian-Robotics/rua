@@ -4,19 +4,19 @@
 
 The example Node server hosts the React viewer and agent loop. Run `pnpm build` and
 `pnpm start:viewer`, then open <http://127.0.0.1:8793/viewer/>. Set
-`HEBBIAN_STATION_URL` to connect to a station other than the local default. Follow the
+`HEBBIAN_RUA_SERVER_URL` to connect to a server other than the local default. Follow the
 [viewer build instructions](../../../docs/install-from-source.md#optional-viewer)
-and start a station with [a real arm connected](../../../docs/getting-started.md)
+and start a server with [a real arm connected](../../../docs/getting-started.md)
 whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware.
 The viewer and reference agent use the published TypeScript SDK pinned in their
-package manifests. Use a station that implements the pinned SDK's API. To try
+package manifests. Use a server that implements the pinned SDK's API. To try
 SDK changes from source, see [Package builds](../../../typescript-client/README.md#package-builds).
 Each browser tab opens a session on the viewer backend. The backend connects
-to the station through the TypeScript SDK, streams state to the tab, and
+to the server through the TypeScript SDK, streams state to the tab, and
 releases its manual lease when the session ends. The browser renders the robot
 model, connects directly to LiveKit for live video, and decodes recordings
-served through the example backend. The station owns capture and storage.
+served through the example backend. The server owns capture and storage.
 
 ## Example scope
 
@@ -63,7 +63,7 @@ The viewer skips metadata missing those settings and output lines missing timest
 ## Develop the viewer
 
 From the repository root, run `pnpm dev` and open the Vite viewer URL. Start the
-station separately.
+server separately.
 Use `pnpm check` and `pnpm test:viewer` to check changes.
 
 - [`src/app/`](src/app/) contains the page entry points and workspace. The full
@@ -72,6 +72,6 @@ Use `pnpm check` and `pnpm test:viewer` to check changes.
 - [`src/features/`](src/features/) contains the controls, cameras, scene,
   recordings, and settings.
 - [`server/src/`](server/src/) hosts the [reference agent](../agent/README.md).
-- The [TypeScript SDK](../../../typescript-client/README.md) owns station access
-  and shared schemas. See the [station reference](../../../docs/reference.md#station-server)
+- The [TypeScript SDK](../../../typescript-client/README.md) owns server access
+  and shared schemas. See the [server reference](../../../docs/reference.md#rua-server)
   to build a different viewer.

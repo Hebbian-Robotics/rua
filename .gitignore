@@ -23,6 +23,8 @@ __pycache__/
 # Controller traces and cycle timings
 /traces/
 /server-core/traces/
+/server/traces/
+# Keep local artifacts from the prior directory layout out of the repository.
 /station/traces/
 
 .DS_Store
@@ -30,6 +32,7 @@ __pycache__/
 
 # Credentials
 .gemini-key*
+/server/wheel-data/
 /station/wheel-data/
 /livekit-cameras/wheel-data/
 /cli/wheel-data/

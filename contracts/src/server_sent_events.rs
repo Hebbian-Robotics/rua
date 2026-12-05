@@ -1,4 +1,4 @@
-//! Incremental framing for the station's LF/CRLF-delimited HTTP event stream.
+//! Incremental framing for the server's LF/CRLF-delimited HTTP event stream.
 
 /// One dispatched event. The identifier persists until a later `id` field,
 /// including an empty one; callers decide when to commit their replay cursor.
@@ -76,16 +76,16 @@ mod tests {
 
     #[test]
     fn network_chunk_boundaries_do_not_change_delivered_events() {
-        let stream = ": heartbeat\r\nid: station:1\r\nevent: snapshot\r\ndata: café\r\ndata:  second line\r\n\r\ndata: next\n\n".as_bytes();
+        let stream = ": heartbeat\r\nid: server:1\r\nevent: snapshot\r\ndata: café\r\ndata:  second line\r\n\r\ndata: next\n\n".as_bytes();
         let expected = vec![
             ServerSentEvent {
                 kind: "snapshot".to_owned(),
-                identifier: Some("station:1".to_owned()),
+                identifier: Some("server:1".to_owned()),
                 data: "café\n second line".to_owned(),
             },
             ServerSentEvent {
                 kind: String::new(),
-                identifier: Some("station:1".to_owned()),
+                identifier: Some("server:1".to_owned()),
                 data: "next".to_owned(),
             },
         ];

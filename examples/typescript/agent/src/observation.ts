@@ -32,15 +32,15 @@ export function reuseBatchObservation(results: RobotToolResult[]): {
   for (const [index, result] of results.entries()) {
     const name = result.call.name;
     if (name === "preview_pose" || isMemoryTool(name)) continue;
-    if (name !== "observe") return { results };
-    if (result.isError || result.sequenceImages) continue;
+    if (name !== "observe_robot") return { results };
+    if (result.isError || result.jobImages) continue;
     if (observationIndex !== undefined) return { results };
     observationIndex = index;
   }
   const observation =
     observationIndex === undefined ? undefined : results[observationIndex];
   if (observation === undefined) return { results };
-  const parsed = apiSchemas.shape.StationState.safeParse(observation.data);
+  const parsed = apiSchemas.shape.RobotState.safeParse(observation.data);
   if (!parsed.success) return { results };
 
   return {
@@ -67,9 +67,9 @@ export async function observe(
 ): Promise<RevisedObservation> {
   const { robot, withSpan, memory } = environment;
   const captured = await withSpan(
-    "observe",
+    "observe_robot",
     {
-      [KIND_ATTRIBUTE]: "observe",
+      [KIND_ATTRIBUTE]: "observe_robot",
       "hebbian.arm": environment.arm,
       "hebbian.cameras": environment.cameras.join(","),
       "hebbian.observation.note": note,

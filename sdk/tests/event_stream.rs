@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{StreamExt, stream};
 use hebbian_rua::contracts::LeaseHolder;
-use hebbian_rua::{Error, LeaseRequest, Station};
+use hebbian_rua::{Error, LeaseRequest, RuaClient};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -19,7 +19,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 async fn open_event_stream(
     keepalive: bool,
-) -> Result<(Station, mpsc::UnboundedReceiver<HeaderMap>), Box<dyn std::error::Error>> {
+) -> Result<(RuaClient, mpsc::UnboundedReceiver<HeaderMap>), Box<dyn std::error::Error>> {
     let (requests, received) = mpsc::unbounded_channel();
     let app = Router::new().route(
         "/events",
@@ -29,7 +29,7 @@ async fn open_event_stream(
                 let resumed = headers.contains_key("last-event-id");
                 let _ = requests.send(headers);
                 let snapshot = Event::default().id("7").event("snapshot").data(
-                    r#"{"station_instance_id":"station","sequence":7,"items":[],"run_sequence":0}"#,
+                    r#"{"server_instance_id":"server","sequence":7,"items":[],"run_sequence":0}"#,
                 );
                 let events = stream::iter((!resumed).then_some(Ok::<_, Infallible>(snapshot)))
                     .chain(stream::pending());
@@ -47,18 +47,18 @@ async fn open_event_stream(
     Ok((connect_to_router(app).await?, received))
 }
 
-async fn connect_to_router(app: Router) -> Result<Station, Box<dyn std::error::Error>> {
+async fn connect_to_router(app: Router) -> Result<RuaClient, Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move { axum::serve(listener, app).await });
-    Ok(Station::connect(&url).await?)
+    Ok(RuaClient::connect(&url).await?)
 }
 
 #[tokio::test]
 async fn a_silent_stream_reconnects_with_the_last_event_id() -> TestResult {
-    let (station, mut requests) = open_event_stream(false).await?;
-    let sequence_updates = station.action_sequence_updates();
-    let run_updates = station.run_updates();
+    let (server, mut requests) = open_event_stream(false).await?;
+    let sequence_updates = server.job_run_updates();
+    let run_updates = server.run_updates();
     let first = requests.recv().await.ok_or("missing initial request")?;
     assert!(!first.contains_key("last-event-id"));
     tokio::task::yield_now().await;
@@ -75,12 +75,12 @@ async fn a_silent_stream_reconnects_with_the_last_event_id() -> TestResult {
 
 #[tokio::test]
 async fn keepalive_comments_keep_an_idle_stream_connected() -> TestResult {
-    let (station, mut requests) = open_event_stream(true).await?;
+    let (server, mut requests) = open_event_stream(true).await?;
     requests.recv().await.ok_or("missing initial request")?;
     tokio::time::pause();
 
     tokio::time::sleep(Duration::from_secs(32)).await;
-    station.wait_until_connected().await?;
+    server.wait_until_connected().await?;
     assert!(matches!(
         requests.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
@@ -90,15 +90,15 @@ async fn keepalive_comments_keep_an_idle_stream_connected() -> TestResult {
 
 #[tokio::test]
 async fn closing_the_event_stream_ends_a_pending_sequence_wait() -> TestResult {
-    let (station, _requests) = open_event_stream(true).await?;
-    let mut sequence = std::pin::pin!(station.next_sequence(0));
+    let (server, _requests) = open_event_stream(true).await?;
+    let mut sequence = std::pin::pin!(server.next_job_run(0));
     tokio::select! {
         biased;
         _ = sequence.as_mut() => return Err("sequence wait completed before close".into()),
         () = std::future::ready(()) => {}
     }
 
-    station.clone().close_event_stream();
+    server.clone().close_event_stream();
 
     assert!(matches!(
         tokio::time::timeout(Duration::from_secs(1), sequence).await?,
@@ -109,10 +109,10 @@ async fn closing_the_event_stream_ends_a_pending_sequence_wait() -> TestResult {
 
 #[tokio::test]
 async fn closing_the_reader_ends_existing_and_future_subscriptions() -> TestResult {
-    let (station, _requests) = open_event_stream(true).await?;
-    let mut sequence_updates = station.action_sequence_updates();
-    let mut run_updates = station.run_updates();
-    station.clone().close_event_stream();
+    let (server, _requests) = open_event_stream(true).await?;
+    let mut sequence_updates = server.job_run_updates();
+    let mut run_updates = server.run_updates();
+    server.clone().close_event_stream();
 
     assert!(
         tokio::time::timeout(Duration::from_secs(1), sequence_updates.changed())
@@ -123,8 +123,8 @@ async fn closing_the_reader_ends_existing_and_future_subscriptions() -> TestResu
         tokio::time::timeout(Duration::from_secs(1), run_updates.recv()).await?,
         Err(tokio::sync::broadcast::error::RecvError::Closed)
     ));
-    assert!(station.action_sequence_updates().has_changed().is_err());
-    assert!(station.run_updates().is_closed());
+    assert!(server.job_run_updates().has_changed().is_err());
+    assert!(server.run_updates().is_closed());
     Ok(())
 }
 
@@ -143,7 +143,7 @@ async fn assert_uninstalled_grant_is_released(failure: GrantFailure) -> TestResu
             "/events",
             get(|| async {
                 let snapshot = Event::default().event("snapshot").data(
-                    r#"{"station_instance_id":"station","sequence":0,"items":[],"run_sequence":0}"#,
+                    r#"{"server_instance_id":"server","sequence":0,"items":[],"run_sequence":0}"#,
                 );
                 Sse::new(
                     stream::once(async { Ok::<_, Infallible>(snapshot) }).chain(stream::pending()),
@@ -152,7 +152,7 @@ async fn assert_uninstalled_grant_is_released(failure: GrantFailure) -> TestResu
         )
         .route(
             "/instance",
-            get(|| async { Json(json!({"id": "station"})) }),
+            get(|| async { Json(json!({"id": "server"})) }),
         )
         .route(
             "/leases",
@@ -191,8 +191,8 @@ async fn assert_uninstalled_grant_is_released(failure: GrantFailure) -> TestResu
                 StatusCode::NO_CONTENT
             }),
         );
-    let station = connect_to_router(app).await?;
-    let acquire = station.acquire_lease(LeaseRequest::new(LeaseHolder::Agent, "test"));
+    let server = connect_to_router(app).await?;
+    let acquire = server.acquire_lease(LeaseRequest::new(LeaseHolder::Agent, "test"));
     if matches!(failure, GrantFailure::AcquisitionCancelled) {
         tokio::select! {
             biased;
@@ -240,13 +240,13 @@ async fn closing_the_event_stream_stops_renewing_a_held_lease() -> TestResult {
             get(|| async {
                 let snapshot = Event::default().event("snapshot").data(
                     json!({
-                        "station_instance_id": "station",
+                        "server_instance_id": "server",
                         "sequence": 0,
                         "run_sequence": 0,
                         "items": [{
                             "kind": "state",
                             "state": {
-                                "robot": "test-station",
+                                "robot": "test-server",
                                 "joint_names": [],
                                 "jaw_closing_axis": "y",
                                 "max_joint_speed": 1.0,
@@ -259,10 +259,7 @@ async fn closing_the_event_stream_stops_renewing_a_held_lease() -> TestResult {
                 Sse::new(stream::iter([Ok::<_, Infallible>(snapshot)]).chain(stream::pending()))
             }),
         )
-        .route(
-            "/instance",
-            get(|| async { Json(json!({"id": "station"})) }),
-        )
+        .route("/instance", get(|| async { Json(json!({"id": "server"})) }))
         .route(
             "/leases",
             post(|| async {
@@ -289,12 +286,9 @@ async fn closing_the_event_stream_stops_renewing_a_held_lease() -> TestResult {
                 }
             }),
         );
-    let station = connect_to_router(app).await?;
-    assert_eq!(
-        station.state().await?.robot.as_deref(),
-        Some("test-station")
-    );
-    let lease = station
+    let server = connect_to_router(app).await?;
+    assert_eq!(server.state().await?.robot.as_deref(), Some("test-server"));
+    let lease = server
         .acquire_lease(LeaseRequest::new(LeaseHolder::Agent, "test"))
         .await?;
     for _ in 0..2 {
@@ -304,13 +298,13 @@ async fn closing_the_event_stream_stops_renewing_a_held_lease() -> TestResult {
         );
     }
 
-    station.clone().close_event_stream();
+    server.clone().close_event_stream();
     assert!(matches!(
-        station.wait_until_connected().await,
+        server.wait_until_connected().await,
         Err(Error::Connection(message)) if message.contains("closed")
     ));
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(1), station.state()).await?,
+        tokio::time::timeout(Duration::from_secs(1), server.state()).await?,
         Err(Error::Connection(message)) if message.contains("closed")
     ));
     tokio::time::timeout(Duration::from_secs(1), lease.lost()).await?;

@@ -7,7 +7,7 @@ import {
   recordingBounds,
 } from "../src/recording-timeline.js";
 
-// CONSTRAINT: Written by the Rust recorder's MCAP writer (zstd chunks): one arm sample,
+// CONSTRAINT: Migrated from the Rust recorder's MCAP output (zstd chunks): one arm sample,
 // an empty one, a command, an observation, two span updates and a bad sample.
 const take = new Uint8Array(
   readFileSync(new URL("fixtures/take.mcap", import.meta.url)),
@@ -35,7 +35,7 @@ test("builds aligned arm tracks, events and spans from a recorder-written MCAP",
   expect(timeline.events[1]?.data).toMatchObject({
     event: { cameras: ["front"] },
   });
-  expect(timeline.events.at(-1)?.topic).toBe("/station/recording_errors");
+  expect(timeline.events.at(-1)?.topic).toBe("/server/recording_errors");
   expect(timeline.spans).toHaveLength(1);
   expect(timeline.spans[0]?.end_time_unix_nano).toBe("1300000000");
   expect(timeline.spans[0]?.attributes).not.toHaveProperty("hebbian.active");
@@ -67,9 +67,9 @@ test("playback bounds exclude replayed events and support many camera segments",
   };
   expect(recordingBounds(timeline)).toEqual({ start: 0, end: 0 });
   timeline.events = [
-    { timestamp: 1, topic: "/station/command_records", data: {} },
+    { timestamp: 1, topic: "/server/command_records", data: {} },
     { timestamp: 10, topic: "/recording/metadata", data: {} },
-    { timestamp: 20, topic: "/station/command_records", data: {} },
+    { timestamp: 20, topic: "/server/command_records", data: {} },
   ];
   expect(recordingBounds(timeline)).toEqual({ start: 10, end: 20 });
   timeline.clips = Array.from({ length: 200_000 }, (_, index) => ({

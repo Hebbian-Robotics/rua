@@ -452,6 +452,19 @@ impl Loop<'_> {
                 };
                 Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)))
             }
+            Some(_) if self.core.stream_finish_requested(command_id) => {
+                let detail = "Stream released".to_owned();
+                let effects = if policy_active {
+                    self.prepare_policy_braking_hold(
+                        CommandOutcome::Completed,
+                        Some(detail),
+                        feedback,
+                    )
+                } else {
+                    self.prepare_braking_hold(Vec::new(), CommandOutcome::Completed, detail)
+                };
+                Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)))
+            }
             Some((
                 StreamGoal::Joints {
                     positions,

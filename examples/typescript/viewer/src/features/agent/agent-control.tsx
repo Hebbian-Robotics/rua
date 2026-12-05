@@ -7,7 +7,7 @@ import {
   ThreadPrimitive,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { StationState } from "hebbian-rua";
+import type { RobotState } from "hebbian-rua";
 import { ArrowUp, ImagePlus, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
@@ -53,7 +53,7 @@ const cameraModeSchema = z.enum(["required", "optional", "off"]);
 const CUSTOM_MODEL_OPTION = "__custom__";
 
 export function AgentControl({
-  stationState,
+  serverState,
   cameraNames,
   agent,
   startingRun,
@@ -69,7 +69,7 @@ export function AgentControl({
   onClearActivity,
   onViewRunDetails,
 }: {
-  stationState: StationState | null;
+  serverState: RobotState | null;
   cameraNames: string[];
   agent: ReturnType<typeof useAgentRun>;
   startingRun: boolean;
@@ -126,10 +126,8 @@ export function AgentControl({
   )
     ? preferredInferenceMode
     : DEFAULT_INFERENCE_MODE;
-  const armNames = stationState?.arms.map((arm) => arm.arm) ?? [];
-  const selectedArmState = stationState?.arms.find(
-    (arm) => arm.arm === armName,
-  );
+  const armNames = serverState?.arms.map((arm) => arm.arm) ?? [];
+  const selectedArmState = serverState?.arms.find((arm) => arm.arm === armName);
   const form: RunFormValues = {
     task,
     arm: armName,
@@ -148,7 +146,7 @@ export function AgentControl({
   const active = isRunActive(run);
   const runStopping = stoppingRun || run?.phase.state === "stopping";
   const controlView = manualControlView(
-    stationState?.lease ?? null,
+    serverState?.lease ?? null,
     manualLease.holdsLease(),
     manualLease.label,
   );
@@ -157,8 +155,8 @@ export function AgentControl({
     selectedArmState?.mode === "disabled" ||
     selectedArmState?.mode === "reconnected";
   let unavailable = "";
-  if (!stationState) {
-    unavailable = "Connect to the station to start a task.";
+  if (!serverState) {
+    unavailable = "Connect to the RUA server to start a task.";
   } else if (status === "unreachable") {
     unavailable = "Agent server unavailable.";
   } else if (providersError) {

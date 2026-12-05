@@ -1,4 +1,4 @@
-/** Readable model responses; station records retain their original SI values. */
+/** Readable model responses; server records retain their original SI values. */
 import { apiSchemas } from "./generated/api-schemas.js";
 import {
   modelOutcomes,
@@ -7,8 +7,8 @@ import {
 } from "./generated/robot-tools.js";
 
 const outputConversions = new Map<string, readonly [string, number]>(
-  modelOutputUnits.map(([stationField, modelField, factor]) => [
-    stationField,
+  modelOutputUnits.map(([serverField, modelField, factor]) => [
+    serverField,
     [modelField, factor],
   ]),
 );
@@ -127,10 +127,10 @@ const diagnosticFields = new Set<string>(modelResponseFields.diagnostic);
 
 export interface ConciseOptions {
   /**
-   * Keep a station state's `description` (frames and conventions) and `lease` holder.
+   * Keep a server state's `description` (frames and conventions) and `lease` holder.
    * Observations leave them out because the model is given the conventions separately.
    */
-  keepStationContext?: boolean;
+  keepServerContext?: boolean;
 }
 
 function keepFields(
@@ -177,8 +177,8 @@ export function conciseOutput(
     return {
       ...keepFields(record, [
         ...modelResponseFields.state,
-        ...(options.keepStationContext
-          ? modelResponseFields.station_context
+        ...(options.keepServerContext
+          ? modelResponseFields.server_context
           : []),
       ]),
       arms: arms.map((arm) =>

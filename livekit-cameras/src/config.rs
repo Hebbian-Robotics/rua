@@ -17,10 +17,10 @@ pub struct ServeArguments {
     #[command(flatten)]
     pub publishing: livekit_camera_publisher::config::PublishingOptions,
     #[arg(long, default_value = "http://127.0.0.1:8792")]
-    pub station_url: String,
-    /// Exit if the station that launched this service exits.
+    pub server_url: String,
+    /// Exit if the server that launched this service exits.
     #[arg(long)]
-    pub station_pid: Option<u32>,
+    pub server_pid: Option<u32>,
     /// Unix socket exposed by the simulator.
     #[arg(long)]
     pub camera_socket: Option<PathBuf>,

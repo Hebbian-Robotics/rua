@@ -1,4 +1,4 @@
-//! Arm feedback frames and motion inputs shared by the station and controller.
+//! Arm feedback frames and motion inputs shared by the server and controller.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,7 @@ pub struct Sample {
     pub hold_pose: Option<Vec<f64>>,
     /// Where the arm rested unpowered when it was enabled; shutdown returns there.
     pub rest_pose: Option<Vec<f64>>,
-    /// Measured jaw angle saved for rehome planning inside the station.
+    /// Measured jaw angle saved for rehome planning inside the server.
     #[serde(skip)]
     pub rest_gripper_angle: Option<f64>,
     pub positions: Vec<f64>,
@@ -153,7 +153,7 @@ pub enum Event {
     /// each time a check starts failing.
     #[schemars(title = "Tripped")]
     Tripped { reason: String },
-    /// The station lost its motor-controller process; the arm's torque is unknown.
+    /// The server lost its motor-controller process; the arm's torque is unknown.
     ControllerUnavailable { reason: String },
     /// A fresh controller passed startup checks and the arm is disabled.
     ControllerAvailable,

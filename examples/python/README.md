@@ -1,11 +1,11 @@
 # Python examples
 
-Start a station with [a real arm connected](../../docs/getting-started.md)
+Start a server with [a real arm connected](../../docs/getting-started.md)
 whenever available. Reserve [simulation](../../docs/simulation.md) for testing
-without hardware. The examples connect to the station at `HEBBIAN_STATION_URL`
+without hardware. The examples connect to the server at `HEBBIAN_RUA_SERVER_URL`
 or the local default.
 The example environment installs the published Python SDK pinned in
-`pyproject.toml`. Run a station of the same version. From the repository root:
+`pyproject.toml`. Run a server of the same version. From the repository root:
 
 ```sh
 cd examples/python
@@ -19,11 +19,11 @@ From this directory, run this check with the arm disabled.
 ```sh
 uv run python - <<'PYTHON'
 import asyncio
-from hebbian_rua import StationClient
+from hebbian_rua import RuaClient
 
 async def main():
-    async with StationClient() as station:
-        state = await station.state()
+    async with RuaClient() as server:
+        state = await server.state()
         for arm in state.arms:
             print(arm.arm, arm.mode, arm.measured_joints)
 
@@ -42,7 +42,7 @@ If hardware is unavailable, use the [simulation quickstart](../../docs/simulatio
 ## Run an agent
 
 Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` in the environment
-or `.env`. Configure LiveKit on the station for the normal camera workflow.
+or `.env`. Configure LiveKit on the server for the normal camera workflow.
 [`agent_quickstart.py`](agent_quickstart.py) enables the arm and gives the model
 motion tools. Pass both the provider and model ID. Release any active control
 lease before starting.
@@ -53,7 +53,7 @@ uv run agent_quickstart.py --provider openai --model gpt-6.2-astra \
     "Describe what you see. Keep the arm still."
 ```
 
-Run `uv run agent_quickstart.py --help` for arm, camera, station, and model
+Run `uv run agent_quickstart.py --help` for arm, camera, server, and model
 options. See [Write your own loop](../../docs/write-your-own-loop.md) and
 [Model output](../../docs/model-output.md) when adapting the example.
 
@@ -68,7 +68,7 @@ current plan and notes in observations for that run.
 
 Plan, notes, preview-only, and sequence-history turns can reuse the last live
 observation. The agent refreshes it after motion or a stale observation. If the
-station refuses a command because of a stale revision or interlock, the agent
+server refuses a command because of a stale revision or interlock, the agent
 waits for a fresh observation before continuing. A fault or uncertain command
 outcome ends the run.
 
@@ -85,14 +85,14 @@ outcome ends the run.
 ## Watch live cameras
 
 Follow the [camera setup](../../docs/cameras.md#connect-a-usb-camera) to add
-named cameras to the station. Repeat `--camera NAME` for each required camera.
+named cameras to the server. Repeat `--camera NAME` for each required camera.
 Use `--optional-camera NAME` for views the agent can proceed without if they
 are unavailable. Use `uv run hebbian-rua camera list` from this directory to find
-the station's camera names. Run a station of the version this example pins.
+the server's camera names. Run a server of the version this example pins.
 
-To add a remote phone camera, configure LiveKit on the station and create an
+To add a remote phone camera, configure LiveKit on the server and create an
 invite from **Workspace → Camera setup → Remote camera** in the viewer, or run
-`uv run hebbian-rua phone-invite overhead` from this directory on the station host. Open the invite
+`uv run hebbian-rua phone-invite overhead` from this directory on the server host. Open the invite
 on the phone and start streaming. The label `overhead` appears as
 `phone_overhead`. Pass `--optional-camera phone_overhead` to the Python example,
 or use `--camera phone_overhead` if the run requires it.
@@ -122,21 +122,13 @@ the spans.
 
 Claude request spans come from the Anthropic SDK in metadata-only mode.
 
+The quickstart also sends task history to the RUA server. That history
+includes model inputs and responses, provider tool-call IDs, and tool
+results. Jobs carry the task and turn IDs and inherit the active trace
+context. The OpenTelemetry span exporter continues to send metadata.
 
-## Save the images sent to the model
+## Inspect model inputs
 
-Set `HEBBIAN_RUA_MODEL_INPUTS_DIR` to save the JPEGs supplied on each model turn:
-
-```sh
-HEBBIAN_RUA_MODEL_INPUTS_DIR=/tmp/rua-model-inputs \
-  uv run agent_quickstart.py --provider openai --model gpt-6.2-astra \
-    --camera wrist "Describe what you see."
-```
-
-The agent prints the run directory. Each turn's `index.json` lists the images
-in request order with their camera labels and any tool call IDs. With tracing
-enabled, the `hebbian.model_inputs.path` span attribute points to that index on
-the machine running the agent. Capture covers newly submitted images, including
-images returned by tools. Earlier images held by the provider are in their
-original turn folders. Choose a persistent path to keep the files beyond
-temporary-directory cleanup.
+Open **History** in the viewer and select a task. Expand a model turn's
+**Model input** to inspect the request, including images submitted in that turn.
+Provider continuation IDs link requests that reuse earlier messages.

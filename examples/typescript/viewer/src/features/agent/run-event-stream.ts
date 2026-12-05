@@ -31,11 +31,6 @@ export function applyRunEvent(
     .with({ type: "snapshot" }, ({ run }) => run)
     .with({ type: "phase" }, ({ phase }) => previous && { ...previous, phase })
     .with(
-      { type: "persistence_error" },
-      ({ detail }) =>
-        previous && { ...previous, persistenceError: detail ?? undefined },
-    )
-    .with(
       { type: "output" },
       ({ line }) =>
         previous && {
