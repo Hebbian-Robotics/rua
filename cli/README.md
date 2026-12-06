@@ -1,6 +1,6 @@
-# RUA command-line client (`hebbian-rua`)
+# RUA command-line client
 
-Use `hebbian-rua` to read robot state, fetch camera images and send commands
+Use `rua client` to read robot state, fetch camera images and send commands
 to a running RUA server. The command is built on the RUA Rust SDK.
 Coding agents can chain these commands in the shell. Each invocation opens a
 connection and runs one command. Commands print JSON to stdout, with plain-text
@@ -19,26 +19,26 @@ npx skills add Hebbian-Robotics/rua --skill rua-cli
 Choose the agent and installation scope when prompted. Add `--global` to install
 for your user instead of the current project. To refresh an installed skill,
 run `npx skills update rua-cli` (add `--global` for a global installation).
-The skill provides operating guidance; install the `hebbian-rua` CLI separately
+The skill provides operating guidance; install the RUA CLI separately
 as described below. Its guidance follows the repository's current version, so
 check the installed CLI's `--help` if your server uses an older release.
 
 ## Install and run the CLI
 
-The published `hebbian-rua` wheel provides the command alongside `rua`. Run it
-from the agent project that serves the server, so the CLI and server come from
-the same locked version. The motion flags below describe the CLI in this
-checkout. For a published wheel, see `--help` or the README at its release tag.
+The [standalone RUA install](../README.md#install-the-rua-cli) provides
+`rua client`. Use the CLI from the same release as the server.
 
 ```sh
-uv add hebbian-rua
-uv run hebbian-rua --help     # units, argument shapes and an example per command
-uv run hebbian-rua state
-uv run hebbian-rua enable arm
-uv run hebbian-rua move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
-uv run hebbian-rua move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
-uv run hebbian-rua preview-pose arm --position-mm 200,0,100
+rua client --help
+rua client state
+rua client enable arm
+rua client move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
+rua client move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
+rua client preview-pose arm --position-mm 200,0,100
 ```
+
+The PyPI wheel also includes the client. Install it in your agent project with
+`uv add hebbian-rua` and run `uv run rua client`.
 
 Install the CLI from crates.io with `cargo install hebbian-rua`. The CLI is
 available through Cargo starting with 0.1.11; match its version to the server
@@ -50,7 +50,7 @@ the current source, and `cargo install --locked --path sdk` installs it. The
 examples below omit the `uv run` prefix.
 
 These examples use `arm`, the name assigned by native SO-101 setup. Run
-`hebbian-rua state` to discover the names served by a custom profile.
+`rua client state` to discover the names served by a custom profile.
 
 `--server` (default `http://127.0.0.1:8792`) is the server URL, including for
 camera requests. Set `--media-server` or `HEBBIAN_MEDIA_SERVER` to use the
@@ -113,7 +113,7 @@ download atomically replaces its destination).
 ## Timed jobs
 
 Save this model-unit example as `steps.json` and run
-`hebbian-rua job run steps.json --purpose "Move to the inspection pose"`. Replace `arm` with the server's
+`rua client job run steps.json --purpose "Move to the inspection pose"`. Replace `arm` with the server's
 arm name if needed.
 
 ```json
@@ -142,8 +142,8 @@ merged with revisions in the request, and conflicting values are rejected.
 To sample cameras during a job, repeat `--camera` on the run command:
 
 ```sh
-hebbian-rua job run steps.json --purpose "Move to the inspection pose" --camera wrist --camera overhead
-hebbian-rua job images <job-run-id> --output job-images
+rua client job run steps.json --purpose "Move to the inspection pose" --camera wrist --camera overhead
+rua client job images <job-run-id> --output job-images
 ```
 
 When cameras are selected, the run prints `job_run_id` alongside its result. The images command saves numbered JPEGs and
@@ -158,7 +158,7 @@ do not currently request camera capture.
 Follow the [camera guide](../docs/cameras.md) to configure LiveKit, select
 devices, list cameras, and watch their feeds. It also covers phone invites and
 [options when LiveKit Cloud is unavailable](../docs/cameras.md#when-livekit-cloud-is-unavailable).
-Run `hebbian-rua camera --help` for CLI commands.
+Run `rua client camera --help` for CLI commands.
 
 ## Exit codes and errors
 

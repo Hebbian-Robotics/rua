@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use hebbian_rua::contracts::{
     CompilationOutcome, CompiledJob, Job, JobContinuation, JobRun, JobRunPhase, JointSpeed,
     LeaseHolder, MoveArmsCommand, ObservationAnswer, ObservationFrame, ObservationRequest,
@@ -41,7 +41,18 @@ macro_rules! with_motion_lease {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut arguments = std::env::args_os();
+    let command = Cli::command();
+    let command = if arguments
+        .next()
+        .is_some_and(|executable| executable == "rua client")
+    {
+        command.bin_name("rua client")
+    } else {
+        command
+    };
+    let mut matches = command.no_binary_name(true).get_matches_from(arguments);
+    let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
     if let Some(arm) = duplicate_expected_revision(&cli.expected_revision) {
         eprintln!("error: duplicate --expected-revision for arm {arm:?}");
         return ExitCode::from(2);

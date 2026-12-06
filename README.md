@@ -132,6 +132,25 @@ observations and execution.
 
 See [architecture](docs/architecture.md) for component boundaries.
 
+## Install the RUA CLI
+
+The standalone release includes the server, controller, camera companion,
+SO-101 setup tools, and robot models. It runs without Python, Node.js, or Rust
+on Ubuntu 24.04 or compatible Linux (amd64 and ARM64) and macOS on Apple Silicon.
+Install a release that provides standalone archives:
+
+```sh
+curl -fsSLo rua-install.sh https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh
+sh rua-install.sh
+rua --help
+```
+
+Run `rua serve` to start a local station, `rua controller` to attach a
+controller, `rua client --help` for robot commands, and `rua so101 --help`
+for hardware setup. Rerun the installer to update the standalone CLI.
+Set `RUA_VERSION` to pin a release tag. The installer verifies the release
+archive and puts the command in `~/.local/bin` by default.
+
 ## Python package
 
 The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) includes
@@ -143,8 +162,8 @@ Prebuilt wheels support Linux x86-64
 [WSL2](docs/windows-wsl.md). The Python package requires CPython 3.12 or later.
 Add RUA to your agent project with `uv add hebbian-rua`, or choose an extra
 such as `uv add 'hebbian-rua[openai]'`.
-For a standalone install, run `uv tool install hebbian-rua`. Use `rua update`
-to upgrade that install through uv. In a uv project, run
+For a CLI install managed by uv, run `uv tool install hebbian-rua`. Use
+`rua update` to upgrade that install. In a uv project, run
 `uv lock --upgrade-package hebbian-rua` and `uv sync` to update the dependency.
 Run `uv run rua serve --help` for server options. The [hardware profile guide](docs/hardware.md)
 shows how to configure a robot setup with an existing calibration.

@@ -106,6 +106,30 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           uvx --from delocate delocate-wheel --require-archs "$(uname -m)" --wheel-dir dist/repaired dist/hebbian_rua-*.whl
+      - name: Package and smoke test the standalone CLI
+        shell: bash
+        run: |
+          case "$(uname -s):$(uname -m)" in
+            Linux:x86_64) platform=linux-amd64 ;;
+            Linux:aarch64) platform=linux-arm64 ;;
+            Darwin:arm64) platform=macos-arm64 ;;
+            *) exit 1 ;;
+          esac
+          archive="$(python scripts/package-standalone.py dist/repaired/*.whl "$platform" dist/standalone)"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          tar -xzf "$archive" -C "$scratch"
+          cd "$scratch"
+          ./bin/rua --version
+          ./bin/rua client --help
+          ./bin/rua so101 --help
+          ./bin/rua config --profile so101-sim-only-no-real-arm --arm arm --urdf-limits >/dev/null
+      - name: Upload standalone CLI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rua-standalone-${{ matrix.os }}
+          path: dist/standalone/*
+          if-no-files-found: error
       - name: Upload wheels for installation checks
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -308,6 +332,11 @@ jobs:
         with:
           name: rua-sdk-packages
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rua-standalone-*
+          merge-multiple: true
+          path: dist
       - name: Attach release packages and checksums
         env:
           GH_TOKEN: ${{ github.token }}
@@ -315,8 +344,8 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           cd dist
-          sha256sum ./*.whl ./*.crate ./*.tgz > SHA256SUMS
-          gh release upload "${RELEASE_TAG}" ./*.whl ./*.crate ./*.tgz SHA256SUMS --clobber
+          sha256sum ./*.whl ./*.crate ./*.tgz ./rua-*.tar.gz > SHA256SUMS
+          gh release upload "${RELEASE_TAG}" ./*.whl ./*.crate ./*.tgz ./rua-*.tar.gz ./rua-*.tar.gz.sha256 SHA256SUMS --clobber
     permissions:
       contents: write
       id-token: write
