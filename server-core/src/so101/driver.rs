@@ -4,12 +4,14 @@
     reason = "This adapter translates control-loop operations to the standalone hardware driver."
 )]
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
+use serde::Deserialize;
 
-use crate::config::ControllerConfig;
+use crate::config::{ControllerConfig, ControllerConfigInput, FeetechConfig};
 use crate::guard::{self, GuardOutcome, GuardedArm, GuardedPlant};
 use crate::plant::{
     CommunicationFailure, Feedback, Plant, PlantWritePermit, Reconnection, RecoveryObservation,
@@ -131,22 +133,45 @@ impl<B: ServoBus> Plant for Servos<B> {
     }
 }
 
+pub const FEETECH_BACKEND_NAME: &str = "feetech";
+
 pub type HardwarePlant = GuardedPlant<Servos<SerialBus>>;
 
-pub fn validate_hardware_config(config: &ControllerConfig) -> anyhow::Result<()> {
-    config
-        .feetech
+pub(crate) fn validate_feetech_bus(
+    input: &ControllerConfigInput,
+    bus: &FeetechConfig,
+) -> anyhow::Result<()> {
+    ensure!(
+        input.guard.is_some() && input.enable_checks.is_some(),
+        "A Feetech arm needs the guard and the enable checks configured"
+    );
+    ensure!(
+        bus.joints.len() == input.joint_count,
+        "The Feetech bus needs one motor per joint"
+    );
+    bus.validate()
+}
+
+fn hardware_bus(config: &ControllerConfig) -> anyhow::Result<Cow<'_, FeetechConfig>> {
+    if let Some(bus) = &config.feetech {
+        return Ok(Cow::Borrowed(bus));
+    }
+    let backend = config
+        .backend
         .as_ref()
-        .context("Hardware needs a feetech section")?;
-    Ok(())
+        .filter(|backend| backend.name == FEETECH_BACKEND_NAME)
+        .context("This command needs a Feetech backend")?;
+    let bus = FeetechConfig::deserialize(&backend.settings).context("Invalid Feetech settings")?;
+    validate_feetech_bus(config, &bus)?;
+    Ok(Cow::Owned(bus))
+}
+
+pub fn validate_hardware_config(config: &ControllerConfig) -> anyhow::Result<()> {
+    hardware_bus(config).map(|_| ())
 }
 
 pub fn open_servos(config: &ControllerConfig) -> anyhow::Result<Servos<SerialBus>> {
-    let bus = config
-        .feetech
-        .clone()
-        .context("This command needs a config with a feetech section")?;
-    Servos::open(bus)
+    Servos::open(hardware_bus(config)?.into_owned())
 }
 
 pub fn open_hardware_plant(
@@ -168,10 +193,7 @@ pub fn run_hardware_guard(
     controller_pid: u32,
     heartbeats: impl Read + Send + 'static,
 ) -> anyhow::Result<GuardOutcome> {
-    let bus = config
-        .feetech
-        .clone()
-        .context("The guard needs a config with a feetech section")?;
+    let bus = hardware_bus(config)?.into_owned();
     guard::guard(config, controller_pid, heartbeats, || {
         Servos::open(bus.clone())
     })

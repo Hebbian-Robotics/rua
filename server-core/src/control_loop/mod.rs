@@ -181,6 +181,38 @@ impl<P: Plant> ArmSetup<P> {
     }
 }
 
+pub fn validate_group_frequency<'a>(
+    arms: impl IntoIterator<Item = (&'a str, &'a ControllerConfig)>,
+) -> anyhow::Result<()> {
+    let mut arms = arms.into_iter();
+    if let Some((first_name, first)) = arms.next() {
+        for (name, config) in arms {
+            ensure!(
+                (config.frequency_hertz - first.frequency_hertz).abs() <= f64::EPSILON,
+                "Arms in one controller must share a control frequency: {first_name} uses {} Hz, {name} uses {} Hz",
+                first.frequency_hertz,
+                config.frequency_hertz
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_group_pacing<'a>(
+    arms: impl IntoIterator<Item = (&'a str, Pacing)>,
+) -> anyhow::Result<()> {
+    let mut arms = arms.into_iter();
+    if let Some((first_name, first_pacing)) = arms.next() {
+        for (name, pacing) in arms {
+            ensure!(
+                pacing == first_pacing,
+                "Arms in one controller must share a pacing mode: {first_name} uses {first_pacing:?}, {name} uses {pacing:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 // INVARIANT: Read every arm before stepping shared group trajectories once, then command every arm. All members must share a frequency and compatible pacing.
 pub fn run_arms<P: Plant>(
     arms: &mut [ArmSetup<P>],
@@ -198,14 +230,16 @@ pub fn run_arms<P: Plant>(
             })
             .collect()
     };
-    let Some(first) = arms.first() else {
-        return Vec::new();
-    };
-    if arms
-        .iter()
-        .any(|arm| (arm.config.frequency_hertz - first.config.frequency_hertz).abs() > f64::EPSILON)
-    {
-        return failed("The arms of one controller must share a control frequency".into());
+    if let Err(error) = validate_group_frequency(
+        arms.iter().map(|arm| (arm.name.as_str(), &arm.config)),
+    )
+    .and_then(|()| {
+        validate_group_pacing(
+            arms.iter()
+                .map(|arm| (arm.name.as_str(), arm.plant.pacing())),
+        )
+    }) {
+        return failed(error.to_string());
     }
     let arm_count = arms.len();
     let mut runners = Vec::new();
@@ -232,20 +266,6 @@ pub fn run_arms<P: Plant>(
     names
         .into_iter()
         .zip(run_runners(runners, run_for, shutdown_requested))
-        .collect()
-}
-
-fn refuse_mixed_pacing<P: Plant>(runners: Vec<Runner<'_, P>>) -> Vec<Report> {
-    runners
-        .into_iter()
-        .map(|mut runner| {
-            runner.report.trip = Some(
-                "Arms driven by a simulator and arms driven otherwise cannot share a controller"
-                    .into(),
-            );
-            runner.report.trace = Some(runner.trace.finish());
-            runner.report
-        })
         .collect()
 }
 
@@ -323,16 +343,7 @@ fn run_runners<P: Plant>(
     let started = Instant::now();
     // CONSTRAINT: Simulators set the pace themselves: with them the loop does not sleep, each
     // cycle lasts the nominal period, and wall time cannot miss a deadline.
-    let plant_paced = runners
-        .iter()
-        .all(|runner| runner.pacing().is_set_by_replies());
-    if !plant_paced
-        && runners
-            .iter()
-            .any(|runner| runner.pacing().is_set_by_replies())
-    {
-        return refuse_mixed_pacing(runners);
-    }
+    let pacing = first.pacing();
     let mut timer = CycleTimer::start(nominal_cycle, deadline);
     let mut groups: Vec<ActiveGroup> = Vec::new();
     let mut next_request_arm = 0;
@@ -343,7 +354,7 @@ fn run_runners<P: Plant>(
     let mut group_writes = Vec::with_capacity(runners.len());
     let mut group_feedback =
         Vec::with_capacity(runners.iter().map(|runner| runner.config.joint_count).sum());
-    if !plant_paced {
+    if !pacing.is_set_by_replies() {
         crate::cycle::request_realtime_scheduling();
     }
     // WHY: A signal runs the same shutdown as the Shutdown command (return to rest,
@@ -362,11 +373,8 @@ fn run_runners<P: Plant>(
             shutdown_every_arm(&mut runners);
         }
         let timer_wait_began = Instant::now();
-        let (cycle, deadline_missed) = if plant_paced {
-            if runners
-                .iter()
-                .all(|runner| runner.pacing() == Pacing::RepliesAtClockSpeed)
-            {
+        let (cycle, deadline_missed) = if pacing.is_set_by_replies() {
+            if pacing == Pacing::RepliesAtClockSpeed {
                 // CONSTRAINT: Simulated time follows the clock; a simulator slower than that
                 // simply makes the cycles late, which no deadline judges.
                 let _ = timer.tick();

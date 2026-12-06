@@ -102,6 +102,15 @@ pub enum Pacing {
 
 impl Pacing {
     #[must_use]
+    pub fn simulator(real_time: bool) -> Self {
+        if real_time {
+            Self::RepliesAtClockSpeed
+        } else {
+            Self::RepliesAsFastAsPossible
+        }
+    }
+
+    #[must_use]
     pub(crate) fn is_set_by_replies(self) -> bool {
         self != Self::Clock
     }
@@ -183,6 +192,81 @@ pub trait Plant {
     // ROBOT-SAFETY: Stop the guard only after the motors are off.
     fn stop_guard(&mut self) -> Vec<String> {
         Vec::new()
+    }
+}
+
+impl<P: Plant + ?Sized> Plant for Box<P> {
+    fn observe_recovery(&mut self) -> anyhow::Result<RecoveryObservation> {
+        (**self).observe_recovery()
+    }
+
+    fn hold_recovery(&mut self, permit: &PlantWritePermit) -> anyhow::Result<RecoveryObservation> {
+        (**self).hold_recovery(permit)
+    }
+
+    fn enable_recovery(
+        &mut self,
+        permit: &PlantWritePermit,
+        drift_limit_radians: f64,
+    ) -> anyhow::Result<RecoveryObservation> {
+        (**self).enable_recovery(permit, drift_limit_radians)
+    }
+
+    fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
+        (**self).read_feedback_into(feedback)
+    }
+
+    fn read_feedback(&mut self) -> anyhow::Result<Feedback> {
+        (**self).read_feedback()
+    }
+
+    fn command(
+        &mut self,
+        permit: &PlantWritePermit,
+        positions: &[f64],
+        seconds: f64,
+    ) -> anyhow::Result<()> {
+        (**self).command(permit, positions, seconds)
+    }
+
+    fn command_gripper(&mut self, permit: &PlantWritePermit, angle: f64) -> anyhow::Result<()> {
+        (**self).command_gripper(permit, angle)
+    }
+
+    fn preflight(&mut self) -> anyhow::Result<()> {
+        (**self).preflight()
+    }
+
+    fn enable(&mut self, permit: &PlantWritePermit) -> anyhow::Result<()> {
+        (**self).enable(permit)
+    }
+
+    fn release(&mut self, permit: &PlantWritePermit) -> anyhow::Result<()> {
+        (**self).release(permit)
+    }
+
+    fn reconnect(&mut self) -> Reconnection {
+        (**self).reconnect()
+    }
+
+    fn pacing(&self) -> Pacing {
+        (**self).pacing()
+    }
+
+    fn advance(&mut self, permit: &PlantWritePermit, seconds: f64) -> anyhow::Result<()> {
+        (**self).advance(permit, seconds)
+    }
+
+    fn start_guard(&mut self) -> anyhow::Result<()> {
+        (**self).start_guard()
+    }
+
+    fn heartbeat(&mut self) -> anyhow::Result<()> {
+        (**self).heartbeat()
+    }
+
+    fn stop_guard(&mut self) -> Vec<String> {
+        (**self).stop_guard()
     }
 }
 

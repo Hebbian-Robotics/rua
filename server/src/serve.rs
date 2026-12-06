@@ -176,23 +176,28 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
     let work_directory = WorkDirectory::open(arguments.work_directory)?;
     let directory = work_directory.path();
     clear_simulator_arms(directory)?;
-    let plant = match (arguments.no_physics_stand_in, &robot_profile.driver) {
-        (false, Driver::Feetech(_)) => PlantSelection::Servos,
-        (false, Driver::Simulator) => PlantSelection::Simulator {
-            socket_directory: directory.to_path_buf(),
-        },
-        (true, _) => PlantSelection::NoPhysicsStandIn {
+    let uses_simulator =
+        !arguments.no_physics_stand_in && matches!(robot_profile.driver, Driver::Simulator);
+    let uses_hardware = !arguments.no_physics_stand_in && !uses_simulator;
+    let plant = if arguments.no_physics_stand_in {
+        PlantSelection::NoPhysicsStandIn {
             lag_seconds: DEFAULT_STAND_IN_LAG_SECONDS,
-        },
+        }
+    } else if uses_simulator {
+        PlantSelection::Simulator {
+            socket_directory: directory.to_path_buf(),
+        }
+    } else {
+        PlantSelection::ConfiguredHardware
     };
-    let limit_source = if matches!(plant, PlantSelection::Servos) {
+    let limit_source = if uses_hardware {
         JointLimitSource::Calibration
     } else {
         JointLimitSource::Urdf
     };
     // WHY: The simulator reads each arm's joint stops from the config written below, so a
     // simulated arm and the server's limits both match the mirrored arm.
-    let mirrored_arm_limits = if matches!(plant, PlantSelection::Servos) {
+    let mirrored_arm_limits = if uses_hardware {
         None
     } else {
         arguments.selection.mirrored_arm_joint_limits(
@@ -213,7 +218,7 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
             config.lower_limits = limits.iter().map(|(lower, _)| *lower).collect();
             config.upper_limits = limits.iter().map(|(_, upper)| *upper).collect();
         }
-        if matches!(plant, PlantSelection::Simulator { .. }) {
+        if uses_simulator {
             config.sim_plant = Some(SimPlantConfig {
                 connect_timeout_seconds: arguments.simulator_connect_seconds,
                 reply_timeout_seconds: arguments.simulator_reply_seconds,
@@ -233,17 +238,16 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
             config_path,
         });
     }
-    if matches!(plant, PlantSelection::Simulator { .. }) {
+    if uses_simulator {
         publish_simulator_arms(directory, &arms)?;
     }
     // INVARIANT: The server and the media service must name the same room.
     let room = web.room.get_or_insert_with(new_room_name).clone();
     let mut cameras = robot_profile.cameras;
-    let mut usb_cameras = if matches!(plant, PlantSelection::Servos) {
-        robot_profile.usb_cameras
-    } else {
-        std::collections::BTreeMap::new()
-    };
+    let mut usb_cameras = robot_profile.usb_cameras;
+    if !uses_hardware {
+        usb_cameras.clear();
+    }
     apply_camera_overrides(&mut cameras, &mut usb_cameras, arguments.cameras);
     let media = MediaPlan {
         executable: web.media_executable.clone(),
@@ -251,8 +255,7 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
         room,
         cameras,
         usb_cameras,
-        simulator_camera_socket: matches!(plant, PlantSelection::Simulator { .. })
-            .then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),
+        simulator_camera_socket: uses_simulator.then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),
     };
     let http_address = &arguments.http_address;
     let controller = remote_controller.map_or(

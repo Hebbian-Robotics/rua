@@ -288,17 +288,21 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
         crate::policy::definition(policy.kind).validate_arm(input)?;
     }
     validate_policy_settings(input)?;
-    if input.sim_plant.is_some() && input.feetech.is_some() {
-        bail!("An arm is either a simulator's or a Feetech bus's, not both");
+    let plant_sources = [
+        input.sim_plant.is_some(),
+        input.feetech.is_some(),
+        input.backend.is_some(),
+    ];
+    if plant_sources
+        .into_iter()
+        .filter(|configured| *configured)
+        .count()
+        > 1
+    {
+        bail!("An arm can configure only one of sim_plant, feetech, or backend");
     }
     if let Some(feetech) = &input.feetech {
-        if input.guard.is_none() || input.enable_checks.is_none() {
-            bail!("A Feetech arm needs the guard and the enable checks configured");
-        }
-        if feetech.joints.len() != n {
-            bail!("The Feetech bus needs one motor per joint");
-        }
-        feetech.validate()?;
+        crate::so101::driver::validate_feetech_bus(input, feetech)?;
     }
     Ok(recovery_limits)
 }

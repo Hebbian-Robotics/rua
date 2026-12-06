@@ -94,6 +94,18 @@ pub fn controller_config(
     .with_context(|| format!("The config for arm {arm} of {}", profile.name))
 }
 
+fn backend_config(
+    driver: &Driver,
+    arm: &str,
+) -> anyhow::Result<Option<hebbian_contracts::BackendConfig>> {
+    match driver {
+        Driver::Backend(backends) => Ok(Some(
+            backends.get(arm).context("Missing arm backend")?.clone(),
+        )),
+        Driver::Feetech(_) | Driver::Simulator => Ok(None),
+    }
+}
+
 pub fn controller_config_input(
     profile: &RobotProfile,
     arm: &str,
@@ -115,7 +127,7 @@ pub fn controller_config_input(
         .feetech()
         .map(|settings| feetech_bus(profile.gripper.as_ref(), settings, arm, calibration_root))
         .transpose()?;
-    let has_feetech = feetech.is_some();
+    let uses_hardware = !matches!(&profile.driver, Driver::Simulator);
     let config = ControllerConfigInput {
         urdf: std::fs::canonicalize(&profile.urdf)
             .with_context(|| format!("Cannot find the URDF {}", profile.urdf.display()))?
@@ -137,13 +149,14 @@ pub fn controller_config_input(
             },
         ),
         feetech,
+        backend: backend_config(&profile.driver, arm)?,
         sim_plant: None,
         simulation_model: simulation_model_config(profile),
-        enable_checks: has_feetech.then_some(EnableChecks {
+        enable_checks: uses_hardware.then_some(EnableChecks {
             preflight_drift_limit_radians: profile.enable.preflight_drift_limit_radians,
             enable_drift_limit_radians: profile.enable.enable_drift_limit_radians,
         }),
-        guard: has_feetech.then_some(GuardConfig {
+        guard: uses_hardware.then_some(GuardConfig {
             heartbeat_timeout_seconds: profile.guard.heartbeat_timeout_seconds,
             poll_seconds: profile.guard.poll_seconds,
             hold_limit_seconds: profile.guard.hold_limit_seconds,

@@ -222,3 +222,108 @@ async fn controller_exits_when_server_dies_during_the_simulator_handshake()
     result??;
     Ok(())
 }
+
+#[test]
+fn hardware_controller_refuses_unknown_backends_and_malformed_settings_before_connecting() {
+    let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let config_path = write_simulated_config(root, temporary.path());
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["guard"] = serde_json::json!({
+        "heartbeat_timeout_seconds": 0.5,
+        "poll_seconds": 0.02,
+        "hold_limit_seconds": 2.0
+    });
+    config["enable_checks"] = serde_json::json!({
+        "preflight_drift_limit_radians": 0.01,
+        "enable_drift_limit_radians": 0.01
+    });
+    for (name, diagnostic) in [
+        (
+            "unregistered",
+            "Unknown controller backend \"unregistered\"",
+        ),
+        ("feetech", "Invalid Feetech settings"),
+    ] {
+        config["backend"] = serde_json::json!({"name": name, "settings": {}});
+        std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let output = Command::new(executable)
+            .current_dir(root)
+            .env("RUA_CONTROLLER_CREDENTIAL", "unused")
+            .args([
+                "controller",
+                "--server-endpoint",
+                "http://127.0.0.1:1",
+                "--hardware",
+                "--arm",
+            ])
+            .arg(format!("arm={}", config_path.display()))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains("Arm arm"), "{stderr}");
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+}
+
+#[test]
+fn incompatible_simulator_arms_fail_before_opening_plant_sockets() {
+    let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let left_path = write_simulated_config(root, temporary.path());
+    let right_path = temporary.path().join("right.json");
+    let mut left: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&left_path).unwrap()).unwrap();
+    left["sim_plant"] = serde_json::json!({
+        "connect_timeout_seconds": 0.1,
+        "reply_timeout_seconds": 0.1,
+        "real_time": true
+    });
+    std::fs::write(&left_path, serde_json::to_vec(&left).unwrap()).unwrap();
+
+    for (field, value, diagnostic) in [
+        (
+            "frequency",
+            serde_json::json!(100.0),
+            "share a control frequency",
+        ),
+        ("pacing", serde_json::json!(false), "share a pacing mode"),
+    ] {
+        let mut right = left.clone();
+        if field == "frequency" {
+            right["frequency_hertz"] = value;
+        } else {
+            right["sim_plant"]["real_time"] = value;
+        }
+        std::fs::write(&right_path, serde_json::to_vec(&right).unwrap()).unwrap();
+        let output = Command::new(executable)
+            .current_dir(root)
+            .env("RUA_CONTROLLER_CREDENTIAL", "unused")
+            .args([
+                "controller",
+                "--server-endpoint",
+                "http://127.0.0.1:1",
+                "--arm",
+            ])
+            .arg(format!("left={}", left_path.display()))
+            .arg("--arm")
+            .arg(format!("right={}", right_path.display()))
+            .arg("--socket-directory")
+            .arg(temporary.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains(diagnostic), "{stderr}");
+        assert!(
+            stderr.contains("left") && stderr.contains("right"),
+            "{stderr}"
+        );
+        assert!(!temporary.path().join("left.plant.sock").exists());
+        assert!(!temporary.path().join("right.plant.sock").exists());
+    }
+}

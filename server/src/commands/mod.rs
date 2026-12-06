@@ -41,6 +41,7 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS)]
         plant_lag_seconds: f64,
         #[arg(long)]
+        /// Open each configured hardware backend instead of the no-physics stand-in.
         hardware: bool,
     },
     /// List USB adapter serials and their SO-101 config registry matches.

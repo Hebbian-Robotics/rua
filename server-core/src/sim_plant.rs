@@ -255,11 +255,7 @@ impl Plant for SocketPlant {
     }
 
     fn pacing(&self) -> Pacing {
-        if self.real_time {
-            Pacing::RepliesAtClockSpeed
-        } else {
-            Pacing::RepliesAsFastAsPossible
-        }
+        Pacing::simulator(self.real_time)
     }
 
     fn advance(&mut self, _permit: &PlantWritePermit, seconds: f64) -> anyhow::Result<()> {
