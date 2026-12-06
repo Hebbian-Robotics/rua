@@ -10,6 +10,56 @@ Measure on the deployed host under representative load.
 - [Hardware operation](hardware.md)
 - [Simulator adapter contract](simulators.md)
 
+## Running multiple controllers from one server
+
+Pass a JSON file with `serve --server-config server.json`. Each arm references
+a robot profile and selects an arm entry from that profile. The reference can
+be a bundled profile name or a TOML path relative to the server configuration.
+Use the top-level arm name in API commands. Assign each arm to exactly one
+controller group.
+
+```json
+{
+  "arms": {
+    "left": {
+      "profile": "so101-sim-only-no-real-arm",
+      "profile_arm": "arm",
+      "base_pose": { "position_meters": [0.0, 0.2, 0.0], "yaw_radians": 0.0 }
+    },
+    "right": {
+      "profile": "so101-sim-only-no-real-arm",
+      "profile_arm": "arm",
+      "base_pose": { "position_meters": [0.0, -0.2, 0.0], "yaw_radians": 0.0 }
+    }
+  },
+  "controllers": {
+    "left_controller": { "arms": ["left"], "deployment": { "mode": "stand_in" } },
+    "right_controller": { "arms": ["right"], "deployment": { "mode": "stand_in" } }
+  }
+}
+```
+
+The local deployment modes are `hardware`, `simulator`, and `stand_in`.
+For a separately launched controller, use `remote` with `address`,
+`tls_certificate`, `tls_key`, and `credential_env`. Give each remote group
+its own listen address and random UUID credential. Set `credential_env` to
+the name of the server environment variable holding that credential. Launch
+the controller with the assigned arm names and their generated JSON files.
+Set the controller's `RUA_CONTROLLER_CREDENTIAL` to the same credential.
+
+Use one group for arms that coordinate motion or can collide. The server
+requires a base pose and collision model for every arm in a multi-arm group.
+Set the base poses in the same coordinate frame. A synchronized
+step must fit in one group. Include the arms whose clearance the step needs
+to check. Arms in different groups may run at different rates
+and execute independent commands under the same server lease. Losing a controller
+fences its arms and their outstanding commands. Other online groups remain
+available. If all groups go offline, the server ends the lease.
+
+Read each group's status at `GET /controllers/{group}`, or list them with
+`GET /controllers`. To reconnect a local controller after supporting its arms,
+post `{"supported": true}` to `/controllers/{group}/reconnect`.
+
 ## Adding an arm backend
 
 Implement [`Plant`](../server-core/src/plant.rs) and register the adapter in

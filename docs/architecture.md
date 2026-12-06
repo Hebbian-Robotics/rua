@@ -52,17 +52,19 @@ The SDKs wait on the server's retained outcomes.
 ## Server and companion processes
 
 The server owns the HTTP API, control leases, compilation artifacts and
-recording sessions. Its supervised controller owns the motor buses and
-coordinated control loop. Controller setup selects whether measured tracking lag
+recording sessions. Each of its controllers owns the motor buses and
+coordinated control loop for its assigned arms. Controller setup selects whether measured tracking lag
 slows an active trajectory and includes that pacing in its fault diagnostics.
 SO-101 hardware uses slowdown. Simulator and stand-in trajectories advance
 at their planned rate. All three retain tracking fault limits.
 
-For local operation the server launches its controller and accepts one
-authenticated bidirectional gRPC stream over loopback. Each launch has a fresh
+The server launches each local controller and accepts one authenticated
+bidirectional gRPC stream per controller over loopback. Each launch has a fresh
 credential and an assigned arm list. The [controller session](../server-core/src/controller_service.rs)
-owns readiness, feedback deadlines, and disconnect fencing. Local process
-launch and guard recovery stay with the server's supervisor.
+owns readiness, feedback deadlines, and disconnect fencing for that group.
+Local process launch and guard recovery stay with the server's supervisor.
+See [running multiple controllers](controller.md#running-multiple-controllers-from-one-server)
+for group assignment and the server lease.
 
 Local and separately launched controllers resolve each arm's hardware backend
 through the [controller registry](../server/src/controller_backend.rs). The

@@ -564,16 +564,31 @@ pub(crate) fn plan_group_move<'a>(
     ),
     Rejection,
 > {
+    let destinations = command
+        .goals
+        .iter()
+        .map(|(arm, waypoint)| {
+            let link = links.get(arm).ok_or_else(|| {
+                rejection(
+                    RejectionReason::InvalidTarget,
+                    format!("No arm named {arm}"),
+                )
+            })?;
+            Ok((arm, waypoint, link))
+        })
+        .collect::<Result<Vec<_>, Rejection>>()?;
+    let first = destinations
+        .first()
+        .map(|(_, _, link)| *link)
+        .ok_or_else(|| rejection(RejectionReason::InvalidTarget, "move_arms names no arm"))?;
+    first.require_controller_group(
+        destinations
+            .iter()
+            .map(|(_, _, link)| link.controller_group()),
+    )?;
     let mut moves = Vec::new();
     let mut gates = Vec::new();
-    let mut first_link = None;
-    for (arm, waypoint) in &command.goals {
-        let link = links.get(arm).ok_or_else(|| {
-            rejection(
-                RejectionReason::InvalidTarget,
-                format!("No arm named {arm}"),
-            )
-        })?;
+    for (arm, waypoint, link) in destinations {
         if link.has_policy() {
             return Err(rejection(
                 RejectionReason::InvalidTarget,
@@ -608,11 +623,8 @@ pub(crate) fn plan_group_move<'a>(
                 pose_limited,
             },
         ));
-        first_link.get_or_insert(link);
     }
-    let link = first_link
-        .ok_or_else(|| rejection(RejectionReason::InvalidTarget, "move_arms names no arm"))?;
-    Ok((link, moves, gates))
+    Ok((first, moves, gates))
 }
 
 pub fn answer_preview(

@@ -244,6 +244,10 @@ impl ReadyController {
     pub fn restore_motion_authority(&self, lease: &Lease) {
         lease.controller_ready();
     }
+
+    pub fn restore_group_motion_authority(&self, lease: &Lease, group: &str) {
+        lease.controller_group_ready(group);
+    }
 }
 
 // ROBOT-SAFETY: The controller must exclusively own the bus and complete startup checks before admitting commands. Fence handoffs before invalidating the server lease on disconnect.

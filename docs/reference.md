@@ -64,7 +64,7 @@ The controller initiates the connection, so it needs outbound TCP access to the
 TLS listener. The public HTTP API and team routing still use their existing
 addresses. The controller exits on a lost server connection. Before restarting
 it on the arm computer, follow the arm recovery procedure. The server waits for
-fresh disabled feedback and revokes the previous control lease on disconnect.
+fresh disabled feedback. The server ends the control lease when no controller group remains online.
 
 ### Check a running server
 

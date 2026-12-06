@@ -199,6 +199,7 @@ pub(crate) enum ControllerDeployment {
 impl ControllerDeployment {
     fn start(
         self,
+        group: Arc<str>,
         arms: Vec<(String, PathBuf)>,
         session: hebbian_rua_core::controller_bridge::ServerSession,
         links: BTreeMap<String, Arc<Link>>,
@@ -210,6 +211,7 @@ impl ControllerDeployment {
     )> {
         match self {
             Self::Local(plant) => Ok(controller_supervisor::start(
+                group,
                 ControllerLaunch {
                     executable: hebbian_rua_core::running_executable_for_child()?,
                     arms,
@@ -220,44 +222,127 @@ impl ControllerDeployment {
                 lease,
                 shutdown,
             )),
-            Self::Remote(configuration) => {
-                controller_supervisor::start_remote(configuration, session, links, lease, shutdown)
+            Self::Remote(configuration) => controller_supervisor::start_remote(
+                group,
+                configuration,
+                session,
+                links,
+                lease,
+                shutdown,
+            ),
+        }
+    }
+}
+
+pub(crate) struct ControllerGroup {
+    pub name: String,
+    pub arms: Vec<ConfiguredArm>,
+    pub deployment: ControllerDeployment,
+}
+
+fn start_controller_groups(
+    groups: Vec<ControllerGroup>,
+    shutdown: &Arc<AtomicBool>,
+) -> anyhow::Result<ControllerGroups> {
+    let lease = Arc::new(Lease::for_controller_groups(
+        LEASE,
+        groups.iter().map(|group| Arc::from(group.name.as_str())),
+    ));
+    let mut running = ControllerGroups {
+        supervisors: BTreeMap::new(),
+        threads: Vec::new(),
+        links: BTreeMap::new(),
+        shutdown: Arc::clone(shutdown),
+    };
+    for group in groups {
+        let name: Arc<str> = Arc::from(group.name.as_str());
+        let mut links = BTreeMap::new();
+        let mut handoffs = BTreeMap::new();
+        let mut assignments = Vec::new();
+        for arm in group.arms {
+            let arm_name = arm.name.as_str().to_owned();
+            let (link, handoff) =
+                Link::for_server_group(&arm.config, Arc::clone(&lease), Arc::clone(&name))?;
+            let link = Arc::new(link);
+            handoffs.insert(arm_name.clone(), handoff);
+            links.insert(arm_name.clone(), Arc::clone(&link));
+            running.links.insert(arm_name.clone(), link);
+            assignments.push((arm_name, arm.config_path));
+        }
+        let session = hebbian_rua_core::controller_bridge::ServerSession::new(handoffs);
+        let (supervisor, thread) = group
+            .deployment
+            .start(
+                name,
+                assignments,
+                session,
+                links,
+                Arc::clone(&lease),
+                Arc::clone(shutdown),
+            )
+            .with_context(|| format!("Controller group {}", group.name))?;
+        running.supervisors.insert(group.name, supervisor);
+        running.threads.push(thread);
+    }
+    Ok(running)
+}
+
+struct ControllerGroups {
+    supervisors: BTreeMap<String, controller_supervisor::ControllerSupervisor>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+    links: BTreeMap<String, Arc<Link>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl ControllerGroups {
+    fn join(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for ControllerGroups {
+    fn drop(&mut self) {
+        self.join();
+        for link in std::mem::take(&mut self.links).into_values() {
+            if let Ok(link) = Arc::try_unwrap(link) {
+                link.close();
             }
         }
     }
 }
 
 pub(crate) fn run_supervised(
-    arms: &[ConfiguredArm],
-    controller: ControllerDeployment,
+    groups: Vec<ControllerGroup>,
     http_address: &str,
     (web, capabilities): (WebSettings, web::MediaCapabilities),
     media: &crate::media::MediaPlan,
 ) -> anyhow::Result<()> {
-    validate_arms(arms)?;
-    let shutdown_requested = shutdown_flag()?;
-    let lease = Arc::new(Lease::new(LEASE));
-    let mut links = BTreeMap::new();
-    let mut handoffs = BTreeMap::new();
-    let mut controller_arms = Vec::new();
-    for arm in arms {
-        let (link, handoff) = Link::for_server(&arm.config, Arc::clone(&lease))?;
-        let link = Arc::new(link);
-        handoffs.insert(arm.name.as_str().to_owned(), handoff);
-        links.insert(arm.name.as_str().to_owned(), link);
-        controller_arms.push((arm.name.as_str().to_owned(), arm.config_path.clone()));
-    }
-    let session = hebbian_rua_core::controller_bridge::ServerSession::new(handoffs);
-    let (supervisor, supervisor_thread) = controller.start(
-        controller_arms,
-        session,
-        links.clone(),
-        lease,
-        Arc::clone(&shutdown_requested),
-    )?;
-    let directories = server_api::controller_trace_directories(
-        arms.iter().map(|arm| (arm.name.as_str(), &arm.config)),
+    ensure!(
+        !groups.is_empty(),
+        "At least one controller group is required"
     );
+    hebbian_rua_core::profile::validate_arm_names(
+        groups
+            .iter()
+            .flat_map(|group| group.arms.iter().map(|arm| arm.name.as_str())),
+    )?;
+    let shutdown_requested = shutdown_flag()?;
+    let group_directories: Vec<_> = groups
+        .iter()
+        .flat_map(|group| {
+            server_api::controller_trace_directories(
+                group
+                    .arms
+                    .iter()
+                    .map(|arm| (arm.name.as_str(), &arm.config)),
+            )
+        })
+        .collect();
+    let directories = server_api::trace_directories(group_directories.iter().map(PathBuf::as_path));
+    let mut controllers = start_controller_groups(groups, &shutdown_requested)?;
     let mut mounted = None;
     let media_status = web.media_status.clone();
     let remote_cameras = capabilities.remote_cameras();
@@ -269,34 +354,36 @@ pub(crate) fn run_supervised(
         live_run.clone(),
         Arc::clone(&shutdown_requested),
         |runtime, bound| {
-            let (routes, mounted_routes) = web::mount(
-                runtime,
-                bound,
-                web,
-                capabilities,
-                supervisor.availability_reader(),
-            );
-            supervisor.attach_recording(mounted_routes.recording.clone());
+            let availability: Vec<_> = controllers
+                .supervisors
+                .values()
+                .map(controller_supervisor::ControllerSupervisor::availability_reader)
+                .collect();
+            let (routes, mounted_routes) =
+                web::mount(runtime, bound, web, capabilities, move || {
+                    availability.iter().all(|available| available())
+                });
+            for supervisor in controllers.supervisors.values() {
+                supervisor.attach_recording(mounted_routes.recording.clone());
+            }
             mounted = Some(mounted_routes);
-            Ok(routes
-                .merge(run_telemetry::routes(live_run))
-                .merge(controller_supervisor::router(supervisor)))
+            let mut routes = routes.merge(run_telemetry::routes(live_run));
+            if let Some(supervisor) = controllers.supervisors.values().next()
+                && controllers.supervisors.len() == 1
+            {
+                routes = routes.merge(controller_supervisor::router(supervisor.clone()));
+            }
+            Ok(routes.merge(controller_supervisor::group_router(
+                controllers.supervisors.clone(),
+            )))
         },
     );
-    let (server, mounted) = match server.and_then(|server| {
-        let mounted = mounted.context("The server routes were not mounted")?;
-        let recording = mounted.recording.clone();
-        server.attach_job_history(&history_path, move || recording.active_recording())?;
-        Ok((server, mounted))
-    }) {
-        Ok(started) => started,
-        Err(error) => {
-            shutdown_requested.store(true, Ordering::Release);
-            let _ = supervisor_thread.join();
-            return Err(error);
-        }
-    };
-    let handles = links
+    let server = server?;
+    let mounted = mounted.context("The server routes were not mounted")?;
+    let recording = mounted.recording.clone();
+    server.attach_job_history(&history_path, move || recording.active_recording())?;
+    let handles = controllers
+        .links
         .iter()
         .map(|(name, link)| (name.clone(), link.handle()))
         .collect();
@@ -316,17 +403,12 @@ pub(crate) fn run_supervised(
     while !shutdown_requested.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let _ = supervisor_thread.join();
+    controllers.join();
     runtime.block_on(async {
         mounted.recording.shutdown().await;
         media.shutdown().await;
     });
     server.close();
-    for link in links.into_values() {
-        if let Ok(link) = Arc::try_unwrap(link) {
-            link.close();
-        }
-    }
     Ok(())
 }
 

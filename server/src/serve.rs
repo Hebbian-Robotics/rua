@@ -1,10 +1,12 @@
+mod configuration;
+
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use hebbian_rua_core::config::{ControllerConfig, SimPlantConfig};
+use hebbian_rua_core::config::{ControllerConfig, ControllerConfigInput, SimPlantConfig};
 use hebbian_rua_core::profile::{self, Driver, JointLimitSource};
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::web::{MediaCapabilities, WebSettings};
@@ -12,7 +14,7 @@ use server_access::new_room_name;
 
 use crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS;
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
-use crate::run::{ConfiguredArm, run_supervised};
+use crate::run::{ConfiguredArm, ControllerGroup, run_supervised};
 
 use crate::commands::ServeArguments;
 
@@ -71,9 +73,22 @@ impl Drop for WorkDirectory {
     }
 }
 
-fn write_config(path: &Path, config: &ControllerConfig) -> anyhow::Result<()> {
-    std::fs::write(path, serde_json::to_string(config)?)
-        .with_context(|| format!("Cannot write {}", path.display()))
+fn write_arm_config(
+    arm: &str,
+    directory: &Path,
+    input: ControllerConfigInput,
+) -> anyhow::Result<ConfiguredArm> {
+    let name = arm.parse()?;
+    let config = ControllerConfig::try_from(input)
+        .with_context(|| format!("Invalid config for arm {arm}"))?;
+    let config_path = directory.join(format!("{arm}.json"));
+    std::fs::write(&config_path, serde_json::to_string(&config)?)
+        .with_context(|| format!("Cannot write {}", config_path.display()))?;
+    Ok(ConfiguredArm {
+        name,
+        config,
+        config_path,
+    })
 }
 
 fn clear_simulator_arms(directory: &Path) -> anyhow::Result<()> {
@@ -84,8 +99,11 @@ fn clear_simulator_arms(directory: &Path) -> anyhow::Result<()> {
     }
 }
 
-fn publish_simulator_arms(directory: &Path, arms: &[ConfiguredArm]) -> anyhow::Result<()> {
-    let names: Vec<&str> = arms.iter().map(|arm| arm.name.as_str()).collect();
+fn publish_simulator_arms<'a>(
+    directory: &Path,
+    arms: impl IntoIterator<Item = &'a ConfiguredArm>,
+) -> anyhow::Result<()> {
+    let names: Vec<&str> = arms.into_iter().map(|arm| arm.name.as_str()).collect();
     let mut manifest = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(&mut manifest, &names)?;
     manifest.persist(directory.join(SIMULATOR_ARMS_FILE))?;
@@ -159,7 +177,24 @@ fn load_remote_controller(
     }))
 }
 
-pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
+fn profile_plant(driver: &Driver, stand_in: bool, directory: &Path) -> PlantSelection {
+    if stand_in {
+        PlantSelection::NoPhysicsStandIn {
+            lag_seconds: DEFAULT_STAND_IN_LAG_SECONDS,
+        }
+    } else if matches!(driver, Driver::Simulator) {
+        PlantSelection::Simulator {
+            socket_directory: directory.to_path_buf(),
+        }
+    } else {
+        PlantSelection::ConfiguredHardware
+    }
+}
+
+pub(crate) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
+    if let Some(path) = arguments.server_config.take() {
+        return configuration::serve(&path, arguments, web);
+    }
     let remote_controller = load_remote_controller(&arguments)?;
     let capabilities = MediaCapabilities::resolve(&web)?;
     web.media_address = Some(arguments.media_address);
@@ -176,20 +211,13 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
     let work_directory = WorkDirectory::open(arguments.work_directory)?;
     let directory = work_directory.path();
     clear_simulator_arms(directory)?;
-    let uses_simulator =
-        !arguments.no_physics_stand_in && matches!(robot_profile.driver, Driver::Simulator);
-    let uses_hardware = !arguments.no_physics_stand_in && !uses_simulator;
-    let plant = if arguments.no_physics_stand_in {
-        PlantSelection::NoPhysicsStandIn {
-            lag_seconds: DEFAULT_STAND_IN_LAG_SECONDS,
-        }
-    } else if uses_simulator {
-        PlantSelection::Simulator {
-            socket_directory: directory.to_path_buf(),
-        }
-    } else {
-        PlantSelection::ConfiguredHardware
-    };
+    let plant = profile_plant(
+        &robot_profile.driver,
+        arguments.no_physics_stand_in,
+        directory,
+    );
+    let uses_simulator = matches!(plant, PlantSelection::Simulator { .. });
+    let uses_hardware = matches!(plant, PlantSelection::ConfiguredHardware);
     let limit_source = if uses_hardware {
         JointLimitSource::Calibration
     } else {
@@ -228,15 +256,7 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
         if let Some(trace_directory) = &arguments.trace_directory {
             config.trace_directory = trace_directory.to_string_lossy().into_owned();
         }
-        let config = ControllerConfig::try_from(config)
-            .with_context(|| format!("Invalid config for arm {arm}"))?;
-        let config_path = directory.join(format!("{arm}.json"));
-        write_config(&config_path, &config)?;
-        arms.push(ConfiguredArm {
-            name: arm.parse()?,
-            config,
-            config_path,
-        });
+        arms.push(write_arm_config(&arm, directory, config)?);
     }
     if uses_simulator {
         publish_simulator_arms(directory, &arms)?;
@@ -262,5 +282,14 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
         crate::run::ControllerDeployment::Local(plant),
         crate::run::ControllerDeployment::Remote,
     );
-    run_supervised(&arms, controller, http_address, (web, capabilities), &media)
+    run_supervised(
+        vec![ControllerGroup {
+            name: "main".to_owned(),
+            arms,
+            deployment: controller,
+        }],
+        http_address,
+        (web, capabilities),
+        &media,
+    )
 }

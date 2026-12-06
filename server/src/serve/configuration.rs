@@ -1,0 +1,287 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, ensure};
+use hebbian_rua_core::config::{BasePose, SimPlantConfig};
+use hebbian_rua_core::control_loop::validate_group_frequency;
+use hebbian_rua_core::profile::{self, JointLimitSource};
+use hebbian_rua_server::controller_process::PlantSelection;
+use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
+use hebbian_rua_server::web::{MediaCapabilities, WebSettings};
+use serde::Deserialize;
+use server_access::new_room_name;
+
+use crate::commands::ServeArguments;
+use crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS;
+use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
+use crate::run::{ConfiguredArm, ControllerDeployment, ControllerGroup, run_supervised};
+
+use super::{
+    WorkDirectory, apply_camera_overrides, clear_simulator_arms, publish_simulator_arms,
+    write_arm_config,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerConfiguration {
+    arms: BTreeMap<String, ArmConfiguration>,
+    controllers: BTreeMap<String, GroupConfiguration>,
+    #[serde(default)]
+    cameras: BTreeMap<String, String>,
+    #[serde(default)]
+    usb_cameras: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArmConfiguration {
+    profile: String,
+    profile_arm: String,
+    base_pose: Option<BasePose>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupConfiguration {
+    arms: Vec<String>,
+    deployment: DeploymentConfiguration,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", tag = "mode", deny_unknown_fields)]
+enum DeploymentConfiguration {
+    Hardware,
+    Simulator,
+    StandIn,
+    Remote {
+        address: SocketAddr,
+        credential_env: String,
+        tls_certificate: PathBuf,
+        tls_key: PathBuf,
+    },
+}
+
+impl DeploymentConfiguration {
+    fn build(
+        self,
+        config_directory: &Path,
+        work_directory: &Path,
+    ) -> anyhow::Result<ControllerDeployment> {
+        let plant = match self {
+            Self::Hardware => PlantSelection::ConfiguredHardware,
+            Self::Simulator => PlantSelection::Simulator {
+                socket_directory: work_directory.to_path_buf(),
+            },
+            Self::StandIn => PlantSelection::NoPhysicsStandIn {
+                lag_seconds: DEFAULT_STAND_IN_LAG_SECONDS,
+            },
+            Self::Remote {
+                address,
+                credential_env,
+                tls_certificate,
+                tls_key,
+            } => {
+                let credential = std::env::var(&credential_env)
+                    .with_context(|| format!("Missing controller credential in {credential_env}"))?
+                    .parse::<uuid::Uuid>()
+                    .context("The provisioned controller credential must be a UUID")?;
+                ensure!(
+                    credential.get_version() == Some(uuid::Version::Random),
+                    "The controller credential must be a randomly generated UUID"
+                );
+                return Ok(ControllerDeployment::Remote(RemoteControllerListener {
+                    address,
+                    credential,
+                    identity: tonic::transport::Identity::from_pem(
+                        std::fs::read(config_directory.join(tls_certificate))?,
+                        std::fs::read(config_directory.join(tls_key))?,
+                    ),
+                }));
+            }
+        };
+        Ok(ControllerDeployment::Local(plant))
+    }
+}
+
+impl ServerConfiguration {
+    fn validate_assignments(&self) -> anyhow::Result<()> {
+        ensure!(!self.arms.is_empty(), "The server config has no arms");
+        ensure!(
+            !self.controllers.is_empty(),
+            "The server config has no controllers"
+        );
+        profile::validate_arm_names(self.arms.keys().map(String::as_str))?;
+        profile::validate_arm_names(self.controllers.keys().map(String::as_str))?;
+        let mut assigned = BTreeSet::new();
+        for (controller, group) in &self.controllers {
+            ensure!(
+                !group.arms.is_empty(),
+                "Controller {controller} has no arms"
+            );
+            for arm in &group.arms {
+                ensure!(
+                    self.arms.contains_key(arm),
+                    "Controller {controller} names unknown arm {arm}"
+                );
+                ensure!(assigned.insert(arm), "Arm {arm} is assigned more than once");
+            }
+        }
+        for name in self.arms.keys() {
+            ensure!(assigned.contains(name), "Arm {name} needs a controller");
+        }
+        Ok(())
+    }
+}
+
+fn configured_arm(
+    name: &str,
+    arm: &ArmConfiguration,
+    deployment: &DeploymentConfiguration,
+    arguments: &ServeArguments,
+    directories: (&Path, &Path, &Path),
+) -> anyhow::Result<ConfiguredArm> {
+    let (config_directory, profile_directory, work_directory) = directories;
+    let reference = Path::new(&arm.profile);
+    let profile_name = if reference.extension().is_some_and(|ext| ext == "toml")
+        || reference.components().count() > 1
+    {
+        config_directory
+            .join(&arm.profile)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        arm.profile.clone()
+    };
+    let robot = profile::load_robot_profile(profile_directory, &profile_name)?;
+    let joint_limits = match deployment {
+        DeploymentConfiguration::Hardware | DeploymentConfiguration::Remote { .. } => {
+            JointLimitSource::Calibration
+        }
+        DeploymentConfiguration::Simulator | DeploymentConfiguration::StandIn => {
+            JointLimitSource::Urdf
+        }
+    };
+    let mut input = profile::controller_config_input(
+        &robot,
+        &arm.profile_arm,
+        joint_limits,
+        &profile::lerobot_calibration_root(),
+    )?;
+    if matches!(deployment, DeploymentConfiguration::Hardware) {
+        ensure!(
+            input.feetech.is_some() || input.backend.is_some(),
+            "A hardware group needs a hardware backend in each arm profile"
+        );
+    }
+    if matches!(deployment, DeploymentConfiguration::Simulator) {
+        input.sim_plant = Some(SimPlantConfig {
+            connect_timeout_seconds: arguments.simulator_connect_seconds,
+            reply_timeout_seconds: arguments.simulator_reply_seconds,
+            real_time: true,
+        });
+    }
+    if let Some(base_pose) = arm.base_pose {
+        ensure!(
+            base_pose
+                .position_meters
+                .iter()
+                .all(|coordinate| coordinate.is_finite())
+                && base_pose.yaw_radians.is_finite(),
+            "Arm {name} needs a finite base pose"
+        );
+        input.base_pose = Some(base_pose);
+    }
+    let trace_root = arguments
+        .trace_directory
+        .as_deref()
+        .unwrap_or_else(|| Path::new(&input.trace_directory));
+    input.trace_directory = trace_root.join(name).to_string_lossy().into_owned();
+    write_arm_config(name, work_directory, input)
+}
+
+pub(super) fn serve(
+    path: &Path,
+    mut arguments: ServeArguments,
+    mut web: WebSettings,
+) -> anyhow::Result<()> {
+    let path =
+        std::fs::canonicalize(path).with_context(|| format!("Cannot open {}", path.display()))?;
+    let config_directory = path
+        .parent()
+        .context("Server config has no parent directory")?;
+    let configuration: ServerConfiguration = crate::tools::read_json(&path)?;
+    configuration.validate_assignments()?;
+    let capabilities = MediaCapabilities::resolve(&web)?;
+    web.media_address = Some(arguments.media_address);
+    let profile_directory = arguments
+        .profile_directory
+        .take()
+        .map_or_else(profile::default_profile_directory, Ok)?;
+    let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
+    let directory = work_directory.path();
+    clear_simulator_arms(directory)?;
+    let mut groups = Vec::new();
+    for (name, group) in configuration.controllers {
+        let mut arms = Vec::new();
+        for arm_name in group.arms {
+            let arm = configuration
+                .arms
+                .get(&arm_name)
+                .context("Missing validated arm")?;
+            arms.push(
+                configured_arm(
+                    &arm_name,
+                    arm,
+                    &group.deployment,
+                    &arguments,
+                    (config_directory, &profile_directory, directory),
+                )
+                .with_context(|| format!("Controller {name}, arm {arm_name}"))?,
+            );
+        }
+        if arms.len() > 1 {
+            for arm in &arms {
+                ensure!(
+                    arm.config.base_pose.is_some() && arm.config.self_collision.is_some(),
+                    "Controller {name}, arm {}: a multi-arm controller needs a base pose and collision model for each arm",
+                    arm.name.as_str()
+                );
+            }
+        }
+        validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))
+            .with_context(|| format!("Controller {name}"))?;
+        groups.push(ControllerGroup {
+            name,
+            arms,
+            deployment: group.deployment.build(config_directory, directory)?,
+        });
+    }
+    let simulator_arms: Vec<_> = groups
+        .iter()
+        .filter(|group| {
+            matches!(
+                group.deployment,
+                ControllerDeployment::Local(PlantSelection::Simulator { .. })
+            )
+        })
+        .flat_map(|group| group.arms.iter())
+        .collect();
+    if !simulator_arms.is_empty() {
+        publish_simulator_arms(directory, simulator_arms.iter().copied())?;
+    }
+    let room = web.room.get_or_insert_with(new_room_name).clone();
+    let mut cameras = configuration.cameras;
+    let mut usb_cameras = configuration.usb_cameras;
+    apply_camera_overrides(&mut cameras, &mut usb_cameras, arguments.cameras);
+    let media = MediaPlan {
+        executable: web.media_executable.clone(),
+        address: arguments.media_address,
+        room,
+        cameras,
+        usb_cameras,
+        simulator_camera_socket: (!simulator_arms.is_empty())
+            .then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),
+    };
+    run_supervised(groups, &arguments.http_address, (web, capabilities), &media)
+}

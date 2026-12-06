@@ -1,6 +1,6 @@
 // INVARIANT: All arms share one lease, including requests that bypass the server. See docs/control-model.md for admission and interlock behavior.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -291,6 +291,7 @@ pub type SharedInterlocks = Arc<Mutex<ArmInterlocks>>;
 
 #[derive(Clone)]
 pub(crate) struct ArmGate {
+    pub controller_group: Option<Arc<str>>,
     pub interlocks: SharedInterlocks,
     pub expected_revision: Option<u64>,
 }
@@ -299,6 +300,7 @@ pub struct Lease {
     duration: Duration,
     authority: Mutex<AuthorityState>,
     arms: Mutex<Vec<LeasedArm>>,
+    controller_groups: Mutex<BTreeMap<Arc<str>, bool>>,
     authority_changes: tokio::sync::watch::Sender<()>,
 }
 
@@ -378,6 +380,7 @@ struct LeasedArm {
     arm: ArmHandle,
     generation: Arc<AtomicU64>,
     interlocks: SharedInterlocks,
+    controller_group: Option<Arc<str>>,
 }
 
 #[derive(Debug)]
@@ -434,7 +437,70 @@ impl Lease {
                 controller: ControllerPresence::Ready(ControllerEpoch(0)),
             }),
             arms: Mutex::new(Vec::new()),
+            controller_groups: Mutex::new(BTreeMap::new()),
             authority_changes: tokio::sync::watch::Sender::new(()),
+        }
+    }
+
+    #[must_use]
+    pub fn for_controller_groups(
+        duration: Duration,
+        groups: impl IntoIterator<Item = Arc<str>>,
+    ) -> Self {
+        let mut lease = Self::new(duration);
+        lease.authority = Mutex::new(AuthorityState {
+            held: None,
+            controller: ControllerPresence::Lost(ControllerEpoch(0)),
+        });
+        lease.controller_groups =
+            Mutex::new(groups.into_iter().map(|name| (name, false)).collect());
+        lease
+    }
+
+    pub fn controller_group_lost(&self, group: &str) {
+        let mut authority = self.authority.lock_unpoisoned();
+        let mut groups = self.controller_groups.lock_unpoisoned();
+        let Some(ready) = groups.get_mut(group) else {
+            return;
+        };
+        if !std::mem::replace(ready, false) {
+            return;
+        }
+        for arm in self
+            .arms
+            .lock_unpoisoned()
+            .iter()
+            .filter(|arm| arm.controller_group.as_deref() == Some(group))
+        {
+            arm.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        if !groups.values().any(|ready| *ready) {
+            if let ControllerPresence::Ready(epoch) = authority.controller {
+                authority.controller = ControllerPresence::Lost(epoch);
+            }
+            authority.held = None;
+        }
+        self.authority_changes.send_replace(());
+    }
+
+    pub(crate) fn controller_group_ready(&self, group: &str) {
+        let mut authority = self.authority.lock_unpoisoned();
+        if let Some(ready) = self.controller_groups.lock_unpoisoned().get_mut(group)
+            && !std::mem::replace(ready, true)
+        {
+            // INVARIANT: Work scoped to an offline arm must not carry over to its new session.
+            for arm in self
+                .arms
+                .lock_unpoisoned()
+                .iter()
+                .filter(|arm| arm.controller_group.as_deref() == Some(group))
+            {
+                arm.generation.fetch_add(1, Ordering::AcqRel);
+            }
+            if let ControllerPresence::Lost(epoch) = authority.controller {
+                authority.controller = ControllerPresence::Ready(ControllerEpoch(epoch.0 + 1));
+            }
+            self.authority_changes.send_replace(());
         }
     }
 
@@ -457,16 +523,28 @@ impl Lease {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn register_arm(
         &self,
         arm: ArmHandle,
         generation: Arc<AtomicU64>,
         interlocks: SharedInterlocks,
     ) {
+        self.register_controller_arm(arm, generation, interlocks, None);
+    }
+
+    pub(crate) fn register_controller_arm(
+        &self,
+        arm: ArmHandle,
+        generation: Arc<AtomicU64>,
+        interlocks: SharedInterlocks,
+        controller_group: Option<Arc<str>>,
+    ) {
         self.arms.lock_unpoisoned().push(LeasedArm {
             arm,
             generation,
             interlocks,
+            controller_group,
         });
     }
 
@@ -516,8 +594,22 @@ impl Lease {
         Ok(())
     }
 
+    fn online_arms(&self) -> Vec<LeasedArm> {
+        let groups = self.controller_groups.lock_unpoisoned();
+        self.arms
+            .lock_unpoisoned()
+            .iter()
+            .filter(|arm| {
+                arm.controller_group
+                    .as_ref()
+                    .is_none_or(|group| groups.get(group) == Some(&true))
+            })
+            .cloned()
+            .collect()
+    }
+
     fn stop_all_arms(&self) -> bool {
-        let arms = self.arms.lock_unpoisoned().clone();
+        let arms = self.online_arms();
         let mut submitted = true;
         for arm in &arms {
             arm.generation.fetch_add(1, Ordering::AcqRel);
@@ -568,7 +660,6 @@ impl Lease {
                 Err(error) => return Err(error),
             }
         }
-        let arms = self.arms.lock_unpoisoned().clone();
         let (reservation, stop_plan) = self.begin_takeover(
             request,
             match mode {
@@ -576,7 +667,7 @@ impl Lease {
                 AcquireMode::Takeover => TakeoverMode::Replace,
             },
             Instant::now(),
-            || Self::queue_handoff_stops(arms),
+            || Self::queue_handoff_stops(self.online_arms()),
         )?;
         let result = self.wait_for_takeover_stop(&reservation, stop_plan);
         let completion = if result.is_ok() {
@@ -605,7 +696,6 @@ impl Lease {
         &self,
         cancel_executions: impl FnOnce(&str),
     ) -> Result<Option<PendingLeaseRevocation>, AcquireError> {
-        let arms = self.arms.lock_unpoisoned().clone();
         let mut authority = self.authority.lock_unpoisoned();
         let controller = authority.controller;
         let Some(claim) = authority.held.as_mut() else {
@@ -627,7 +717,7 @@ impl Lease {
         // ROBOT-SAFETY: Fence the old token and queue stops before releasing admission.
         claim.phase = LeasePhase::Transferring;
         cancel_executions(&reservation.token.0);
-        let stop_plan = Self::queue_handoff_stops(arms);
+        let stop_plan = Self::queue_handoff_stops(self.online_arms());
         self.authority_changes.send_replace(());
         Ok(Some(PendingLeaseRevocation {
             reservation,
@@ -760,9 +850,8 @@ impl Lease {
     }
 
     fn request_stop_feedback(&self) -> Result<Vec<PendingArmStop>, Rejection> {
-        self.arms
-            .lock_unpoisoned()
-            .iter()
+        self.online_arms()
+            .into_iter()
             .map(|arm| {
                 Ok(PendingArmStop {
                     arm: arm.arm.clone(),
@@ -1276,6 +1365,7 @@ mod tests {
             token.into(),
             Instant::now,
             &[ArmGate {
+                controller_group: None,
                 interlocks: arm.clone(),
                 expected_revision,
             }],
@@ -1787,6 +1877,7 @@ mod tests {
         let (lease, acquired_at) = lease();
         let token = acquire_agent(&lease, acquired_at);
         let gate = ArmGate {
+            controller_group: None,
             interlocks: SharedInterlocks::default(),
             expected_revision: None,
         };

@@ -515,6 +515,33 @@ pub fn routes() -> Vec<Route> {
             Reply::Json(schema_of::<ControllerStatus>),
             false,
         ),
+        route(
+            "list_controller_groups",
+            "get",
+            "/controllers",
+            "List controller groups and their current availability and guard reports.",
+            None,
+            Reply::Json(schema_of::<std::collections::BTreeMap<String, ControllerStatus>>),
+            false,
+        ),
+        route(
+            "get_controller_group",
+            "get",
+            "/controllers/{group}",
+            "The availability and guard reports for one controller group.",
+            None,
+            Reply::Json(schema_of::<ControllerStatus>),
+            false,
+        ),
+        route(
+            "reconnect_controller_group",
+            "post",
+            "/controllers/{group}/reconnect",
+            "Reconnect one locally supervised controller after the operator supports its arms.",
+            Some(schema_of::<ReconnectRequest>),
+            Reply::Json(schema_of::<ControllerStatus>),
+            false,
+        ),
         Route {
             direct_media: true,
             ..route(

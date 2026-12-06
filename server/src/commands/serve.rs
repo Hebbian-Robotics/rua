@@ -9,6 +9,9 @@ pub(crate) struct ServeArguments {
     /// for testing with a simulator when hardware is unavailable.
     #[arg(long, default_value = "auto")]
     pub(crate) profile: String,
+    /// JSON configuration for a server with named controller groups and arms.
+    #[arg(long, conflicts_with_all = ["profile", "arms", "no_physics_stand_in", "policy_onnx", "controller_listen", "so101_serial", "so101_config_directory"])]
+    pub(crate) server_config: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) selection: crate::so101::SelectionArguments,
     /// An arm to serve; repeat for several. Default: all of the profile's arms.
