@@ -17,6 +17,12 @@ pub(crate) fn run_client(arguments: &[OsString]) -> anyhow::Result<()> {
 }
 
 pub(crate) fn run_so101(arguments: &[OsString]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        arguments
+            .first()
+            .is_none_or(|argument| argument != "update"),
+        "The SO-101 companion is bundled with RUA. Update RUA to upgrade it."
+    );
     let native_executable = std::env::current_exe()?.canonicalize()?;
     let installed = std::env::var_os("HEBBIAN_RUA_INSTALL_DATA").map(PathBuf::from);
     let bundle = native_executable
