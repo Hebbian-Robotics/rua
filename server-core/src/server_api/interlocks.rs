@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use hebbian_contracts::{ArmMode, Interlock, Sample};
 
-use crate::control_link::LinkHandle;
+use crate::control_link::{LinkHandle, MAX_LIVE_FEEDBACK_AGE};
 
-const FRESH_SAMPLE: Duration = Duration::from_secs(1);
+const FEEDBACK_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(super) async fn watch_arm(link: LinkHandle, admission: super::admission::AdmissionOwner) {
     let mut changes = link.changes();
@@ -22,10 +22,13 @@ async fn update(
     link: &LinkHandle,
     admission: &super::admission::AdmissionOwner,
 ) -> Result<(), super::admission::AdmissionClosed> {
-    let Ok(Some(view)) = tokio::time::timeout(FRESH_SAMPLE, link.view()).await else {
+    let Ok(Some(view)) = tokio::time::timeout(FEEDBACK_READ_TIMEOUT, link.view()).await else {
         return Ok(());
     };
-    if view.sample_age.is_none_or(|age| age > FRESH_SAMPLE) {
+    if view
+        .sample_age
+        .is_none_or(|age| age > MAX_LIVE_FEEDBACK_AGE)
+    {
         return Ok(());
     }
     let Some(sample) = view.sample else {

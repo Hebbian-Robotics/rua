@@ -331,6 +331,7 @@ fn incompatible_simulator_arms_fail_before_opening_plant_sockets() {
 #[tokio::test]
 async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
 -> Result<(), Box<dyn std::error::Error>> {
+    use hebbian_contracts::PreviewPose;
     use hebbian_rua::RuaClient;
     use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -379,6 +380,24 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
             ))
             .await?;
         verify_grouped_server_job(&client, &lease).await?;
+        let state = client.get_state().await?;
+        let right = state
+            .arms
+            .iter()
+            .find(|arm| arm.arm == "right")
+            .ok_or("missing right arm")?;
+        let pose = PreviewPose {
+            position: right
+                .tool
+                .as_ref()
+                .ok_or("missing right tool pose")?
+                .position,
+            orientation: None,
+            max_joint_speed: None,
+            max_joint_acceleration: None,
+            max_joint_jerk: None,
+        };
+        client.preview_pose("right", pose.clone()).await?;
         let missing = http
             .get(format!("{address}/controllers/missing"))
             .send()
@@ -398,6 +417,7 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
         }
         client.enable("left").await?;
         assert!(client.enable("right").await.is_err());
+        verify_preview_refuses_disconnected_arm(&client, "right", pose).await?;
         drop(lease);
         Ok::<(), Box<dyn std::error::Error>>(())
     };
@@ -411,6 +431,33 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
     let status = tokio::time::timeout(Duration::from_secs(8), server.wait()).await??;
     result??;
     assert!(status.success(), "server exited with {status}");
+    Ok(())
+}
+
+async fn verify_preview_refuses_disconnected_arm(
+    client: &hebbian_rua::RuaClient,
+    arm: &str,
+    pose: hebbian_contracts::PreviewPose,
+) -> Result<(), Box<dyn std::error::Error>> {
+    loop {
+        let state = client.get_state().await?;
+        if state
+            .arms
+            .iter()
+            .any(|entry| entry.arm == arm && entry.sampled_unix_nano.is_none())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let preview = client.preview_pose(arm, pose).await;
+    assert!(
+        matches!(&preview, Err(hebbian_rua::Error::Refused {
+            reason: hebbian_contracts::RejectionReason::ArmBusy,
+            detail,
+        }) if detail == "No fresh feedback from the arm"),
+        "offline arm preview returned {preview:?}"
+    );
     Ok(())
 }
 

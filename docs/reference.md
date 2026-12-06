@@ -210,6 +210,9 @@ arm configuration. Results stay in input order. See the [tool catalog](../schema
 for model-facing inputs and the [planner](../server-core/src/planning/mod.rs) for
 IK and path checks.
 
+Before planning, the server waits briefly for current arm feedback. It refuses
+the preview or motion request if recent feedback is unavailable.
+
 With no orientation supplied, preview lets IK choose one. A move preserves the
 current orientation. To compare a specific pose, supply the same explicit
 orientation in both calls. Quaternion components are ordered `[x, y, z, w]`.

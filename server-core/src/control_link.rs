@@ -28,6 +28,7 @@ const RETAINED_LOG_LENGTH: usize = 4096;
 const SNAPSHOT_RECORDS: usize = 200;
 const REMEMBERED_RECORDS: usize = 10_000;
 const WRITER_POLL: Duration = Duration::from_millis(20);
+pub(crate) const MAX_LIVE_FEEDBACK_AGE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
 pub(crate) struct SubmissionAuthority<'a> {
@@ -52,7 +53,7 @@ enum Outgoing {
         hebbian_contracts::CommandId,
         tokio::sync::oneshot::Sender<CommandRecord>,
     ),
-    WaitForSample(SampleRequest),
+    WaitForFreshSample(SampleRequest),
     View(tokio::sync::oneshot::Sender<ArmView>),
 }
 
@@ -343,12 +344,15 @@ impl LinkHandle {
     }
 
     // CONSTRAINT: Waiting for the writer blocks; call this outside the async runtime.
-    pub(crate) fn wait_for_sample(&self, timeout: Duration) -> Option<Sample> {
+    pub(crate) fn wait_for_fresh_sample(&self, timeout: Duration) -> Option<Sample> {
         let (answer, answered) = sync_channel(1);
         let deadline = Instant::now() + timeout;
         self.shared
             .outgoing
-            .send(Outgoing::WaitForSample(SampleRequest { deadline, answer }))
+            .send(Outgoing::WaitForFreshSample(SampleRequest {
+                deadline,
+                answer,
+            }))
             .ok()?;
         answered
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -865,10 +869,15 @@ impl Hub {
                     last_record: record(self.settled_last.as_ref().map(|(id, _)| id.as_str())),
                 });
             }
-            Outgoing::WaitForSample(request) => {
+            Outgoing::WaitForFreshSample(request) => {
                 let now = Instant::now();
                 if now < request.deadline {
-                    if let Some(sample) = &self.latest_sample {
+                    // INVARIANT: The cache can retain a pose for display after feedback ends.
+                    if let Some(sample) = &self.latest_sample
+                        && self.latest_sample_at.is_some_and(|receipt| {
+                            now.duration_since(receipt.monotonic) <= MAX_LIVE_FEEDBACK_AGE
+                        })
+                    {
                         let _ = request.answer.try_send(sample.clone());
                     } else {
                         self.sample_waiters.retain(|waiting| now < waiting.deadline);
@@ -1099,7 +1108,10 @@ mod tests {
         handle
             .shared
             .outgoing
-            .send(Outgoing::WaitForSample(SampleRequest { deadline, answer }))
+            .send(Outgoing::WaitForFreshSample(SampleRequest {
+                deadline,
+                answer,
+            }))
             .unwrap();
 
         let mut first = Sample::blank();
@@ -1109,6 +1121,39 @@ mod tests {
         let sample = received.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(sample.positions, vec![0.1, 0.2]);
         link.close();
+    }
+
+    #[test]
+    fn a_feedback_request_waits_for_a_fresh_sample_when_the_cached_sample_expired() {
+        let now = Instant::now();
+        let mut old = Sample::blank();
+        old.positions = vec![0.1, 0.2];
+        let mut hub = Hub {
+            latest_sample: Some(old),
+            latest_sample_at: Some(SampleReceipt {
+                monotonic: now.checked_sub(Duration::from_secs(2)).unwrap(),
+                unix: UnixNanos(0),
+            }),
+            ..Hub::default()
+        };
+        let pending_samples = AtomicUsize::new(1);
+        let (answer, received) = sync_channel(1);
+        hub.handle(
+            Outgoing::WaitForFreshSample(SampleRequest {
+                deadline: now + Duration::from_secs(2),
+                answer,
+            }),
+            &pending_samples,
+        );
+        assert!(matches!(
+            received.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+
+        let mut fresh = Sample::blank();
+        fresh.positions = vec![0.3, 0.4];
+        hub.handle(Outgoing::Sample(fresh), &pending_samples);
+        assert_eq!(received.try_recv().unwrap().positions, vec![0.3, 0.4]);
     }
 
     #[tokio::test]

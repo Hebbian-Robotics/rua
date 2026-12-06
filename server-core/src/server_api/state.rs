@@ -1,12 +1,9 @@
 // INVARIANT: Expired feedback must be presented as unavailable or faulted, never as a live arm.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
-use crate::control_link::LinkHandle;
+use crate::control_link::{LinkHandle, MAX_LIVE_FEEDBACK_AGE};
 use hebbian_contracts::{ArmMode, ArmState, ControllerKind, RobotState};
-
-const STALE_AFTER: Duration = Duration::from_secs(1);
 
 async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
     let config = link.config();
@@ -20,7 +17,7 @@ async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
     };
     let stale = match age {
         None => Some("No feedback from the arm yet".to_owned()),
-        Some(age) if age > STALE_AFTER => Some(format!(
+        Some(age) if age > MAX_LIVE_FEEDBACK_AGE => Some(format!(
             "No feedback for {:.1} s; the arm's state is not live",
             age.as_secs_f64()
         )),
