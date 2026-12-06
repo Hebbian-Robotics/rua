@@ -116,7 +116,7 @@ async function forwardServerRequest(
 ): Promise<Response> {
   const incoming = new URL(context.req.url);
   const target = new URL(upstreamUrl);
-  target.pathname = path;
+  target.pathname = `${target.pathname.replace(/\/+$/, "")}${path}`;
   target.search = incoming.search;
   const headers = new Headers();
   for (const name of [
