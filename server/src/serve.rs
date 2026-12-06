@@ -71,10 +71,15 @@ fn write_arm_config(
     arm: &str,
     directory: &Path,
     input: ControllerConfigInput,
+    uses_local_hardware: bool,
 ) -> anyhow::Result<ConfiguredArm> {
     let name = arm.parse()?;
     let config = ControllerConfig::try_from(input)
         .with_context(|| format!("Invalid config for arm {arm}"))?;
+    if uses_local_hardware || config.feetech.is_some() {
+        crate::controller_backend::backend_for(&config)
+            .with_context(|| format!("Invalid config for arm {arm}"))?;
+    }
     let config_path = directory.join(format!("{arm}.json"));
     std::fs::write(&config_path, serde_json::to_string(&config)?)
         .with_context(|| format!("Cannot write {}", config_path.display()))?;

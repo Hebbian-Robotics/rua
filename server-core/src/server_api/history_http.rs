@@ -1,23 +1,50 @@
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use hebbian_contracts::{AgentHistoryEvent, HistoryQuery};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use super::http_state::ServerHttpState;
-use super::job_history::AgentEventReceipt;
+use super::job_history::{AgentEventReceipt, JobHistory};
+
+#[derive(Clone)]
+struct HistoryHttpState {
+    job_history: Arc<OnceLock<JobHistory>>,
+    instance_id: String,
+}
+
+pub(super) fn routes<OuterState>(
+    job_history: Arc<OnceLock<JobHistory>>,
+    instance_id: String,
+) -> Router<OuterState>
+where
+    OuterState: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route(
+            "/history/events",
+            post(record_agent_event).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route("/history/tasks/{id}/events/{after}", get(read_task_events))
+        .route("/history/search", post(search_history))
+        .route("/history/changes", get(stream_history_changes))
+        .with_state(HistoryHttpState {
+            job_history,
+            instance_id,
+        })
+}
 
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
-pub(super) async fn stream_history_changes(State(server): State<Arc<ServerHttpState>>) -> Response {
+async fn stream_history_changes(State(server): State<HistoryHttpState>) -> Response {
     let Some(history) = server.job_history.get() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -45,8 +72,8 @@ pub(super) async fn stream_history_changes(State(server): State<Arc<ServerHttpSt
         .into_response()
 }
 
-pub(super) async fn search_history(
-    State(server): State<Arc<ServerHttpState>>,
+async fn search_history(
+    State(server): State<HistoryHttpState>,
     Json(query): Json<HistoryQuery>,
 ) -> Response {
     if query
@@ -73,8 +100,8 @@ pub(super) async fn search_history(
     }
 }
 
-pub(super) async fn record_agent_event(
-    State(server): State<Arc<ServerHttpState>>,
+async fn record_agent_event(
+    State(server): State<HistoryHttpState>,
     Json(event): Json<AgentHistoryEvent>,
 ) -> Response {
     if !valid_identifier(&event.event_id) || !valid_identifier(&event.task_id) {
@@ -103,8 +130,8 @@ pub(super) async fn record_agent_event(
     }
 }
 
-pub(super) async fn read_task_events(
-    State(server): State<Arc<ServerHttpState>>,
+async fn read_task_events(
+    State(server): State<HistoryHttpState>,
     Path((task_id, after)): Path<(String, i64)>,
 ) -> Response {
     if !valid_identifier(&task_id) || after < 0 {

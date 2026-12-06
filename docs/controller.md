@@ -72,8 +72,9 @@ post `{"supported": true}` to `/controllers/{group}/reconnect`.
 
 Implement [`Plant`](../server-core/src/plant.rs) and register the adapter in
 [`controller_backend.rs`](../server/src/controller_backend.rs). The entry
-validates backend settings before any arm opens a device, constructs the plant,
-and sets its tracking policy. Supply the guard entry point for a powered
+owns backend-specific validation, constructs the plant, and sets its tracking
+policy. Configuration checks and hardware startup use the same validator, and
+startup validates every arm before opening a device. Supply the guard entry point for a powered
 plant. A powered plant must confirm torque is off before startup and wire its
 guard into the plant lifecycle. For an observation-only plant, keep torque off
 during initialization and reject enable and motion writes.

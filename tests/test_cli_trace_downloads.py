@@ -26,6 +26,7 @@ def test_cli_pulls_same_named_traces_by_id_and_with_pull_all(
         "--trace-directory",
         str(trace_directory),
         profile=REPOSITORY_ROOT / "examples/mujoco_sim/profiles/bimanual.toml",
+        arms=tuple(expected_payloads),
     ) as server:
         server = server.http_server()
         wait_until_server_live(server)

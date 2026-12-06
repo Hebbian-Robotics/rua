@@ -128,6 +128,10 @@ fn the_openapi_document_matches_the_routers() {
         &read("server-core/src/server_api/http.rs"),
         "",
     ));
+    registered.extend(registered_paths(
+        &read("server-core/src/server_api/history_http.rs"),
+        "",
+    ));
     registered.extend(registered_paths(&read("server/src/web.rs"), ""));
     registered.extend(registered_paths(&read("server/src/camera_proxy.rs"), ""));
     registered.extend(registered_paths(&read("server/src/run_telemetry.rs"), ""));

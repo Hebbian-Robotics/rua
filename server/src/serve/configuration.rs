@@ -219,6 +219,7 @@ fn configured_arm(
     arguments: &ServeArguments,
     profiles: &ArmProfiles<'_>,
     work_directory: &Path,
+    arm_count: usize,
 ) -> anyhow::Result<ConfiguredArm> {
     let robot = profiles.load(arm)?;
     let joint_limits = match deployment {
@@ -259,7 +260,8 @@ fn configured_arm(
             input.upper_limits = limits.iter().map(|(_, upper)| *upper).collect();
         }
     }
-    if matches!(deployment, DeploymentConfiguration::Hardware) {
+    let uses_local_hardware = matches!(deployment, DeploymentConfiguration::Hardware);
+    if uses_local_hardware {
         ensure!(
             input.feetech.is_some() || input.backend.is_some(),
             "A hardware group needs a hardware backend in each arm profile"
@@ -287,8 +289,14 @@ fn configured_arm(
         .trace_directory
         .as_deref()
         .unwrap_or_else(|| Path::new(&input.trace_directory));
-    input.trace_directory = trace_root.join(name).to_string_lossy().into_owned();
-    write_arm_config(name, work_directory, input)
+    input.trace_directory = if arm_count == 1 {
+        trace_root.join(name)
+    } else {
+        trace_root.to_path_buf()
+    }
+    .to_string_lossy()
+    .into_owned();
+    write_arm_config(name, work_directory, input, uses_local_hardware)
 }
 
 pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
@@ -329,7 +337,8 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
     clear_simulator_arms(directory)?;
     let mut groups = Vec::new();
     for (name, group) in configuration.controllers {
-        let mut arms = Vec::new();
+        let arm_count = group.arms.len();
+        let mut arms = Vec::with_capacity(arm_count);
         for arm_name in group.arms {
             let arm = configuration
                 .arms
@@ -343,18 +352,18 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
                     &arguments,
                     &profiles,
                     directory,
+                    arm_count,
                 )
                 .with_context(|| format!("Controller {name}, arm {arm_name}"))?,
             );
         }
-        if arms.len() > 1 {
-            for arm in &arms {
-                ensure!(
-                    arm.config.base_pose.is_some() && arm.config.self_collision.is_some(),
-                    "Controller {name}, arm {}: a multi-arm controller needs a base pose and collision model for each arm",
-                    arm.name.as_str()
-                );
-            }
+        for arm in &arms {
+            ensure!(
+                arm_count == 1
+                    || (arm.config.base_pose.is_some() && arm.config.self_collision.is_some()),
+                "Controller {name}, arm {}: a multi-arm controller needs a base pose and collision model for each arm",
+                arm.name.as_str()
+            );
         }
         validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))
             .with_context(|| format!("Controller {name}"))?;

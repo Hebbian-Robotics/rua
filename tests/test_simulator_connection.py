@@ -66,7 +66,7 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
                 "--config",
                 str(
                     write_server_config(
-                        tmp_path / "server.json", profile, "simulator", "bench_b"
+                        tmp_path / "server.json", profile, "simulator", ("bench_b",)
                     )
                 ),
                 "--work-directory",

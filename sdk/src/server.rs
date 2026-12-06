@@ -4,7 +4,6 @@ mod commands;
 mod http;
 
 pub use http::CameraJpeg;
-pub(crate) use http::endpoint;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

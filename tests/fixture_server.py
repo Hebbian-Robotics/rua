@@ -26,12 +26,19 @@ HTTP_ANNOUNCEMENT = "HTTP on "
 STOP_SECONDS = 10.0
 
 
-def write_server_config(path: Path, profile: Path, mode: str, arm: str = ARM) -> Path:
+def write_server_config(
+    path: Path, profile: Path, mode: str, arms: tuple[str, ...] = (ARM,)
+) -> Path:
+    profile_path = str(profile.resolve())
     path.write_text(
         json.dumps(
             {
-                "arms": {arm: {"profile": str(profile.resolve()), "profile_arm": arm}},
-                "controllers": {"main": {"arms": [arm], "deployment": {"mode": mode}}},
+                "arms": {
+                    arm: {"profile": profile_path, "profile_arm": arm} for arm in arms
+                },
+                "controllers": {
+                    "main": {"arms": list(arms), "deployment": {"mode": mode}}
+                },
             }
         )
     )
@@ -136,6 +143,7 @@ def server_process(
     executable: Path,
     *extra_arguments: str,
     profile: Path = MUJOCO_PROFILE,
+    arms: tuple[str, ...] = (ARM,),
     http_address: str = "127.0.0.1:0",
     work_directory: Path | None = None,
     recordings_directory: Path | None = None,
@@ -147,7 +155,7 @@ def server_process(
                 "--config",
                 str(
                     write_server_config(
-                        Path(scratch) / "server.json", profile, "stand_in"
+                        Path(scratch) / "server.json", profile, "stand_in", arms
                     )
                 ),
                 *(("--local-only-no-remote-cameras",) if local_cameras_only else ()),

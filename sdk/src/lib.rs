@@ -15,6 +15,7 @@ mod job_images;
 mod response_format;
 mod robot_tools;
 mod server;
+mod transport;
 mod units;
 
 pub use hebbian_contracts as contracts;
