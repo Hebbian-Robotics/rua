@@ -378,7 +378,7 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
                 "multi-controller test",
             ))
             .await?;
-        verify_grouped_server_job(&client, &lease).await?;
+        verify_grouped_server_job(&client, &lease, &http, &address).await?;
         let missing = http
             .get(format!("{address}/controllers/missing"))
             .send()
@@ -417,8 +417,10 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
 async fn verify_grouped_server_job(
     client: &hebbian_rua::RuaClient,
     lease: &hebbian_rua::LeaseGuard,
+    http: &reqwest::Client,
+    address: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use hebbian_contracts::{ArmCommand, Job, JobRunPhase, JobStep};
+    use hebbian_contracts::{ArmCommand, CompilationOutcome, Job, JobRunPhase, JobStep};
 
     let grouped_move = hebbian_contracts::MoveArmsCommand {
         goals: ["left", "right"]
@@ -463,6 +465,41 @@ async fn verify_grouped_server_job(
             .map(|arm| (arm.arm, arm.revision))
             .collect(),
     };
+    let mut invalid_job = job.clone();
+    let right_action = invalid_job.steps[1].arms["right"].clone();
+    invalid_job.steps[1]
+        .arms
+        .insert("left".into(), right_action);
+    let compilation = http
+        .post(format!("{address}/jobs/compile"))
+        .json(&invalid_job)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<CompilationOutcome>()
+        .await?;
+    let CompilationOutcome::Rejected { diagnostics } = compilation else {
+        return Err("the compiler accepted a synchronized step across controllers".into());
+    };
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].step, Some(1));
+    assert_eq!(diagnostics[0].arm.as_deref(), Some("right"));
+    assert!(
+        diagnostics[0]
+            .detail
+            .contains("must use arms on one controller")
+    );
+
+    let error = lease
+        .run_job(invalid_job, "Reject a cross-controller step".into())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("must use arms on one controller")
+    );
+
     let run = lease
         .run_job(
             job,

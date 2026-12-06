@@ -6,7 +6,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use hebbian_contracts::{CompilationTarget, Job, RunEvent, ServerMessage, TraceSpan};
+use hebbian_contracts::{
+    CompilationDiagnostic, CompilationTarget, Job, RunEvent, ServerMessage, TraceSpan,
+};
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
@@ -229,7 +231,29 @@ impl ServerHttpState {
         source: Job,
         retention: CompilationRetention,
     ) -> anyhow::Result<JobCompilation> {
+        let arms = self
+            .arms()
+            .ok_or_else(|| anyhow::anyhow!("Robot arms are not ready"))?;
         let targets = self.compilation_targets().map_err(anyhow::Error::msg)?;
+        for (step_index, step) in source.steps.iter().enumerate() {
+            let mut links = step
+                .arms
+                .keys()
+                .filter_map(|arm| arms.get(arm).map(|link| (arm, link)));
+            if let Some((first_arm, first_link)) = links.next() {
+                for (arm, link) in links {
+                    if let Err(error) =
+                        first_link.require_controller_group([link.controller_group()])
+                    {
+                        return Ok(JobCompilation::Rejected(CompilationDiagnostic {
+                            step: Some(step_index),
+                            arm: Some(arm.clone()),
+                            detail: format!("{} ({first_arm}, {arm})", error.detail),
+                        }));
+                    }
+                }
+            }
+        }
         self.compiled_jobs
             .compile(&self.instance_id, targets, source, retention)
     }

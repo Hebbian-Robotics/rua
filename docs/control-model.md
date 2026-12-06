@@ -202,7 +202,8 @@ workspace.
 Normal job submissions compile automatically. To inspect a
 job before acquiring control, call `server.compile_job(source)`.
 Compilation checks structure and configured capabilities for up to 1,024
-ordered steps. The runtime prepares each step from measured state.
+ordered steps, including whether each synchronized step uses arms on one
+controller. The runtime prepares each step from measured state.
 
 ```python
 from hebbian_rua.client.contract.server_api import (
