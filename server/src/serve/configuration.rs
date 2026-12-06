@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
@@ -106,7 +107,7 @@ impl DeploymentConfiguration {
                     address,
                     credential,
                     usb_serials,
-                    pairing_code_file: pairing_code_file.map(|path| config_directory.join(path)),
+                    pairing_code_file,
                     identity: tonic::transport::Identity::from_pem(
                         std::fs::read(config_directory.join(tls_certificate))?,
                         std::fs::read(config_directory.join(tls_key))?,
@@ -186,6 +187,30 @@ impl ServerConfiguration {
         Ok(())
     }
 
+    fn resolve_pairing_files(&mut self, config_directory: &Path) -> anyhow::Result<()> {
+        let mut locations = BTreeSet::new();
+        let mut existing_files = BTreeSet::new();
+        for (controller, group) in &mut self.controllers {
+            let DeploymentConfiguration::Remote {
+                pairing_code_file: Some(path),
+                ..
+            } = &mut group.deployment
+            else {
+                continue;
+            };
+            let declared = config_directory.join(&*path);
+            let (location, identity) = pairing_file_location(&declared)
+                .with_context(|| format!("Controller {controller} pairing code file"))?;
+            ensure!(
+                locations.insert(location.clone())
+                    && identity.is_none_or(|identity| existing_files.insert(identity)),
+                "Controller {controller} must have its own pairing code file"
+            );
+            *path = location;
+        }
+        Ok(())
+    }
+
     fn validate_assignments(&self) -> anyhow::Result<()> {
         ensure!(!self.arms.is_empty(), "The server config has no arms");
         ensure!(
@@ -195,24 +220,12 @@ impl ServerConfiguration {
         profile::validate_arm_names(self.arms.keys().map(String::as_str))?;
         profile::validate_arm_names(self.controllers.keys().map(String::as_str))?;
         let mut assigned = BTreeSet::new();
-        let mut pairing_files = BTreeSet::new();
         for (controller, group) in &self.controllers {
             ensure!(
                 !group.arms.is_empty(),
                 "Controller {controller} has no arms"
             );
-            if let DeploymentConfiguration::Remote {
-                usb_serials,
-                pairing_code_file,
-                ..
-            } = &group.deployment
-            {
-                if let Some(path) = pairing_code_file {
-                    ensure!(
-                        pairing_files.insert(path),
-                        "Controller {controller} must have its own pairing code file"
-                    );
-                }
+            if let DeploymentConfiguration::Remote { usb_serials, .. } = &group.deployment {
                 let mut serials = BTreeSet::new();
                 for (arm, serial) in usb_serials {
                     ensure!(
@@ -239,6 +252,32 @@ impl ServerConfiguration {
             ensure!(assigned.contains(name), "Arm {name} needs a controller");
         }
         Ok(())
+    }
+}
+
+type FileIdentity = (u64, u64);
+
+fn pairing_file_location(path: &Path) -> anyhow::Result<(PathBuf, Option<FileIdentity>)> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            let location = path.canonicalize()?;
+            let metadata = location.metadata()?;
+            ensure!(
+                metadata.is_file(),
+                "Pairing code path must be a regular file"
+            );
+            Ok((location, Some((metadata.dev(), metadata.ino()))))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .context("Pairing code file has no parent directory")?;
+            let name = path
+                .file_name()
+                .context("Pairing code path needs a filename")?;
+            Ok((parent.canonicalize()?.join(name), None))
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -423,6 +462,7 @@ fn load_server_configuration(
     };
     configuration.assign_registered_serials()?;
     configuration.validate_assignments()?;
+    configuration.resolve_pairing_files(&config_directory)?;
     Ok((configuration, config_directory, discovered))
 }
 
@@ -508,4 +548,61 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
             .then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),
     };
     run_supervised(groups, &arguments.http_address, (web, capabilities), &media)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configuration_with_pairing_paths(
+        first: &Path,
+        second: &Path,
+    ) -> anyhow::Result<ServerConfiguration> {
+        let deployment = |path: &Path| {
+            serde_json::json!({
+                "mode": "remote",
+                "address": "127.0.0.1:8793",
+                "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+                "tls_certificate": "unused.pem",
+                "tls_key": "unused-key.pem",
+                "pairing_code_file": path,
+            })
+        };
+        Ok(serde_json::from_value(serde_json::json!({
+            "arms": {"left": {}, "right": {}},
+            "controllers": {
+                "left": {"arms": ["left"], "deployment": deployment(first)},
+                "right": {"arms": ["right"], "deployment": deployment(second)},
+            },
+        }))?)
+    }
+
+    #[test]
+    fn remote_groups_cannot_share_pairing_files_through_aliases() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let file = root.join("pairing");
+        let alias_dir = root.join("alias-dir");
+        std::os::unix::fs::symlink(root, &alias_dir)?;
+
+        for alias in [&file, &alias_dir.join("pairing")] {
+            let mut configuration = configuration_with_pairing_paths(Path::new("pairing"), alias)?;
+            assert!(configuration.resolve_pairing_files(root).is_err());
+        }
+
+        std::fs::write(&file, "")?;
+        let symlink = root.join("symlink");
+        std::os::unix::fs::symlink(&file, &symlink)?;
+        let hard_link = root.join("hard-link");
+        std::fs::hard_link(&file, &hard_link)?;
+        for alias in [&symlink, &hard_link] {
+            let mut configuration = configuration_with_pairing_paths(Path::new("pairing"), alias)?;
+            assert!(configuration.resolve_pairing_files(root).is_err());
+        }
+
+        let mut distinct =
+            configuration_with_pairing_paths(Path::new("pairing"), Path::new("other"))?;
+        distinct.resolve_pairing_files(root)?;
+        Ok(())
+    }
 }

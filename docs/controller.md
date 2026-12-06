@@ -58,10 +58,10 @@ registry path. An explicit profile can also use the remote deployment's
 `usb_serials` map when its model and calibration are already configured.
 
 Set `pairing_code_file` in the group's remote deployment to a file in a
-private directory accessible to the operator issuing codes. Use a separate
-file for each group. Relative paths are
-relative to the server JSON. Issue a code on the server using the same user
-that runs RUA. Each code expires after 15 minutes and issuing a new code
+private directory accessible to the operator issuing codes. Create the
+directory before starting the server and use a separate file for each group.
+Resolve relative paths from the server JSON directory. Issue a code on the
+server using the same user that runs RUA. Each code expires after 15 minutes and issuing a new code
 replaces any unused code for that group.
 
 ```sh
@@ -77,7 +77,9 @@ rua controller --pair --server-endpoint https://controller.example.com:8793
 After enrollment, run `rua controller` to use the saved connection.
 Use `--connection-file PATH` on both invocations if the computer runs
 multiple controller groups. Each enrolled process waits for its assigned
-adapter, and reconnects after a transient connection failure. A reconnect
+adapter, retries bus communication failures while the arm starts, and
+reconnects after a transient connection failure. Configuration errors and
+failed motor safety checks require operator intervention. A reconnect
 uses a new controller session and fresh disabled feedback. Enable motion
 again when the arm is ready. Interrupted commands are never replayed.
 

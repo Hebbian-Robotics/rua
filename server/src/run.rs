@@ -13,7 +13,7 @@ use hebbian_rua_core::control_loop::{
 };
 use hebbian_rua_core::controller_service::ControllerConnection;
 use hebbian_rua_core::lease::{LEASE, Lease};
-use hebbian_rua_core::plant::{NoPhysicsStandIn, Pacing, Plant};
+use hebbian_rua_core::plant::{CommunicationFailure, NoPhysicsStandIn, Pacing, Plant};
 use hebbian_rua_core::server_api::{self, HttpServer};
 use hebbian_rua_core::sim_plant::SocketPlant;
 use hebbian_rua_server::controller_grpc::connect_controller;
@@ -434,21 +434,26 @@ pub(crate) fn supervise_enrolled(
     supervise_enrolled_controller(&mut command, &shutdown)
 }
 
+fn is_retryable_startup_failure(error: &anyhow::Error) -> bool {
+    error.is::<crate::controller_setup::MissingUsbAdapter>()
+        || error.is::<CommunicationFailure>()
+        || error.is::<tonic::transport::Error>()
+        || error.is::<tokio::time::error::Elapsed>()
+        || error.downcast_ref::<tonic::Status>().is_some_and(|status| {
+            matches!(
+                status.code(),
+                tonic::Code::Unavailable
+                    | tonic::Code::DeadlineExceeded
+                    | tonic::Code::AlreadyExists
+                    | tonic::Code::Aborted
+            )
+        })
+}
+
 pub(crate) fn retry_connection(result: anyhow::Result<()>, managed: bool) -> anyhow::Result<()> {
     if let Err(error) = &result
         && managed
-        && (error.is::<crate::controller_setup::MissingUsbAdapter>()
-            || error.is::<tonic::transport::Error>()
-            || error.is::<tokio::time::error::Elapsed>()
-            || error.downcast_ref::<tonic::Status>().is_some_and(|status| {
-                matches!(
-                    status.code(),
-                    tonic::Code::Unavailable
-                        | tonic::Code::DeadlineExceeded
-                        | tonic::Code::AlreadyExists
-                        | tonic::Code::Aborted
-                )
-            }))
+        && is_retryable_startup_failure(error)
     {
         eprintln!("Controller will retry: {error:#}");
         std::process::exit(ENROLLED_CONTROLLER_RETRY);
