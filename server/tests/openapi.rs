@@ -82,8 +82,12 @@ fn the_openapi_document_matches_the_routers() {
             );
             Ok(routes
                 .merge(hebbian_rua_server::run_telemetry::routes(live_run))
-                .merge(hebbian_rua_server::controller_supervisor::router(
-                    hebbian_rua_server::controller_supervisor::ControllerSupervisor::unmanaged(),
+                .merge(hebbian_rua_server::controller_supervisor::group_router(
+                    std::collections::BTreeMap::from([(
+                        "main".to_owned(),
+                        hebbian_rua_server::controller_supervisor::ControllerSupervisor::unmanaged(
+                        ),
+                    )]),
                 )))
         },
     )

@@ -26,6 +26,7 @@ from tests.fixture_server import (
     RunningServer,
     server_process,
     wait_until_server_live,
+    write_server_config,
 )
 from tests.fixture_wait import wait_until_async
 
@@ -45,8 +46,12 @@ def test_server_requires_livekit_credentials(
         [
             server_binary,
             "serve",
-            "--profile",
-            str(MUJOCO_PROFILE),
+            "--config",
+            str(
+                write_server_config(
+                    tmp_path / "server.json", MUJOCO_PROFILE, "stand_in"
+                )
+            ),
             *(["--no-recording"] if disable_recording else []),
         ],
         cwd=tmp_path,

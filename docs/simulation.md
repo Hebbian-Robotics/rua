@@ -9,8 +9,9 @@ or the [simulator interface](simulators.md) for other engines.
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and use a
 [checkout that pins the examples to RUA 0.1.11](getting-started.md#check-out-the-examples).
-The server, simulator fixture and Python example use the published
-`hebbian-rua` wheel. From the repository root, install the example dependencies:
+Build the server from this checkout for the JSON server configuration below.
+The simulator fixture and Python client use their pinned wheel. From the
+repository root, install the example dependencies:
 
 ```sh
 uv sync --project examples/mujoco_sim --locked
@@ -22,8 +23,8 @@ uv sync --project examples/python --locked
 Start the server from the repository root:
 
 ```sh
-uv run --project examples/mujoco_sim --locked rua serve --local-only-no-remote-cameras \
-  --profile "$PWD/examples/mujoco_sim/profiles/single.toml" \
+uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
+  --config examples/mujoco_sim/server.json \
   --work-directory /tmp/hebbian-server
 ```
 
@@ -57,8 +58,8 @@ It then connects the packed TypeScript SDK to the same server and verifies
 that it can capture the simulator overview camera while holding a lease.
 
 For two arms, restart the server with
-[`bimanual.toml`](../examples/mujoco_sim/profiles/bimanual.toml) in place of
-`single.toml` and use the same MuJoCo command. Pass `--arm left` or
+[`server-bimanual.json`](../examples/mujoco_sim/server-bimanual.json) in place of
+`server.json` and use the same MuJoCo command. Pass `--arm left` or
 `--arm right` to `hello_robot.py` to select one.
 
 ## Run an ONNX policy
@@ -66,20 +67,28 @@ For two arms, restart the server with
 The [policy profile](../examples/mujoco_sim/profiles/policy.toml) selects the
 single-arm fixture and the [SO-101 policy adapter](hardware.md#learned-policies).
 Supply a compatible ONNX model and an ONNX Runtime shared library. Create a
-local profile that extends the example and points at your model:
+server configuration that references the policy profile and your model:
 
 ```sh
 policy_directory="$(mktemp -d)"
-cat > "$policy_directory/policy.toml" <<EOF
-extends = ["$PWD/examples/mujoco_sim/profiles/policy.toml"]
-
-[policy]
-onnx = "/absolute/path/to/policy.onnx"
+cat > "$policy_directory/server.json" <<EOF
+{
+  "arms": {
+    "arm": {
+      "profile": "$PWD/examples/mujoco_sim/profiles/policy.toml",
+      "profile_arm": "arm",
+      "policy_onnx": "/absolute/path/to/policy.onnx"
+    }
+  },
+  "controllers": {
+    "main": { "arms": ["arm"], "deployment": { "mode": "simulator" } }
+  }
+}
 EOF
 
 ORT_DYLIB_PATH=/absolute/path/to/libonnxruntime.so \
-  uv run --project examples/mujoco_sim --locked rua serve --local-only-no-remote-cameras \
-  --profile "$policy_directory/policy.toml" \
+  uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
+  --config "$policy_directory/server.json" \
   --work-directory /tmp/hebbian-server
 ```
 

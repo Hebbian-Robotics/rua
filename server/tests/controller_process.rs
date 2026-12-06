@@ -327,3 +327,253 @@ fn incompatible_simulator_arms_fail_before_opening_plant_sockets() {
         assert!(!temporary.path().join("right.plant.sock").exists());
     }
 }
+
+#[tokio::test]
+async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
+-> Result<(), Box<dyn std::error::Error>> {
+    use hebbian_rua::RuaClient;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let temporary = tempfile::tempdir()?;
+    let work_directory = temporary.path().join("work");
+    let mut server = launch_grouped_server(root, temporary.path())?;
+    let mut output = BufReader::new(server.stderr.take().ok_or("no stderr")?).lines();
+    let exercise = async {
+        let address = loop {
+            let line = output
+                .next_line()
+                .await?
+                .ok_or("server exited before binding")?;
+            if let Some(address) = line.strip_prefix("HTTP on ") {
+                break address.to_owned();
+            }
+        };
+        let _drain_output = tokio::spawn(async move {
+            while output.next_line().await.is_ok_and(|line| line.is_some()) {}
+        });
+        let simulator = run_grouped_test_simulator(&work_directory).await?;
+        let http = reqwest::Client::new();
+        let statuses = || async {
+            http.get(format!("{address}/controllers"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<serde_json::Value>()
+                .await
+        };
+        loop {
+            let current = statuses().await?;
+            if current["stand_in"]["phase"] == "online"
+                && current["simulation"]["phase"] == "online"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let client = RuaClient::connect(&address).await?;
+        let lease = client
+            .acquire_lease(hebbian_rua::LeaseRequest::new(
+                hebbian_contracts::LeaseHolder::Agent,
+                "multi-controller test",
+            ))
+            .await?;
+        verify_grouped_server_job(&client, &lease).await?;
+        let missing = http
+            .get(format!("{address}/controllers/missing"))
+            .send()
+            .await?;
+        assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+        let error: serde_json::Value = missing.json().await?;
+        assert_eq!(error["detail"], "Unknown controller group");
+        simulator.abort();
+        let _ = simulator.await;
+        loop {
+            let current = statuses().await?;
+            assert_eq!(current["stand_in"]["phase"], "online");
+            if current["simulation"]["phase"] == "unavailable" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        client.enable("left").await?;
+        assert!(client.enable("right").await.is_err());
+        drop(lease);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(15), exercise).await;
+    if let Some(pid) = server.id() {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(i32::try_from(pid)?),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    }
+    let status = tokio::time::timeout(Duration::from_secs(8), server.wait()).await??;
+    result??;
+    assert!(status.success(), "server exited with {status}");
+    Ok(())
+}
+
+async fn verify_grouped_server_job(
+    client: &hebbian_rua::RuaClient,
+    lease: &hebbian_rua::LeaseGuard,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hebbian_contracts::{ArmCommand, Job, JobRunPhase, JobStep};
+
+    let grouped_move = hebbian_contracts::MoveArmsCommand {
+        goals: ["left", "right"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_owned(),
+                    hebbian_contracts::Waypoint::Joints {
+                        joints: vec![0.0; 5],
+                    },
+                )
+            })
+            .collect(),
+        max_joint_speed: None,
+    };
+    let refusal = lease.run_arms(grouped_move).await.unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains("must use arms on one controller"),
+        "{refusal}"
+    );
+    client.enable("left").await?;
+    client.enable("right").await?;
+    let state = client.get_state().await?;
+    let job = Job {
+        steps: ["left", "right"]
+            .into_iter()
+            .map(|arm| {
+                JobStep::single(
+                    arm,
+                    ArmCommand::Gripper {
+                        gripper_opening: 0.5,
+                        max_joint_speed: None,
+                    },
+                )
+            })
+            .collect(),
+        expected_revisions: state
+            .arms
+            .into_iter()
+            .map(|arm| (arm.arm, arm.revision))
+            .collect(),
+    };
+    let run = lease
+        .run_job(
+            job,
+            "Verify sequential steps on separate controllers".into(),
+        )
+        .await?;
+    assert!(
+        matches!(run.phase, JobRunPhase::Completed),
+        "{:?}",
+        run.phase
+    );
+    assert_eq!(run.steps[0][0].arm, "left");
+    assert_eq!(run.steps[1][0].arm, "right");
+    client.disable("left").await?;
+    Ok(())
+}
+
+fn launch_grouped_server(
+    root: &Path,
+    directory: &Path,
+) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
+    let server_config = directory.join("server.json");
+    let work_directory = directory.join("work");
+    std::fs::write(
+        directory.join("right.toml"),
+        "extends = \"so101-sim-only-no-real-arm\"\n[control]\nfrequency_hertz = 25\n",
+    )?;
+    std::fs::write(
+        &server_config,
+        serde_json::to_vec(&serde_json::json!({
+            "arms": {
+                "left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"},
+                "right": {"profile": "right.toml", "profile_arm": "arm"}
+            },
+            "controllers": {
+                "stand_in": {"arms": ["left"], "deployment": {"mode": "stand_in"}},
+                "simulation": {"arms": ["right"], "deployment": {"mode": "simulator"}}
+            }
+        }))?,
+    )?;
+    let server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
+        .current_dir(root)
+        .args(["serve", "--profile-directory"])
+        .arg(root.join("profiles"))
+        .arg("--config")
+        .arg(&server_config)
+        .arg("--work-directory")
+        .arg(&work_directory)
+        .arg("--trace-directory")
+        .arg(directory.join("traces"))
+        .arg("--recordings-directory")
+        .arg(directory.join("recordings"))
+        .args([
+            "--local-only-no-remote-cameras",
+            "--http-address",
+            "127.0.0.1:0",
+            "--media-address",
+            "127.0.0.1:0",
+            "--simulator-reply-seconds",
+            "1",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    Ok(server)
+}
+
+async fn run_grouped_test_simulator(
+    work_directory: &Path,
+) -> Result<tokio::task::JoinHandle<()>, Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let plant_socket = work_directory.join("right.plant.sock");
+    let simulator = loop {
+        if let Ok(socket) = tokio::net::UnixStream::connect(&plant_socket).await {
+            break socket;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let arm: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(work_directory.join("right.json"))?)?;
+    let joint_count = usize::try_from(arm["joint_count"].as_u64().ok_or("missing joint count")?)?;
+    let mut state = serde_json::json!({
+        "positions": vec![0.0; joint_count], "velocities": vec![0.0; joint_count],
+        "efforts": vec![0.0; joint_count], "gripper_angle": 0.0,
+    });
+    let hello = serde_json::json!({
+        "protocol_version": 1, "joint_names": arm["driven_joints"], "state": state,
+    });
+    let mut simulator = BufReader::new(simulator);
+    simulator.write_all(format!("{hello}\n").as_bytes()).await?;
+    Ok(tokio::spawn(async move {
+        let mut command = String::new();
+        while simulator
+            .read_line(&mut command)
+            .await
+            .is_ok_and(|length| length > 0)
+        {
+            let step: serde_json::Value =
+                serde_json::from_str(&command).expect("valid simulator step");
+            if let Some(angle) = step["gripper_angle"].as_f64() {
+                state["gripper_angle"] = angle.into();
+            }
+            if simulator
+                .write_all(format!("{state}\n").as_bytes())
+                .await
+                .is_err()
+            {
+                return;
+            }
+            command.clear();
+        }
+    }))
+}

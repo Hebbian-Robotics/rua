@@ -1,0 +1,9 @@
+{
+  "arms": {
+    "left": { "profile": "profiles/bimanual.toml", "profile_arm": "left" },
+    "right": { "profile": "profiles/bimanual.toml", "profile_arm": "right" }
+  },
+  "controllers": {
+    "main": { "arms": ["left", "right"], "deployment": { "mode": "simulator" } }
+  }
+}

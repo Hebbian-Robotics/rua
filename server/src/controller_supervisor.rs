@@ -158,6 +158,7 @@ impl ControllerPhase {
 
 #[derive(Clone)]
 pub struct ControllerSupervisor {
+    group: Option<Arc<str>>,
     phase: Arc<Mutex<ControllerPhase>>,
     wake_worker: mpsc::Sender<()>,
     recording: Arc<Mutex<Option<RecordingManager>>>,
@@ -168,6 +169,7 @@ impl ControllerSupervisor {
     pub fn unmanaged() -> Self {
         let (wake_worker, _receiver) = mpsc::channel();
         Self {
+            group: None,
             phase: Arc::new(Mutex::new(ControllerPhase::Unmanaged)),
             wake_worker,
             recording: Arc::new(Mutex::new(None)),
@@ -212,6 +214,14 @@ impl ControllerSupervisor {
         }
     }
 
+    fn fence_motion(&self, lease: &Lease) {
+        if let Some(group) = self.group.as_deref() {
+            lease.controller_group_lost(group);
+        } else {
+            lease.controller_lost();
+        }
+    }
+
     pub fn attach_recording(&self, recording: RecordingManager) {
         *self
             .recording
@@ -236,6 +246,7 @@ impl ControllerSupervisor {
 // INVARIANT: Keep every handoff fenced until fresh controller feedback confirms readiness.
 #[must_use]
 pub fn start(
+    group: Arc<str>,
     configuration: ControllerLaunch,
     session: ServerSession,
     links: BTreeMap<String, Arc<Link>>,
@@ -244,12 +255,13 @@ pub fn start(
 ) -> (ControllerSupervisor, JoinHandle<()>) {
     let (wake_worker, wakeups) = mpsc::channel();
     let supervisor = ControllerSupervisor {
+        group: Some(group),
         phase: Arc::new(Mutex::new(ControllerPhase::Starting)),
         wake_worker,
         recording: Arc::new(Mutex::new(None)),
     };
     let worker = supervisor.clone();
-    lease.controller_lost();
+    supervisor.fence_motion(&lease);
     for link in links.values() {
         link.controller_unavailable("The controller is starting".into());
     }
@@ -274,6 +286,7 @@ pub struct RemoteControllerListener {
 }
 
 pub fn start_remote(
+    group: Arc<str>,
     configuration: RemoteControllerListener,
     mut session: ServerSession,
     links: BTreeMap<String, Arc<Link>>,
@@ -305,13 +318,14 @@ pub fn start_remote(
         Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
     let (wake_worker, _) = mpsc::channel();
     let supervisor = ControllerSupervisor {
+        group: Some(group),
         phase: Arc::new(Mutex::new(ControllerPhase::AwaitingRemote {
             reason: "Waiting for the assigned controller".into(),
         })),
         wake_worker,
         recording: Arc::new(Mutex::new(None)),
     };
-    lease.controller_lost();
+    supervisor.fence_motion(&lease);
     for link in links.values() {
         link.controller_unavailable("Waiting for the assigned controller".into());
     }
@@ -345,7 +359,7 @@ pub fn start_remote(
             )
             .err()
             .unwrap_or_else(|| "Controller shut down cleanly".into());
-            lease.controller_lost();
+            worker.fence_motion(&lease);
             for link in links.values() {
                 link.controller_unavailable(reason.clone());
             }
@@ -476,7 +490,7 @@ fn run(
             )
         });
         let reason = finish_controller(&mut process, result);
-        lease.controller_lost();
+        supervisor.fence_motion(lease);
         for link in links.values() {
             link.controller_unavailable(reason.clone());
         }
@@ -507,46 +521,78 @@ fn serve_connected_controller(
         links,
         shutdown,
         |ready| {
-            ready.restore_motion_authority(lease);
+            if let Some(group) = supervisor.group.as_deref() {
+                ready.restore_group_motion_authority(lease, group);
+            } else {
+                ready.restore_motion_authority(lease);
+            }
             for link in links.values() {
                 link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
             }
             supervisor.set_phase(ControllerPhase::Online { _readiness: ready });
         },
         || {
-            lease.controller_lost();
+            supervisor.fence_motion(lease);
             supervisor.set_phase(ControllerPhase::Stopping);
         },
     )
     .map_err(|error| format!("Controller connection ended: {error}"))
 }
 
-async fn read_status(State(supervisor): State<ControllerSupervisor>) -> Json<ControllerStatus> {
-    Json(supervisor.status())
-}
-
-async fn reconnect(
-    State(supervisor): State<ControllerSupervisor>,
-    Json(request): Json<ReconnectRequest>,
-) -> Result<Json<ControllerStatus>, crate::lease_routes::Refusal> {
+pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Router {
     use crate::lease_routes::refusal;
-    if !request.supported {
-        return Err(refusal(
-            StatusCode::BAD_REQUEST,
-            "Support the arm before reconnecting",
-        ));
-    }
-    supervisor
-        .reconnect()
-        .map_err(|reason| refusal(StatusCode::CONFLICT, reason))?;
-    Ok(Json(supervisor.status()))
-}
+    use axum::extract::Path;
 
-pub fn router(supervisor: ControllerSupervisor) -> Router {
+    async fn statuses(
+        State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
+    ) -> Json<BTreeMap<String, ControllerStatus>> {
+        Json(
+            supervisors
+                .iter()
+                .map(|(name, supervisor)| (name.clone(), supervisor.status()))
+                .collect(),
+        )
+    }
+
+    async fn group_status(
+        State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
+        Path(group): Path<String>,
+    ) -> Result<Json<ControllerStatus>, crate::lease_routes::Refusal> {
+        supervisors
+            .get(&group)
+            .map(|supervisor| Json(supervisor.status()))
+            .ok_or_else(unknown_controller_group)
+    }
+
+    fn unknown_controller_group() -> crate::lease_routes::Refusal {
+        refusal(StatusCode::NOT_FOUND, "Unknown controller group")
+    }
+
+    async fn reconnect_group(
+        State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
+        Path(group): Path<String>,
+        Json(request): Json<ReconnectRequest>,
+    ) -> Result<Json<ControllerStatus>, crate::lease_routes::Refusal> {
+        let supervisor = supervisors
+            .get(&group)
+            .ok_or_else(unknown_controller_group)?;
+        if !request.supported {
+            return Err(refusal(
+                StatusCode::BAD_REQUEST,
+                "Support the arm before reconnecting",
+            ));
+        }
+        supervisor
+            .reconnect()
+            .map_err(|reason| refusal(StatusCode::CONFLICT, reason))?;
+        Ok(Json(supervisor.status()))
+    }
+
     Router::new()
-        .route("/controller", get(read_status))
-        .route("/controller/reconnect", post(reconnect))
-        .with_state(supervisor)
+        .route("/controllers", get(statuses))
+        .route("/controllers/{group}", get(group_status))
+        .route("/controllers/{group}/reconnect", post(reconnect_group))
+        .with_state(supervisors)
 }
 
 #[cfg(test)]

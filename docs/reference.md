@@ -7,9 +7,9 @@ Use [simulation](simulation.md) to test without hardware. The
 ## RUA server
 
 The server serves state, commands, events, camera access and recordings.
-`hebbian-rua` is a [separate client CLI](../cli/README.md). The
-[selected profile](install-from-source.md#start-the-server) supplies the arms,
-model, hardware mapping and limits. Use a separate work directory for each
+`hebbian-rua` is a [separate client CLI](../cli/README.md). The [server configuration](controller.md#configuring-the-server)
+assigns arms to controllers, and each robot profile supplies its model, hardware
+mapping and limits. Use a separate work directory for each
 running server. See [serve options](../server/src/commands/mod.rs) or run
 `uv run cargo run -p hebbian-rua-server -- serve --help` for flags
 and defaults.
@@ -29,34 +29,43 @@ the recorded rest pose before releasing torque. See
 ### Run the controller on the arm's computer
 
 By default, RUA starts the controller automatically over loopback and runs
-offline. For a hosted server, configure one RUA server per station. Use an
-explicit robot profile and make the station calibration available when preparing
-its configuration. The station's work directory contains a generated JSON file
-for each arm. Copy those files and the robot model directory to the arm
-computer. Preserve the directory layout so the URDF can find its referenced
-assets. If the profile uses a learned policy, copy its ONNX model and any
-associated files as well. In each copied JSON file, update `urdf` and, when
-present, `policy.onnx` to the paths on the arm computer. Verify that the
-configured serial device points to that computer's USB servo adapter.
+offline. For a hosted controller, configure a `remote` group and make the arm's
+calibration available when preparing its configuration.
 
-Provision a distinct random UUID v4 for each station's controller and inject it
-as `RUA_CONTROLLER_CREDENTIAL` on the server and the arm computer. Keep this
-credential separate from participant API keys. On the server, use a certificate
-for the controller hostname that the arm computer trusts.
+Provision a distinct random UUID v4 for the group and set
+`RUA_CONTROLLER_CREDENTIAL` on the server and arm computer. Keep this credential
+separate from participant API keys. Use a TLS certificate the arm computer trusts.
 
-```sh
-hebbian-rua-server serve --profile /path/to/station.toml \
-  --work-directory /path/to/station-work \
-  --controller-listen 0.0.0.0:8793 \
-  --controller-tls-cert /path/to/fullchain.pem \
-  --controller-tls-key /path/to/private-key.pem
+```json
+{
+  "arms": { "arm": { "profile": "so101.toml", "profile_arm": "arm" } },
+  "controllers": {
+    "main": {
+      "arms": ["arm"],
+      "deployment": {
+        "mode": "remote",
+        "address": "0.0.0.0:8793",
+        "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+        "tls_certificate": "fullchain.pem",
+        "tls_key": "private-key.pem"
+      }
+    }
+  }
+}
 ```
 
-On the computer with the USB servo adapter, start the controller with each arm
-assigned to that station.
+```sh
+hebbian-rua-server serve --config /path/to/server.json --work-directory /path/to/work
+```
+
+Copy each assigned arm's generated JSON file and its referenced robot model
+assets to the controller host. Preserve the model's directory layout and set
+`urdf` and, when present, `policy.onnx` in the copied JSON to the controller
+host's paths. Verify the serial device points to the attached adapter. Start
+the controller with the same arm names as in the server configuration.
 
 ```sh
-hebbian-rua-server controller --server-endpoint https://station.example.com:8793 \
+hebbian-rua-server controller --server-endpoint https://controller.example.com:8793 \
   --hardware --arm arm=/path/to/arm.json
 ```
 
@@ -64,7 +73,7 @@ The controller initiates the connection, so it needs outbound TCP access to the
 TLS listener. The public HTTP API and team routing still use their existing
 addresses. The controller exits on a lost server connection. Before restarting
 it on the arm computer, follow the arm recovery procedure. The server waits for
-fresh disabled feedback and revokes the previous control lease on disconnect.
+fresh disabled feedback. The server ends the control lease when no controller group remains online.
 
 ### Check a running server
 

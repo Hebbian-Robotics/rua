@@ -67,6 +67,7 @@ type ClientSink = tokio::sync::mpsc::Sender<Frame>;
 #[derive(Clone)]
 struct Shared {
     arm: ArmHandle,
+    controller_group: Option<Arc<str>>,
     generation: Arc<AtomicU64>,
     lease: Arc<Lease>,
     interlocks: SharedInterlocks,
@@ -252,6 +253,26 @@ impl LinkHandle {
         self.shared.lease.clear(&self.shared.interlocks, matches);
     }
 
+    pub(crate) fn controller_group(&self) -> Option<&str> {
+        self.shared.controller_group.as_deref()
+    }
+
+    pub(crate) fn require_controller_group<'a>(
+        &self,
+        groups: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Result<(), crate::arm::Rejection> {
+        if groups
+            .into_iter()
+            .any(|group| group != self.controller_group())
+        {
+            return Err(crate::arm::Rejection {
+                reason: hebbian_contracts::RejectionReason::InvalidTarget,
+                detail: "A synchronized step must use arms on one controller".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn gate(&self, expected_revision: Option<u64>) -> ArmGate {
         ArmGate {
             interlocks: Arc::clone(&self.shared.interlocks),
@@ -409,10 +430,7 @@ impl LinkHandle {
                 .lease
                 .admit_recovery_approval(authority.generation, enqueue)?,
             CommandAuthority::Lease(admission) => {
-                let gate = ArmGate {
-                    interlocks: Arc::clone(&self.shared.interlocks),
-                    expected_revision,
-                };
+                let gate = self.gate(expected_revision);
                 enqueue_with_lease(
                     &self.shared,
                     authority,
@@ -604,14 +622,26 @@ impl Link {
         config: &ControllerConfig,
         lease: Arc<Lease>,
     ) -> anyhow::Result<(Self, ControllerEndpoint)> {
-        Self::with_planning(config, lease)
+        Self::with_planning(config, lease, None)
     }
 
     pub fn for_server(
         config: &ControllerConfig,
         lease: Arc<Lease>,
     ) -> anyhow::Result<(Self, crate::controller_bridge::ServerArm)> {
-        let (link, endpoint) = Self::with_planning(config, lease)?;
+        let (link, endpoint) = Self::with_planning(config, lease, None)?;
+        Ok((
+            link,
+            crate::controller_bridge::ServerArm::new(endpoint.inbox),
+        ))
+    }
+
+    pub fn for_server_group(
+        config: &ControllerConfig,
+        lease: Arc<Lease>,
+        controller_group: Arc<str>,
+    ) -> anyhow::Result<(Self, crate::controller_bridge::ServerArm)> {
+        let (link, endpoint) = Self::with_planning(config, lease, Some(controller_group))?;
         Ok((
             link,
             crate::controller_bridge::ServerArm::new(endpoint.inbox),
@@ -622,12 +652,13 @@ impl Link {
         config: &ControllerConfig,
         lease: Arc<Lease>,
     ) -> (Self, ControllerEndpoint) {
-        Self::with_handoff(config, lease, None, None, Arc::from([]))
+        Self::with_handoff(config, lease, None, None, None, Arc::from([]))
     }
 
     fn with_planning(
         config: &ControllerConfig,
         lease: Arc<Lease>,
+        controller_group: Option<Arc<str>>,
     ) -> anyhow::Result<(Self, ControllerEndpoint)> {
         let preview = Preview::new(config)?.map(|preview| Arc::new(Mutex::new(preview)));
         let robot = crate::motion_guards::load_shared_robot(config)?;
@@ -637,6 +668,7 @@ impl Link {
         Ok(Self::with_handoff(
             config,
             lease,
+            controller_group,
             planner,
             preview,
             fixed_joint_origins.into(),
@@ -646,6 +678,7 @@ impl Link {
     fn with_handoff(
         config: &ControllerConfig,
         lease: Arc<Lease>,
+        controller_group: Option<Arc<str>>,
         planner: Option<Arc<Planner>>,
         preview: Option<Arc<Mutex<Preview>>>,
         fixed_joint_origins: Arc<[FixedJointOrigin]>,
@@ -684,6 +717,7 @@ impl Link {
         let shared = Shared {
             changes: Arc::clone(&changes),
             arm,
+            controller_group,
             generation: Arc::new(AtomicU64::new(0)),
             lease,
             interlocks: SharedInterlocks::default(),
@@ -697,10 +731,11 @@ impl Link {
             config: Arc::new(config.clone()),
             next_client: Arc::new(AtomicU64::new(1)),
         };
-        shared.lease.register_arm(
+        shared.lease.register_controller_arm(
             shared.arm.clone(),
             Arc::clone(&shared.generation),
             Arc::clone(&shared.interlocks),
+            shared.controller_group.clone(),
         );
         let endpoint = ControllerEndpoint {
             inbox,

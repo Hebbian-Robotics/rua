@@ -133,8 +133,9 @@ calibration_ids = { left = "left", right = "right" }
 ```
 
 To exercise the interface with a
-stand-in with no physics, add `--no-physics-stand-in` and use different ports from
-any real server. The stand-in checks the control interface and configured geometry guards;
+stand-in with no physics, set the controller deployment mode to `stand_in` in the
+[server configuration](controller.md#configuring-the-server) and use different ports
+from any real server. The stand-in checks the control interface and configured geometry guards;
 it has no physical contact, gravity or servo loads.
 
 Native registered-arm setup uses a 3-second independent guard heartbeat timeout

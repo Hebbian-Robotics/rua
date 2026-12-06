@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiSchemas } from "hebbian-rua";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { z } from "zod";
 import { Alert } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
@@ -8,6 +8,9 @@ import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 
 const controllerStatusSchema = apiSchemas.shape.ControllerStatus;
+const controllerGroupsSchema = z.record(z.string(), controllerStatusSchema);
+const controllerGroupsKey = ["controller-groups"];
+type ControllerStatus = z.infer<typeof controllerStatusSchema>;
 
 function lastReport(reports: string[]): string | null {
   const report = reports.at(-1);
@@ -22,35 +25,50 @@ function lastReport(reports: string[]): string | null {
 
 // WHY: Recovery controls must remain available when the controller no longer supplies state.
 export function ControllerRecovery() {
-  const queryClient = useQueryClient();
   const controllerQuery = useQuery({
-    queryKey: ["controller-status"],
+    queryKey: controllerGroupsKey,
     queryFn: async () =>
-      controllerStatusSchema.parse(await serverJson("/api/controller")),
+      controllerGroupsSchema.parse(await serverJson("/api/controllers")),
     refetchInterval: 1000,
     refetchIntervalInBackground: true,
     retry: false,
   });
-  const status = controllerQuery.isError
-    ? null
-    : (controllerQuery.data ?? null);
+  if (controllerQuery.isError || !controllerQuery.data) return null;
+  return Object.entries(controllerQuery.data).map(([group, status]) =>
+    status.phase === "online" || status.phase === "unmanaged" ? null : (
+      <ControllerGroupRecovery key={group} group={group} status={status} />
+    ),
+  );
+}
+
+function ControllerGroupRecovery({
+  group,
+  status,
+}: {
+  group: string;
+  status: Exclude<ControllerStatus, { phase: "online" | "unmanaged" }>;
+}) {
+  const queryClient = useQueryClient();
+  const titleId = useId();
   const [supported, setSupported] = useState(false);
 
   const reconnect = useMutation({
-    mutationFn: async () => {
-      await serverJson("/api/controller/reconnect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ supported: true }),
-      });
-    },
-    onSuccess: () => {
-      if (status?.phase === "unavailable")
-        queryClient.setQueryData(["controller-status"], {
-          phase: "waiting_for_guard",
-          reason: status.reason,
-          reports: status.reports,
-        });
+    mutationFn: async () =>
+      controllerStatusSchema.parse(
+        await serverJson(
+          `/api/controllers/${encodeURIComponent(group)}/reconnect`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ supported: true }),
+          },
+        ),
+      ),
+    onSuccess: (updatedStatus) => {
+      queryClient.setQueryData<z.infer<typeof controllerGroupsSchema>>(
+        controllerGroupsKey,
+        (current) => current && { ...current, [group]: updatedStatus },
+      );
       setSupported(false);
     },
   });
@@ -58,19 +76,17 @@ export function ControllerRecovery() {
     ? `Could not reconnect: ${errorMessage(reconnect.error)}`
     : "";
 
-  if (!status || status.phase === "unmanaged" || status.phase === "online")
-    return null;
   if (status.phase === "starting") {
     return (
       <Alert className="mx-6 mb-3 w-auto" role="status">
-        Checking the arm’s feedback and faults…
+        Checking feedback and faults for {group}…
       </Alert>
     );
   }
   if (status.phase === "stopping") {
     return (
       <Alert className="mx-6 mb-3 w-auto" role="status">
-        The arm controller is stopping…
+        Controller group {group} is stopping…
       </Alert>
     );
   }
@@ -80,9 +96,9 @@ export function ControllerRecovery() {
       variant="destructive"
       role="region"
       className="mx-6 mb-3 w-auto gap-2"
-      aria-labelledby="controller-recovery-title"
+      aria-labelledby={titleId}
     >
-      <h2 id="controller-recovery-title">Arm controller unavailable</h2>
+      <h2 id={titleId}>Controller group {group} unavailable</h2>
       <p className="m-0">{status.reason}</p>
       <p className="m-0">
         {status.phase === "waiting_for_guard"
@@ -96,13 +112,14 @@ export function ControllerRecovery() {
       )}
       {status.phase === "unavailable" && (
         <>
-          <label className="my-2">
+          <label className="my-2" htmlFor={`${titleId}-supported`}>
             <input
+              id={`${titleId}-supported`}
               type="checkbox"
               checked={supported}
               onChange={(event) => setSupported(event.currentTarget.checked)}
             />
-            I have supported all affected arms.
+            I have supported the arms in {group}.
           </label>
           <Button
             variant="outline"
@@ -110,7 +127,7 @@ export function ControllerRecovery() {
             disabled={!supported || reconnect.isPending}
             onClick={() => reconnect.mutate()}
           >
-            {reconnect.isPending ? "Requesting…" : "Reconnect arm"}
+            {reconnect.isPending ? "Requesting…" : `Reconnect ${group}`}
           </Button>
           <p className="m-0">
             If the arm still cannot reconnect, check its power and USB

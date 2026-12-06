@@ -17,7 +17,7 @@ pub(crate) struct SelectionArguments {
     pub(crate) so101_config_directory: Option<PathBuf>,
     #[arg(
         long,
-        help = "Select one connected USB adapter when several arms are registered. With a named simulator profile or `--no-physics-stand-in`: the registered arm whose calibrated joint travel the simulated arm takes, so it stops where that arm does"
+        help = "Select one connected USB adapter when several arms are registered"
     )]
     pub(crate) so101_serial: Option<String>,
 }
@@ -135,7 +135,7 @@ impl SelectionArguments {
         let Some(serial) = self.so101_serial.as_deref() else {
             ensure!(
                 self.so101_config_directory.is_none(),
-                "--so101-config-directory without hardware needs --so101-serial to name the arm to mirror"
+                "so101_config_directory for a simulated arm needs mirror_so101_serial"
             );
             return Ok(None);
         };

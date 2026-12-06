@@ -73,8 +73,8 @@ app.post("/api/recording/stop", protectRecordingWrite, async (context) => {
 app.route("/api/manual", manualSessions(serverUrl));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));
-app.get("/api/controller", forwardServerApi);
-app.post("/api/controller/reconnect", forwardServerApi);
+app.get("/api/controllers", forwardServerApi);
+app.post("/api/controllers/:group/reconnect", forwardServerApi);
 app.get("/api/media/status", forwardServerApi);
 app.get("/api/media/local-cameras", forwardMediaApi);
 app.get("/api/cameras/:name", forwardMediaApi);

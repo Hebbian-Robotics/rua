@@ -205,14 +205,30 @@ def main() -> None:
             for name, value in os.environ.items()
             if not name.startswith(("HEBBIAN_", "LIVEKIT_"))
         }
+        config = directory / "server.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "arms": {
+                        "arm": {
+                            "profile": "so101-sim-only-no-real-arm",
+                            "profile_arm": "arm",
+                        }
+                    },
+                    "controllers": {
+                        "main": {"arms": ["arm"], "deployment": {"mode": "simulator"}}
+                    },
+                }
+            )
+        )
         with (directory / "server.log").open("w+") as log:
             process = subprocess.Popen(
                 [
                     command,
                     "serve",
                     "--local-only-no-remote-cameras",
-                    "--profile",
-                    "so101-sim-only-no-real-arm",
+                    "--config",
+                    str(config),
                     "--work-directory",
                     temporary,
                     "--http-address",
