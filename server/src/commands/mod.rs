@@ -2,6 +2,7 @@
 mod serve;
 pub(crate) use serve::ServeArguments;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -9,7 +10,11 @@ use clap::{Parser, Subcommand};
 use crate::so101::SelectionArguments;
 
 #[derive(Parser)]
-#[command(about = "Run an SO-101 server for robot-use clients", version)]
+#[command(
+    name = "rua",
+    about = "Set up, run, and operate a RUA station",
+    version
+)]
 pub(crate) struct Arguments {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -17,9 +22,19 @@ pub(crate) struct Arguments {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Serve the server for a robot profile: build each arm's config, drive its
-    /// servos, an external simulator or the no-physics stand-in, and serve the HTTP API,
-    /// recordings and lease routes.
+    /// Send commands to a running RUA server.
+    #[command(disable_help_flag = true)]
+    Client {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
+    /// Configure and calibrate an SO-101.
+    #[command(disable_help_flag = true)]
+    So101 {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
+    /// Run the RUA server and start its local controllers.
     Serve {
         #[command(flatten)]
         arguments: Box<serve::ServeArguments>,
@@ -97,6 +112,7 @@ pub(crate) enum Command {
         trace: PathBuf,
     },
     /// Internal watchdog for an enabled arm. The controller sends heartbeats on stdin.
+    #[command(hide = true)]
     Guard {
         #[arg(long)]
         config: PathBuf,
@@ -104,6 +120,7 @@ pub(crate) enum Command {
         controller_pid: u32,
     },
     /// Write the server's `OpenAPI` document to stdout, or the simulator socket schema.
+    #[command(hide = true)]
     Schema {
         #[arg(long, conflicts_with = "openapi")]
         sim_plant: bool,

@@ -1,6 +1,6 @@
-# RUA command-line client (`hebbian-rua`)
+# RUA command-line client
 
-Use `hebbian-rua` to read robot state, fetch camera images and send commands
+Use `rua client` to read robot state, fetch camera images and send commands
 to a running RUA server. The command is built on the RUA Rust SDK.
 Coding agents can chain these commands in the shell. Each invocation opens a
 connection and runs one command. Commands print JSON to stdout, with plain-text
@@ -25,20 +25,20 @@ check the installed CLI's `--help` if your server uses an older release.
 
 ## Install and run the CLI
 
-The published `hebbian-rua` wheel provides the command alongside `rua`. Run it
-from the agent project that serves the server, so the CLI and server come from
-the same locked version. The motion flags below describe the CLI in this
-checkout. For a published wheel, see `--help` or the README at its release tag.
+The [standalone RUA install](../README.md#install-the-rua-cli) provides
+`rua client`. Use the CLI from the same release as the server.
 
 ```sh
-uv add hebbian-rua
-uv run hebbian-rua --help     # units, argument shapes and an example per command
-uv run hebbian-rua state
-uv run hebbian-rua enable arm
-uv run hebbian-rua move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
-uv run hebbian-rua move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
-uv run hebbian-rua preview-pose arm --position-mm 200,0,100
+rua client --help
+rua client state
+rua client enable arm
+rua client move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
+rua client move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
+rua client preview-pose arm --position-mm 200,0,100
 ```
+
+The PyPI wheel also includes the client. Install it in your agent project with
+`uv add hebbian-rua` and run `uv run rua client`.
 
 Install the CLI from crates.io with `cargo install hebbian-rua`. The CLI is
 available through Cargo starting with 0.1.11; match its version to the server
