@@ -378,27 +378,14 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
                 "multi-controller test",
             ))
             .await?;
-        let grouped_move = hebbian_contracts::MoveArmsCommand {
-            goals: ["left", "right"]
-                .into_iter()
-                .map(|name| {
-                    (
-                        name.to_owned(),
-                        hebbian_contracts::Waypoint::Joints {
-                            joints: vec![0.0; 5],
-                        },
-                    )
-                })
-                .collect(),
-            max_joint_speed: None,
-        };
-        let refusal = lease.run_arms(grouped_move).await.unwrap_err();
-        assert!(
-            refusal
-                .to_string()
-                .contains("must use arms on one controller"),
-            "{refusal}"
-        );
+        verify_grouped_server_job(&client, &lease).await?;
+        let missing = http
+            .get(format!("{address}/controllers/missing"))
+            .send()
+            .await?;
+        assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+        let error: serde_json::Value = missing.json().await?;
+        assert_eq!(error["detail"], "Unknown controller group");
         simulator.abort();
         let _ = simulator.await;
         loop {
@@ -424,6 +411,72 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
     let status = tokio::time::timeout(Duration::from_secs(8), server.wait()).await??;
     result??;
     assert!(status.success(), "server exited with {status}");
+    Ok(())
+}
+
+async fn verify_grouped_server_job(
+    client: &hebbian_rua::RuaClient,
+    lease: &hebbian_rua::LeaseGuard,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hebbian_contracts::{ArmCommand, Job, JobRunPhase, JobStep};
+
+    let grouped_move = hebbian_contracts::MoveArmsCommand {
+        goals: ["left", "right"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_owned(),
+                    hebbian_contracts::Waypoint::Joints {
+                        joints: vec![0.0; 5],
+                    },
+                )
+            })
+            .collect(),
+        max_joint_speed: None,
+    };
+    let refusal = lease.run_arms(grouped_move).await.unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains("must use arms on one controller"),
+        "{refusal}"
+    );
+    client.enable("left").await?;
+    client.enable("right").await?;
+    let state = client.get_state().await?;
+    let job = Job {
+        steps: ["left", "right"]
+            .into_iter()
+            .map(|arm| {
+                JobStep::single(
+                    arm,
+                    ArmCommand::Gripper {
+                        gripper_opening: 0.5,
+                        max_joint_speed: None,
+                    },
+                )
+            })
+            .collect(),
+        expected_revisions: state
+            .arms
+            .into_iter()
+            .map(|arm| (arm.arm, arm.revision))
+            .collect(),
+    };
+    let run = lease
+        .run_job(
+            job,
+            "Verify sequential steps on separate controllers".into(),
+        )
+        .await?;
+    assert!(
+        matches!(run.phase, JobRunPhase::Completed),
+        "{:?}",
+        run.phase
+    );
+    assert_eq!(run.steps[0][0].arm, "left");
+    assert_eq!(run.steps[1][0].arm, "right");
+    client.disable("left").await?;
     Ok(())
 }
 
@@ -492,7 +545,7 @@ async fn run_grouped_test_simulator(
     let arm: serde_json::Value =
         serde_json::from_slice(&std::fs::read(work_directory.join("right.json"))?)?;
     let joint_count = usize::try_from(arm["joint_count"].as_u64().ok_or("missing joint count")?)?;
-    let state = serde_json::json!({
+    let mut state = serde_json::json!({
         "positions": vec![0.0; joint_count], "velocities": vec![0.0; joint_count],
         "efforts": vec![0.0; joint_count], "gripper_angle": 0.0,
     });
@@ -508,6 +561,11 @@ async fn run_grouped_test_simulator(
             .await
             .is_ok_and(|length| length > 0)
         {
+            let step: serde_json::Value =
+                serde_json::from_str(&command).expect("valid simulator step");
+            if let Some(angle) = step["gripper_angle"].as_f64() {
+                state["gripper_angle"] = angle.into();
+            }
             if simulator
                 .write_all(format!("{state}\n").as_bytes())
                 .await

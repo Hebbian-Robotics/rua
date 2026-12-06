@@ -291,7 +291,6 @@ pub type SharedInterlocks = Arc<Mutex<ArmInterlocks>>;
 
 #[derive(Clone)]
 pub(crate) struct ArmGate {
-    pub controller_group: Option<Arc<str>>,
     pub interlocks: SharedInterlocks,
     pub expected_revision: Option<u64>,
 }
@@ -1365,7 +1364,6 @@ mod tests {
             token.into(),
             Instant::now,
             &[ArmGate {
-                controller_group: None,
                 interlocks: arm.clone(),
                 expected_revision,
             }],
@@ -1877,7 +1875,6 @@ mod tests {
         let (lease, acquired_at) = lease();
         let token = acquire_agent(&lease, acquired_at);
         let gate = ArmGate {
-            controller_group: None,
             interlocks: SharedInterlocks::default(),
             expected_revision: None,
         };

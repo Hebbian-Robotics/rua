@@ -275,7 +275,6 @@ impl LinkHandle {
 
     pub(crate) fn gate(&self, expected_revision: Option<u64>) -> ArmGate {
         ArmGate {
-            controller_group: self.shared.controller_group.clone(),
             interlocks: Arc::clone(&self.shared.interlocks),
             expected_revision,
         }
@@ -456,7 +455,6 @@ impl LinkHandle {
         >,
         crate::arm::Rejection,
     > {
-        self.require_controller_group(gates.iter().map(|gate| gate.controller_group.as_deref()))?;
         enqueue_with_lease(
             &self.shared,
             authority,

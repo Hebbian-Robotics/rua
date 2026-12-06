@@ -584,11 +584,15 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
     async fn group_status(
         State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
         Path(group): Path<String>,
-    ) -> Result<Json<ControllerStatus>, StatusCode> {
+    ) -> Result<Json<ControllerStatus>, crate::lease_routes::Refusal> {
         supervisors
             .get(&group)
             .map(|supervisor| Json(supervisor.status()))
-            .ok_or(StatusCode::NOT_FOUND)
+            .ok_or_else(unknown_controller_group)
+    }
+
+    fn unknown_controller_group() -> crate::lease_routes::Refusal {
+        crate::lease_routes::refusal(StatusCode::NOT_FOUND, "Unknown controller group")
     }
 
     async fn reconnect_group(
@@ -596,9 +600,9 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         Path(group): Path<String>,
         Json(request): Json<ReconnectRequest>,
     ) -> Result<Json<ControllerStatus>, crate::lease_routes::Refusal> {
-        let supervisor = supervisors.get(&group).ok_or_else(|| {
-            crate::lease_routes::refusal(StatusCode::NOT_FOUND, "Unknown controller group")
-        })?;
+        let supervisor = supervisors
+            .get(&group)
+            .ok_or_else(unknown_controller_group)?;
         reconnect(State(supervisor.clone()), Json(request)).await
     }
 

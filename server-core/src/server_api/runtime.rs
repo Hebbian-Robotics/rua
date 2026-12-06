@@ -221,16 +221,33 @@ async fn admit_prepared_step(
     actions: Vec<PreparedArmAction>,
     cancellation: watch::Receiver<bool>,
 ) -> Result<Vec<ArmRecord>, ExecutionFailure> {
+    let first = actions
+        .first()
+        .and_then(|action| admission.links.get(action.arm()))
+        .ok_or_else(|| ExecutionFailure::Runtime {
+            step: source_step,
+            detail: "A prepared step needs an arm".into(),
+        })?;
+    for action in &actions {
+        let link = admission
+            .links
+            .get(action.arm())
+            .ok_or_else(|| ExecutionFailure::Runtime {
+                step: source_step,
+                detail: format!("No arm named {}", action.arm()),
+            })?;
+        first
+            .require_controller_group([link.controller_group()])
+            .map_err(|error| ExecutionFailure::Admission {
+                step: source_step,
+                reason: error.reason,
+                detail: error.detail,
+            })?;
+    }
+    let first = first.clone();
     let owner = admission.owner.clone();
     let reply = owner
         .decide(move |state| {
-            let first = actions
-                .first()
-                .and_then(|action| admission.links.get(action.arm()))
-                .ok_or_else(|| ExecutionFailure::Runtime {
-                    step: source_step,
-                    detail: "A prepared step needs an arm".into(),
-                })?;
             first
                 .action_step_async(
                     actions,
