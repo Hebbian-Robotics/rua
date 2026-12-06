@@ -529,18 +529,6 @@ fn check_limits(tables: &ProfileTables) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn check_feetech(tables: &ProfileTables, settings: &FeetechSettings) -> anyhow::Result<()> {
-    ensure!(
-        tables.effort.unit == EffortUnit::PercentOfRatedLoad,
-        "Feetech effort limits must use percent_of_rated_load"
-    );
-    settings.validate_profile_mapping(
-        &tables.arms,
-        tables.joint_names.len(),
-        tables.gripper.is_some(),
-    )
-}
-
 fn resolve(repository_root: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_owned()
@@ -613,10 +601,23 @@ fn validate_driver(tables: &mut ProfileTables) -> anyhow::Result<Driver> {
         tables.driver == DriverKind::Backend || tables.backends.is_empty(),
         "[backends] requires driver = \"backend\""
     );
+    let uses_feetech = tables.driver == DriverKind::Feetech
+        || tables
+            .backends
+            .values()
+            .any(|backend| backend.name == crate::so101::driver::FEETECH_BACKEND_NAME);
+    ensure!(
+        !uses_feetech || tables.effort.unit == EffortUnit::PercentOfRatedLoad,
+        "Feetech effort limits must use percent_of_rated_load"
+    );
     let driver = match (tables.driver, &tables.feetech) {
         (DriverKind::Simulator, None) => Driver::Simulator,
         (DriverKind::Feetech, Some(settings)) => {
-            check_feetech(tables, settings)?;
+            settings.validate_profile_mapping(
+                &tables.arms,
+                tables.joint_names.len(),
+                tables.gripper.is_some(),
+            )?;
             Driver::Feetech(Box::new(settings.clone()))
         }
         (DriverKind::Feetech, None) => bail!("A Feetech profile needs a [feetech] section"),

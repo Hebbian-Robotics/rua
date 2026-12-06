@@ -102,6 +102,15 @@ pub enum Pacing {
 
 impl Pacing {
     #[must_use]
+    pub fn simulator(real_time: bool) -> Self {
+        if real_time {
+            Self::RepliesAtClockSpeed
+        } else {
+            Self::RepliesAsFastAsPossible
+        }
+    }
+
+    #[must_use]
     pub(crate) fn is_set_by_replies(self) -> bool {
         self != Self::Clock
     }

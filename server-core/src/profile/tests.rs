@@ -413,3 +413,35 @@ fn invalid_inheritance_and_base_poses_are_rejected() {
         assert!(format!("{error:#}").contains(reason), "{error:#}");
     }
 }
+
+#[test]
+fn named_feetech_profiles_require_percent_of_rated_load() {
+    for (unit, accepted) in [("percent_of_rated_load", true), ("newton_metres", false)] {
+        let directory = profiles_with(
+            "named-feetech",
+            &format!(
+                r#"extends = "so101-common"
+name = "named-feetech"
+driver = "backend"
+
+[backends.arm]
+name = "feetech"
+settings = {{}}
+
+[effort]
+unit = "{unit}"
+"#
+            ),
+        );
+        let profile = load_robot_profile(&directory, "named-feetech");
+        if accepted {
+            assert!(profile.is_ok(), "{profile:?}");
+        } else {
+            let error = profile.unwrap_err();
+            assert!(
+                format!("{error:#}")
+                    .contains("Feetech effort limits must use percent_of_rated_load")
+            );
+        }
+    }
+}

@@ -133,6 +133,8 @@ impl<B: ServoBus> Plant for Servos<B> {
     }
 }
 
+pub const FEETECH_BACKEND_NAME: &str = "feetech";
+
 pub type HardwarePlant = GuardedPlant<Servos<SerialBus>>;
 
 pub(crate) fn validate_feetech_bus(
@@ -157,7 +159,7 @@ fn hardware_bus(config: &ControllerConfig) -> anyhow::Result<Cow<'_, FeetechConf
     let backend = config
         .backend
         .as_ref()
-        .filter(|backend| backend.name == "feetech")
+        .filter(|backend| backend.name == FEETECH_BACKEND_NAME)
         .context("This command needs a Feetech backend")?;
     let bus = FeetechConfig::deserialize(&backend.settings).context("Invalid Feetech settings")?;
     validate_feetech_bus(config, &bus)?;

@@ -8,11 +8,13 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::{Link, LinkHandle};
-use hebbian_rua_core::control_loop::{ArmSetup, Report, TrajectoryTracking, run_arms};
+use hebbian_rua_core::control_loop::{
+    ArmSetup, Report, TrajectoryTracking, run_arms, validate_group_frequency, validate_group_pacing,
+};
 use hebbian_rua_core::controller_service::ControllerConnection;
 use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::lease::{LEASE, Lease};
-use hebbian_rua_core::plant::NoPhysicsStandIn;
+use hebbian_rua_core::plant::{NoPhysicsStandIn, Pacing, Plant};
 use hebbian_rua_core::server_api::{self, HttpServer};
 use hebbian_rua_core::sim_plant::SocketPlant;
 use hebbian_rua_server::controller_grpc::connect_controller;
@@ -422,6 +424,7 @@ pub(crate) fn run_configured(
     hardware: bool,
 ) -> anyhow::Result<()> {
     validate_arms(arms)?;
+    validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))?;
     ensure!(
         plant_lag_seconds.is_finite() && plant_lag_seconds > 0.0,
         "--plant-lag-seconds must be positive"
@@ -436,6 +439,10 @@ pub(crate) fn run_configured(
             !hardware && arms.iter().all(uses_simulator),
             "Arms with a sim_plant section cannot share a controller with arms on other plants"
         );
+        validate_group_pacing(arms.iter().filter_map(|arm| {
+            let timing = arm.config.simulator_timeouts()?;
+            Some((arm.name.as_str(), Pacing::simulator(timing.real_time)))
+        }))?;
         let directory = socket_directory
             .context("Arms on a simulator need --socket-directory for their plant sockets")?;
         simulator_setups(
@@ -454,6 +461,11 @@ pub(crate) fn run_configured(
     };
 
     let (mut setups, links): (Vec<_>, Vec<_>) = setups_and_links.into_iter().unzip();
+    validate_group_pacing(
+        setups
+            .iter()
+            .map(|setup| (setup.name.as_str(), setup.plant().pacing())),
+    )?;
     let reports = run_connected(&mut setups, &links, &target, &shutdown_requested)?;
     for ((setup, link), (name, report)) in setups.into_iter().zip(links).zip(&reports) {
         print_timing(name, report, setup.plant().bus_timing());

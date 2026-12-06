@@ -37,7 +37,8 @@ The generated per-arm controller JSON carries that entry as `backend`. The
 same JSON works for a separately launched controller with `--hardware`.
 Existing `driver = "feetech"` profiles still generate `feetech` settings
 and select the Feetech backend. For a named Feetech backend, put the controller
-bus settings under `settings` and use the backend name `feetech`. Named backend
+bus settings under `settings` and use the backend name `feetech`. Feetech
+profiles must use `percent_of_rated_load` for effort limits. Named backend
 profiles use joint limits from the URDF. Ensure they reflect the installed arm.
 
 Report joint positions in radians and velocities in radians per second, in the
@@ -45,6 +46,11 @@ configured arm joint order. Effort feedback must use the same scale as the
 profile's joint effort limits. Validate joint feedback through the existing
 server API before testing powered motion.
 
+
+Arms sharing a controller must use the same control frequency and pacing mode.
+Simulator arms on one controller must agree on whether replies advance simulated
+time at wall-clock speed or as fast as possible. Startup reports incompatible
+arm names and settings before connecting to a simulator.
 
 ## Diagnostic logs
 

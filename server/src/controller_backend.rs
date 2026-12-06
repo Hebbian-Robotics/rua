@@ -7,8 +7,8 @@ use hebbian_rua_core::guard::GuardOutcome;
 use hebbian_rua_core::plant::{NoPhysicsStandIn, Plant};
 use hebbian_rua_core::sim_plant::SocketPlant;
 use hebbian_rua_core::so101::driver::{
-    HardwarePlant, hardware_bus_timing, open_hardware_plant, run_hardware_guard,
-    validate_hardware_config,
+    FEETECH_BACKEND_NAME, HardwarePlant, hardware_bus_timing, open_hardware_plant,
+    run_hardware_guard, validate_hardware_config,
 };
 
 use crate::timing::bus_timing_json;
@@ -42,7 +42,7 @@ pub(crate) struct Backend {
 }
 
 const BACKENDS: &[Backend] = &[Backend {
-    name: "feetech",
+    name: FEETECH_BACKEND_NAME,
     validate: validate_hardware_config,
     open: |config, path| Ok(Box::new(open_hardware_plant(config, path)?)),
     trajectory_tracking: TrajectoryTracking::SlowOnLag,
@@ -54,7 +54,7 @@ pub(crate) fn backend_for(config: &ControllerConfig) -> anyhow::Result<Option<&'
         .backend
         .as_ref()
         .map(|backend| backend.name.as_str())
-        .or_else(|| config.feetech.as_ref().map(|_| "feetech"))
+        .or_else(|| config.feetech.as_ref().map(|_| FEETECH_BACKEND_NAME))
     else {
         return Ok(None);
     };
