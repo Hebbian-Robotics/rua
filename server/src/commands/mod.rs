@@ -28,7 +28,8 @@ pub(crate) enum Command {
     },
     /// Run the motor controller and attach it to a RUA server.
     Controller {
-        #[arg(long = "arm", required = true, value_parser = parse_arm)]
+        /// Use a local arm configuration. With no arm arguments, fetch the assigned configuration over HTTPS.
+        #[arg(long = "arm", value_parser = parse_arm)]
         arms: Vec<(String, PathBuf)>,
         #[arg(long)]
         server_endpoint: String,

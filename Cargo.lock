@@ -1495,6 +1495,7 @@ dependencies = [
  "tonic-prost-build",
  "tracing",
  "tracing-subscriber",
+ "urdf-rs",
  "uuid",
  "which 8.0.6",
 ]
