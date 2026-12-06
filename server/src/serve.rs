@@ -126,7 +126,41 @@ fn apply_camera_overrides(
     }
 }
 
+fn load_remote_controller(
+    arguments: &ServeArguments,
+) -> anyhow::Result<Option<hebbian_rua_server::controller_supervisor::RemoteControllerListener>> {
+    use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
+    let Some(address) = arguments.controller_listen else {
+        return Ok(None);
+    };
+    let certificate = arguments
+        .controller_tls_cert
+        .as_ref()
+        .context("Missing controller TLS certificate")?;
+    let key = arguments
+        .controller_tls_key
+        .as_ref()
+        .context("Missing controller TLS key")?;
+    let credential = std::env::var("RUA_CONTROLLER_CREDENTIAL")
+        .context("Missing provisioned controller credential")?
+        .parse::<uuid::Uuid>()
+        .context("The provisioned controller credential must be a UUID")?;
+    ensure!(
+        credential.get_version() == Some(uuid::Version::Random),
+        "The controller credential must be a randomly generated UUID"
+    );
+    Ok(Some(RemoteControllerListener {
+        address,
+        credential,
+        identity: tonic::transport::Identity::from_pem(
+            std::fs::read(certificate)?,
+            std::fs::read(key)?,
+        ),
+    }))
+}
+
 pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
+    let remote_controller = load_remote_controller(&arguments)?;
     let capabilities = MediaCapabilities::resolve(&web)?;
     web.media_address = Some(arguments.media_address);
     let profile_directory = arguments
@@ -221,12 +255,9 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
             .then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),
     };
     let http_address = &arguments.http_address;
-    run_supervised(
-        &arms,
-        directory,
-        plant,
-        http_address,
-        (web, capabilities),
-        &media,
-    )
+    let controller = remote_controller.map_or(
+        crate::run::ControllerDeployment::Local(plant),
+        crate::run::ControllerDeployment::Remote,
+    );
+    run_supervised(&arms, controller, http_address, (web, capabilities), &media)
 }

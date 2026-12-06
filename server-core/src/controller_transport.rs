@@ -1,5 +1,6 @@
 // INVARIANT: Bind each connection to one controller instance. Never replay requests after disconnect: resolve outstanding work as interrupted or unknown so old commands cannot execute on a replacement.
 
+#[cfg(test)]
 use std::io::{self, Read, Write};
 
 use crate::action_step::PreparedArmAction;
@@ -58,10 +59,10 @@ pub enum ControllerMessage {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ControllerEvent {
-    pub(crate) arm: String,
+    pub arm: String,
     pub event: Box<Event>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) rest_gripper_angle: Option<f64>,
+    pub rest_gripper_angle: Option<f64>,
 }
 
 impl ControllerEvent {
@@ -79,6 +80,7 @@ impl ControllerEvent {
     }
 }
 
+#[cfg(test)]
 #[derive(Deserialize, Serialize)]
 struct ControllerEnvelope {
     instance: ControllerInstanceId,
@@ -86,14 +88,17 @@ struct ControllerEnvelope {
 }
 
 // CONSTRAINT: Bound allocations even when a peer sends an invalid or corrupt length.
+#[cfg(test)]
 const MAXIMUM_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
 // CONSTRAINT: Framed send/receive perform blocking I/O and belong on transport threads, never the motor loop.
+#[cfg(test)]
 pub struct ControllerTransport<Stream> {
     stream: Stream,
     instance: ControllerInstanceId,
 }
 
+#[cfg(test)]
 impl<Stream> ControllerTransport<Stream> {
     #[must_use]
     pub fn new(stream: Stream, instance: ControllerInstanceId) -> Self {
@@ -101,6 +106,7 @@ impl<Stream> ControllerTransport<Stream> {
     }
 }
 
+#[cfg(test)]
 impl<Stream: Write> ControllerTransport<Stream> {
     pub fn send(&mut self, message: ControllerMessage) -> io::Result<()> {
         let body = serde_json::to_vec(&ControllerEnvelope {
@@ -121,6 +127,7 @@ impl<Stream: Write> ControllerTransport<Stream> {
     }
 }
 
+#[cfg(test)]
 impl<Stream: Read> ControllerTransport<Stream> {
     pub fn receive(&mut self) -> io::Result<ControllerMessage> {
         let mut length = [0_u8; 4];

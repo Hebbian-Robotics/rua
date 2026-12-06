@@ -34,6 +34,15 @@ pub(crate) struct ServeArguments {
     /// Serve the server HTTP API and event stream on this address.
     #[arg(long, default_value = "127.0.0.1:8792")]
     pub(crate) http_address: String,
+    /// Accept a separately launched controller at this TLS address.
+    #[arg(long, requires_all = ["controller_tls_cert", "controller_tls_key"])]
+    pub(crate) controller_listen: Option<SocketAddr>,
+    /// PEM certificate chain for the controller listener.
+    #[arg(long, requires = "controller_listen")]
+    pub(crate) controller_tls_cert: Option<PathBuf>,
+    /// PEM private key for the controller listener.
+    #[arg(long, requires = "controller_listen")]
+    pub(crate) controller_tls_key: Option<PathBuf>,
     /// Serve camera snapshots and recordings (`hebbian-rua-media serve`) on this address.
     #[arg(long, default_value = "127.0.0.1:8781")]
     pub(crate) media_address: SocketAddr,

@@ -9,8 +9,9 @@ For Windows setup considerations, see [Windows with WSL2](windows-wsl.md).
 ## Prepare the checkout
 
 Install [uv](https://docs.astral.sh/uv/), the pinned Rust toolchain and, on Ubuntu,
-`build-essential`, `pkg-config`, `libudev-dev` and `mold`. On macOS, install
-Xcode Command Line Tools (`xcode-select --install`) and use the default Apple
+`build-essential`, `pkg-config`, `libudev-dev`, `mold` and `protobuf-compiler`. On macOS, install
+Xcode Command Line Tools (`xcode-select --install`) and `protobuf` from Homebrew,
+and use the default Apple
 Clang compiler. This checkout pins Python in `.python-version` (uv can install
 it) and Rust in `rust-toolchain.toml` (rustup selects it). From the checkout root:
 

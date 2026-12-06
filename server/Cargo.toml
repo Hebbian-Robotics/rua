@@ -9,6 +9,10 @@ description = "Robot-use server and supervised motor controller, with HTTP, reco
 readme = "../server-core/README.md"
 publish = false
 
+[package.metadata.cargo-machete]
+# WHY: The build script generates the Protobuf types and Tonic codecs.
+ignored = ["prost", "tonic-prost", "tonic-prost-build"]
+
 [[bin]]
 name = "hebbian-rua-server"
 path = "src/main.rs"
@@ -36,6 +40,15 @@ signal-hook = { version = "0.4.6", default-features = false }
 server-access = { path = "../server-access" }
 tempfile = "3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+
+h2 = "0.4"
+prost = "0.14"
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots"] }
+tonic-prost = "0.14"
+
+[build-dependencies]
+tonic-prost-build = "0.14"
 
 [dev-dependencies]
 hebbian-rua = { path = "../sdk", default-features = false }

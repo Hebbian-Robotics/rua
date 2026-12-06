@@ -1,14 +1,21 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, ensure};
 use hebbian_rua_core::controller_transport::ControllerInstanceId;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::Server;
 use uuid::Uuid;
+
+use crate::controller_grpc::{
+    ControllerAssignment, ControllerIngress, ServerConnection,
+    wire::controller_link_server::ControllerLinkServer,
+};
 
 const REMEMBERED_REPORTS: usize = 128;
 
@@ -21,14 +28,13 @@ pub enum PlantSelection {
 pub struct ControllerLaunch {
     pub executable: PathBuf,
     pub arms: Vec<(String, PathBuf)>,
-    pub work_directory: PathBuf,
     pub plant: PlantSelection,
 }
 
 pub struct ControllerProcess {
     child: Child,
-    listener: UnixListener,
-    socket_path: PathBuf,
+    accepted: mpsc::Receiver<ServerConnection>,
+    _runtime: tokio::runtime::Runtime,
     instance: Uuid,
     reports: Arc<Mutex<ControllerReports>>,
 }
@@ -96,17 +102,42 @@ impl ControllerProcess {
     pub fn start(configuration: &ControllerLaunch) -> anyhow::Result<Self> {
         ensure!(!configuration.arms.is_empty(), "A controller needs an arm");
         let instance = Uuid::new_v4();
-        let socket_path = configuration
-            .work_directory
-            .join(format!("ctl-{}.sock", instance.simple()));
-        let listener = UnixListener::bind(&socket_path)
-            .with_context(|| format!("Cannot listen on {}", socket_path.display()))?;
+        let credential = Uuid::new_v4().to_string();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let listener = {
+            let _runtime_context = runtime.enter();
+            tokio::net::TcpListener::from_std(listener)?
+        };
+        let (ingress, accepted) = ControllerIngress::new(
+            credential.clone(),
+            ControllerAssignment::LocalLaunch(ControllerInstanceId(*instance.as_bytes())),
+            configuration
+                .arms
+                .iter()
+                .map(|(arm, _)| arm.clone())
+                .collect(),
+        );
+        runtime.spawn(async move {
+            if let Err(error) = Server::builder()
+                .add_service(ControllerLinkServer::new(ingress))
+                .serve_with_incoming(TcpListenerStream::new(listener))
+                .await
+            {
+                tracing::warn!(%error, "Controller listener stopped");
+            }
+        });
         let mut command = Command::new(&configuration.executable);
         command
             .arg("controller")
-            .arg("--server-socket")
-            .arg(&socket_path)
+            .arg("--server-endpoint")
+            .arg(format!("http://{address}"))
+            .env("RUA_CONTROLLER_CREDENTIAL", credential)
             .arg("--server-pid")
             .arg(std::process::id().to_string())
             .arg("--instance")
@@ -128,13 +159,9 @@ impl ControllerProcess {
                 .arg("--plant-lag-seconds")
                 .arg(lag_seconds.to_string()),
         };
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                let _ = std::fs::remove_file(&socket_path);
-                return Err(error).context("Cannot start the motor controller");
-            }
-        };
+        let mut child = command
+            .spawn()
+            .context("Cannot start the motor controller")?;
         let stderr = child
             .stderr
             .take()
@@ -144,8 +171,8 @@ impl ControllerProcess {
         std::thread::spawn(move || read_reports(stderr, &received_reports));
         Ok(Self {
             child,
-            listener,
-            socket_path,
+            accepted,
+            _runtime: runtime,
             instance,
             reports,
         })
@@ -161,16 +188,13 @@ impl ControllerProcess {
         self.child.id()
     }
 
-    pub fn try_accept(&self) -> anyhow::Result<Option<UnixStream>> {
-        match self.listener.accept() {
-            Ok((socket, _)) => {
-                // CONSTRAINT: Accepted sockets inherit the listener's nonblocking mode on
-                // some platforms; controller transport performs blocking reads.
-                socket.set_nonblocking(false)?;
-                Ok(Some(socket))
+    pub fn try_accept(&self) -> anyhow::Result<Option<ServerConnection>> {
+        match self.accepted.try_recv() {
+            Ok(connection) => Ok(Some(connection)),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("Controller listener stopped"))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-            Err(error) => Err(error).context("Cannot accept the controller connection"),
         }
     }
 
@@ -228,17 +252,6 @@ impl ControllerProcess {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut reports.changed).then(|| reports.lines.iter().cloned().collect())
-    }
-
-    #[must_use]
-    pub fn socket_path(&self) -> &Path {
-        &self.socket_path
-    }
-}
-
-impl Drop for ControllerProcess {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.socket_path);
     }
 }
 

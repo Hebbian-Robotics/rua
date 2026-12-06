@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +9,8 @@ use anyhow::{Context, ensure};
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::{Link, LinkHandle};
 use hebbian_rua_core::control_loop::{ArmSetup, Report, TrajectoryTracking, run_arms};
+use hebbian_rua_core::controller_service::ControllerConnection;
+use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::lease::{LEASE, Lease};
 use hebbian_rua_core::plant::{NoPhysicsStandIn, Plant};
 use hebbian_rua_core::server_api::{self, HttpServer};
@@ -16,6 +18,7 @@ use hebbian_rua_core::sim_plant::SocketPlant;
 use hebbian_rua_core::so101::driver::{
     HardwarePlant, hardware_bus_timing, open_hardware_plant, validate_hardware_config,
 };
+use hebbian_rua_server::controller_grpc::connect_controller;
 use hebbian_rua_server::controller_process::{ControllerLaunch, PlantSelection};
 use hebbian_rua_server::controller_supervisor;
 use hebbian_rua_server::run_telemetry::{self, LiveRunStore};
@@ -153,10 +156,45 @@ fn validate_arms(arms: &[ConfiguredArm]) -> anyhow::Result<()> {
     hebbian_rua_core::profile::validate_arm_names(arms.iter().map(|arm| arm.name.as_str()))
 }
 
+pub(crate) enum ControllerDeployment {
+    Local(PlantSelection),
+    Remote(controller_supervisor::RemoteControllerListener),
+}
+
+impl ControllerDeployment {
+    fn start(
+        self,
+        arms: Vec<(String, PathBuf)>,
+        session: hebbian_rua_core::controller_bridge::ServerSession,
+        links: BTreeMap<String, Arc<Link>>,
+        lease: Arc<Lease>,
+        shutdown: Arc<AtomicBool>,
+    ) -> anyhow::Result<(
+        controller_supervisor::ControllerSupervisor,
+        std::thread::JoinHandle<()>,
+    )> {
+        match self {
+            Self::Local(plant) => Ok(controller_supervisor::start(
+                ControllerLaunch {
+                    executable: hebbian_rua_core::running_executable_for_child()?,
+                    arms,
+                    plant,
+                },
+                session,
+                links,
+                lease,
+                shutdown,
+            )),
+            Self::Remote(configuration) => {
+                controller_supervisor::start_remote(configuration, session, links, lease, shutdown)
+            }
+        }
+    }
+}
+
 pub(crate) fn run_supervised(
     arms: &[ConfiguredArm],
-    directory: &Path,
-    plant: PlantSelection,
+    controller: ControllerDeployment,
     http_address: &str,
     (web, capabilities): (WebSettings, web::MediaCapabilities),
     media: &crate::media::MediaPlan,
@@ -175,19 +213,13 @@ pub(crate) fn run_supervised(
         controller_arms.push((arm.name.as_str().to_owned(), arm.config_path.clone()));
     }
     let session = hebbian_rua_core::controller_bridge::ServerSession::new(handoffs);
-    let launch = ControllerLaunch {
-        executable: hebbian_rua_core::running_executable_for_child()?,
-        arms: controller_arms,
-        work_directory: directory.to_path_buf(),
-        plant,
-    };
-    let (supervisor, supervisor_thread) = controller_supervisor::start(
-        launch,
+    let (supervisor, supervisor_thread) = controller.start(
+        controller_arms,
         session,
         links.clone(),
-        Arc::clone(&lease),
+        lease,
         Arc::clone(&shutdown_requested),
-    );
+    )?;
     let directories = server_api::controller_trace_directories(
         arms.iter().map(|arm| (arm.name.as_str(), &arm.config)),
     );
@@ -263,32 +295,75 @@ pub(crate) fn run_supervised(
     Ok(())
 }
 
+struct ControllerTarget {
+    endpoint: tonic::transport::Endpoint,
+    credential: String,
+    instance: ControllerInstanceId,
+}
+
+impl ControllerTarget {
+    fn parse(endpoint: &str, instance: uuid::Uuid) -> anyhow::Result<Self> {
+        use tonic::transport::{ClientTlsConfig, Endpoint};
+
+        let endpoint = Endpoint::from_shared(endpoint.to_owned())?;
+        let endpoint = match endpoint.uri().scheme_str() {
+            Some("https") => endpoint.tls_config(ClientTlsConfig::new().with_native_roots())?,
+            Some("http")
+                if endpoint
+                    .uri()
+                    .host()
+                    .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+                    .is_some_and(|address| address.is_loopback()) =>
+            {
+                endpoint
+            }
+            _ => anyhow::bail!("Controller endpoint must use HTTPS or a loopback IP"),
+        };
+        let credential =
+            std::env::var("RUA_CONTROLLER_CREDENTIAL").context("Missing controller credential")?;
+        ensure!(!credential.is_empty(), "Empty controller credential");
+        Ok(Self {
+            endpoint,
+            credential,
+            instance: ControllerInstanceId(*instance.as_bytes()),
+        })
+    }
+}
+
 fn run_connected<P: Plant>(
     setups: &mut [ArmSetup<P>],
     links: &[Link],
-    socket_path: &Path,
-    instance: uuid::Uuid,
+    target: &ControllerTarget,
     shutdown_requested: &Arc<AtomicBool>,
     verify_torque: bool,
 ) -> anyhow::Result<Vec<(String, Report)>> {
     for setup in setups.iter_mut() {
         setup.verify_disabled(verify_torque)?;
     }
-    let socket =
-        UnixStream::connect(socket_path).context("Cannot connect to the supervising server")?;
-    let stop_socket = socket.try_clone()?;
     let arms: BTreeMap<String, LinkHandle> = setups
         .iter()
         .zip(links)
         .map(|(setup, link)| (setup.name.clone(), link.handle()))
         .collect();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let instance = target.instance;
+    let socket = runtime.block_on(connect_controller(
+        target.endpoint.clone(),
+        &target.credential,
+        instance,
+        arms.keys().cloned().collect(),
+    ))?;
+    let stop_socket = socket.duplicate()?;
     let shutting_down = Arc::new(AtomicBool::new(false));
     let service_shutting_down = Arc::clone(&shutting_down);
     let service_shutdown_requested = Arc::clone(shutdown_requested);
     let service = std::thread::spawn(move || {
         let result = hebbian_rua_core::controller_service::serve_controller(
             socket,
-            hebbian_rua_core::controller_transport::ControllerInstanceId(*instance.as_bytes()),
+            instance,
             &arms,
             &service_shutdown_requested,
         );
@@ -303,15 +378,14 @@ fn run_connected<P: Plant>(
     });
     let reports = run_arms(setups, None, shutdown_requested);
     shutting_down.store(true, Ordering::Release);
-    let _ = stop_socket.shutdown(std::net::Shutdown::Both);
+    let _ = stop_socket.close();
     let _ = service.join();
     Ok(reports)
 }
 
 fn run_setups<P: Plant>(
     setups_and_links: Vec<(ArmSetup<P>, Link)>,
-    server_socket: &Path,
-    instance: uuid::Uuid,
+    target: &ControllerTarget,
     shutdown_requested: &Arc<AtomicBool>,
     hardware: bool,
     trajectory_tracking: TrajectoryTracking,
@@ -321,14 +395,7 @@ fn run_setups<P: Plant>(
         .into_iter()
         .map(|(setup, link)| (setup.with_trajectory_tracking(trajectory_tracking), link))
         .unzip();
-    let reports = run_connected(
-        &mut setups,
-        &links,
-        server_socket,
-        instance,
-        shutdown_requested,
-        hardware,
-    )?;
+    let reports = run_connected(&mut setups, &links, target, shutdown_requested, hardware)?;
     for ((setup, link), (name, report)) in setups.into_iter().zip(links).zip(&reports) {
         print_timing(name, report, bus_timing(setup.plant()));
         link.close();
@@ -379,14 +446,16 @@ fn trajectory_tracking_for(plant: &PlantSelection) -> TrajectoryTracking {
 
 pub(crate) fn run_configured(
     arms: &[ConfiguredArm],
-    server_socket: &Path,
-    server_pid: u32,
-    instance: uuid::Uuid,
+    server_endpoint: &str,
+    server_pid: Option<u32>,
+    instance: Option<uuid::Uuid>,
     socket_directory: Option<PathBuf>,
     plant_lag_seconds: f64,
     hardware: bool,
 ) -> anyhow::Result<()> {
     validate_arms(arms)?;
+    let target =
+        ControllerTarget::parse(server_endpoint, instance.unwrap_or_else(uuid::Uuid::new_v4))?;
     let plant = select_plant(arms, socket_directory, plant_lag_seconds, hardware)?;
     let shutdown_requested = shutdown_flag()?;
     let control = Arc::new(Lease::new(LEASE));
@@ -394,8 +463,7 @@ pub(crate) fn run_configured(
     match plant {
         PlantSelection::Servos => run_setups(
             hardware_setups(arms, &control)?,
-            server_socket,
-            instance,
+            &target,
             &shutdown_requested,
             true,
             trajectory_tracking,
@@ -407,12 +475,11 @@ pub(crate) fn run_configured(
                 &socket_directory,
                 || {
                     shutdown_requested.load(Ordering::Acquire)
-                        || std::os::unix::process::parent_id() != server_pid
+                        || server_pid.is_some_and(|pid| std::os::unix::process::parent_id() != pid)
                 },
                 &control,
             )?,
-            server_socket,
-            instance,
+            &target,
             &shutdown_requested,
             false,
             trajectory_tracking,
@@ -420,8 +487,7 @@ pub(crate) fn run_configured(
         ),
         PlantSelection::NoPhysicsStandIn { lag_seconds } => run_setups(
             no_physics_setups(arms, lag_seconds, &control),
-            server_socket,
-            instance,
+            &target,
             &shutdown_requested,
             false,
             trajectory_tracking,
