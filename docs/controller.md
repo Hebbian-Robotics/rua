@@ -70,14 +70,31 @@ post `{"supported": true}` to `/controllers/{group}/reconnect`.
 
 ## Adding an arm backend
 
-Implement [`Plant`](../server-core/src/plant.rs) and register the adapter in
-[`controller_backend.rs`](../server/src/controller_backend.rs). The entry
-owns backend-specific validation, constructs the plant, and sets its tracking
-policy. Configuration checks and hardware startup use the same validator, and
-startup validates every arm before opening a device. Supply the guard entry point for a powered
-plant. A powered plant must confirm torque is off before startup and wire its
-guard into the plant lifecycle. For an observation-only plant, keep torque off
-during initialization and reject enable and motion writes.
+Register the backend in [`controller_backend.rs`](../server/src/controller_backend.rs).
+The registry owns backend-specific validation, and startup validates each arm
+before opening a device.
+
+- For feedback only, implement [`ObservationSource`](../server-core/src/plant.rs)
+  and register an `ObservationOnly` backend. Open the device using read-only
+  operations. The controller wraps the source and refuses enable and actuator
+  commands. The adapter supplies feedback and has no actuator command methods.
+- For powered operation, implement `Plant`, choose a tracking policy, and
+  provide an independent guard. The plant must confirm torque is off before
+  startup and wire its guard into the plant lifecycle.
+
+The [fixed feedback adapter](../server/src/controller_backend/fixed_feedback.rs)
+is a runnable example that uses no hardware. Its deployment mode is
+`hardware` because that mode selects a registered backend. Run it from a
+prepared source checkout.
+
+```sh
+uv run cargo run --locked -p hebbian-rua-server -- serve \
+  --config examples/observation_only/server.json --local-only-no-remote-cameras
+```
+
+Inspect `GET /state` for the configured joint values under
+`arms[].measured_joints`. An enable request for this arm fails with an
+observation-only error.
 
 Use an explicit robot profile with the URDF, driven joint names in feedback
 order, and motion and effort limits. A profile can select a backend for each

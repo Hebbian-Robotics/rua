@@ -532,7 +532,6 @@ fn launch_grouped_server(
     directory: &Path,
 ) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
     let server_config = directory.join("server.json");
-    let work_directory = directory.join("work");
     std::fs::write(
         directory.join("right.toml"),
         "extends = \"so101-sim-only-no-real-arm\"\n[control]\nfrequency_hertz = 25\n",
@@ -550,14 +549,22 @@ fn launch_grouped_server(
             }
         }))?,
     )?;
+    launch_server(root, directory, &server_config)
+}
+
+fn launch_server(
+    root: &Path,
+    directory: &Path,
+    server_config: &Path,
+) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
     let server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
         .current_dir(root)
         .args(["serve", "--profile-directory"])
         .arg(root.join("profiles"))
         .arg("--config")
-        .arg(&server_config)
+        .arg(server_config)
         .arg("--work-directory")
-        .arg(&work_directory)
+        .arg(directory.join("work"))
         .arg("--trace-directory")
         .arg(directory.join("traces"))
         .arg("--recordings-directory")
@@ -623,4 +630,86 @@ async fn run_grouped_test_simulator(
             command.clear();
         }
     }))
+}
+
+#[tokio::test]
+async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
+-> Result<(), Box<dyn std::error::Error>> {
+    use hebbian_rua::RuaClient;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let temporary = tempfile::tempdir()?;
+    let example = root.join("examples/observation_only/server.json");
+    let mut server = launch_server(root, temporary.path(), &example)?;
+    let mut output = BufReader::new(server.stderr.take().ok_or("no stderr")?).lines();
+    let exercise = async {
+        let address = loop {
+            let line = output
+                .next_line()
+                .await?
+                .ok_or("server exited before binding")?;
+            if let Some(address) = line.strip_prefix("HTTP on ") {
+                break address.to_owned();
+            }
+        };
+        let _output = tokio::spawn(async move {
+            while output.next_line().await.is_ok_and(|line| line.is_some()) {}
+        });
+        let client = RuaClient::connect(&address).await?;
+        let initial = loop {
+            let state = client.get_state().await?;
+            if let Some(arm) = state
+                .arms
+                .into_iter()
+                .find(|arm| arm.sampled_unix_nano.is_some())
+            {
+                break arm;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(initial.mode, ArmMode::Disabled);
+        assert_eq!(initial.measured_joints, [0.1, -0.4, 0.5, 0.0, 0.0]);
+        let lease = client
+            .acquire_lease(hebbian_rua::LeaseRequest::new(
+                hebbian_contracts::LeaseHolder::Agent,
+                "observe test arm",
+            ))
+            .await?;
+        let refusal = client.enable("arm").await.unwrap_err();
+        assert!(
+            refusal.to_string().contains("observation-only"),
+            "{refusal}"
+        );
+        let motion = lease
+            .move_to_joints("arm", vec![0.2, -0.4, 0.5, 0.0, 0.0], None)
+            .await;
+        assert!(
+            matches!(
+                motion,
+                Err(hebbian_rua::Error::Refused {
+                    reason: hebbian_contracts::RejectionReason::NotEnabled,
+                    ..
+                })
+            ),
+            "{motion:?}"
+        );
+        let state = client.get_state().await?;
+        let arm = &state.arms[0];
+        assert_eq!(arm.mode, ArmMode::Disabled);
+        assert_eq!(arm.measured_joints, initial.measured_joints);
+        drop(lease);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(10), exercise).await;
+    if let Some(pid) = server.id() {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(i32::try_from(pid)?),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    }
+    let status = tokio::time::timeout(Duration::from_secs(8), server.wait()).await??;
+    result??;
+    assert!(status.success(), "server exited with {status}");
+    Ok(())
 }

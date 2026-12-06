@@ -143,13 +143,14 @@ fn hardware_setups(
     arms.iter()
         .zip(backends)
         .map(|(arm, backend)| {
-            let plant = (backend.open)(&arm.config, &arm.config_path)
+            let plant = backend
+                .open(&arm.config, &arm.config_path)
                 .with_context(|| format!("Arm {} hardware", arm.name.as_str()))?;
             arm_setup(
                 arm,
                 plant,
                 backend.trajectory_tracking,
-                backend.guard.is_some(),
+                backend.is_powered(),
                 control,
             )
         })
