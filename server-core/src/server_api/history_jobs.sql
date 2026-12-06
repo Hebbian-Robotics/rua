@@ -32,6 +32,6 @@ WHERE (?1 IS NULL OR EXISTS (
             AND json_extract(matching_model.payload, '$.event.model') = ?3
       ))
   AND (NOT ?4 OR rejection IS NOT NULL OR phase ->> '$.state' = 'stopped'
-       OR (phase ->> '$.state' = 'running' AND server_instance_id <> ?7))
+       OR (server_instance_id <> ?7 AND (phase IS NULL OR phase ->> '$.state' = 'running')))
 ORDER BY length(submitted_unix_nano) DESC, submitted_unix_nano DESC, run_id DESC
 LIMIT ?6
