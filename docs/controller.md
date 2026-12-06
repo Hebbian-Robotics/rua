@@ -45,9 +45,27 @@ The local deployment modes are `hardware`, `simulator`, and `stand_in`.
 For a separately launched controller, use `remote` with `address`,
 `tls_certificate`, `tls_key`, and `credential_env`. Give each remote group
 its own listen address and random UUID credential. Set `credential_env` to
-the name of the server environment variable holding that credential. Launch
-the controller with the assigned arm names and their generated JSON files.
-Set the controller's `RUA_CONTROLLER_CREDENTIAL` to the same credential.
+the name of the server environment variable holding that credential.
+
+For automatic Feetech setup, add `usb_serials` to the remote deployment.
+It maps assigned arm names to the serials printed by `hebbian-rua-server
+so101-discover`. For example, `"usb_serials": {"left": "ARM_A"}` assigns
+adapter `ARM_A` to the `left` arm. The server must have the arm's calibration
+and model assets. On the arm computer, set `RUA_CONTROLLER_CREDENTIAL` to the
+group's credential and run:
+
+```sh
+hebbian-rua-server controller --server-endpoint https://station.example.com:8793
+```
+
+The controller fetches its arm configuration and models over the authenticated
+TLS connection, matches each configured USB serial, and uses the local device
+path. It must still receive fresh disabled feedback before the server grants
+motion authority. Keep the model meshes under the URDF directory. The transfer
+supports self-contained ONNX policy files and is limited to 32 MiB per group.
+
+For manual setup and other hardware backends, pass the assigned arm names and
+local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.
 
 Set `cameras` and `usb_cameras` at the top level to configure named camera
 sources. An arm entry can set `policy_onnx` to a local ONNX file. For a simulated

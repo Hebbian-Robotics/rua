@@ -47,7 +47,8 @@ separate from participant API keys. Use a TLS certificate the arm computer trust
         "address": "0.0.0.0:8793",
         "credential_env": "RUA_CONTROLLER_CREDENTIAL",
         "tls_certificate": "fullchain.pem",
-        "tls_key": "private-key.pem"
+        "tls_key": "private-key.pem",
+        "usb_serials": { "arm": "ARM_A" }
       }
     }
   }
@@ -58,16 +59,16 @@ separate from participant API keys. Use a TLS certificate the arm computer trust
 hebbian-rua-server serve --config /path/to/server.json --work-directory /path/to/work
 ```
 
-Copy each assigned arm's generated JSON file and its referenced robot model
-assets to the controller host. Preserve the model's directory layout and set
-`urdf` and, when present, `policy.onnx` in the copied JSON to the controller
-host's paths. Verify the serial device points to the attached adapter. Start
-the controller with the same arm names as in the server configuration.
+Replace `ARM_A` with the USB servo adapter's serial. On the arm computer,
+set the group credential and start the controller.
 
 ```sh
-hebbian-rua-server controller --server-endpoint https://controller.example.com:8793 \
-  --hardware --arm arm=/path/to/arm.json
+hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
 ```
+
+The controller downloads its configuration and model assets, then matches the
+USB adapter by serial. See [controller configuration](controller.md#configuring-the-server)
+for manual setup and supported model files.
 
 The controller initiates the connection, so it needs outbound TCP access to the
 TLS listener. The public HTTP API and team routing still use their existing

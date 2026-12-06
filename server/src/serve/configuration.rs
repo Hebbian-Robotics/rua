@@ -61,6 +61,8 @@ enum DeploymentConfiguration {
     Remote {
         address: SocketAddr,
         credential_env: String,
+        #[serde(default)]
+        usb_serials: BTreeMap<String, String>,
         tls_certificate: PathBuf,
         tls_key: PathBuf,
     },
@@ -83,6 +85,7 @@ impl DeploymentConfiguration {
             Self::Remote {
                 address,
                 credential_env,
+                usb_serials,
                 tls_certificate,
                 tls_key,
             } => {
@@ -97,6 +100,7 @@ impl DeploymentConfiguration {
                 return Ok(ControllerDeployment::Remote(RemoteControllerListener {
                     address,
                     credential,
+                    usb_serials,
                     identity: tonic::transport::Identity::from_pem(
                         std::fs::read(config_directory.join(tls_certificate))?,
                         std::fs::read(config_directory.join(tls_key))?,
@@ -154,6 +158,21 @@ impl ServerConfiguration {
                 !group.arms.is_empty(),
                 "Controller {controller} has no arms"
             );
+            if let DeploymentConfiguration::Remote { usb_serials, .. } = &group.deployment {
+                let mut serials = BTreeSet::new();
+                for (arm, serial) in usb_serials {
+                    ensure!(
+                        group.arms.contains(arm),
+                        "Controller {controller} assigns a USB serial to unknown arm {arm}"
+                    );
+                    let serial =
+                        hebbian_rua_core::so101::discovery::ControllerSerial::parse(serial)?;
+                    ensure!(
+                        serials.insert(serial),
+                        "Controller {controller} assigns the same USB serial twice"
+                    );
+                }
+            }
             for arm in &group.arms {
                 ensure!(
                     self.arms.contains_key(arm),

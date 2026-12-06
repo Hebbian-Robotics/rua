@@ -225,6 +225,7 @@ impl ControllerDeployment {
             Self::Remote(configuration) => controller_supervisor::start_remote(
                 group,
                 configuration,
+                arms,
                 session,
                 links,
                 lease,
@@ -410,6 +411,7 @@ struct ControllerTarget {
     endpoint: tonic::transport::Endpoint,
     credential: String,
     instance: ControllerInstanceId,
+    configuration_id: Option<uuid::Uuid>,
 }
 
 impl ControllerTarget {
@@ -437,6 +439,7 @@ impl ControllerTarget {
             endpoint,
             credential,
             instance: ControllerInstanceId(*instance.as_bytes()),
+            configuration_id: None,
         })
     }
 }
@@ -462,6 +465,7 @@ fn run_connected(
         &target.credential,
         instance,
         arms.keys().cloned().collect(),
+        target.configuration_id,
     ))?;
     let stop_socket = socket.duplicate()?;
     let shutting_down = Arc::new(AtomicBool::new(false));
@@ -491,7 +495,7 @@ fn run_connected(
 }
 
 pub(crate) fn run_configured(
-    arms: &[ConfiguredArm],
+    arm_arguments: &[(String, PathBuf)],
     server_endpoint: &str,
     server_pid: Option<u32>,
     instance: Option<uuid::Uuid>,
@@ -499,14 +503,39 @@ pub(crate) fn run_configured(
     plant_lag_seconds: f64,
     hardware: bool,
 ) -> anyhow::Result<()> {
-    validate_arms(arms)?;
-    validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))?;
     ensure!(
         plant_lag_seconds.is_finite() && plant_lag_seconds > 0.0,
         "--plant-lag-seconds must be positive"
     );
-    let target =
+    let mut target =
         ControllerTarget::parse(server_endpoint, instance.unwrap_or_else(uuid::Uuid::new_v4))?;
+    let downloaded = if arm_arguments.is_empty() {
+        ensure!(
+            target.endpoint.uri().scheme_str() == Some("https"),
+            "Fetching arm configuration requires HTTPS"
+        );
+        Some(crate::controller_setup::download_arms(
+            &target.endpoint,
+            &target.credential,
+        )?)
+    } else {
+        None
+    };
+    target.configuration_id = downloaded.as_ref().map(|bundle| bundle.id);
+    let arms = load_arms(
+        downloaded
+            .as_ref()
+            .map_or(arm_arguments, |bundle| bundle.arms.as_slice()),
+    )?;
+    let hardware = hardware
+        || downloaded.is_some()
+            && arms.iter().any(|arm| {
+                let input = arm.config.clone().into_input();
+                input.feetech.is_some() || input.backend.is_some()
+            });
+    let arms = arms.as_slice();
+    validate_arms(arms)?;
+    validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))?;
     let shutdown_requested = shutdown_flag()?;
     let control = Arc::new(Lease::new(LEASE));
     let uses_simulator = |arm: &ConfiguredArm| arm.config.simulator_timeouts().is_some();

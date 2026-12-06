@@ -37,7 +37,7 @@ fn main() -> anyhow::Result<()> {
             plant_lag_seconds,
             hardware,
         } => run::run_configured(
-            &run::load_arms(&arms)?,
+            &arms,
             &server_endpoint,
             server_pid,
             instance,

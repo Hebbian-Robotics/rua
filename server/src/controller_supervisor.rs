@@ -283,11 +283,13 @@ pub struct RemoteControllerListener {
     pub address: std::net::SocketAddr,
     pub credential: uuid::Uuid,
     pub identity: tonic::transport::Identity,
+    pub usb_serials: BTreeMap<String, String>,
 }
 
 pub fn start_remote(
     group: Arc<str>,
     configuration: RemoteControllerListener,
+    arms: Vec<(String, std::path::PathBuf)>,
     mut session: ServerSession,
     links: BTreeMap<String, Arc<Link>>,
     lease: Arc<Lease>,
@@ -314,6 +316,11 @@ pub fn start_remote(
         ControllerAssignment::Provisioned,
         links.keys().cloned().collect(),
     );
+    let ingress = ingress.with_configuration(crate::controller_bootstrap::PublishedConfiguration {
+        arms,
+        usb_serials: configuration.usb_serials,
+        id: uuid::Uuid::new_v4(),
+    });
     let mut server =
         Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
     let (wake_worker, _) = mpsc::channel();
@@ -333,7 +340,11 @@ pub fn start_remote(
     let thread = thread::spawn(move || {
         let listener = runtime.spawn(async move {
             if let Err(error) = server
-                .add_service(ControllerLinkServer::new(ingress))
+                .add_service(
+                    ControllerLinkServer::new(ingress).max_encoding_message_size(
+                        crate::controller_bootstrap::CONFIGURATION_LIMIT,
+                    ),
+                )
                 .serve_with_incoming(TcpListenerStream::new(listener))
                 .await
             {
