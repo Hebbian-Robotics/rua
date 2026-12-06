@@ -235,6 +235,9 @@ impl ServerHttpState {
             .arms()
             .ok_or_else(|| anyhow::anyhow!("Robot arms are not ready"))?;
         let targets = self.compilation_targets().map_err(anyhow::Error::msg)?;
+        if let Err(diagnostic) = crate::compiler::validate_job_step_limit(&source) {
+            return Ok(JobCompilation::Rejected(diagnostic));
+        }
         for (step_index, step) in source.steps.iter().enumerate() {
             let mut links = step
                 .arms

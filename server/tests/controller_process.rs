@@ -420,7 +420,7 @@ async fn verify_grouped_server_job(
     http: &reqwest::Client,
     address: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use hebbian_contracts::{ArmCommand, CompilationOutcome, Job, JobRunPhase, JobStep};
+    use hebbian_contracts::{ArmCommand, Job, JobRunPhase, JobStep};
 
     let grouped_move = hebbian_contracts::MoveArmsCommand {
         goals: ["left", "right"]
@@ -470,17 +470,7 @@ async fn verify_grouped_server_job(
     invalid_job.steps[1]
         .arms
         .insert("left".into(), right_action);
-    let compilation = http
-        .post(format!("{address}/jobs/compile"))
-        .json(&invalid_job)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<CompilationOutcome>()
-        .await?;
-    let CompilationOutcome::Rejected { diagnostics } = compilation else {
-        return Err("the compiler accepted a synchronized step across controllers".into());
-    };
+    let diagnostics = compile_job_diagnostics(http, address, &invalid_job).await?;
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].step, Some(1));
     assert_eq!(diagnostics[0].arm.as_deref(), Some("right"));
@@ -500,6 +490,23 @@ async fn verify_grouped_server_job(
             .contains("must use arms on one controller")
     );
 
+    let mut oversized_job = job.clone();
+    oversized_job
+        .steps
+        .resize(1025, oversized_job.steps[0].clone());
+    let right_action = job.steps[1].arms["right"].clone();
+    oversized_job.steps[1024]
+        .arms
+        .insert("left".into(), right_action);
+    let diagnostics = compile_job_diagnostics(http, address, &oversized_job).await?;
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].step, None);
+    assert_eq!(diagnostics[0].arm, None);
+    assert_eq!(
+        diagnostics[0].detail,
+        "A job may contain at most 1024 steps"
+    );
+
     let run = lease
         .run_job(
             job,
@@ -515,6 +522,27 @@ async fn verify_grouped_server_job(
     assert_eq!(run.steps[1][0].arm, "right");
     client.disable("left").await?;
     Ok(())
+}
+
+async fn compile_job_diagnostics(
+    http: &reqwest::Client,
+    address: &str,
+    job: &hebbian_contracts::Job,
+) -> Result<Vec<hebbian_contracts::CompilationDiagnostic>, Box<dyn std::error::Error>> {
+    use hebbian_contracts::CompilationOutcome;
+
+    let outcome = http
+        .post(format!("{address}/jobs/compile"))
+        .json(job)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<CompilationOutcome>()
+        .await?;
+    let CompilationOutcome::Rejected { diagnostics } = outcome else {
+        return Err("the compiler accepted an invalid job".into());
+    };
+    Ok(diagnostics)
 }
 
 fn launch_grouped_server(
