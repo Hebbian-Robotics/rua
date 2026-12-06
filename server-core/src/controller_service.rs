@@ -730,7 +730,7 @@ mod tests {
         let feedback_deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let sample = server_handle
-                .wait_for_sample(Duration::from_millis(10))
+                .wait_for_fresh_sample(Duration::from_millis(10))
                 .unwrap();
             if sample.mode == hebbian_contracts::ArmMode::Holding {
                 assert_eq!(sample.rest_gripper_angle, Some(0.4));
