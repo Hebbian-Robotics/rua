@@ -5,11 +5,12 @@
 mod routes;
 
 use hebbian_contracts::MediaStatusReport;
-use reqwest::{Method, Response, Url};
+use reqwest::{Method, Response};
 use serde::Serialize;
 
 use super::RuaClient;
 use crate::error::{Error, Result};
+use crate::transport::endpoint;
 
 /// One JPEG frame and when it was captured.
 #[derive(Debug, Clone)]
@@ -20,16 +21,6 @@ pub struct CameraJpeg {
 }
 
 const CAPTURED_AT_HEADER: &str = "X-Captured-At-Unix-Ns";
-
-pub(crate) fn endpoint(base: &str, segments: &[&str]) -> Result<Url> {
-    let mut url =
-        Url::parse(base).map_err(|error| Error::Connection(format!("{base}: {error}")))?;
-    url.path_segments_mut()
-        .map_err(|()| Error::Connection(format!("{base} cannot be a base URL")))?
-        .pop_if_empty()
-        .extend(segments);
-    Ok(url)
-}
 
 async fn checked(response: Response) -> Result<Response> {
     let status = response.status();

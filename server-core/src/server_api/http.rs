@@ -11,7 +11,7 @@ use async_compression::tokio::bufread::GzipEncoder;
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
+use axum::extract::{Path as UrlPath, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -28,7 +28,9 @@ use super::admission::AdmissionClosed;
 use super::command_service::{
     self, CancellationFailure, SubmissionFailure, lease_refusal, lease_unavailable,
 };
-use super::http_state::{SHUTTING_DOWN, ServerHttpState, SnapshotSubscription};
+use super::http_state::{
+    CameraInventorySource, SHUTTING_DOWN, ServerHttpState, SnapshotSubscription,
+};
 use super::parse_operation_id;
 use super::submissions::{
     OperationId, RequestReservation, SubmissionCompletion, TerminalMotion, wait_for_outcome,
@@ -43,13 +45,6 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 struct Health {
     status: &'static str,
 }
-
-pub type CameraInventorySource = Arc<
-    dyn Fn() -> std::pin::Pin<
-            Box<dyn Future<Output = Option<Vec<hebbian_contracts::CameraListing>>> + Send>,
-        > + Send
-        + Sync,
->;
 
 pub struct HttpServer {
     server_state: Arc<ServerHttpState>,
@@ -206,6 +201,10 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         ));
     Router::new()
         .merge(admission_routes)
+        .merge(super::history_http::routes(
+            Arc::clone(&server_state.job_history),
+            server_state.instance_id.clone(),
+        ))
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
         .route(
             "/model/{arm}/{*asset}",
@@ -215,20 +214,6 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/events", get(stream_events))
         .route("/run/events", post(record_run_event))
         .route("/run/spans", post(record_run_spans))
-        .route(
-            "/history/events",
-            post(super::history_http::record_agent_event)
-                .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
-        )
-        .route(
-            "/history/tasks/{id}/events/{after}",
-            get(super::history_http::read_task_events),
-        )
-        .route("/history/search", post(super::history_http::search_history))
-        .route(
-            "/history/changes",
-            get(super::history_http::stream_history_changes),
-        )
         .route("/operations/{id}/cancel", post(cancel_operation))
         .route("/traces", get(list_traces))
         .route("/traces/{id}", get(download_trace))

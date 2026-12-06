@@ -178,7 +178,10 @@ pub(crate) fn disable_arm(config_path: &Path) -> anyhow::Result<()> {
 }
 
 pub(crate) fn check_config(config_path: &Path) -> anyhow::Result<()> {
-    load_config(config_path).map(drop)
+    let config = load_config(config_path)?;
+    crate::controller_backend::backend_for(&config)
+        .with_context(|| format!("Invalid config {}", config_path.display()))
+        .map(drop)
 }
 
 pub(crate) fn print_profile_config(
@@ -204,6 +207,9 @@ pub(crate) fn print_profile_config(
         joint_limits,
         &profile::lerobot_calibration_root(),
     )?;
+    if config.feetech.is_some() {
+        crate::controller_backend::backend_for(&config)?;
+    }
     println!("{}", serde_json::to_string_pretty(&config)?);
     Ok(())
 }

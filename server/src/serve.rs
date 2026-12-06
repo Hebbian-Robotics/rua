@@ -4,7 +4,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use hebbian_rua_core::config::{ControllerConfig, SimPlantConfig};
+use hebbian_rua_core::config::{ControllerConfig, ControllerConfigInput, SimPlantConfig};
 use hebbian_rua_core::profile::{self, Driver, JointLimitSource};
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::web::{MediaCapabilities, WebSettings};
@@ -159,6 +159,27 @@ fn load_remote_controller(
     }))
 }
 
+fn write_arm_config(
+    directory: &Path,
+    arm: &str,
+    input: ControllerConfigInput,
+    uses_local_hardware: bool,
+) -> anyhow::Result<ConfiguredArm> {
+    let config = ControllerConfig::try_from(input)
+        .with_context(|| format!("Invalid config for arm {arm}"))?;
+    if uses_local_hardware || config.feetech.is_some() {
+        crate::controller_backend::backend_for(&config)
+            .with_context(|| format!("Invalid config for arm {arm}"))?;
+    }
+    let config_path = directory.join(format!("{arm}.json"));
+    write_config(&config_path, &config)?;
+    Ok(ConfiguredArm {
+        name: arm.parse()?,
+        config,
+        config_path,
+    })
+}
+
 pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
     let remote_controller = load_remote_controller(&arguments)?;
     let capabilities = MediaCapabilities::resolve(&web)?;
@@ -190,6 +211,7 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
     } else {
         PlantSelection::ConfiguredHardware
     };
+    let uses_local_hardware = uses_hardware && remote_controller.is_none();
     let limit_source = if uses_hardware {
         JointLimitSource::Calibration
     } else {
@@ -228,15 +250,12 @@ pub(crate) fn serve(arguments: ServeArguments, mut web: WebSettings) -> anyhow::
         if let Some(trace_directory) = &arguments.trace_directory {
             config.trace_directory = trace_directory.to_string_lossy().into_owned();
         }
-        let config = ControllerConfig::try_from(config)
-            .with_context(|| format!("Invalid config for arm {arm}"))?;
-        let config_path = directory.join(format!("{arm}.json"));
-        write_config(&config_path, &config)?;
-        arms.push(ConfiguredArm {
-            name: arm.parse()?,
+        arms.push(write_arm_config(
+            directory,
+            &arm,
             config,
-            config_path,
-        });
+            uses_local_hardware,
+        )?);
     }
     if uses_simulator {
         publish_simulator_arms(directory, &arms)?;
