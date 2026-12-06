@@ -10,9 +10,11 @@ Measure on the deployed host under representative load.
 - [Hardware operation](hardware.md)
 - [Simulator adapter contract](simulators.md)
 
-## Running multiple controllers from one server
+## Configuring the server
 
-Pass a JSON file with `serve --server-config server.json`. Each arm references
+Run `serve` to discover a registered SO-101, or pass a JSON file with
+`serve --config server.json`. Use the same format for one controller or several.
+Each arm references
 a robot profile and selects an arm entry from that profile. The reference can
 be a bundled profile name or a TOML path relative to the server configuration.
 Use the top-level arm name in API commands. Assign each arm to exactly one
@@ -46,6 +48,12 @@ its own listen address and random UUID credential. Set `credential_env` to
 the name of the server environment variable holding that credential. Launch
 the controller with the assigned arm names and their generated JSON files.
 Set the controller's `RUA_CONTROLLER_CREDENTIAL` to the same credential.
+
+Set `cameras` and `usb_cameras` at the top level to configure named camera
+sources. An arm entry can set `policy_onnx` to a local ONNX file. For a simulated
+arm, add `mirror_so101_serial` to use the joint limits of a registered SO-101.
+An optional `so101_config_directory` on that arm entry selects a different
+registration directory.
 
 Use one group for arms that coordinate motion or can collide. The server
 requires a base pose and collision model for every arm in a multi-arm group.

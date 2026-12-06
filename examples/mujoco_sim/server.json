@@ -1,0 +1,8 @@
+{
+  "arms": {
+    "arm": { "profile": "profiles/single.toml", "profile_arm": "arm" }
+  },
+  "controllers": {
+    "main": { "arms": ["arm"], "deployment": { "mode": "simulator" } }
+  }
+}

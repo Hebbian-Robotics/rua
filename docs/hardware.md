@@ -10,14 +10,15 @@ before motion.
 ### Learned policies
 
 Set `controller = "policy"` and select the learned policy with `[policy].kind`
-in the robot profile (or pass `--policy-onnx /path/to/policy.onnx` to `rua serve`,
-which applies the bundled SO-101 settings) to run pose goals through that policy.
+in the robot profile to run pose goals through that policy. Setting
+`policy_onnx` on an arm in the server configuration also applies the bundled
+SO-101 settings if the profile has no policy settings.
 Each kind owns its joint layout, control rate, model format and profile
-restrictions, and the station refuses a profile or arm that does not match the
+restrictions, and the server refuses a profile or arm that does not match the
 selected kind. The only kind today is `so101_pose_v1`, for a single SO-101 arm
 with an untransformed base at 50 Hz. Supply a compatible model for the
-configured arm geometry, set `[policy].onnx` to its path (or pass
-`--policy-onnx`), and make ONNX Runtime available on the station host. The
+configured arm geometry, set `[policy].onnx` or `policy_onnx` to its path,
+and make ONNX Runtime available on the controller host. The
 adapter checks the model's observation, action, lead-law and geometry contract.
 The shared controller limits the policy's joint targets, derives tracking
 allowances from measured joint speeds, decides when a reach is complete, and
@@ -92,15 +93,24 @@ and keep a physical power cutoff accessible.
    but does not write them. Recheck them after calibration.
 4. For a source checkout, build the media companion and choose the camera and
    recording options in the [source robot setup](install-from-source.md#start-the-server).
-   Start the server with your profile.
+   Save this server configuration alongside `so101.toml` as `server.json`.
+
+   ```json
+   {
+     "arms": { "arm": { "profile": "so101.toml", "profile_arm": "arm" } },
+     "controllers": {
+       "main": { "arms": ["arm"], "deployment": { "mode": "hardware" } }
+     }
+   }
+   ```
 
    ```sh
-   uv run cargo run -p hebbian-rua-server -- serve --profile "$HOME/.config/rua/so101.toml"
+   uv run cargo run -p hebbian-rua-server -- serve --config "$HOME/.config/rua/server.json"
    ```
 
    With an installed wheel, follow the
    [published robot setup](getting-started.md#2-verify-manual-control) and use
-   `uv run rua serve` with the same `--profile` argument.
+   `uv run rua serve` with the same `--config` argument.
    Before enabling, move each joint gently with
    torque off and compare SDK measured joints and tool poses to the physical
    arm and bundled model. Verify signs, offsets, calibrated endpoints and gripper

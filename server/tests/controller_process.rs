@@ -507,7 +507,7 @@ fn launch_grouped_server(
         .current_dir(root)
         .args(["serve", "--profile-directory"])
         .arg(root.join("profiles"))
-        .arg("--server-config")
+        .arg("--config")
         .arg(&server_config)
         .arg("--work-directory")
         .arg(&work_directory)

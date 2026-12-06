@@ -1,5 +1,6 @@
 import asyncio
 import collections
+import json
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,18 @@ ARM = "arm"
 MUJOCO_PROFILE = REPOSITORY_ROOT / "examples/mujoco_sim/profiles/single.toml"
 HTTP_ANNOUNCEMENT = "HTTP on "
 STOP_SECONDS = 10.0
+
+
+def write_server_config(path: Path, profile: Path, mode: str, arm: str = ARM) -> Path:
+    path.write_text(
+        json.dumps(
+            {
+                "arms": {arm: {"profile": str(profile.resolve()), "profile_arm": arm}},
+                "controllers": {"main": {"arms": [arm], "deployment": {"mode": mode}}},
+            }
+        )
+    )
+    return path
 
 
 def resolve_simulator_arm(
@@ -131,9 +144,12 @@ def server_process(
     with tempfile.TemporaryDirectory(prefix="hebbian-test-") as scratch:
         server = ServerProcess(
             [
-                "--profile",
-                str(profile),
-                "--no-physics-stand-in",
+                "--config",
+                str(
+                    write_server_config(
+                        Path(scratch) / "server.json", profile, "stand_in"
+                    )
+                ),
                 *(("--local-only-no-remote-cameras",) if local_cameras_only else ()),
                 "--http-address",
                 http_address,

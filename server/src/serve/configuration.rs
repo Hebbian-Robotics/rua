@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, ensure};
 use hebbian_rua_core::config::{BasePose, SimPlantConfig};
 use hebbian_rua_core::control_loop::validate_group_frequency;
-use hebbian_rua_core::profile::{self, JointLimitSource};
+use hebbian_rua_core::profile::{self, JointLimitSource, RobotProfile};
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
 use hebbian_rua_server::web::{MediaCapabilities, WebSettings};
@@ -16,6 +16,7 @@ use crate::commands::ServeArguments;
 use crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS;
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
 use crate::run::{ConfiguredArm, ControllerDeployment, ControllerGroup, run_supervised};
+use crate::so101::SelectionArguments;
 
 use super::{
     WorkDirectory, apply_camera_overrides, clear_simulator_arms, publish_simulator_arms,
@@ -39,6 +40,9 @@ struct ArmConfiguration {
     profile: String,
     profile_arm: String,
     base_pose: Option<BasePose>,
+    policy_onnx: Option<PathBuf>,
+    mirror_so101_serial: Option<String>,
+    so101_config_directory: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +109,37 @@ impl DeploymentConfiguration {
 }
 
 impl ServerConfiguration {
+    fn discovered(profile: &RobotProfile) -> Self {
+        Self {
+            arms: profile
+                .arms
+                .iter()
+                .map(|arm| {
+                    (
+                        arm.clone(),
+                        ArmConfiguration {
+                            profile: "auto".into(),
+                            profile_arm: arm.clone(),
+                            base_pose: None,
+                            policy_onnx: None,
+                            mirror_so101_serial: None,
+                            so101_config_directory: None,
+                        },
+                    )
+                })
+                .collect(),
+            controllers: BTreeMap::from([(
+                "main".into(),
+                GroupConfiguration {
+                    arms: profile.arms.clone(),
+                    deployment: DeploymentConfiguration::Hardware,
+                },
+            )]),
+            cameras: profile.cameras.clone(),
+            usb_cameras: profile.usb_cameras.clone(),
+        }
+    }
+
     fn validate_assignments(&self) -> anyhow::Result<()> {
         ensure!(!self.arms.is_empty(), "The server config has no arms");
         ensure!(
@@ -134,26 +169,58 @@ impl ServerConfiguration {
     }
 }
 
+struct ArmProfiles<'a> {
+    config_directory: &'a Path,
+    profile_directory: &'a Path,
+    discovered: Option<&'a RobotProfile>,
+}
+
+impl ArmProfiles<'_> {
+    fn load<'a>(
+        &'a self,
+        arm: &ArmConfiguration,
+    ) -> anyhow::Result<std::borrow::Cow<'a, RobotProfile>> {
+        if arm.profile == "auto" {
+            return self
+                .discovered
+                .map(std::borrow::Cow::Borrowed)
+                .context("An explicit server config needs a named robot profile for each arm");
+        }
+        let reference = Path::new(&arm.profile);
+        let profile_name = if reference.extension().is_some_and(|ext| ext == "toml")
+            || reference.components().count() > 1
+        {
+            self.config_directory
+                .join(reference)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            arm.profile.clone()
+        };
+        let policy_onnx = arm
+            .policy_onnx
+            .as_ref()
+            .map(|path| self.config_directory.join(path));
+        SelectionArguments::default()
+            .load_profile(
+                &profile_name,
+                self.profile_directory,
+                false,
+                policy_onnx.as_deref(),
+            )
+            .map(std::borrow::Cow::Owned)
+    }
+}
+
 fn configured_arm(
     name: &str,
     arm: &ArmConfiguration,
     deployment: &DeploymentConfiguration,
     arguments: &ServeArguments,
-    directories: (&Path, &Path, &Path),
+    profiles: &ArmProfiles<'_>,
+    work_directory: &Path,
 ) -> anyhow::Result<ConfiguredArm> {
-    let (config_directory, profile_directory, work_directory) = directories;
-    let reference = Path::new(&arm.profile);
-    let profile_name = if reference.extension().is_some_and(|ext| ext == "toml")
-        || reference.components().count() > 1
-    {
-        config_directory
-            .join(&arm.profile)
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        arm.profile.clone()
-    };
-    let robot = profile::load_robot_profile(profile_directory, &profile_name)?;
+    let robot = profiles.load(arm)?;
     let joint_limits = match deployment {
         DeploymentConfiguration::Hardware | DeploymentConfiguration::Remote { .. } => {
             JointLimitSource::Calibration
@@ -168,6 +235,30 @@ fn configured_arm(
         joint_limits,
         &profile::lerobot_calibration_root(),
     )?;
+    if arm.mirror_so101_serial.is_some() || arm.so101_config_directory.is_some() {
+        ensure!(
+            matches!(
+                deployment,
+                DeploymentConfiguration::Simulator | DeploymentConfiguration::StandIn
+            ),
+            "Only simulator and stand-in arms can mirror SO-101 calibration"
+        );
+        let selection = SelectionArguments {
+            so101_config_directory: arm
+                .so101_config_directory
+                .as_ref()
+                .map(|path| profiles.config_directory.join(path)),
+            so101_serial: arm.mirror_so101_serial.clone(),
+        };
+        if let Some(limits) = selection.mirrored_arm_joint_limits(
+            &robot,
+            profiles.profile_directory,
+            &work_directory.join("calibration"),
+        )? {
+            input.lower_limits = limits.iter().map(|(lower, _)| *lower).collect();
+            input.upper_limits = limits.iter().map(|(_, upper)| *upper).collect();
+        }
+    }
     if matches!(deployment, DeploymentConfiguration::Hardware) {
         ensure!(
             input.feetech.is_some() || input.backend.is_some(),
@@ -200,24 +291,39 @@ fn configured_arm(
     write_arm_config(name, work_directory, input)
 }
 
-pub(super) fn serve(
-    path: &Path,
-    mut arguments: ServeArguments,
-    mut web: WebSettings,
-) -> anyhow::Result<()> {
-    let path =
-        std::fs::canonicalize(path).with_context(|| format!("Cannot open {}", path.display()))?;
-    let config_directory = path
-        .parent()
-        .context("Server config has no parent directory")?;
-    let configuration: ServerConfiguration = crate::tools::read_json(&path)?;
-    configuration.validate_assignments()?;
+pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
     let capabilities = MediaCapabilities::resolve(&web)?;
     web.media_address = Some(arguments.media_address);
     let profile_directory = arguments
         .profile_directory
         .take()
         .map_or_else(profile::default_profile_directory, Ok)?;
+    let (configuration, config_directory, discovered) = if let Some(path) = arguments.config.take()
+    {
+        let path = std::fs::canonicalize(&path)
+            .with_context(|| format!("Cannot open {}", path.display()))?;
+        let configuration = crate::tools::read_json(&path)?;
+        let directory = path
+            .parent()
+            .context("Server config has no parent directory")?
+            .to_owned();
+        (configuration, directory, None)
+    } else {
+        let profile = arguments
+            .selection
+            .load_profile("auto", &profile_directory, false, None)?;
+        (
+            ServerConfiguration::discovered(&profile),
+            std::env::current_dir()?,
+            Some(profile),
+        )
+    };
+    configuration.validate_assignments()?;
+    let profiles = ArmProfiles {
+        config_directory: &config_directory,
+        profile_directory: &profile_directory,
+        discovered: discovered.as_ref(),
+    };
     let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
     let directory = work_directory.path();
     clear_simulator_arms(directory)?;
@@ -235,7 +341,8 @@ pub(super) fn serve(
                     arm,
                     &group.deployment,
                     &arguments,
-                    (config_directory, &profile_directory, directory),
+                    &profiles,
+                    directory,
                 )
                 .with_context(|| format!("Controller {name}, arm {arm_name}"))?,
             );
@@ -254,7 +361,7 @@ pub(super) fn serve(
         groups.push(ControllerGroup {
             name,
             arms,
-            deployment: group.deployment.build(config_directory, directory)?,
+            deployment: group.deployment.build(&config_directory, directory)?,
         });
     }
     let simulator_arms: Vec<_> = groups

@@ -10,13 +10,26 @@ From a [prepared source checkout](install-from-source.md#prepare-the-checkout),
 build and start the server with the bundled socket profile, or a profile for
 your robot:
 
-```sh
-uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
-  --profile so101-sim-only-no-real-arm --work-directory /tmp/rua-server
+Save this as `server.json`:
+
+```json
+{
+  "arms": {
+    "arm": { "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm" }
+  },
+  "controllers": {
+    "main": { "arms": ["arm"], "deployment": { "mode": "simulator" } }
+  }
+}
 ```
 
-With the published wheel, use `uvx --from hebbian-rua==0.1.11 rua serve`
-with the same arguments.
+```sh
+uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
+  --config server.json --work-directory /tmp/rua-server
+```
+
+If you installed a wheel built from this checkout, use `rua serve` with the
+same arguments.
 
 Then start your simulator integration before the server's connection timeout,
 30 seconds by default (`--simulator-connect-seconds`).

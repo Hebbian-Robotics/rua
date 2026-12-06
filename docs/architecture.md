@@ -63,7 +63,7 @@ bidirectional gRPC stream per controller over loopback. Each launch has a fresh
 credential and an assigned arm list. The [controller session](../server-core/src/controller_service.rs)
 owns readiness, feedback deadlines, and disconnect fencing for that group.
 Local process launch and guard recovery stay with the server's supervisor.
-See [running multiple controllers](controller.md#running-multiple-controllers-from-one-server)
+See [server configuration](controller.md#configuring-the-server)
 for group assignment and the server lease.
 
 Local and separately launched controllers resolve each arm's hardware backend

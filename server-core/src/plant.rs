@@ -271,7 +271,7 @@ impl<P: Plant + ?Sized> Plant for Box<P> {
 }
 
 // WHY: Stands in for an arm where physics does not matter: tests, the viewer's reach preview and
-// `serve --no-physics-stand-in`. Joints ease toward their commands with a time constant; nothing
+// `stand_in` server deployments. Joints ease toward their commands with a time constant; nothing
 // models contacts, the table, gravity, loads or the real servos' delay, so it cannot judge motion.
 pub struct NoPhysicsStandIn {
     positions: Vec<f64>,

@@ -367,15 +367,9 @@ pub(crate) fn run_supervised(
                 supervisor.attach_recording(mounted_routes.recording.clone());
             }
             mounted = Some(mounted_routes);
-            let mut routes = routes.merge(run_telemetry::routes(live_run));
-            if let Some(supervisor) = controllers.supervisors.values().next()
-                && controllers.supervisors.len() == 1
-            {
-                routes = routes.merge(controller_supervisor::router(supervisor.clone()));
-            }
-            Ok(routes.merge(controller_supervisor::group_router(
-                controllers.supervisors.clone(),
-            )))
+            Ok(routes.merge(run_telemetry::routes(live_run)).merge(
+                controller_supervisor::group_router(controllers.supervisors.clone()),
+            ))
         },
     );
     let server = server?;

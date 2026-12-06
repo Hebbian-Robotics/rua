@@ -8,7 +8,7 @@ import pytest
 
 from examples.mujoco_sim.arm_config import load_server_arms
 from hebbian_rua.simulator import PlantConnection, PlantDisconnected, SimState
-from tests.fixture_server import MUJOCO_PROFILE, ServerProcess
+from tests.fixture_server import MUJOCO_PROFILE, ServerProcess, write_server_config
 
 
 def test_simulator_exchanges_plant_messages() -> None:
@@ -63,10 +63,12 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
         server = ServerProcess(
             [
                 "--local-only-no-remote-cameras",
-                "--profile",
-                str(profile),
-                "--arm",
-                "bench_b",
+                "--config",
+                str(
+                    write_server_config(
+                        tmp_path / "server.json", profile, "simulator", "bench_b"
+                    )
+                ),
                 "--work-directory",
                 directory,
                 "--http-address",

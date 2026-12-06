@@ -539,35 +539,8 @@ fn serve_connected_controller(
     .map_err(|error| format!("Controller connection ended: {error}"))
 }
 
-async fn read_status(State(supervisor): State<ControllerSupervisor>) -> Json<ControllerStatus> {
-    Json(supervisor.status())
-}
-
-async fn reconnect(
-    State(supervisor): State<ControllerSupervisor>,
-    Json(request): Json<ReconnectRequest>,
-) -> Result<Json<ControllerStatus>, crate::lease_routes::Refusal> {
-    use crate::lease_routes::refusal;
-    if !request.supported {
-        return Err(refusal(
-            StatusCode::BAD_REQUEST,
-            "Support the arm before reconnecting",
-        ));
-    }
-    supervisor
-        .reconnect()
-        .map_err(|reason| refusal(StatusCode::CONFLICT, reason))?;
-    Ok(Json(supervisor.status()))
-}
-
-pub fn router(supervisor: ControllerSupervisor) -> Router {
-    Router::new()
-        .route("/controller", get(read_status))
-        .route("/controller/reconnect", post(reconnect))
-        .with_state(supervisor)
-}
-
 pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Router {
+    use crate::lease_routes::refusal;
     use axum::extract::Path;
 
     async fn statuses(
@@ -592,7 +565,7 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
     }
 
     fn unknown_controller_group() -> crate::lease_routes::Refusal {
-        crate::lease_routes::refusal(StatusCode::NOT_FOUND, "Unknown controller group")
+        refusal(StatusCode::NOT_FOUND, "Unknown controller group")
     }
 
     async fn reconnect_group(
@@ -603,7 +576,16 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         let supervisor = supervisors
             .get(&group)
             .ok_or_else(unknown_controller_group)?;
-        reconnect(State(supervisor.clone()), Json(request)).await
+        if !request.supported {
+            return Err(refusal(
+                StatusCode::BAD_REQUEST,
+                "Support the arm before reconnecting",
+            ));
+        }
+        supervisor
+            .reconnect()
+            .map_err(|reason| refusal(StatusCode::CONFLICT, reason))?;
+        Ok(Json(supervisor.status()))
     }
 
     Router::new()

@@ -27,6 +27,7 @@ from tests.fixture_server import (
     MUJOCO_PROFILE,
     server_process,
     wait_until_server_live,
+    write_server_config,
 )
 from tests.fixture_wait import wait_for_value, wait_until, wait_until_async
 
@@ -124,9 +125,12 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
                     str(server_binary),
                     "serve",
                     "--local-only-no-remote-cameras",
-                    "--profile",
-                    str(MUJOCO_PROFILE),
-                    "--no-physics-stand-in",
+                    "--config",
+                    str(
+                        write_server_config(
+                            tmp_path / "server.json", MUJOCO_PROFILE, "stand_in"
+                        )
+                    ),
                     "--http-address",
                     server.removeprefix("http://"),
                     "--media-address",
@@ -204,14 +208,14 @@ def test_server_reconnects_disabled_using_its_running_binary(
 
                 async def unavailable() -> bool:
                     return (
-                        httpx2.get(f"{server}/controller").json()["phase"]
+                        httpx2.get(f"{server}/controllers/main").json()["phase"]
                         == "unavailable"
                     )
 
                 await wait_until_async(unavailable, timeout=10)
                 assert (
                     httpx2.post(
-                        f"{server}/controller/reconnect",
+                        f"{server}/controllers/main/reconnect",
                         json={"supported": False},
                     ).status_code
                     == 400
@@ -220,14 +224,14 @@ def test_server_reconnects_disabled_using_its_running_binary(
                 try:
                     assert (
                         httpx2.post(
-                            f"{server}/controller/reconnect",
+                            f"{server}/controllers/main/reconnect",
                             json={"supported": True},
                         ).status_code
                         == 200
                     )
 
                     async def startup_failed() -> bool:
-                        status = httpx2.get(f"{server}/controller").json()
+                        status = httpx2.get(f"{server}/controllers/main").json()
                         return (
                             status["phase"] == "unavailable"
                             and "startup" in status["reason"]
@@ -239,7 +243,7 @@ def test_server_reconnects_disabled_using_its_running_binary(
                     configuration_path.write_bytes(configuration)
                 assert (
                     httpx2.post(
-                        f"{server}/controller/reconnect",
+                        f"{server}/controllers/main/reconnect",
                         json={"supported": True},
                     ).status_code
                     == 200
@@ -247,7 +251,8 @@ def test_server_reconnects_disabled_using_its_running_binary(
 
                 async def online() -> bool:
                     return (
-                        httpx2.get(f"{server}/controller").json()["phase"] == "online"
+                        httpx2.get(f"{server}/controllers/main").json()["phase"]
+                        == "online"
                     )
 
                 await wait_until_async(online, timeout=15)
@@ -295,12 +300,12 @@ def test_short_delay_recovers_but_a_stalled_controller_is_stopped(
 
                 wait_until(fresh_state, timeout=5)
                 assert controller_pid(running_server.process.pid) == process_id
-                assert client.get("/controller").json()["phase"] == "online"
+                assert client.get("/controllers/main").json()["phase"] == "online"
 
                 os.kill(process_id, signal.SIGSTOP)
 
                 def controller_stopped() -> bool:
-                    status = client.get("/controller").json()
+                    status = client.get("/controllers/main").json()
                     return (
                         status["phase"] == "unavailable"
                         and status["guard_released"]
