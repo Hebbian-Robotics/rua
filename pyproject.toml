@@ -46,6 +46,7 @@ module-name = "hebbian_rua.bindings._native"
 python-source = "."
 bindings = "pyo3"
 profile = "python-extension"
+include = [{ path = "hebbian_rua/history_search.sql", format = ["sdist", "wheel"] }]
 locked = true
 
 [tool.uv]

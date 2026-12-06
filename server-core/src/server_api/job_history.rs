@@ -76,7 +76,7 @@ impl JobHistory {
              CREATE INDEX IF NOT EXISTS agent_events_by_task ON agent_events(task_id, sequence);",
         )?;
         let migration = connection.unchecked_transaction()?;
-        migration.execute_batch(include_str!("history_search.sql"))?;
+        migration.execute_batch(include_str!("../../../hebbian_rua/history_search.sql"))?;
         migration.commit()?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
