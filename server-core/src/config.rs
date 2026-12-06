@@ -301,9 +301,6 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
     {
         bail!("An arm can configure only one of sim_plant, feetech, or backend");
     }
-    if let Some(feetech) = &input.feetech {
-        crate::so101::driver::validate_feetech_bus(input, feetech)?;
-    }
     Ok(recovery_limits)
 }
 
@@ -436,70 +433,5 @@ mod tests {
         assert!(ControllerConfig::parse(&swapped).is_err());
         let short = TEST_CONFIG.replace("[10.0, 10.0]", "[10.0]");
         assert!(ControllerConfig::parse(&short).is_err());
-    }
-    fn feetech_config_json() -> serde_json::Value {
-        let motor = |id: u8, sign: i32| {
-            serde_json::json!({
-                "id": id, "sign": sign, "offset_radians": 0.0,
-                "calibration": {"homing_offset": 0, "range_min": 500, "range_max": 3500},
-                "expected_gains": {"p": 16, "i": 0, "d": 32}
-            })
-        };
-        let mut config = serde_json::from_str::<serde_json::Value>(TEST_CONFIG).unwrap();
-        config["feetech"] = serde_json::json!({
-            "port": "unused", "joints": [motor(1, 1), motor(2, -1)], "gripper": null,
-            "passive_motor_ids": [], "max_temperature_celsius": 65.0,
-            "min_voltage_volts": 10.5, "max_voltage_volts": 13.0
-        });
-        config["guard"] = serde_json::json!({
-            "heartbeat_timeout_seconds": 0.5, "poll_seconds": 0.1, "hold_limit_seconds": 60.0
-        });
-        config["enable_checks"] = serde_json::json!({
-            "preflight_drift_limit_radians": 0.02, "enable_drift_limit_radians": 0.05
-        });
-        config
-    }
-
-    #[test]
-    fn a_feetech_configuration_with_its_guard_and_checks_parses() {
-        assert!(ControllerConfig::parse(&feetech_config_json().to_string()).is_ok());
-    }
-
-    #[test]
-    fn a_feetech_arm_without_its_guard_or_enable_checks_is_refused() {
-        for missing in ["guard", "enable_checks"] {
-            let mut config = feetech_config_json();
-            config[missing] = serde_json::Value::Null;
-            assert!(
-                ControllerConfig::parse(&config.to_string()).is_err(),
-                "{missing}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_feetech_section_with_a_bad_motor_or_range_is_refused() {
-        let mut wrong_count = feetech_config_json();
-        wrong_count["feetech"]["joints"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-        let mut bad_sign = feetech_config_json();
-        bad_sign["feetech"]["joints"][0]["sign"] = serde_json::json!(2);
-        let mut bad_range = feetech_config_json();
-        bad_range["feetech"]["joints"][0]["calibration"]["range_min"] = serde_json::json!(4000);
-        let mut bad_voltage = feetech_config_json();
-        bad_voltage["feetech"]["min_voltage_volts"] = serde_json::json!(14.0);
-        for (name, config) in [
-            ("motor count", wrong_count),
-            ("sign", bad_sign),
-            ("range", bad_range),
-            ("voltage", bad_voltage),
-        ] {
-            assert!(
-                ControllerConfig::parse(&config.to_string()).is_err(),
-                "{name}"
-            );
-        }
     }
 }

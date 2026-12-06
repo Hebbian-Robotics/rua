@@ -49,6 +49,10 @@ original reservation. Command results come from controller records, and
 job results come from runtime progress.
 The SDKs wait on the server's retained outcomes.
 
+The [history routes](../server-core/src/server_api/history_http.rs) use the
+durable history store and server instance ID to ingest agent events, search
+history, and stream change notifications.
+
 ## Server and companion processes
 
 The server owns the HTTP API, control leases, compilation artifacts and

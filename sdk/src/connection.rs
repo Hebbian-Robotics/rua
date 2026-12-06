@@ -510,8 +510,8 @@ impl Shared {
             .configure(reqwest::Client::builder().read_timeout(EVENT_READ_TIMEOUT))
             .build()
             .map_err(|error| error.to_string())?;
-        let mut url =
-            crate::server::endpoint(&self.url, &["events"]).map_err(|error| error.to_string())?;
+        let mut url = crate::transport::endpoint(&self.url, &["events"])
+            .map_err(|error| error.to_string())?;
         url.set_query(None);
         url.set_fragment(None);
         'snapshot: loop {

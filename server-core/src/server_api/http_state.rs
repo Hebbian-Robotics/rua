@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -19,6 +20,13 @@ use super::events::{EventJournal, EventSubscription, ServerEvent, StreamPayload}
 use super::submissions::{JobSubmissionError, LeaseRevocations, LeaseSubmissions};
 use super::telemetry::RunTelemetry;
 
+pub(super) type CameraInventorySource = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<dyn Future<Output = Option<Vec<hebbian_contracts::CameraListing>>> + Send>,
+        > + Send
+        + Sync,
+>;
+
 pub(super) const SHUTTING_DOWN: &str = "Server is shutting down";
 
 pub(super) struct SnapshotSubscription {
@@ -30,8 +38,8 @@ pub(super) struct SnapshotSubscription {
 pub(super) struct ServerHttpState {
     shutdown_requested: Arc<AtomicBool>,
     pub(super) job_cameras: OnceLock<super::JobCameraSource>,
-    pub(super) camera_inventory: OnceLock<super::http::CameraInventorySource>,
-    pub(super) job_history: OnceLock<super::job_history::JobHistory>,
+    pub(super) camera_inventory: OnceLock<CameraInventorySource>,
+    pub(super) job_history: Arc<OnceLock<super::job_history::JobHistory>>,
     pub(super) job_images: super::job_images::JobImages,
     compiled_jobs: CompiledJobStore,
     compilation_targets: OnceLock<Result<BTreeMap<String, CompilationTarget>, String>>,
@@ -60,7 +68,7 @@ impl ServerHttpState {
             shutdown_requested,
             job_cameras: OnceLock::new(),
             camera_inventory: OnceLock::new(),
-            job_history: OnceLock::new(),
+            job_history: Arc::new(OnceLock::new()),
             job_images,
             compiled_jobs: CompiledJobStore::default(),
             compilation_targets: OnceLock::new(),
