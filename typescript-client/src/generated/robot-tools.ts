@@ -8,6 +8,11 @@ export const robotToolSpecifications = [
     parameters: {
       additionalProperties: false,
       properties: {
+        purpose: {
+          description:
+            "A short description of what this job should accomplish.",
+          type: "string",
+        },
         steps: {
           items: {
             additionalProperties: false,
@@ -366,7 +371,7 @@ export const robotToolSpecifications = [
           type: "array",
         },
       },
-      required: ["steps"],
+      required: ["steps", "purpose"],
       type: "object",
     },
   },

@@ -315,8 +315,8 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                     .await?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
-            ToolOperation::Job { job } => {
-                let outcome = self.run_job(&call.id, job, options).await?;
+            ToolOperation::Job { job, purpose } => {
+                let outcome = self.run_job(&call.id, job, purpose, options).await?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
             ToolOperation::Stop { arm } => {
@@ -489,6 +489,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         &self,
         call_id: &str,
         request: Job,
+        purpose: String,
         options: CommandOptions,
     ) -> crate::Result<RobotToolOutcome> {
         let mut trace_context =
@@ -515,6 +516,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             .lease
             .start_job_execution_with(
                 request,
+                purpose,
                 crate::JobSubmissionOptions {
                     capture_cameras: cameras,
                     trace_context: Some(trace_context),
@@ -646,10 +648,11 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                 }
             }
             RobotToolCapability::Job(configuration) => {
-                let steps = parse_job_tool_arguments(arguments, configuration, &self.arm)?;
+                let arguments = parse_job_tool_arguments(arguments, configuration, &self.arm)?;
                 ToolOperation::Job {
+                    purpose: arguments.purpose,
                     job: Job {
-                        steps,
+                        steps: arguments.steps,
                         expected_revisions: options.expected_revisions.clone(),
                     },
                 }

@@ -400,7 +400,7 @@ pub enum JobCommand {
     /// Run a job in SDK model units from a file or `-` for stdin and wait for it to
     /// end; exits 1 unless it completed. Acquires the lease for the run: it dies with the socket.
     ///
-    /// Example: hebbian-rua job run steps.json
+    /// Example: hebbian-rua job run steps.json --purpose "Move to the inspection pose"
     #[command(after_long_help = concat!(
         "A request (steps run in order; arms within a step start together and settle before \
          the next step; goal and gripper targets on an arm start together):\n",
@@ -416,6 +416,9 @@ pub enum JobCommand {
         /// Sample this camera during the job; repeat for multiple cameras.
         #[arg(long)]
         camera: Vec<String>,
+        /// A short description of what this job should accomplish.
+        #[arg(long)]
+        purpose: String,
     },
     /// Cancel a job run by ID and print its final record.
     ///
@@ -457,6 +460,9 @@ pub enum CompilationCommand {
         /// Zero-based index of the first unattempted step.
         #[arg(long, requires = "prior_job_run")]
         next_step: Option<usize>,
+        /// A short description of what this job should accomplish.
+        #[arg(long)]
+        purpose: String,
     },
 }
 

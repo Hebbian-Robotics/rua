@@ -66,6 +66,8 @@ pub struct JobOperator {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobSubmissionRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     pub request: RecordedJobRequest,
     pub operator: Option<JobOperator>,
     pub demonstration_label: Option<String>,

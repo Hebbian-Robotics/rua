@@ -95,17 +95,23 @@ class NativeLease:
     async def start_job_execution(
         self,
         request: object,
+        purpose: str,
         demonstration_label: str | None = None,
         trace_context: object = None,
     ) -> tuple[str, str]: ...
     async def continue_job_execution(
-        self, prior_job_run_id: str, remaining: object, trace_context: object = None
+        self,
+        prior_job_run_id: str,
+        remaining: object,
+        purpose: str,
+        trace_context: object = None,
     ) -> tuple[str, str]: ...
     async def start_compiled_job_execution(
         self,
         identifier: str,
         revisions: dict[str, int],
         continuation: object,
+        purpose: str,
         trace_context: object = None,
     ) -> tuple[str, str]: ...
     async def send_operation(

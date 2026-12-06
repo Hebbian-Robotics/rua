@@ -79,6 +79,7 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
                 "server_instance_id": client.get("/instance").json()["id"],
                 "request_id": str(uuid4()),
                 "compilation_id": str(uuid4()),
+                "purpose": "Check shutdown admission",
                 "lease_token": "unused",
             }
             original = client.post("/jobs/compiled/run", json=request)

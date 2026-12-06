@@ -410,8 +410,17 @@ test("jobs from one model turn carry its recorded task and turn IDs", async () =
   await runLoop(
     [
       turn(
-        ["run_job", { steps: [{ gripper_opening: 0.75 }] }],
-        ["run_job", { steps: [{ gripper_opening: 0.25 }] }],
+        [
+          "run_job",
+          { steps: [{ gripper_opening: 0.75 }], purpose: "Open for pickup." },
+        ],
+        [
+          "run_job",
+          {
+            steps: [{ gripper_opening: 0.25 }],
+            purpose: "Close after pickup.",
+          },
+        ],
       ),
       turn(["finish", { outcome: "succeeded", reason: "ok" }]),
     ],
@@ -432,6 +441,9 @@ test("jobs from one model turn carry its recorded task and turn IDs", async () =
   expect(
     [...server.jobSubmissions.values()].map((job) => job["trace_context"]),
   ).toEqual(expected);
+  expect(
+    [...server.jobSubmissions.values()].map((job) => job["purpose"]),
+  ).toEqual(["Open for pickup.", "Close after pickup."]);
 });
 
 test("TypeScript job dispatches inherit active trace context unless supplied explicitly", async () => {
@@ -459,34 +471,56 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
             ],
             expected_revisions: {},
           };
-          const run = await lease.startJobExecution(job);
-          await lease.continueJobExecution(run.id, job);
-          await lease.startCompiledJobExecution("compilation");
-          const explicitContext = {
-            trace: { traceparent: explicit, tracestate: null },
-          };
-          await lease.startJobExecution(job, undefined, {
-            traceContext: explicitContext,
-          });
+          const run = await lease.startJobExecution(
+            job,
+            "Check trace inheritance",
+          );
           await lease.continueJobExecution(
             run.id,
             job,
+            "Check continuation tracing",
+          );
+          await lease.startCompiledJobExecution(
+            "compilation",
+            "Check compiled tracing",
+          );
+          const explicitContext = {
+            trace: { traceparent: explicit, tracestate: null },
+          };
+          await lease.startJobExecution(
+            job,
+            "Check explicit tracing",
+            undefined,
+            {
+              traceContext: explicitContext,
+            },
+          );
+          await lease.continueJobExecution(
+            run.id,
+            job,
+            "Check explicit continuation tracing",
             undefined,
             explicitContext,
           );
           await lease.startCompiledJobExecution(
             "compilation",
+            "Check explicit compiled tracing",
             {},
             undefined,
             explicitContext,
           );
-          await lease.startJobExecution(job, undefined, {
-            traceContext: {
-              task_id: "task",
-              turn_id: "turn",
-              tool_call_id: "call",
+          await lease.startJobExecution(
+            job,
+            "Check explicit tracing",
+            undefined,
+            {
+              traceContext: {
+                task_id: "task",
+                turn_id: "turn",
+                tool_call_id: "call",
+              },
             },
-          });
+          );
         } finally {
           await lease.return();
         }

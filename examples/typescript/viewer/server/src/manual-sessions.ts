@@ -35,7 +35,9 @@ function finishedJobAnswer(run: JobRun): CommandAnswer {
 
 function manualJobCommand(
   command: RobotCommand,
-): Job["steps"][number]["arms"][string] | undefined {
+):
+  | { action: Job["steps"][number]["arms"][string]; purpose: string }
+  | undefined {
   switch (command.kind) {
     case "move_to_joints":
     case "move_to_pose": {
@@ -53,22 +55,37 @@ function manualJobCommand(
               max_joint_speed: null,
             };
       return {
-        goal,
-        gripper_opening: null,
-        max_joint_speed: command.max_joint_speed,
-        max_joint_acceleration: command.max_joint_acceleration,
-        max_joint_jerk: command.max_joint_jerk,
+        action: {
+          goal,
+          gripper_opening: null,
+          max_joint_speed: command.max_joint_speed,
+          max_joint_acceleration: command.max_joint_acceleration,
+          max_joint_jerk: command.max_joint_jerk,
+        },
+        purpose:
+          command.kind === "move_to_pose"
+            ? "Move the arm to the pose selected by the operator."
+            : "Move the arm to the joint positions selected by the operator.",
       };
     }
     case "set_gripper":
       return {
-        gripper_opening: command.opening,
-        max_joint_speed: command.max_joint_speed,
+        action: {
+          gripper_opening: command.opening,
+          max_joint_speed: command.max_joint_speed,
+        },
+        purpose: "Set the gripper to the opening selected by the operator.",
       };
     case "stream_joints":
-      return { ...command, kind: "joint_stream" };
+      return {
+        action: { ...command, kind: "joint_stream" },
+        purpose: "Follow the operator’s live joint targets.",
+      };
     case "rehome":
-      return { kind: "rehome" };
+      return {
+        action: { kind: "rehome" },
+        purpose: "Return the arm to its saved home pose.",
+      };
     case "enable":
     case "disable":
     case "approve_recovery":
@@ -235,6 +252,7 @@ export function manualSessions(serverUrl: string) {
             steps: [{ arms: { [request.arm]: { kind: "rehome" } } }],
             expected_revisions: {},
           },
+          "Return the arm to its saved home pose.",
           undefined,
           {
             operationId: request.operationId,
@@ -255,12 +273,13 @@ export function manualSessions(serverUrl: string) {
               steps: [
                 {
                   arms: {
-                    [request.arm]: armCommand,
+                    [request.arm]: armCommand.action,
                   },
                 },
               ],
               expected_revisions: {},
             },
+            armCommand.purpose,
             undefined,
             {
               operationId: request.operationId,

@@ -104,6 +104,9 @@ export function HistoryJob({
               {saved.submission.operator.label}
             </p>
           )}
+          {saved.submission?.purpose && (
+            <p>Job purpose · {saved.submission.purpose}</p>
+          )}
           {saved.submission?.demonstration_label && (
             <p>Demonstration · {saved.submission.demonstration_label}</p>
           )}

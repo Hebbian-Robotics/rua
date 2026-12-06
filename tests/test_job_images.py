@@ -66,7 +66,10 @@ def test_missing_camera_does_not_change_job_outcome_or_drop_other_images(
                 RobotToolCall(
                     "move",
                     "run_job",
-                    {"steps": [{"gripper_opening": 1.0}, {"gripper_opening": 0.0}]},
+                    {
+                        "purpose": "Check gripper motion",
+                        "steps": [{"gripper_opening": 1.0}, {"gripper_opening": 0.0}],
+                    },
                 )
             )
             assert not result.is_error

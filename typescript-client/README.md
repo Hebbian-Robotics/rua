@@ -57,7 +57,7 @@ try {
     steps: [
       { arms: { arm: { goal: { kind: "joints", joints: [0, 0, 0, 0, 0] }, gripper_opening: 1 } } },
     ],
-  });
+  }, "Open the gripper at the reference pose.");
   const result = await execution.wait();
   console.log(result.phase, result.steps);
 } finally {
@@ -91,6 +91,7 @@ if (outcome.kind === "compiled") {
   console.log(outcome.artifact.compiled);
   const execution = await lease.startCompiledJobExecution(
     outcome.artifact.compilation_id,
+    "Run the inspected job.",
   );
   const result = await execution.wait();
   console.log(result.compilation_id, result.phase);

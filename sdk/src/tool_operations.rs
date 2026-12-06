@@ -6,6 +6,7 @@ pub(crate) enum ToolOperation {
     DescribeRobot,
     Job {
         job: Job,
+        purpose: String,
     },
     PosePreviews {
         poses: Vec<PreviewPose>,

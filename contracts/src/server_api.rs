@@ -185,6 +185,8 @@ pub struct FinishStreamRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartJobRequest {
+    /// A short description of what this job should accomplish.
+    pub purpose: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
@@ -206,6 +208,8 @@ pub struct StartJobRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContinueJobRequest {
+    /// A short description of what this job should accomplish.
+    pub purpose: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
@@ -263,6 +267,8 @@ pub struct JobCameraHistory {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunCompiledJobRequest {
+    /// A short description of what this job should accomplish.
+    pub purpose: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,

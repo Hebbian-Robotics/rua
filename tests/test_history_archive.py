@@ -79,6 +79,7 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
                     ),
                     demonstration_label="hold pose demonstration" if manual else None,
                     trace_context=None if manual else trace,
+                    purpose="Verify job execution",
                 )
                 run = await execution.wait()
                 assert run.phase.state == "completed"
@@ -169,7 +170,9 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
                         JobStep(arms={ARM: JobGripper(gripper_opening=0.1)}),
                     ]
                 )
-                handle = await lease.start_job_execution(job)
+                handle = await lease.start_job_execution(
+                    job, purpose="Verify job execution"
+                )
                 run = await handle.wait()
                 assert run.phase.state == "stopped"
                 assert isinstance(run.phase.failure, RuntimeFailure)

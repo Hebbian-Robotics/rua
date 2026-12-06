@@ -111,10 +111,11 @@ def test_job_results_remain_available_after_a_new_job(
                         JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))})
                     ],
                 )
-                first = await lease.start_job(request)
+                first = await lease.start_job(request, purpose="Verify job execution")
                 assert (await client.wait_for_job_run(first)).phase.state == "completed"
                 second = await lease.arm(ARM).run_job(
-                    [step.arms[ARM] for step in request.steps]
+                    [step.arms[ARM] for step in request.steps],
+                    purpose="Verify job execution",
                 )
                 assert second.phase.state == "completed", second.phase
                 compiled = await client.compile_job(request)
@@ -122,7 +123,8 @@ def test_job_results_remain_available_after_a_new_job(
                 imported = await client.import_compiled_job(compiled.artifact)
                 assert isinstance(imported, JobCompiled)
                 explicit_id = await lease.start_compiled_job(
-                    imported.artifact.compilation_id
+                    imported.artifact.compilation_id,
+                    purpose="Verify job execution",
                 )
                 explicit = await client.wait_for_job_run(explicit_id)
                 assert explicit.compilation_id == imported.artifact.compilation_id
@@ -136,6 +138,7 @@ def test_job_results_remain_available_after_a_new_job(
                     continuation=JobContinuation(
                         prior_job_run_id=explicit_id, next_step=1
                     ),
+                    purpose="Verify job execution",
                 )
                 continued = await client.wait_for_job_run(continued_id)
                 assert continued.phase.state == "completed"
@@ -180,13 +183,17 @@ def test_canceled_sequence_releases_the_arm_for_the_next_sequence(
                         ]
                     )
 
-                execution = await lease.start_job_execution(sequence(target_joints))
+                execution = await lease.start_job_execution(
+                    sequence(target_joints), purpose="Verify job execution"
+                )
                 await execution.cancel()
                 canceled = await execution.wait()
                 assert canceled.phase.state == "stopped"
                 assert canceled.phase.failure.stage == "cancellation"
 
-                next_id = await lease.start_job(sequence(initial_joints))
+                next_id = await lease.start_job(
+                    sequence(initial_joints), purpose="Verify job execution"
+                )
                 next_result = await client.wait_for_job_run(next_id)
                 assert next_result.phase.state == "completed", next_result.phase
 
@@ -219,7 +226,9 @@ def test_revoking_the_lease_stops_a_job(server_binary: Path) -> None:
                         JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))}),
                     ],
                 )
-                job_run_id = await lease.start_job(request)
+                job_run_id = await lease.start_job(
+                    request, purpose="Verify job execution"
+                )
                 await operator.revoke_lease()
                 result = await client.wait_for_job_run(job_run_id)
                 assert result.phase.state == "stopped"
@@ -254,7 +263,9 @@ def test_required_camera_loss_stops_a_job(server_binary: Path) -> None:
                         JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))}),
                     ],
                 )
-                job_run_id = await lease.start_job(request)
+                job_run_id = await lease.start_job(
+                    request, purpose="Verify job execution"
+                )
                 await lease.report_camera("front", False)
                 result = await client.wait_for_job_run(job_run_id)
                 assert result.phase.state == "stopped"
@@ -743,7 +754,8 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
                             gripper_opening=0.0,
                             max_joint_speed=0.02,
                         )
-                    ]
+                    ],
+                    purpose="Verify job execution",
                 )
                 assert combined.phase.state == "completed"
                 assert len(combined.steps[0]) == 2

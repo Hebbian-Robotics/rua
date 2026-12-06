@@ -130,7 +130,8 @@ async def main():
                         gripper_opening=1.0,
                     ),
                     JobMove(goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0])),
-                ]
+                ],
+                purpose="Open the gripper and return to the reference pose.",
             )
             print(result.phase, result.steps)
 
@@ -161,7 +162,9 @@ metadata = JobTraceContext(
     task_id=task_id, turn_id=turn_id, tool_call_id=model_tool_call.id
 )
 
-execution = await lease.start_job_execution(job, trace_context=metadata)
+execution = await lease.start_job_execution(
+    job, purpose="Lift the part", trace_context=metadata
+)
 ```
 
 In a Python tool handler, you can scope metadata to the dispatch block.
@@ -170,7 +173,7 @@ In a Python tool handler, you can scope metadata to the dispatch block.
 from hebbian_rua import jobs_traced_with
 
 with jobs_traced_with(metadata):
-    execution = await lease.start_job_execution(job)
+    execution = await lease.start_job_execution(job, purpose="Lift the part")
 ```
 
 ```typescript
@@ -179,7 +182,7 @@ import { trace } from "@opentelemetry/api";
 const tracer = trace.getTracer("robot-app");
 const execution = await tracer.startActiveSpan("run_job", async (span) => {
   try {
-    return await lease.startJobExecution(job, undefined, {
+    return await lease.startJobExecution(job, "Lift the part", undefined, {
       traceContext: {
         task_id: taskId,
         turn_id: turnId,
