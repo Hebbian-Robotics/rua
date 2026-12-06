@@ -2073,3 +2073,34 @@ fn soft_trip_during_settling_finishes_queued_replacement_move() {
     assert!(runner.state.arm().next_job().is_none());
     assert!(matches!(runner.state.activity, super::Activity::Idle));
 }
+
+#[test]
+fn observation_only_plant_refuses_joint_and_gripper_writes() {
+    use super::WRITE_PERMIT;
+    use crate::plant::{ObservationOnlyPlant, ObservationSource};
+
+    struct FeedbackSource;
+
+    impl ObservationSource for FeedbackSource {
+        fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
+            *feedback = Feedback::default();
+            Ok(())
+        }
+    }
+
+    let mut plant = ObservationOnlyPlant::new(Box::new(FeedbackSource));
+    assert_eq!(
+        plant
+            .command(&WRITE_PERMIT, &[0.2], 0.02)
+            .unwrap_err()
+            .to_string(),
+        "This arm is observation-only"
+    );
+    assert_eq!(
+        plant
+            .command_gripper(&WRITE_PERMIT, 0.5)
+            .unwrap_err()
+            .to_string(),
+        "This arm is observation-only"
+    );
+}
