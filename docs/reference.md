@@ -157,6 +157,8 @@ A retry targeting a different server instance returns a conflict.
 
 Use `GET /job-runs/{id}/trace` to inspect the execution trace. It includes the
 original submission, compilation, outcome, operator, and recording references.
+After a restart, history reports a saved submission with no execution
+checkpoint or recorded rejection as interrupted before its first step.
 To label a human demonstration, submit a job under a manual lease with
 `demonstration_label`. The label and recording references are saved with the run.
 
