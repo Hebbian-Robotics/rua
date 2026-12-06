@@ -222,3 +222,49 @@ async fn controller_exits_when_server_dies_during_the_simulator_handshake()
     result??;
     Ok(())
 }
+
+#[test]
+fn hardware_controller_refuses_unknown_backends_and_malformed_settings_before_connecting() {
+    let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let config_path = write_simulated_config(root, temporary.path());
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["guard"] = serde_json::json!({
+        "heartbeat_timeout_seconds": 0.5,
+        "poll_seconds": 0.02,
+        "hold_limit_seconds": 2.0
+    });
+    config["enable_checks"] = serde_json::json!({
+        "preflight_drift_limit_radians": 0.01,
+        "enable_drift_limit_radians": 0.01
+    });
+    for (name, diagnostic) in [
+        (
+            "unregistered",
+            "Unknown controller backend \"unregistered\"",
+        ),
+        ("feetech", "Invalid Feetech settings"),
+    ] {
+        config["backend"] = serde_json::json!({"name": name, "settings": {}});
+        std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let output = Command::new(executable)
+            .current_dir(root)
+            .env("RUA_CONTROLLER_CREDENTIAL", "unused")
+            .args([
+                "controller",
+                "--server-endpoint",
+                "http://127.0.0.1:1",
+                "--hardware",
+                "--arm",
+            ])
+            .arg(format!("arm={}", config_path.display()))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains("Arm arm"), "{stderr}");
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+}

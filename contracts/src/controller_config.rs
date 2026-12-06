@@ -177,6 +177,14 @@ pub struct SimulationModelConfig {
     pub gripper_force_fraction: Option<f64>,
 }
 
+/// A controller backend selected by name, with settings validated by that backend.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackendConfig {
+    pub name: String,
+    pub settings: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "ControllerConfigInput")]
@@ -191,6 +199,9 @@ pub struct ControllerConfigInput<DriverConfig> {
     pub self_collision: Option<SelfCollisionConfig>,
     /// `None` for a robot without a Feetech bus, such as the simulator.
     pub feetech: Option<DriverConfig>,
+    /// A registered controller backend with its own configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<BackendConfig>,
     /// `Some` when an external simulator is the plant, instead of the no-physics
     /// stand-in or the servos.
     #[serde(default)]

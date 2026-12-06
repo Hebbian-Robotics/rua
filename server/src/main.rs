@@ -1,4 +1,5 @@
 mod commands;
+mod controller_backend;
 mod controller_setup;
 mod media;
 mod run;

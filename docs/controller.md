@@ -10,6 +10,42 @@ Measure on the deployed host under representative load.
 - [Hardware operation](hardware.md)
 - [Simulator adapter contract](simulators.md)
 
+## Adding an arm backend
+
+Implement [`Plant`](../server-core/src/plant.rs) and register the adapter in
+[`controller_backend.rs`](../server/src/controller_backend.rs). The entry
+validates backend settings before any arm opens a device, constructs the plant,
+and sets its tracking policy. Supply the guard entry point for a powered
+plant. A powered plant must confirm torque is off before startup and wire its
+guard into the plant lifecycle. For an observation-only plant, keep torque off
+during initialization and reject enable and motion writes.
+
+Use an explicit robot profile with the URDF, driven joint names in feedback
+order, and motion and effort limits. A profile can select a backend for each
+arm under `[backends.<arm>]`. This example configures an arm named `arm`.
+
+```toml
+driver = "backend"
+arms = ["arm"]
+
+[backends.arm]
+name = "my_registered_backend"
+settings = { device = "example-device" }
+```
+
+The generated per-arm controller JSON carries that entry as `backend`. The
+same JSON works for a separately launched controller with `--hardware`.
+Existing `driver = "feetech"` profiles still generate `feetech` settings
+and select the Feetech backend. For a named Feetech backend, put the controller
+bus settings under `settings` and use the backend name `feetech`. Named backend
+profiles use joint limits from the URDF. Ensure they reflect the installed arm.
+
+Report joint positions in radians and velocities in radians per second, in the
+configured arm joint order. Effort feedback must use the same scale as the
+profile's joint effort limits. Validate joint feedback through the existing
+server API before testing powered motion.
+
+
 ## Diagnostic logs
 
 The server, controller and media process write timestamped diagnostics to

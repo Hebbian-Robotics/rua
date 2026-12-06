@@ -12,7 +12,7 @@ use hebbian_rua_core::guard::serial_bus_may_be_busy;
 use hebbian_rua_core::kinematics::pose_from_xyzw;
 use hebbian_rua_core::profile;
 use hebbian_rua_core::robot::Robot;
-use hebbian_rua_core::so101::driver::{open_servos, run_hardware_guard};
+use hebbian_rua_core::so101::driver::open_servos;
 use hebbian_rua_core::so101::policy::{self, Policy};
 use serde::Deserialize;
 
@@ -210,7 +210,7 @@ pub(crate) fn print_profile_config(
 
 pub(crate) fn run_guard(config_path: &Path, controller_pid: u32) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
-    let outcome = run_hardware_guard(&config, controller_pid, std::io::stdin())?;
+    let outcome = crate::controller_backend::run_guard(&config, controller_pid)?;
     let _ = writeln!(
         std::io::stderr().lock(),
         "{}",

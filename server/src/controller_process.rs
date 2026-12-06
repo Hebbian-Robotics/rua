@@ -20,7 +20,7 @@ use crate::controller_grpc::{
 const REMEMBERED_REPORTS: usize = 128;
 
 pub enum PlantSelection {
-    Servos,
+    ConfiguredHardware,
     Simulator { socket_directory: PathBuf },
     NoPhysicsStandIn { lag_seconds: f64 },
 }
@@ -151,7 +151,7 @@ impl ControllerProcess {
                 .arg(format!("{arm}={}", config.display()));
         }
         match &configuration.plant {
-            PlantSelection::Servos => command.arg("--hardware"),
+            PlantSelection::ConfiguredHardware => command.arg("--hardware"),
             PlantSelection::Simulator { socket_directory } => {
                 command.arg("--socket-directory").arg(socket_directory)
             }

@@ -64,10 +64,15 @@ credential and an assigned arm list. The [controller session](../server-core/src
 owns readiness, feedback deadlines, and disconnect fencing. Local process
 launch and guard recovery stay with the server's supervisor.
 
-The [SO-101 driver adapter](../server-core/src/so101/driver.rs) opens the
-hardware plant, supplies bus timing, and connects the independent guard to the
-servo bus. The shared guard manages readiness, takeover, and torque release.
-The media companion owns snapshots and live video publishing. See the
+Local and separately launched controllers resolve each arm's hardware backend
+through the [controller registry](../server/src/controller_backend.rs). The
+server uses the profile's model and limits for planning and passes each arm's
+configuration to its controller. The [SO-101 adapter](../server-core/src/so101/driver.rs)
+opens the plant, supplies bus timing, and connects the independent guard to
+the servo bus. The shared guard manages readiness, takeover, and torque release.
+See [adding an arm backend](controller.md#adding-an-arm-backend) for registration
+and profile configuration. The media companion owns snapshots and live video
+publishing. See the
 [server reference](reference.md) for operation and recovery.
 
 The [reference agent](../examples/typescript/agent/README.md) and the

@@ -181,12 +181,14 @@ impl Default for SurfaceGuardSettings {
 pub enum DriverKind {
     Feetech,
     Simulator,
+    Backend,
 }
 
 #[derive(Debug, Clone)]
 pub enum Driver {
     Feetech(Box<FeetechSettings>),
     Simulator,
+    Backend(BTreeMap<String, hebbian_contracts::BackendConfig>),
 }
 
 fn default_self_collision_tolerance() -> f64 {
@@ -220,6 +222,8 @@ struct ProfileTables {
     #[serde(default)]
     policy: Option<PolicySettings>,
     driver: DriverKind,
+    #[serde(default)]
+    backends: BTreeMap<String, hebbian_contracts::BackendConfig>,
     arms: Vec<String>,
     urdf: PathBuf,
     #[serde(default = "arm_prefixed")]
@@ -312,7 +316,7 @@ impl RobotProfile {
     pub fn feetech(&self) -> Option<&FeetechSettings> {
         match &self.driver {
             Driver::Feetech(settings) => Some(settings),
-            Driver::Simulator => None,
+            Driver::Simulator | Driver::Backend(_) => None,
         }
     }
 }
@@ -604,7 +608,40 @@ pub fn validate_arm_names<'a>(names: impl IntoIterator<Item = &'a str>) -> anyho
     Ok(())
 }
 
-fn validated(tables: ProfileTables, repository_root: &Path) -> anyhow::Result<RobotProfile> {
+fn validate_driver(tables: &mut ProfileTables) -> anyhow::Result<Driver> {
+    ensure!(
+        tables.driver == DriverKind::Backend || tables.backends.is_empty(),
+        "[backends] requires driver = \"backend\""
+    );
+    let driver = match (tables.driver, &tables.feetech) {
+        (DriverKind::Simulator, None) => Driver::Simulator,
+        (DriverKind::Feetech, Some(settings)) => {
+            check_feetech(tables, settings)?;
+            Driver::Feetech(Box::new(settings.clone()))
+        }
+        (DriverKind::Feetech, None) => bail!("A Feetech profile needs a [feetech] section"),
+        (DriverKind::Simulator, Some(_)) => {
+            bail!("A simulator profile must not contain [feetech] settings")
+        }
+        (DriverKind::Backend, None) => {
+            ensure!(
+                tables.backends.len() == tables.arms.len()
+                    && tables
+                        .arms
+                        .iter()
+                        .all(|arm| tables.backends.contains_key(arm)),
+                "[backends] must configure exactly the arms listed in the profile"
+            );
+            Driver::Backend(std::mem::take(&mut tables.backends))
+        }
+        (DriverKind::Backend, Some(_)) => {
+            bail!("A profile with driver = \"backend\" must not contain [feetech] settings")
+        }
+    };
+    Ok(driver)
+}
+
+fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Result<RobotProfile> {
     let joint_count = tables.joint_names.len();
     ensure!(
         !tables.arms.is_empty() && joint_count > 0,
@@ -636,17 +673,7 @@ fn validated(tables: ProfileTables, repository_root: &Path) -> anyhow::Result<Ro
         );
     }
     check_limits(&tables)?;
-    let driver = match (tables.driver, &tables.feetech) {
-        (DriverKind::Simulator, None) => Driver::Simulator,
-        (DriverKind::Feetech, Some(settings)) => {
-            check_feetech(&tables, settings)?;
-            Driver::Feetech(Box::new(settings.clone()))
-        }
-        (DriverKind::Feetech, None) => bail!("A Feetech profile needs a [feetech] section"),
-        (DriverKind::Simulator, Some(_)) => {
-            bail!("A simulator profile must not contain [feetech] settings")
-        }
-    };
+    let driver = validate_driver(&mut tables)?;
     let mut motion = tables.motion;
     let mut control = tables.control;
     let policy = match (tables.controller, tables.policy) {
