@@ -55,8 +55,12 @@ try {
       const sequence = await (async () => {
         try {
           const execution = compilationId
-            ? await lease.startCompiledJobExecution(compilationId, revisions)
-            : await lease.startJobExecution(source);
+            ? await lease.startCompiledJobExecution(
+                compilationId,
+                "Run the recovery check",
+                revisions,
+              )
+            : await lease.startJobExecution(source, "Run the recovery check");
           return await execution.wait();
         } finally {
           globalThis.fetch = fetchFromNetwork;

@@ -173,6 +173,7 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                         ],
                     ),
                     demonstration_label="recorded manual move",
+                    purpose="Hold position for inspection. Keep the gripper still.",
                 )
                 run = await execution.wait()
                 assert run.phase.state == "completed", run
@@ -182,12 +183,14 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                 assert saved.submission.operator.holder is LeaseHolder.manual
                 assert saved.submission.operator.label == "manual recording"
                 assert saved.submission.demonstration_label == "recorded manual move"
+                assert (
+                    saved.submission.purpose
+                    == "Hold position for inspection. Keep the gripper still."
+                )
                 assert {sample.name for sample in saved.recordings} == {name}
                 assert saved.run == run
                 matches = await client.search_history(
-                    HistoryQuery(
-                        text="recorded manual move", operator=LeaseHolder.manual
-                    )
+                    HistoryQuery(text="inspection", operator=LeaseHolder.manual)
                 )
                 assert [job.run_id for job in matches.jobs] == [run.id]
                 assert matches.jobs[0].demonstration_label == "recorded manual move"

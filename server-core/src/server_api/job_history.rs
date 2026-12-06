@@ -481,6 +481,7 @@ mod tests {
                     operation_id,
                     "original".to_owned(),
                     JobSubmissionRecord {
+                        purpose: None,
                         request: RecordedJobRequest::Compiled {
                             compilation_id: "compiled".into(),
                             expected_revisions: std::collections::BTreeMap::new(),

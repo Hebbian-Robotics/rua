@@ -88,12 +88,12 @@ lease; use `stop` or `job cancel` where appropriate.
 `compilation compile <file|->` compiles a job without moving and prints its native-unit
 artifact; `compilation inspect <id>` retrieves it, and `compilation import <file>` recompiles
 a saved artifact for this server. Save an artifact using shell redirection. `compilation run
-<id>` acquires a motion lease and waits for the result, applying `--expected-revision`.
+<id> --purpose "Run the inspected job"` acquires a motion lease and waits for the result, applying `--expected-revision`.
 Compile input uses model units by default or native units with `--input-native`. Artifacts
 are always printed in native units so they can be imported unchanged.
 The run prints `job_run_id` alongside the result. To continue a finished job run from
 an unattempted zero-based step in a compatible revised compilation, use
-`compilation run <id> --prior-job-run <job-run-id> --next-step <index>`.
+`compilation run <id> --purpose "Finish the placement" --prior-job-run <job-run-id> --next-step <index>`.
 The server checks that the prior prefix matches and refuses to repeat attempted steps.
 
 `state`; `enable|disable|stop|clear-fault|rehome <arm>`; `move-joints`; `move-pose`;
@@ -101,7 +101,7 @@ The server checks that the prior prefix matches and refuses to repeat attempted 
 `preview-poses <arm> <file|->` (a JSON array of poses, one answer each, in order);
 `approve-recovery <arm>`; `--expected-revision ARM=REV` refuses a command as stale once the
 arm's revision has moved on; `--take-lease` takes the lease from its holder (operator only);
-`job run <file|->` (model-unit JSON by default, native
+`job run <file|-> --purpose "Move to the inspection pose"` (model-unit JSON by default, native
 `Job` with `--input-native`) / `cancel <id>` / `inspect <id>` / `trace <id>`;
 `lease status|revoke`; `record start|stop|status`; `phone-invite <label>` (prints the
 invite URL, or the full response with `--raw`); `camera list` (name and availability) / `camera snapshot <name> --out <path>` (an unavailable
@@ -113,7 +113,7 @@ download atomically replaces its destination).
 ## Timed jobs
 
 Save this model-unit example as `steps.json` and run
-`hebbian-rua job run steps.json`. Replace `arm` with the server's
+`hebbian-rua job run steps.json --purpose "Move to the inspection pose"`. Replace `arm` with the server's
 arm name if needed.
 
 ```json
@@ -142,7 +142,7 @@ merged with revisions in the request, and conflicting values are rejected.
 To sample cameras during a job, repeat `--camera` on the run command:
 
 ```sh
-hebbian-rua job run steps.json --camera wrist --camera overhead
+hebbian-rua job run steps.json --purpose "Move to the inspection pose" --camera wrist --camera overhead
 hebbian-rua job images <job-run-id> --output job-images
 ```
 

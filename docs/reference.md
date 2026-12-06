@@ -151,6 +151,11 @@ original submission, compilation, outcome, operator, and recording references.
 To label a human demonstration, submit a job under a manual lease with
 `demonstration_label`. The label and recording references are saved with the run.
 
+A job submission requires a nonblank `purpose` describing what the job should accomplish.
+The server saves it on the run and includes it in history text search.
+The default `run_job` tool requires `purpose`. With the CLI, pass
+`--purpose "Lift the part clear of the tray"` to `job run` or `compilation run`.
+
 Harnesses can save model turns and tool results through `POST /history/events`.
 Keep the event ID stable when retrying. A successful response means the event
 is in durable storage. Reusing an ID with a different payload returns HTTP 409.

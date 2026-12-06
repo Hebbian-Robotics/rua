@@ -218,7 +218,8 @@ if isinstance(outcome, JobCompiled):
     print(outcome.artifact.compiled)
     async with server.holding_lease("inspected job") as lease:
         execution = await lease.start_compiled_job_execution(
-            outcome.artifact.compilation_id
+            outcome.artifact.compilation_id,
+            purpose="Set the gripper opening for pickup.",
         )
         result = await execution.wait()
         print(result.phase)
@@ -272,8 +273,8 @@ result has a new compilation ID and still requires explicit execution.
 
 ### Continue a finished execution
 
-Use `lease.continue_job_execution(prior_job_run_id, remaining)` in
-Python or `lease.continueJobExecution(priorJobRunId, remaining)` in
+Use `lease.continue_job_execution(prior_job_run_id, remaining, purpose="Finish the placement")` in
+Python or `lease.continueJobExecution(priorJobRunId, remaining, "Finish the placement")` in
 TypeScript. Pass a job request with the replacement steps and
 any fresh revision fences. The server supplies the earlier steps from the
 retained execution and validates and prepares the new steps through the
@@ -289,7 +290,7 @@ relative to the original job and contains only its own command records.
 To choose a later starting step explicitly, compile the revised full action
 job and pass an
 explicit `JobContinuation(prior_job_run_id=execution.id, next_step=N)` to
-`lease.start_compiled_job_execution(..., continuation=...)`. `next_step` is zero-based,
+`lease.start_compiled_job_execution(..., purpose="Finish the placement", continuation=...)`. `next_step` is zero-based,
 and the preceding source prefix must match the prior execution. The runtime rejects
 starts that repeat an attempted step, including a partially executed coordinated
 step. Inspect those partial outcomes and express any deliberate recovery as new

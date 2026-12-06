@@ -6846,6 +6846,9 @@ export const apiSchemas = z.object({
         .optional(),
       lease_token: z.string(),
       prior_job_run_id: z.string(),
+      purpose: z
+        .string()
+        .describe("A short description of what this job should accomplish."),
       remaining: z
         .object({
           expected_revisions: z
@@ -10453,6 +10456,7 @@ export const apiSchemas = z.object({
                 z.null(),
               ])
               .optional(),
+            purpose: z.union([z.string(), z.null()]).optional(),
             request: z
               .union([
                 z.object({
@@ -15041,6 +15045,7 @@ export const apiSchemas = z.object({
         z.null(),
       ])
       .optional(),
+    purpose: z.union([z.string(), z.null()]).optional(),
     request: z
       .union([
         z.object({
@@ -23812,6 +23817,9 @@ export const apiSchemas = z.object({
         .record(z.string(), z.number().int().gte(0))
         .default({}),
       lease_token: z.string(),
+      purpose: z
+        .string()
+        .describe("A short description of what this job should accomplish."),
       request_id: z.string(),
       server_instance_id: z.string(),
       trace_context: z
@@ -29274,6 +29282,9 @@ export const apiSchemas = z.object({
           "An ordered set of steps to execute under the caller's lease.",
         ),
       lease_token: z.string(),
+      purpose: z
+        .string()
+        .describe("A short description of what this job should accomplish."),
       request_id: z.string(),
       server_instance_id: z.string(),
       trace_context: z

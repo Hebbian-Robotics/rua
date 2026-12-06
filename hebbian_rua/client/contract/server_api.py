@@ -2324,6 +2324,10 @@ class RunCompiledJobRequest(BaseModel):
     continuation: JobContinuation | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
     lease_token: str
+    purpose: Annotated[
+        str,
+        Field(description="A short description of what this job should accomplish."),
+    ]
     request_id: str
     server_instance_id: str
     trace_context: JobTraceContext | None = None
@@ -3512,6 +3516,10 @@ class StartJobRequest(BaseModel):
     ] = None
     job: Job
     lease_token: str
+    purpose: Annotated[
+        str,
+        Field(description="A short description of what this job should accomplish."),
+    ]
     request_id: str
     server_instance_id: str
     trace_context: JobTraceContext | None = None
@@ -3596,6 +3604,10 @@ class ContinueJobRequest(BaseModel):
     ] = None
     lease_token: str
     prior_job_run_id: str
+    purpose: Annotated[
+        str,
+        Field(description="A short description of what this job should accomplish."),
+    ]
     remaining: Annotated[
         Job,
         Field(
@@ -3614,6 +3626,7 @@ class JobSubmissionRecord(BaseModel):
     )
     demonstration_label: str | None = None
     operator: JobOperator | None = None
+    purpose: str | None = None
     request: Annotated[
         RecordedJobRequest1 | RecordedJobRequest2 | RecordedJobRequest3,
         Field(description="Submission fields retained in job history."),

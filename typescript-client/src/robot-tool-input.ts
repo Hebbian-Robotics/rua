@@ -18,10 +18,10 @@ interface ToolInputContext {
   readonly revisions?: Readonly<Record<string, number>>;
 }
 
-type PreparedMessage = Extract<
-  z.infer<typeof apiSchemas.shape.ClientMessage>,
-  { kind: "command" | "move_arms" | "start_job" }
->;
+type ClientMessage = z.infer<typeof apiSchemas.shape.ClientMessage>;
+type PreparedMessage =
+  | Extract<ClientMessage, { kind: "command" | "move_arms" }>
+  | (Extract<ClientMessage, { kind: "start_job" }> & { purpose: string });
 type ParsedRobotToolCall =
   | {
       readonly kind: "message";
@@ -66,7 +66,10 @@ const gripperArguments = z
   })
   .strict();
 const runJobArguments = z
-  .object({ steps: z.array(z.unknown()).min(1) })
+  .object({
+    steps: z.array(z.unknown()).min(1),
+    purpose: z.string().trim().min(1),
+  })
   .strict();
 const stopArguments = z.object({}).strict();
 
@@ -237,7 +240,11 @@ export function parseRobotToolCall(
           },
         });
         if (message.kind !== "start_job") throw new Error("Invalid job");
-        return { kind: "message", call, message };
+        return {
+          kind: "message",
+          call,
+          message: { ...message, purpose: input.purpose },
+        };
       })
       .with("preview_pose", () => {
         const poses = z

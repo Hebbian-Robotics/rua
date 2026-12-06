@@ -37,6 +37,10 @@ impl From<JobSubmissionError> for HttpFailure {
                 StatusCode::CONFLICT,
                 "This job ID was already submitted and will not execute again".into(),
             ),
+            JobSubmissionError::MissingPurpose => (
+                StatusCode::BAD_REQUEST,
+                "A job needs a purpose".into(),
+            ),
             JobSubmissionError::InvalidDemonstrationLabel => (
                 StatusCode::BAD_REQUEST,
                 "A demonstration label must contain 1 to 200 characters and requires a manual lease".into(),
@@ -231,6 +235,10 @@ async fn execute_recorded_submission(
     request: JobSubmissionRequest,
     cancellation: tokio::sync::watch::Sender<bool>,
 ) -> Result<String, JobSubmissionError> {
+    let purpose = request.purpose().trim();
+    if purpose.is_empty() {
+        return Err(JobSubmissionError::MissingPurpose);
+    }
     let history = server_state.job_history.get().cloned();
     let operator = server_state
         .lease_link()
@@ -259,6 +267,7 @@ async fn execute_recorded_submission(
                 server_state.instance_id.clone(),
                 hebbian_contracts::JobSubmissionRecord {
                     request: request.saved_request(),
+                    purpose: Some(purpose.to_owned()),
                     operator,
                     demonstration_label,
                     trace_context: request.trace_context(),

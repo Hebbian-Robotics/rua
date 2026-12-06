@@ -138,7 +138,10 @@ def test_finish_reports_completion_and_rejects_combined_robot_actions(
                         RobotToolCall(
                             "motion",
                             "run_job",
-                            {"steps": [{"gripper_opening": 0.5}]},
+                            {
+                                "purpose": "Check gripper motion",
+                                "steps": [{"gripper_opening": 0.5}],
+                            },
                         ),
                         finish,
                     ]

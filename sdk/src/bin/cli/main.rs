@@ -319,6 +319,7 @@ async fn compilation(
             id,
             prior_job_run,
             next_step,
+            purpose,
         } => {
             let continuation = match (prior_job_run, next_step) {
                 (Some(prior_job_run_id), Some(next_step)) => Some(JobContinuation {
@@ -334,10 +335,12 @@ async fn compilation(
             };
             let record = with_motion_lease!(server, session, lease, {
                 let record = lease
-                    .start_compiled_job_execution(
+                    .start_compiled_job_execution_with_trace(
                         &id,
                         session.options.expected_revisions.clone(),
                         continuation,
+                        None,
+                        purpose,
                     )
                     .await?
                     .wait()
@@ -395,7 +398,11 @@ struct PreviewCandidateInput {
 
 async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Result<Value, Failure> {
     match command {
-        JobCommand::Run { input, camera } => {
+        JobCommand::Run {
+            input,
+            camera,
+            purpose,
+        } => {
             let mut request: Job = read_json(&input)?;
             for (arm, revision) in &session.options.expected_revisions {
                 if request
@@ -413,7 +420,14 @@ async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Resu
             let capture_requested = !cameras.is_empty();
             let record = with_motion_lease!(server, session, lease, {
                 let record = lease
-                    .start_job_execution(request, cameras)
+                    .start_job_execution_with(
+                        request,
+                        purpose,
+                        hebbian_rua::JobSubmissionOptions {
+                            capture_cameras: cameras,
+                            ..Default::default()
+                        },
+                    )
                     .await?
                     .wait()
                     .await?;

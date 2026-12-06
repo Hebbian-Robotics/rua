@@ -6,6 +6,10 @@
     "parameters": {
       "additionalProperties": false,
       "properties": {
+        "purpose": {
+          "description": "A short description of what this job should accomplish.",
+          "type": "string"
+        },
         "steps": {
           "items": {
             "additionalProperties": false,
@@ -373,7 +377,8 @@
         }
       },
       "required": [
-        "steps"
+        "steps",
+        "purpose"
       ],
       "type": "object"
     }

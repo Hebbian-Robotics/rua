@@ -85,7 +85,9 @@ async def check_compiler(server: RuaClient, joints: list[float]) -> None:
     if imported.artifact.compilation_id == exported.compilation_id:
         raise RuntimeError("Imported source reused a foreign compilation identity")
     async with server.holding_lease("installed compiler check") as lease:
-        job_run_id = await lease.start_compiled_job(imported.artifact.compilation_id)
+        job_run_id = await lease.start_compiled_job(
+            imported.artifact.compilation_id, purpose="Verify job execution"
+        )
         execution = await server.wait_for_job_run(job_run_id)
         if not (
             isinstance(execution.phase, JobRunStopped)

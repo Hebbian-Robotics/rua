@@ -8,12 +8,14 @@ SELECT sequence,
                       payload ->> '$.event.detail') AS text
 FROM agent_events;
 
-CREATE VIEW IF NOT EXISTS job_event_search_documents AS
+DROP VIEW IF EXISTS job_event_search_documents;
+CREATE VIEW job_event_search_documents AS
 SELECT sequence,
        CASE kind
            WHEN 'rejected' THEN payload ->> '$'
            WHEN 'submitted' THEN concat_ws(' ', payload ->> '$.demonstration_label',
-                                                payload ->> '$.operator.label')
+                                                payload ->> '$.operator.label',
+                                                payload ->> '$.purpose')
            WHEN 'run_state' THEN payload ->> '$.phase.failure.detail'
        END AS text
 FROM job_events;

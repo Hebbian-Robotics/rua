@@ -65,6 +65,7 @@ test("timed sequences convert angles and retain waypoint and goal seconds", () =
       id: "timed-move",
       name: "run_job",
       arguments: {
+        purpose: "Check the commanded motion",
         steps: [
           {
             waypoints: [
@@ -152,14 +153,28 @@ test("pose previews convert degree-based joint caps to server units", () => {
 
 test("model tools return invalid inputs as errors to the model", async () => {
   const results = await robot.execute([
-    { id: "1", name: "run_job", arguments: { steps: [] } },
+    {
+      id: "1",
+      name: "run_job",
+      arguments: { purpose: "Check the commanded motion", steps: [] },
+    },
+    {
+      id: "missing-purpose",
+      name: "run_job",
+      arguments: { steps: [{ gripper_opening: 0.5 }] },
+    },
+    {
+      id: "blank-purpose",
+      name: "run_job",
+      arguments: { purpose: "  ", steps: [{ gripper_opening: 0.5 }] },
+    },
     {
       id: "2",
       name: "set_arm_gripper",
       arguments: { arm: "follower", opening: "half" },
     },
   ]);
-  expect(results).toHaveLength(2);
+  expect(results).toHaveLength(4);
   for (const result of results) {
     expect(result.isError).toBe(true);
     expect(result.text).toContain("Invalid input");
@@ -410,7 +425,10 @@ test("single-arm pose/gripper specialization hides and rejects joint targets and
     {
       id: "joint",
       name: "run_job",
-      arguments: { steps: [{ goal: { joints_degrees: [0, 0, 0, 0, 0] } }] },
+      arguments: {
+        purpose: "Check the commanded motion",
+        steps: [{ goal: { joints_degrees: [0, 0, 0, 0, 0] } }],
+      },
     },
     {
       id: "standalone",

@@ -1079,8 +1079,8 @@ impl LeaseGuard {
     ///
     /// # Errors
     /// As [`RuaClient::start_job`] and [`RuaClient::wait_for_job_run`].
-    pub async fn run_job(&self, job: Job) -> Result<JobRun> {
-        self.start_job_execution(job, Vec::new())
+    pub async fn run_job(&self, job: Job, purpose: String) -> Result<JobRun> {
+        self.start_job_execution(job, Vec::new(), purpose)
             .await?
             .wait()
             .await
@@ -1091,8 +1091,8 @@ impl LeaseGuard {
     ///
     /// # Errors
     /// [`Error::Refused`] when the server refuses the request.
-    pub async fn start_job(&self, job: Job) -> Result<String> {
-        self.start_job_with_cameras(job, Vec::new()).await
+    pub async fn start_job(&self, job: Job, purpose: String) -> Result<String> {
+        self.start_job_with_cameras(job, Vec::new(), purpose).await
     }
 
     /// Start a job with best-effort server camera capture.
@@ -1102,9 +1102,10 @@ impl LeaseGuard {
         &self,
         job: Job,
         capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+        purpose: String,
     ) -> Result<String> {
         Ok(self
-            .start_job_execution(job, capture_cameras)
+            .start_job_execution(job, capture_cameras, purpose)
             .await?
             .job_run_id)
     }
@@ -1116,9 +1117,11 @@ impl LeaseGuard {
         &self,
         job: Job,
         capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+        purpose: String,
     ) -> Result<JobRunHandle> {
         self.start_job_execution_with(
             job,
+            purpose,
             JobSubmissionOptions {
                 capture_cameras,
                 ..JobSubmissionOptions::default()
@@ -1134,9 +1137,11 @@ impl LeaseGuard {
     pub async fn start_job_execution_with(
         &self,
         job: Job,
+        purpose: String,
         options: JobSubmissionOptions,
     ) -> Result<JobRunHandle> {
         let submission = StartJobRequest {
+            purpose,
             trace_context: options.trace_context,
             request_id: uuid::Uuid::new_v4().to_string(),
             server_instance_id: self.server.get_server_instance().await?.id,
@@ -1165,9 +1170,16 @@ impl LeaseGuard {
         prior_job_run_id: &str,
         remaining: Job,
         capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+        purpose: String,
     ) -> Result<JobRunHandle> {
-        self.continue_job_execution_with_trace(prior_job_run_id, remaining, capture_cameras, None)
-            .await
+        self.continue_job_execution_with_trace(
+            prior_job_run_id,
+            remaining,
+            capture_cameras,
+            None,
+            purpose,
+        )
+        .await
     }
 
     /// Continue a job with trace metadata for the new run.
@@ -1180,8 +1192,10 @@ impl LeaseGuard {
         remaining: Job,
         capture_cameras: Vec<hebbian_contracts::SnapshotName>,
         trace_context: Option<hebbian_contracts::JobTraceContext>,
+        purpose: String,
     ) -> Result<JobRunHandle> {
         let submission = ContinueJobRequest {
+            purpose,
             trace_context,
             request_id: uuid::Uuid::new_v4().to_string(),
             server_instance_id: self.server.get_server_instance().await?.id,
@@ -1207,8 +1221,9 @@ impl LeaseGuard {
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
+        purpose: String,
     ) -> Result<String> {
-        self.submit_compiled_job(compilation_id, expected_revisions, None)
+        self.submit_compiled_job(compilation_id, expected_revisions, None, purpose)
             .await
     }
 
@@ -1221,9 +1236,15 @@ impl LeaseGuard {
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
         continuation: hebbian_contracts::JobContinuation,
+        purpose: String,
     ) -> Result<String> {
-        self.submit_compiled_job(compilation_id, expected_revisions, Some(continuation))
-            .await
+        self.submit_compiled_job(
+            compilation_id,
+            expected_revisions,
+            Some(continuation),
+            purpose,
+        )
+        .await
     }
 
     ///
@@ -1234,9 +1255,10 @@ impl LeaseGuard {
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
         continuation: Option<hebbian_contracts::JobContinuation>,
+        purpose: String,
     ) -> Result<String> {
         Ok(self
-            .start_compiled_job_execution(compilation_id, expected_revisions, continuation)
+            .start_compiled_job_execution(compilation_id, expected_revisions, continuation, purpose)
             .await?
             .job_run_id)
     }
@@ -1249,12 +1271,14 @@ impl LeaseGuard {
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
         continuation: Option<hebbian_contracts::JobContinuation>,
+        purpose: String,
     ) -> Result<JobRunHandle> {
         self.start_compiled_job_execution_with_trace(
             compilation_id,
             expected_revisions,
             continuation,
             None,
+            purpose,
         )
         .await
     }
@@ -1269,8 +1293,10 @@ impl LeaseGuard {
         expected_revisions: BTreeMap<String, u64>,
         continuation: Option<hebbian_contracts::JobContinuation>,
         trace_context: Option<hebbian_contracts::JobTraceContext>,
+        purpose: String,
     ) -> Result<JobRunHandle> {
         let submission = RunCompiledJobRequest {
+            purpose,
             trace_context,
             request_id: uuid::Uuid::new_v4().to_string(),
             server_instance_id: self.server.get_server_instance().await?.id,
@@ -1296,8 +1322,9 @@ impl LeaseGuard {
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
+        purpose: String,
     ) -> Result<JobRun> {
-        self.start_compiled_job_execution(compilation_id, expected_revisions, None)
+        self.start_compiled_job_execution(compilation_id, expected_revisions, None, purpose)
             .await?
             .wait()
             .await

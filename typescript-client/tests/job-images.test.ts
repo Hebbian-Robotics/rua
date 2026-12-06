@@ -99,7 +99,10 @@ test("retained job images are optional and only exposed on request", async () =>
       {
         id: "move",
         name: "run_job",
-        arguments: { steps: [{ gripper_opening: 0.5 }] },
+        arguments: {
+          purpose: "Check the commanded motion",
+          steps: [{ gripper_opening: 0.5 }],
+        },
       },
     ]);
     expect(motion?.isError).toBe(false);
@@ -173,7 +176,10 @@ test("retained job images are optional and only exposed on request", async () =>
       {
         id: "move-with-malformed-history",
         name: "run_job",
-        arguments: { steps: [{ gripper_opening: 0.5 }] },
+        arguments: {
+          purpose: "Check the commanded motion",
+          steps: [{ gripper_opening: 0.5 }],
+        },
       },
     ]);
     expect(completed?.isError).toBe(false);
@@ -262,7 +268,10 @@ test("a delayed sequence submission reply cannot replace newer image history", a
   const sequenceCall = (id: string) => ({
     id,
     name: "run_job",
-    arguments: { steps: [{ gripper_opening: 0.5 }] },
+    arguments: {
+      purpose: "Check the commanded motion",
+      steps: [{ gripper_opening: 0.5 }],
+    },
   });
   try {
     const older = robot.execute([sequenceCall("older-call")]);

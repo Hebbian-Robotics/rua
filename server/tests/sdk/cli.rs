@@ -193,7 +193,17 @@ async fn observation_and_compilation_workflows_use_server_state() -> TestResult 
         String::from_utf8_lossy(&imported.output.stderr)
     );
     assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
-    let executed = cli(&server.url, &["compilation", "run", id]).await;
+    let executed = cli(
+        &server.url,
+        &[
+            "compilation",
+            "run",
+            id,
+            "--purpose",
+            "Verify compiled motion",
+        ],
+    )
+    .await;
     assert_eq!(
         executed.code(),
         Some(0),
@@ -239,6 +249,8 @@ async fn verify_continuation_and_revision(
             "compilation",
             "run",
             revised_id,
+            "--purpose",
+            "Complete the remaining step",
             "--prior-job-run",
             prior_job_run,
             "--next-step",
@@ -266,6 +278,8 @@ async fn verify_continuation_and_revision(
             "job",
             "run",
             source_path.to_str().unwrap(),
+            "--purpose",
+            "Check the observation revision fence",
         ],
     )
     .await;
@@ -308,7 +322,15 @@ async fn job_camera_history_is_saved_after_a_run() -> TestResult {
     assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
     let run = cli(
         &server.url,
-        &["job", "run", source.to_str().unwrap(), "--camera", "front"],
+        &[
+            "job",
+            "run",
+            source.to_str().unwrap(),
+            "--purpose",
+            "Capture motion evidence",
+            "--camera",
+            "front",
+        ],
     )
     .await;
     assert_eq!(
@@ -581,7 +603,14 @@ async fn a_timed_job_runs_from_a_model_unit_file() -> TestResult {
     )?;
     let run = cli(
         &server.url,
-        &["--raw", "job", "run", &file.to_string_lossy()],
+        &[
+            "--raw",
+            "job",
+            "run",
+            &file.to_string_lossy(),
+            "--purpose",
+            "Verify raw motion units",
+        ],
     )
     .await;
     assert_eq!(

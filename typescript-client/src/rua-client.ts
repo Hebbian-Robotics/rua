@@ -206,16 +206,22 @@ export interface Lease {
     operationId?: string,
   ): Promise<CommandAnswer>;
   /** Start an ordered job and return its identifier. */
-  startJob(job: Job, captureCameras?: readonly string[]): Promise<string>;
+  startJob(
+    job: Job,
+    purpose: string,
+    captureCameras?: readonly string[],
+  ): Promise<string>;
   /** Submit a retained compilation with fresh lease and admission checks. */
   startCompiledJob(
     compilationId: string,
+    purpose: string,
     expectedRevisions?: Record<string, number>,
     continuation?: import("./generated/api-schemas.js").ApiSchemas["JobContinuation"],
   ): Promise<string>;
   /** Start an ordered job and return its server-bound handle. */
   startJobExecution(
     job: Job,
+    purpose: string,
     captureCameras?: readonly string[],
     options?: {
       operationId?: string;
@@ -229,12 +235,14 @@ export interface Lease {
   continueJobExecution(
     priorJobRunId: string,
     remaining: Job,
+    purpose: string,
     captureCameras?: readonly string[],
     traceContext?: JobTraceContext,
   ): Promise<JobRunHandle>;
   /** Submit a retained compilation with fresh lease and admission checks. */
   startCompiledJobExecution(
     compilationId: string,
+    purpose: string,
     expectedRevisions?: Record<string, number>,
     continuation?: import("./generated/api-schemas.js").ApiSchemas["JobContinuation"],
     traceContext?: JobTraceContext,
@@ -1383,11 +1391,9 @@ export function createRuaClient(
 
   function startJob(
     job: Job,
+    purpose: string,
     captureCameras?: readonly string[],
-    operationId?: string,
-    awaitFirstAdmission?: boolean,
-    demonstrationLabel?: string,
-    traceContext?: JobTraceContext,
+    options?: Parameters<Lease["startJobExecution"]>[3],
   ) {
     return Effect.suspend(() => {
       const token = heldLeaseToken();
@@ -1396,16 +1402,17 @@ export function createRuaClient(
         {
           lease_token: token,
           job,
-          await_first_admission: awaitFirstAdmission,
-          demonstration_label: demonstrationLabel,
-          trace_context: traceContext,
+          await_first_admission: options?.awaitFirstAdmission,
+          demonstration_label: options?.demonstrationLabel,
+          purpose,
+          trace_context: jobTraceContext(options?.traceContext),
           ...(captureCameras?.length
             ? { capture_cameras: captureCameras }
             : {}),
         },
         (submission) =>
           api.startJobHttp(apiSchemas.shape.StartJobRequest.parse(submission)),
-        operationId,
+        options?.operationId,
       );
     });
   }
@@ -1545,10 +1552,16 @@ export function createRuaClient(
         requireCurrentLease();
         return runGroup(...args);
       },
-      async startCompiledJob(compilationId, expectedRevisions, continuation) {
+      async startCompiledJob(
+        compilationId,
+        purpose,
+        expectedRevisions,
+        continuation,
+      ) {
         return (
           await lease.startCompiledJobExecution(
             compilationId,
+            purpose,
             expectedRevisions,
             continuation,
           )
@@ -1556,6 +1569,7 @@ export function createRuaClient(
       },
       async startCompiledJobExecution(
         compilationId,
+        purpose,
         expectedRevisions = {},
         continuation,
         traceContext,
@@ -1566,6 +1580,7 @@ export function createRuaClient(
               compilation_id: compilationId,
               continuation: continuation ?? null,
               trace_context: jobTraceContext(traceContext),
+              purpose,
               lease_token: token,
               expected_revisions: expectedRevisions,
             },
@@ -1576,25 +1591,19 @@ export function createRuaClient(
           ),
         );
       },
-      async startJob(job, captureCameras) {
-        return (await lease.startJobExecution(job, captureCameras)).id;
+      async startJob(job, purpose, captureCameras) {
+        return (await lease.startJobExecution(job, purpose, captureCameras)).id;
       },
-      startJobExecution(job, captureCameras, options) {
+      startJobExecution(job, purpose, captureCameras, options) {
         return runLeasedRequest(
-          startJob(
-            job,
-            captureCameras,
-            options?.operationId,
-            options?.awaitFirstAdmission,
-            options?.demonstrationLabel,
-            jobTraceContext(options?.traceContext),
-          ),
+          startJob(job, purpose, captureCameras, options),
           options?.signal,
         );
       },
       continueJobExecution(
         priorJobRunId,
         remaining,
+        purpose,
         captureCameras,
         traceContext,
       ) {
@@ -1605,6 +1614,7 @@ export function createRuaClient(
               prior_job_run_id: priorJobRunId,
               remaining,
               trace_context: jobTraceContext(traceContext),
+              purpose,
               capture_cameras: captureCameras ? [...captureCameras] : undefined,
             },
             (submission) =>

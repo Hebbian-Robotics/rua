@@ -117,9 +117,10 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
                     "invalid",
                     "run_job",
                     {
+                        "purpose": "Check gripper motion",
                         "steps": [
                             {"goal": {"kind": "pose", "position_mm": [200, 0, 50]}}
-                        ]
+                        ],
                     },
                 ),
                 RobotToolCall(
@@ -333,7 +334,10 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
         RobotToolCall(
             "hidden",
             "run_job",
-            {"steps": [{"goal": {"joints_degrees": [0, 0, 0, 0, 0]}}]},
+            {
+                "purpose": "Check gripper motion",
+                "steps": [{"goal": {"joints_degrees": [0, 0, 0, 0, 0]}}],
+            },
         ),
         RobotToolCall("standalone", "set_arm_gripper", {"arm": ARM, "opening": 0.5}),
     ):
@@ -354,7 +358,10 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
             RobotToolCall(
                 "unknown-arm",
                 "run_job",
-                {"steps": [{"arms": {"other": {"gripper_opening": 0.5}}}]},
+                {
+                    "purpose": "Check gripper motion",
+                    "steps": [{"arms": {"other": {"gripper_opening": 0.5}}}],
+                },
             )
         )
     )
@@ -378,7 +385,10 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
             },
         ),
         ("set_arm_gripper", {"arm": "arm", "opening": True}),
-        ("run_job", {"steps": [{"gripper_opening": True}]}),
+        (
+            "run_job",
+            {"purpose": "Check gripper motion", "steps": [{"gripper_opening": True}]},
+        ),
     ],
 )
 def test_model_motion_inputs_reject_booleans(

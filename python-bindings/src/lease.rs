@@ -106,11 +106,12 @@ impl NativeLease {
             guard.run_arms_records(command, options).await
         })
     }
-    #[pyo3(signature = (request, demonstration_label=None, trace_context=None))]
+    #[pyo3(signature = (request, purpose, demonstration_label=None, trace_context=None))]
     fn start_job_execution<'py>(
         &self,
         py: Python<'py>,
         request: &Bound<'_, PyAny>,
+        purpose: String,
         demonstration_label: Option<String>,
         trace_context: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -120,6 +121,7 @@ impl NativeLease {
             let execution = guard
                 .start_job_execution_with(
                     request,
+                    purpose,
                     hebbian_rua::JobSubmissionOptions {
                         demonstration_label,
                         trace_context,
@@ -133,12 +135,13 @@ impl NativeLease {
             ))
         })
     }
-    #[pyo3(signature = (prior_job_run_id, remaining, trace_context=None))]
+    #[pyo3(signature = (prior_job_run_id, remaining, purpose, trace_context=None))]
     fn continue_job_execution<'py>(
         &self,
         py: Python<'py>,
         prior_job_run_id: String,
         remaining: &Bound<'_, PyAny>,
+        purpose: String,
         trace_context: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let remaining = depythonize(remaining)?;
@@ -150,6 +153,7 @@ impl NativeLease {
                     remaining,
                     Vec::new(),
                     trace_context,
+                    purpose,
                 )
                 .await?;
             Ok((
@@ -158,13 +162,14 @@ impl NativeLease {
             ))
         })
     }
-    #[pyo3(signature = (identifier, revisions, continuation, trace_context=None))]
+    #[pyo3(signature = (identifier, revisions, continuation, purpose, trace_context=None))]
     fn start_compiled_job_execution<'py>(
         &self,
         py: Python<'py>,
         identifier: String,
         revisions: &Bound<'_, PyAny>,
         continuation: &Bound<'_, PyAny>,
+        purpose: String,
         trace_context: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let revisions = depythonize(revisions)?;
@@ -177,6 +182,7 @@ impl NativeLease {
                     revisions,
                     continuation,
                     trace_context,
+                    purpose,
                 )
                 .await?;
             Ok((

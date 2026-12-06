@@ -2162,6 +2162,10 @@
           "prior_job_run_id": {
             "type": "string"
           },
+          "purpose": {
+            "description": "A short description of what this job should accomplish.",
+            "type": "string"
+          },
           "remaining": {
             "$ref": "#/components/schemas/Job",
             "description": "Replacement steps and fresh revision fences. The server supplies the attempted prefix."
@@ -2184,6 +2188,7 @@
           }
         },
         "required": [
+          "purpose",
           "request_id",
           "server_instance_id",
           "lease_token",
@@ -3671,6 +3676,12 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
             ]
           },
           "request": {
@@ -6214,6 +6225,10 @@
           "lease_token": {
             "type": "string"
           },
+          "purpose": {
+            "description": "A short description of what this job should accomplish.",
+            "type": "string"
+          },
           "request_id": {
             "type": "string"
           },
@@ -6232,6 +6247,7 @@
           }
         },
         "required": [
+          "purpose",
           "request_id",
           "server_instance_id",
           "compilation_id",
@@ -6882,6 +6898,10 @@
           "lease_token": {
             "type": "string"
           },
+          "purpose": {
+            "description": "A short description of what this job should accomplish.",
+            "type": "string"
+          },
           "request_id": {
             "type": "string"
           },
@@ -6900,6 +6920,7 @@
           }
         },
         "required": [
+          "purpose",
           "request_id",
           "server_instance_id",
           "lease_token",

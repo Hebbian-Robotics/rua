@@ -28,7 +28,7 @@ Published wheels include the Rust client. Source installs build it with maturin.
 A lease context awaits release on exit. The lease object exposes its status and
 operations. Use `Lease.send` and `Lease.cancel_operation` when you need a
 caller-assigned operation ID. Use `RuaClient.wait_for_command` with a
-returned command ID to observe its outcome. Use `execution = await lease.start_job_execution(source)`
+returned command ID to observe its outcome. Use `execution = await lease.start_job_execution(source, purpose="Move to the inspection pose")`
 to obtain a handle bound to the accepting server. Use `await execution.wait()` for
 completion or `await execution.cancel()` to stop the job. A server restart
 invalidates the handle and its follow-up requests return HTTP 409.
@@ -47,7 +47,7 @@ or require a model provider.
 
 Advanced clients can compile jobs before acquiring control with
 `RuaClient.compile_job(source)`, inspect retained artifacts with
-`inspect_compiled_job(id)`, and submit them with `Lease.start_compiled_job_execution(id)`.
+`inspect_compiled_job(id)`, and submit them with `Lease.start_compiled_job_execution(id, purpose="Move to the inspection pose")`.
 The returned `JobRunHandle` binds follow-up requests to the admitting
 server instance. Call `await execution.wait()` for the terminal result.
 Compilation returns a `JobCompiled` or `JobCompilationRejected` value.

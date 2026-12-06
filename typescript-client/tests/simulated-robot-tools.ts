@@ -165,6 +165,7 @@ try {
       id: "move",
       name: "run_job",
       arguments: {
+        purpose: "Check the commanded motion",
         steps: [
           {
             goal: {

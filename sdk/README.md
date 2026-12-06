@@ -45,7 +45,7 @@ lease.return_lease().await?; // or drop it for a best-effort background release
 For explicit compilation, call `client.compile_job(&source).await?`.
 Match `contracts::CompilationOutcome::Compiled { artifact }` or
 `Rejected { diagnostics }`. `client.inspect_compiled_job(&artifact.compilation_id)`
-retrieves the retained artifact; `lease.run_compiled_job(id, revisions)`
+retrieves the retained artifact; `lease.run_compiled_job(id, revisions, purpose)`
 runs it and waits for the outcome. `start_compiled_job_execution` returns a
 `JobRunHandle` bound to the admitting server with a `wait` method. Python and
 TypeScript also expose this handle. Pass an explicit `JobContinuation` to
@@ -180,7 +180,7 @@ let context = tools.context().await?;
 let result = tools.execute(RobotToolCall {
     id: "1".into(),
     name: "run_job".into(),
-    arguments: json!({"steps": [{"gripper_opening": 0.5}]}),
+    arguments: json!({"purpose": "Open halfway for pickup.", "steps": [{"gripper_opening": 0.5}]}),
 }, CommandOptions::default()).await?;
 println!("{definitions:?} {context:?} {result:?}");
 ```

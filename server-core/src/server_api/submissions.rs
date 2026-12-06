@@ -109,6 +109,14 @@ impl AdmittedJobStep {
 }
 
 impl JobSubmissionRequest {
+    pub(super) fn purpose(&self) -> &str {
+        match self {
+            Self::Source(request) => &request.purpose,
+            Self::Continue(request) => &request.purpose,
+            Self::Compiled(request) => &request.purpose,
+        }
+    }
+
     pub(super) fn trace_context(&self) -> Option<hebbian_contracts::JobTraceContext> {
         match self {
             Self::Source(request) => request.trace_context.clone(),
@@ -158,6 +166,7 @@ pub(crate) enum JobSubmissionError {
     Cancelled,
     PreviouslySubmitted,
     InvalidDemonstrationLabel,
+    MissingPurpose,
     MissingCompilation,
     IncompatibleCompilation,
     ExecutionRefused(super::executions::ExecutionRefusal),

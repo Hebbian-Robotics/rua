@@ -232,6 +232,7 @@ class LeasedArm(ArmMotionCommands):
         steps: list[JobMove | JobGripper | JobRehome | JobJointStream],
         *,
         expected_revision: int | None = None,
+        purpose: str,
     ) -> JobRun:
         """Execute ordered steps and return their final state.
 
@@ -244,7 +245,8 @@ class LeasedArm(ArmMotionCommands):
                 expected_revisions={self.name: expected_revision}
                 if expected_revision is not None
                 else {},
-            )
+            ),
+            purpose=purpose,
         )
         return await execution.wait()
 
@@ -329,21 +331,23 @@ class Lease:
             for entry in _arm_records.validate_python(records)
         ]
 
-    async def start_job(self, job: Job) -> str:
+    async def start_job(self, job: Job, *, purpose: str) -> str:
         """Submit an ordered job and return its operation ID.
         Wait for its result with `RuaClient.wait_for_job_run`."""
-        return (await self.start_job_execution(job)).id
+        return (await self.start_job_execution(job, purpose=purpose)).id
 
     async def start_compiled_job(
         self,
         compilation_id: str,
         *,
+        purpose: str,
         expected_revisions: dict[str, int] | None = None,
         continuation: JobContinuation | None = None,
     ) -> str:
         """Submit a retained compilation under this lease; return its execution ID."""
         execution = await self.start_compiled_job_execution(
             compilation_id,
+            purpose=purpose,
             expected_revisions=expected_revisions,
             continuation=continuation,
         )
@@ -355,10 +359,12 @@ class Lease:
         *,
         demonstration_label: str | None = None,
         trace_context: JobTraceContext | None = None,
+        purpose: str,
     ) -> JobRunHandle:
         """Submit a sequence and bind follow-up requests to the admitting server."""
         identity = await self._guard.start_job_execution(
             job.model_dump(mode="json"),
+            purpose,
             demonstration_label,
             _job_trace_payload(trace_context),
         )
@@ -370,11 +376,13 @@ class Lease:
         remaining: Job,
         *,
         trace_context: JobTraceContext | None = None,
+        purpose: str,
     ) -> JobRunHandle:
         """Replace unattempted steps of a retained execution under this lease."""
         identity = await self._guard.continue_job_execution(
             prior_job_run_id,
             remaining.model_dump(mode="json"),
+            purpose,
             _job_trace_payload(trace_context),
         )
         return JobRunHandle(self._client, *identity)
@@ -386,12 +394,14 @@ class Lease:
         expected_revisions: dict[str, int] | None = None,
         continuation: JobContinuation | None = None,
         trace_context: JobTraceContext | None = None,
+        purpose: str,
     ) -> JobRunHandle:
         """Submit a retained compilation and return its server-bound handle."""
         identity = await self._guard.start_compiled_job_execution(
             compilation_id,
             expected_revisions or {},
             continuation.model_dump(mode="json") if continuation else None,
+            purpose,
             _job_trace_payload(trace_context),
         )
         return JobRunHandle(self._client, *identity)

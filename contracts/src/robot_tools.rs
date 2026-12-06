@@ -63,6 +63,7 @@ impl JobToolConfiguration {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SingleArmJobArguments {
+    pub purpose: String,
     #[schemars(length(min = 1))]
     pub steps: Vec<ArmCommand>,
 }
@@ -83,6 +84,7 @@ pub struct ModelPreviewCandidate {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobArguments {
+    pub purpose: String,
     #[schemars(length(min = 1))]
     pub steps: Vec<JobStep>,
 }
@@ -842,8 +844,11 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
         }),
     };
     Ok(
-        json!({"type": "object", "additionalProperties": false, "required": ["steps"],
-        "properties": {"steps": {"type": "array", "minItems": 1, "items": step}}}),
+        json!({"type": "object", "additionalProperties": false, "required": ["steps", "purpose"],
+        "properties": {
+            "steps": {"type": "array", "minItems": 1, "items": step},
+            "purpose": {"type": "string", "description": "A short description of what this job should accomplish."}
+        }}),
     )
 }
 
@@ -855,25 +860,33 @@ pub fn parse_job_tool_arguments(
     arguments: Value,
     configuration: &JobToolConfiguration,
     selected_arm: &str,
-) -> Result<Vec<JobStep>, String> {
+) -> Result<JobArguments, String> {
     configuration.validate()?;
-    let steps = match &configuration.scope {
-        JobScope::SingleArm => serde_json::from_value::<SingleArmJobArguments>(arguments)
-            .map_err(|error| error.to_string())?
-            .steps
-            .into_iter()
-            .map(|action| JobStep::single(selected_arm, action))
-            .collect::<Vec<_>>(),
+    let job = match &configuration.scope {
+        JobScope::SingleArm => {
+            let arguments = serde_json::from_value::<SingleArmJobArguments>(arguments)
+                .map_err(|error| error.to_string())?;
+            JobArguments {
+                purpose: arguments.purpose,
+                steps: arguments
+                    .steps
+                    .into_iter()
+                    .map(|action| JobStep::single(selected_arm, action))
+                    .collect(),
+            }
+        }
         JobScope::NamedArms(_) => {
-            serde_json::from_value::<JobArguments>(arguments)
-                .map_err(|error| error.to_string())?
-                .steps
+            serde_json::from_value::<JobArguments>(arguments).map_err(|error| error.to_string())?
         }
     };
+    if job.purpose.trim().is_empty() {
+        return Err("A job needs a purpose".into());
+    }
+    let steps = &job.steps;
     if steps.is_empty() {
         return Err("A job needs at least one step".into());
     }
-    for step in &steps {
+    for step in steps {
         if step.arms.is_empty() {
             return Err("A step needs at least one arm".into());
         }
@@ -918,7 +931,7 @@ pub fn parse_job_tool_arguments(
             }
         }
     }
-    Ok(steps)
+    Ok(job)
 }
 
 #[cfg(test)]
@@ -984,17 +997,17 @@ mod sequence_configuration_tests {
         assert!(fields["goal"]["properties"].get("joints_degrees").is_none());
         assert!(fields["goal"]["properties"].get("position_mm").is_some());
         assert!(fields.get("gripper_opening").is_some());
-        let steps = parse_job_tool_arguments(
-            json!({"steps": [{"gripper_opening": 0.5}]}),
+        let job = parse_job_tool_arguments(
+            json!({"purpose": "Check motion", "steps": [{"gripper_opening": 0.5}]}),
             &configuration,
             "follower",
         )
         .unwrap();
-        assert_eq!(steps[0].arms["follower"].gripper_opening(), Some(0.5));
+        assert_eq!(job.steps[0].arms["follower"].gripper_opening(), Some(0.5));
         for unavailable in [
-            json!({"steps": [{"goal": {"kind": "joints", "joints": [0.0]}}]}),
-            json!({"steps": [{"arms": {"right": {"gripper_opening": 0.5}}}]}),
-            json!({"steps": [{}]}),
+            json!({"purpose": "Check motion", "steps": [{"goal": {"kind": "joints", "joints": [0.0]}}]}),
+            json!({"purpose": "Check motion", "steps": [{"arms": {"right": {"gripper_opening": 0.5}}}]}),
+            json!({"purpose": "Check motion", "steps": [{}]}),
         ] {
             assert!(parse_job_tool_arguments(unavailable, &configuration, "follower").is_err());
         }
@@ -1010,19 +1023,19 @@ mod sequence_configuration_tests {
         let arm_fields =
             &schema["properties"]["steps"]["items"]["properties"]["arms"]["properties"];
         assert!(arm_fields["left"]["properties"].get("goal").is_none());
-        let steps = parse_job_tool_arguments(
-            json!({"steps": [{"arms": {
+        let job = parse_job_tool_arguments(
+            json!({"purpose": "Check motion", "steps": [{"arms": {
                 "left": {"gripper_opening": 0.2}, "right": {"gripper_opening": 0.8}
             }}]}),
             &configuration,
             "left",
         )
         .unwrap();
-        assert_eq!(steps[0].arms.len(), 2);
-        assert_eq!(steps[0].arms["right"].gripper_opening(), Some(0.8));
+        assert_eq!(job.steps[0].arms.len(), 2);
+        assert_eq!(job.steps[0].arms["right"].gripper_opening(), Some(0.8));
         assert!(
             parse_job_tool_arguments(
-                json!({"steps": [{"arms": {"other": {"gripper_opening": 0.5}}}]}),
+                json!({"purpose": "Check motion", "steps": [{"arms": {"other": {"gripper_opening": 0.5}}}]}),
                 &configuration,
                 "left"
             )

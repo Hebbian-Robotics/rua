@@ -608,6 +608,7 @@ function createRobotToolsCore(
             const { execution, selection } = yield* fromPromise((signal) =>
               lease.startJobExecution(
                 capJob(message.job, options.motionLimits),
+                message.purpose,
                 captureCameras,
                 {
                   signal,

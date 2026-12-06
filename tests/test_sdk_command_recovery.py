@@ -65,7 +65,9 @@ async def run_python_operation(
     ):
         arm = lease.arm(ARM)
         if operation == "run_job":
-            sequence = await arm.run_job([JobGripper(gripper_opening=1)])
+            sequence = await arm.run_job(
+                [JobGripper(gripper_opening=1)], purpose="Verify job execution"
+            )
             assert isinstance(sequence.phase, JobRunCompleted)
             assert len(sequence.steps) == 1
             return sequence.id
@@ -220,7 +222,8 @@ def test_foreign_instance_cannot_read_wait_or_cancel_an_existing_execution(
             client.holding_lease("execution identity test") as lease,
         ):
             execution = await lease.start_job_execution(
-                Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})])
+                Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})]),
+                purpose="Verify job execution",
             )
             foreign = JobRunHandle(client, str(uuid4()), execution.id)
             for operation in (foreign.status, foreign.wait, foreign.cancel):
@@ -302,6 +305,7 @@ def test_execution_handle_detects_server_restart_at_same_url(
                         "server_instance_id": current["id"],
                         "lease_token": token,
                         "job": job.model_dump(mode="json"),
+                        "purpose": "Verify job execution",
                     }
                 ),
                 headers,
@@ -323,7 +327,9 @@ def test_execution_handle_detects_server_restart_at_same_url(
                         steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})]
                     )
                     execution = await lease.start_job_execution(
-                        job, trace_context=context
+                        job,
+                        trace_context=context,
+                        purpose="Verify job execution",
                     )
                     completed = await execution.wait()
                     assert isinstance(completed.phase, JobRunCompleted)
@@ -416,7 +422,12 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
                 [result] = await robot.execute(
                     [
                         RobotToolCall(
-                            "tool-c", "run_job", {"steps": [{"gripper_opening": 0.8}]}
+                            "tool-c",
+                            "run_job",
+                            {
+                                "purpose": "Check gripper motion",
+                                "steps": [{"gripper_opening": 0.8}],
+                            },
                         ),
                     ]
                 )
@@ -428,17 +439,22 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
                     ]
                 )
                 continuation = await lease.continue_job_execution(
-                    source_run.id, replacement
+                    source_run.id,
+                    replacement,
+                    purpose="Verify job execution",
                 )
                 continued = await continuation.wait()
                 compiled = await client.compile_job(replacement)
                 assert isinstance(compiled, JobCompiled)
                 execution = await lease.start_compiled_job_execution(
-                    compiled.artifact.compilation_id
+                    compiled.artifact.compilation_id,
+                    purpose="Verify job execution",
                 )
                 compiled_run = await execution.wait()
                 explicit_execution = await lease.start_compiled_job_execution(
-                    compiled.artifact.compilation_id, trace_context=explicit_metadata
+                    compiled.artifact.compilation_id,
+                    trace_context=explicit_metadata,
+                    purpose="Verify job execution",
                 )
                 explicit_run = await explicit_execution.wait()
             for run, expected_context in (
