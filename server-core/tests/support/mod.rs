@@ -41,7 +41,7 @@ impl LinkClient {
 
     pub fn submit(&self, request: ControllerRequest) -> ControllerAnswer {
         match self.handle.controller_loop_arm().submit(request) {
-            Ok(pending) => pending.wait(),
+            Ok(pending) => pending.wait().expect("the control loop answered"),
             Err(refusal) => refusal,
         }
     }

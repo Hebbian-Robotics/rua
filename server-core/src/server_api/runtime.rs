@@ -1036,6 +1036,32 @@ mod tests {
         CommandCompletion, CommandPhase, CommandPose, KnownCommandOutcome, RecordedCommand,
     };
 
+    fn admission_for_one_arm(handle: &LinkHandle) -> Arc<ExecutionAdmission> {
+        let grant = handle
+            .acquire_lease(
+                hebbian_contracts::LeaseRequest {
+                    holder: hebbian_contracts::LeaseHolder::Agent,
+                    label: "job".into(),
+                    required_cameras: vec![],
+                    on_interruption: hebbian_contracts::OnInterruption::WaitForApproval,
+                },
+                crate::lease::AcquireMode::WaitOrFail,
+            )
+            .unwrap();
+        Arc::new(ExecutionAdmission {
+            history: None,
+            trace_context: None,
+            owner: super::super::admission::AdmissionOwner::start(
+                &tokio::runtime::Handle::current(),
+                Arc::new(super::super::events::EventJournal::default()),
+            ),
+            links: BTreeMap::from([("arm".into(), handle.clone())]),
+            token: grant.lease_token,
+            gates: vec![handle.gate(Some(0))],
+            generation: vec![handle.submission_generation()],
+        })
+    }
+
     #[tokio::test]
     async fn losing_the_lease_wakes_a_step_waiting_for_holding() {
         let config = crate::config::ControllerConfig::parse(include_str!(
@@ -1106,30 +1132,7 @@ mod tests {
         let (link, _endpoint) =
             crate::control_link::Link::new(&config, Arc::clone(&lease)).unwrap();
         let handle = link.handle();
-        let grant = handle
-            .acquire_lease(
-                hebbian_contracts::LeaseRequest {
-                    holder: hebbian_contracts::LeaseHolder::Agent,
-                    label: "job".into(),
-                    required_cameras: vec![],
-                    on_interruption: hebbian_contracts::OnInterruption::WaitForApproval,
-                },
-                crate::lease::AcquireMode::WaitOrFail,
-            )
-            .unwrap();
-        let owner = super::super::admission::AdmissionOwner::start(
-            &tokio::runtime::Handle::current(),
-            Arc::new(super::super::events::EventJournal::default()),
-        );
-        let admission = Arc::new(ExecutionAdmission {
-            history: None,
-            trace_context: None,
-            owner: owner.clone(),
-            links: BTreeMap::from([("arm".into(), handle.clone())]),
-            token: grant.lease_token.clone(),
-            gates: vec![handle.gate(Some(0))],
-            generation: vec![handle.submission_generation()],
-        });
+        let admission = admission_for_one_arm(&handle);
         let prepared = vec![PreparedArmAction::gripper(
             "arm".into(),
             PreparedGripper {
@@ -1137,11 +1140,11 @@ mod tests {
                 joint_speed: None,
             },
         )];
-        owner
+        let token = admission.token.clone();
+        admission
+            .owner
             .decide(move |state| {
-                handle.release_lease_with(&grant.lease_token, || {
-                    state.executions.cancel_owner(&grant.lease_token)
-                })
+                handle.release_lease_with(&token, || state.executions.cancel_owner(&token))
             })
             .await
             .unwrap();
@@ -1159,6 +1162,100 @@ mod tests {
             ),
             "{result:?}"
         );
+        link.close();
+    }
+
+    #[tokio::test]
+    async fn continuation_skips_a_step_when_the_controller_disconnects_before_replying() {
+        use crate::controller_bridge::ServerSession;
+        use crate::controller_transport::{
+            ControllerAnswer, ControllerInstanceId, ControllerMessage, ControllerRequest,
+        };
+
+        let config = crate::config::ControllerConfig::parse(include_str!(
+            "../../tests/support/two_joint_config.json"
+        ))
+        .unwrap();
+        let lease = Arc::new(crate::lease::Lease::new(crate::lease::LEASE));
+        let (link, server_arm) = crate::control_link::Link::for_server(&config, lease).unwrap();
+        let mut session = ServerSession::new(BTreeMap::from([("arm".into(), server_arm)]));
+        let instance = ControllerInstanceId([1; 16]);
+        session.activate(instance).unwrap();
+        let admission = admission_for_one_arm(&link.handle());
+        let gripper_step = |gripper_opening| {
+            hebbian_contracts::JobStep::single(
+                "arm",
+                hebbian_contracts::ArmCommand::Gripper {
+                    gripper_opening,
+                    max_joint_speed: None,
+                },
+            )
+        };
+
+        for controller_refuses in [true, false] {
+            let prepared = vec![PreparedArmAction::gripper(
+                "arm".into(),
+                PreparedGripper {
+                    angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
+                    joint_speed: None,
+                },
+            )];
+            let (_cancel, cancellation) = watch::channel(false);
+            let attempt = tokio::spawn(admit_prepared_step(
+                Arc::clone(&admission),
+                0,
+                prepared,
+                cancellation,
+            ));
+            let request = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(request) = session.next_message() {
+                        break request;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the request crossed the server handoff");
+            let ControllerMessage::Request {
+                request_id,
+                request: ControllerRequest::ActionStep { .. },
+                ..
+            } = request
+            else {
+                panic!("expected an action step after handoff");
+            };
+            if controller_refuses {
+                assert!(session.answer(
+                    instance,
+                    request_id,
+                    ControllerAnswer::Refused {
+                        reason: RejectionReason::ArmBusy,
+                        detail: "The controller refused the step".into(),
+                    },
+                    |_, _| panic!("a refusal has no command records"),
+                ));
+            } else {
+                session.disconnect();
+            }
+
+            let failure = attempt.await.unwrap().unwrap_err();
+            let prior = JobRun {
+                id: "prior".into(),
+                compilation_id: "compiled".into(),
+                continuation: None,
+                arms: vec!["arm".into()],
+                requested_steps: vec![gripper_step(0.5), gripper_step(0.8)],
+                steps: Vec::new(),
+                phase: JobRunPhase::Stopped { failure },
+            };
+            let remaining = Job {
+                steps: vec![gripper_step(0.6)],
+                expected_revisions: BTreeMap::new(),
+            };
+            let (_, continuation) = revise_remaining_steps(prior, remaining).unwrap();
+            assert_eq!(continuation.next_step, usize::from(!controller_refuses));
+        }
         link.close();
     }
 
