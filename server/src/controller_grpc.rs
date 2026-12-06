@@ -312,6 +312,7 @@ pub struct ControllerIngress {
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
     attachment: Arc<Semaphore>,
     configuration: Option<Arc<PublishedConfiguration>>,
+    pairing_code_file: Option<std::path::PathBuf>,
 }
 
 impl ControllerIngress {
@@ -330,12 +331,18 @@ impl ControllerIngress {
                 accepted: sender,
                 attachment: Arc::new(Semaphore::new(1)),
                 configuration: None,
+                pairing_code_file: None,
             },
             accepted,
         )
     }
     pub(crate) fn with_configuration(mut self, configuration: PublishedConfiguration) -> Self {
         self.configuration = Some(Arc::new(configuration));
+        self
+    }
+
+    pub(crate) fn with_pairing_code_file(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.pairing_code_file = path;
         self
     }
 
@@ -354,6 +361,32 @@ impl ControllerIngress {
 #[tonic::async_trait]
 impl ControllerLink for ControllerIngress {
     type AttachStream = ReceiverStream<Result<ServerFrame, Status>>;
+
+    async fn redeem_pairing_code(
+        &self,
+        request: Request<wire::PairingRequest>,
+    ) -> Result<Response<wire::PairingResponse>, Status> {
+        let path = self.pairing_code_file.clone().ok_or_else(|| {
+            Status::failed_precondition("Pairing is not configured for this controller group")
+        })?;
+        let code = uuid::Uuid::parse_str(&request.into_inner().code)
+            .map_err(|_| Status::unauthenticated("Invalid, expired, or used pairing code"))?;
+        let redeemed = tokio::task::spawn_blocking(move || crate::controller_pairing::redeem_code(&path, code))
+            .await
+            .map_err(|_| Status::internal("Pairing service stopped"))?
+            .map_err(|error| {
+                tracing::warn!(error = %format_args!("{error:#}"), "Cannot read controller pairing configuration");
+                Status::internal("Pairing service is unavailable")
+            })?;
+        if !redeemed {
+            return Err(Status::unauthenticated(
+                "Invalid, expired, or used pairing code",
+            ));
+        }
+        Ok(Response::new(wire::PairingResponse {
+            credential: self.credential.clone(),
+        }))
+    }
 
     async fn get_configuration(
         &self,
@@ -396,18 +429,18 @@ impl ControllerLink for ControllerIngress {
             ControllerAssignment::LocalLaunch(expected) => instance != expected,
             ControllerAssignment::Provisioned => false,
         };
-        if wrong_instance || !hello.arms.iter().eq(self.arms.iter()) {
-            return Err(Status::permission_denied(
-                "Controller identity or arm assignment mismatch",
-            ));
-        }
         if !hello.configuration_id.is_empty()
             && !self.configuration.as_ref().is_some_and(|configuration| {
                 hello.configuration_id.as_slice() == configuration.id.as_bytes()
             })
         {
-            return Err(Status::failed_precondition(
-                "Controller configuration changed; restart the controller",
+            return Err(Status::aborted(
+                "Controller configuration changed; fetch the assigned configuration again",
+            ));
+        }
+        if wrong_instance || !hello.arms.iter().eq(self.arms.iter()) {
+            return Err(Status::permission_denied(
+                "Controller identity or arm assignment mismatch",
             ));
         }
         let attachment = Arc::clone(&self.attachment)
@@ -451,6 +484,20 @@ fn authenticated_request<T>(message: T, credential: &str) -> anyhow::Result<Requ
         .metadata_mut()
         .insert("authorization", authorization);
     Ok(request)
+}
+
+pub async fn redeem_controller_pairing_code(
+    endpoint: tonic::transport::Endpoint,
+    code: uuid::Uuid,
+) -> anyhow::Result<uuid::Uuid> {
+    let mut client =
+        ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT)).await?;
+    let request = wire::PairingRequest {
+        code: code.to_string(),
+    };
+    let response =
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, client.redeem_pairing_code(request)).await??;
+    Ok(uuid::Uuid::parse_str(&response.into_inner().credential)?)
 }
 
 pub async fn fetch_controller_configuration(
@@ -554,7 +601,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_station_only_accepts_its_assigned_controller() -> anyhow::Result<()> {
+    async fn a_listener_only_accepts_its_assigned_controller() -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
         let arm = String::from("arm");
@@ -615,7 +662,7 @@ mod tests {
                 .err()
                 .and_then(|error| error.downcast::<Status>().ok())
                 .map(|status| status.code()),
-            Some(tonic::Code::FailedPrecondition),
+            Some(tonic::Code::Aborted),
         );
         let controller = connect_controller(
             endpoint.clone(),

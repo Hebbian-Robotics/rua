@@ -32,10 +32,14 @@ pub struct ControllerLaunch {
 }
 
 pub struct ControllerProcess {
-    child: Child,
+    guarded: GuardedController,
     accepted: mpsc::Receiver<ServerConnection>,
     _runtime: tokio::runtime::Runtime,
     instance: Uuid,
+}
+
+struct GuardedController {
+    child: Child,
     reports: Arc<Mutex<ControllerReports>>,
 }
 
@@ -141,10 +145,7 @@ impl ControllerProcess {
             .arg("--server-pid")
             .arg(std::process::id().to_string())
             .arg("--instance")
-            .arg(instance.to_string())
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped());
+            .arg(instance.to_string());
         for (arm, config) in &configuration.arms {
             command
                 .arg("--arm")
@@ -159,22 +160,11 @@ impl ControllerProcess {
                 .arg("--plant-lag-seconds")
                 .arg(lag_seconds.to_string()),
         };
-        let mut child = command
-            .spawn()
-            .context("Cannot start the motor controller")?;
-        let stderr = child
-            .stderr
-            .take()
-            .context("The controller has no report pipe")?;
-        let reports = Arc::new(Mutex::new(ControllerReports::default()));
-        let received_reports = Arc::clone(&reports);
-        std::thread::spawn(move || read_reports(stderr, &received_reports));
         Ok(Self {
-            child,
+            guarded: GuardedController::spawn(&mut command)?,
             accepted,
             _runtime: runtime,
             instance,
-            reports,
         })
     }
 
@@ -185,7 +175,7 @@ impl ControllerProcess {
 
     #[must_use]
     pub fn process_id(&self) -> u32 {
-        self.child.id()
+        self.guarded.child.id()
     }
 
     pub fn try_accept(&self) -> anyhow::Result<Option<ServerConnection>> {
@@ -196,6 +186,46 @@ impl ControllerProcess {
                 Err(anyhow::anyhow!("Controller listener stopped"))
             }
         }
+    }
+
+    pub fn try_wait(&mut self) -> anyhow::Result<Option<ExitStatus>> {
+        self.guarded.try_wait()
+    }
+
+    pub fn stop_controller(&mut self) -> anyhow::Result<()> {
+        self.guarded.stop_controller()
+    }
+
+    #[must_use]
+    pub fn report_pipe_closed(&self) -> bool {
+        self.guarded.report_pipe_closed()
+    }
+
+    pub(crate) fn guard_released(&mut self) -> bool {
+        self.guarded.guard_released()
+    }
+
+    pub(crate) fn take_updated_reports(&self) -> Option<Vec<String>> {
+        self.guarded.take_updated_reports()
+    }
+}
+
+impl GuardedController {
+    fn spawn(command: &mut Command) -> anyhow::Result<Self> {
+        let mut child = command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Cannot start the motor controller")?;
+        let stderr = child
+            .stderr
+            .take()
+            .context("The controller has no report pipe")?;
+        let reports = Arc::new(Mutex::new(ControllerReports::default()));
+        let received_reports = Arc::clone(&reports);
+        std::thread::spawn(move || read_reports(stderr, &received_reports));
+        Ok(Self { child, reports })
     }
 
     pub fn try_wait(&mut self) -> anyhow::Result<Option<ExitStatus>> {
@@ -254,6 +284,58 @@ impl ControllerProcess {
         std::mem::take(&mut reports.changed).then(|| reports.lines.iter().cloned().collect())
     }
 }
+
+pub fn supervise_enrolled_controller(
+    command: &mut Command,
+    shutdown: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    while !shutdown.load(Ordering::Acquire) {
+        // WHY: A disconnected child exits immediately. The supervisor owns its scratch
+        // directory so the guard can use the files until it finishes.
+        let scratch = tempfile::tempdir()?;
+        let mut process = GuardedController::spawn(command.env("TMPDIR", scratch.path()))?;
+        let mut stopping = false;
+        let status = loop {
+            if let Some(status) = process.try_wait()? {
+                break status;
+            }
+            if !stopping && shutdown.load(Ordering::Acquire) {
+                let pid = i32::try_from(process.child.id())?;
+                match nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(pid),
+                    nix::sys::signal::Signal::SIGTERM,
+                ) {
+                    Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                stopping = true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        while !process.guard_released() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if stopping || shutdown.load(Ordering::Acquire) || status.success() {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            status.code() == Some(ENROLLED_CONTROLLER_RETRY),
+            "Controller stopped with {status}"
+        );
+        for _ in 0..20 {
+            if shutdown.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(())
+}
+
+pub const ENROLLED_CONTROLLER_RETRY: i32 = 75;
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,6 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use hebbian_rua_core::config::ControllerConfig;
@@ -31,6 +33,7 @@ pub(crate) struct DownloadedArms {
 pub(crate) fn download_arms(
     endpoint: &tonic::transport::Endpoint,
     credential: &str,
+    wait_for_usb: Option<&AtomicBool>,
 ) -> anyhow::Result<DownloadedArms> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -53,7 +56,7 @@ pub(crate) fn download_arms(
         .into_iter()
         .map(|arm| {
             let name = arm.name.clone();
-            let path = install_arm(arm, directory.path())
+            let path = install_arm(arm, directory.path(), wait_for_usb)
                 .with_context(|| format!("Cannot set up assigned arm {name}"))?;
             Ok((name, path))
         })
@@ -65,7 +68,11 @@ pub(crate) fn download_arms(
     })
 }
 
-fn install_arm(arm: AssignedArm, directory: &Path) -> anyhow::Result<PathBuf> {
+fn install_arm(
+    arm: AssignedArm,
+    directory: &Path,
+    wait_for_usb: Option<&AtomicBool>,
+) -> anyhow::Result<PathBuf> {
     let directory = directory.join(arm.name);
     let assets_directory = directory.join("assets");
     std::fs::create_dir_all(&assets_directory)?;
@@ -104,33 +111,71 @@ fn install_arm(arm: AssignedArm, directory: &Path) -> anyhow::Result<PathBuf> {
             .into_owned();
     }
     input.trace_directory = hebbian_rua_core::config::default_trace_directory();
-    resolve_usb(&mut input, arm.usb_serial.as_deref())?;
+    resolve_usb(&mut input, arm.usb_serial.as_deref(), wait_for_usb)?;
     let config_path = directory.join("arm.json");
     std::fs::write(&config_path, serde_json::to_vec(&input)?)?;
     Ok(config_path)
 }
 
-fn resolve_usb(input: &mut ControllerConfigInput, expected: Option<&str>) -> anyhow::Result<()> {
+fn resolve_usb(
+    input: &mut ControllerConfigInput,
+    expected: Option<&str>,
+    wait_for_usb: Option<&AtomicBool>,
+) -> anyhow::Result<()> {
     if let Some(backend) = &mut input.backend {
         ensure!(
             backend.name == "feetech",
             "Automatic setup supports Feetech hardware; supply --arm for this backend"
         );
         let mut config: FeetechConfig = serde_json::from_value(backend.settings.clone())?;
-        config.port = assigned_port(expected)?;
+        config.port = assigned_port(expected, wait_for_usb)?;
         backend.settings = serde_json::to_value(config)?;
     } else if let Some(config) = &mut input.feetech {
-        config.port = assigned_port(expected)?;
+        config.port = assigned_port(expected, wait_for_usb)?;
     }
     Ok(())
 }
 
-fn assigned_port(expected: Option<&str>) -> anyhow::Result<String> {
+fn assigned_port(
+    expected: Option<&str>,
+    wait_for_usb: Option<&AtomicBool>,
+) -> anyhow::Result<String> {
     let expected = expected.context("The server must assign a USB adapter serial for this arm")?;
     let expected = ControllerSerial::parse(expected)?;
-    let candidates = discover(&default_arm_config_directory()?)?;
-    select_usb_port(&expected, &candidates).map(str::to_owned)
+    let directory = default_arm_config_directory()?;
+    // WHY: Poll locally before refetching the assignment so missing adapters
+    // don't make idle controllers continually download model and policy files.
+    let deadline = Instant::now() + Duration::from_mins(1);
+    let mut reported_wait = false;
+    loop {
+        let candidates = discover(&directory)?;
+        let selection = select_usb_port(&expected, &candidates).map(str::to_owned);
+        if let Err(error) = &selection
+            && error.is::<MissingUsbAdapter>()
+            && wait_for_usb.is_some_and(|shutdown| !shutdown.load(Ordering::Acquire))
+            && Instant::now() < deadline
+        {
+            if !reported_wait {
+                eprintln!("Waiting for USB adapter {}", expected.as_str());
+                reported_wait = true;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        } else {
+            return selection;
+        }
+    }
 }
+
+#[derive(Debug)]
+pub(crate) struct MissingUsbAdapter(String);
+
+impl std::fmt::Display for MissingUsbAdapter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "USB adapter {} is not connected", self.0)
+    }
+}
+
+impl std::error::Error for MissingUsbAdapter {}
 
 fn select_usb_port<'a>(
     expected: &ControllerSerial,
@@ -152,7 +197,7 @@ fn select_usb_port<'a>(
     });
     let port = ports
         .next()
-        .with_context(|| format!("USB adapter {} is not connected", expected.as_str()))?;
+        .ok_or_else(|| MissingUsbAdapter(expected.as_str().to_owned()))?;
     if ports.next().is_some() {
         bail!(
             "USB adapter serial {} identifies multiple ports",
@@ -201,7 +246,7 @@ mod tests {
     #[test]
     fn the_downloaded_model_loads_from_its_local_directory() -> anyhow::Result<()> {
         let destination = tempfile::tempdir()?;
-        let config = load_config(&install_arm(bundle()?, destination.path())?)?;
+        let config = load_config(&install_arm(bundle()?, destination.path(), None)?)?;
         let urdf = destination.path().join("arm/assets/model.urdf");
         assert_eq!(Path::new(&config.urdf), urdf);
         let model = urdf_rs::read_file(&urdf)?;
@@ -234,7 +279,7 @@ mod tests {
             path: "policy.onnx".into(),
             content: content.to_vec(),
         });
-        let installed = install_arm(assigned, destination.path())?;
+        let installed = install_arm(assigned, destination.path(), None)?;
         let local: ControllerConfigInput = serde_json::from_slice(&std::fs::read(installed)?)?;
         let policy = local
             .policy
@@ -259,7 +304,7 @@ mod tests {
             (duplicate, "Duplicate controller asset"),
         ] {
             let destination = tempfile::tempdir()?;
-            let result = install_arm(assigned, destination.path());
+            let result = install_arm(assigned, destination.path(), None);
             assert_eq!(
                 result.err().as_ref().map(ToString::to_string).as_deref(),
                 Some(error_message)

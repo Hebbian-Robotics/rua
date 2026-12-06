@@ -284,6 +284,7 @@ pub struct RemoteControllerListener {
     pub credential: uuid::Uuid,
     pub identity: tonic::transport::Identity,
     pub usb_serials: BTreeMap<String, String>,
+    pub pairing_code_file: Option<std::path::PathBuf>,
 }
 
 pub fn start_remote(
@@ -316,11 +317,13 @@ pub fn start_remote(
         ControllerAssignment::Provisioned,
         links.keys().cloned().collect(),
     );
-    let ingress = ingress.with_configuration(crate::controller_bootstrap::PublishedConfiguration {
-        arms,
-        usb_serials: configuration.usb_serials,
-        id: uuid::Uuid::new_v4(),
-    });
+    let ingress = ingress
+        .with_pairing_code_file(configuration.pairing_code_file)
+        .with_configuration(crate::controller_bootstrap::PublishedConfiguration {
+            arms,
+            usb_serials: configuration.usb_serials,
+            id: uuid::Uuid::new_v4(),
+        });
     let mut server =
         Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
     let (wake_worker, _) = mpsc::channel();

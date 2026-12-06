@@ -47,22 +47,52 @@ For a separately launched controller, use `remote` with `address`,
 its own listen address and random UUID credential. Set `credential_env` to
 the name of the server environment variable holding that credential.
 
-For automatic Feetech setup, add `usb_serials` to the remote deployment.
-It maps assigned arm names to the serials printed by `hebbian-rua-server
-so101-discover`. For example, `"usb_serials": {"left": "ARM_A"}` assigns
-adapter `ARM_A` to the `left` arm. The server must have the arm's calibration
-and model assets. On the arm computer, set `RUA_CONTROLLER_CREDENTIAL` to the
-group's credential and run:
+### Enrolling a remote SO-101
+
+On the server, make the existing [SO-101 arm registry](so101-manual-control.md#automatically-select-a-registered-so-101) available. Set an
+arm's `so101_serial` to the adapter serial shown by `rua so101-discover`.
+RUA loads `arms/<serial>/setup.toml` and `calibration.json` from that
+checkout and uses the same serial for USB matching on the controller. Set
+`so101_config_directory` on the arm if the checkout is outside the default
+registry path. An explicit profile can also use the remote deployment's
+`usb_serials` map when its model and calibration are already configured.
+
+Set `pairing_code_file` in the group's remote deployment to a file in a
+private directory accessible to the operator issuing codes. Use a separate
+file for each group. Relative paths are
+relative to the server JSON. Issue a code on the server using the same user
+that runs RUA. Each code expires after 15 minutes and issuing a new code
+replaces any unused code for that group.
 
 ```sh
-hebbian-rua-server controller --server-endpoint https://station.example.com:8793
+rua pairing-code --file /path/to/private/left-controller.pairing
 ```
 
-The controller fetches its arm configuration and models over the authenticated
-TLS connection, matches each configured USB serial, and uses the local device
-path. It must still receive fresh disabled feedback before the server grants
-motion authority. Keep the model meshes under the URDF directory. The transfer
-supports self-contained ONNX policy files and is limited to 32 MiB per group.
+On the computer connected to the arm over USB, enter the code when prompted.
+
+```sh
+rua controller --pair --server-endpoint https://controller.example.com:8793
+```
+
+After enrollment, run `rua controller` to use the saved connection.
+Use `--connection-file PATH` on both invocations if the computer runs
+multiple controller groups. Each enrolled process waits for its assigned
+adapter, and reconnects after a transient connection failure. A reconnect
+uses a new controller session and fresh disabled feedback. Enable motion
+again when the arm is ready. Interrupted commands are never replayed.
+
+To launch automatically at login, run the installed `rua` executable with
+the single argument `controller` in a macOS LaunchAgent or a Linux systemd
+user service. Use the same user and connection file as enrollment and
+disable service-manager restart policies. RUA owns reconnect and waits
+for the previous guard to release. For systemd, set `KillMode=process`
+and `SendSIGKILL=no` so the service manager signals the RUA supervisor
+and leaves the independent arm guard to finish.
+
+Controllers can also authenticate using `RUA_CONTROLLER_CREDENTIAL` and
+`rua controller --server-endpoint URL`. Keep the model meshes under the
+URDF directory. The transfer supports self-contained ONNX policy files and
+is limited to 32 MiB per group.
 
 For manual setup and other hardware backends, pass the assigned arm names and
 local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.

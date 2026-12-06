@@ -145,7 +145,7 @@ sh rua-install.sh
 rua --help
 ```
 
-Run `rua serve` to start a local station, `rua controller` to attach a
+Run `rua serve` to start a local RUA server, `rua controller` to attach a
 controller, `rua client --help` for robot commands, and `rua so101 --help`
 for hardware setup. Rerun the installer to update the standalone CLI.
 Set `RUA_VERSION` to pin a release tag. The installer verifies the release
