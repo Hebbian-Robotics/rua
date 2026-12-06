@@ -195,9 +195,10 @@ mod tests {
     #[tokio::test]
     async fn search_text_of_512_multibyte_bytes_passes_the_length_check() {
         let han = '\u{68c0}';
-        let (status, _) = search(han.to_string().repeat(170)).await;
+        let text = format!("{}aa", han.to_string().repeat(170));
+        assert_eq!(text.len(), 512);
+        let (status, _) = search(text).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(han.len_utf8() * 170, 510);
     }
 
     #[tokio::test]

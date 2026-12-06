@@ -13,8 +13,10 @@ test("the search text limit counts UTF-8 bytes, as the server does", () => {
 });
 
 test("512 ASCII bytes and 512 bytes of multi-byte text are accepted", () => {
+  const multibyteText = `${han.repeat(170)}aa`;
   expect(isHistorySearchTextTooLong("a".repeat(512))).toBe(false);
-  expect(isHistorySearchTextTooLong(han.repeat(170))).toBe(false);
+  expect(historySearchTextByteLength(multibyteText)).toBe(512);
+  expect(isHistorySearchTextTooLong(multibyteText)).toBe(false);
 });
 
 test("513 bytes of multi-byte text are refused even though it is 171 characters", () => {
