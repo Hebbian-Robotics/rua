@@ -7,6 +7,7 @@ use anyhow::{Context, ensure};
 use hebbian_rua_core::config::{BasePose, SimPlantConfig};
 use hebbian_rua_core::control_loop::validate_group_frequency;
 use hebbian_rua_core::profile::{self, JointLimitSource, RobotProfile};
+use hebbian_rua_server::controller_pairing::PairingIssuer;
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
 use hebbian_rua_server::web::{MediaCapabilities, WebSettings};
@@ -70,6 +71,7 @@ enum DeploymentConfiguration {
         tls_certificate: PathBuf,
         tls_key: PathBuf,
         pairing_code_file: Option<PathBuf>,
+        pairing_issuer_credential_env: Option<String>,
     },
 }
 
@@ -94,6 +96,7 @@ impl DeploymentConfiguration {
                 tls_certificate,
                 tls_key,
                 pairing_code_file,
+                pairing_issuer_credential_env,
             } => {
                 let credential = std::env::var(&credential_env)
                     .with_context(|| format!("Missing controller credential in {credential_env}"))?
@@ -103,11 +106,28 @@ impl DeploymentConfiguration {
                     credential.get_version() == Some(uuid::Version::Random),
                     "The controller credential must be a randomly generated UUID"
                 );
+                let pairing_issuer = pairing_issuer_credential_env
+                    .map(|variable| {
+                        let code_file = pairing_code_file.clone()
+                            .context("A pairing issuer requires pairing_code_file")?;
+                        let issuer_credential = std::env::var(&variable)
+                            .with_context(|| format!("Missing pairing issuer credential in {variable}"))?
+                            .parse::<uuid::Uuid>()
+                            .context("The pairing issuer credential must be a UUID")?;
+                        ensure!(
+                            issuer_credential.get_version() == Some(uuid::Version::Random)
+                                && issuer_credential != credential,
+                            "The pairing issuer credential must be a distinct, randomly generated UUID"
+                        );
+                        Ok(PairingIssuer::new(code_file, issuer_credential))
+                    })
+                    .transpose()?;
                 return Ok(ControllerDeployment::Remote(RemoteControllerListener {
                     address,
                     credential,
                     usb_serials,
                     pairing_code_file,
+                    pairing_issuer,
                     identity: tonic::transport::Identity::from_pem(
                         std::fs::read(config_directory.join(tls_certificate))?,
                         std::fs::read(config_directory.join(tls_key))?,
@@ -225,7 +245,16 @@ impl ServerConfiguration {
                 !group.arms.is_empty(),
                 "Controller {controller} has no arms"
             );
-            if let DeploymentConfiguration::Remote { usb_serials, .. } = &group.deployment {
+            if let DeploymentConfiguration::Remote {
+                usb_serials,
+                pairing_issuer_credential_env,
+                ..
+            } = &group.deployment
+            {
+                ensure!(
+                    pairing_issuer_credential_env.is_none() || group.arms.len() == 1,
+                    "Controller {controller} needs exactly one arm for hosted enrollment"
+                );
                 let mut serials = BTreeSet::new();
                 for (arm, serial) in usb_serials {
                     ensure!(

@@ -68,6 +68,13 @@ replaces any unused code for that group.
 rua pairing-code --file /path/to/private/left-controller.pairing
 ```
 
+A hosted gateway can issue the same code for a group with a single arm.
+Set `pairing_issuer_credential_env` in the remote deployment to the name
+of an environment variable containing a separate random version 4 UUID.
+The gateway uses this secret as the bearer credential for
+`POST /controllers/{group}/pairing-code` on the private server origin.
+Give only the gateway access to this credential and endpoint.
+
 On the computer connected to the arm over USB, enter the code when prompted.
 
 ```sh
