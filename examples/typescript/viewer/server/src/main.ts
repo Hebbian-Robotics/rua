@@ -9,7 +9,7 @@ import { csrf } from "hono/csrf";
 import { proxy } from "hono/proxy";
 import { API_KEY_VARIABLES } from "../../../agent/src/providers/types.js";
 import { configuredProviders } from "../../../agent/src/run.js";
-import { connectToCloud } from "./cloud-connection.js";
+import { createBearerTokenProvider } from "./bearer-token-provider.js";
 import { manualSessions } from "./manual-sessions.js";
 import { allowedViewerOrigins } from "./origins.js";
 import { RunManager } from "./run-manager.js";
@@ -25,16 +25,10 @@ try {
 const { values } = parseArgs({
   options: {
     help: { type: "boolean", short: "h" },
-    "cloud-config": {
-      type: "string",
-      default: process.env["RUA_CLOUD_CONFIG"],
-    },
-    "sign-in": { type: "boolean" },
-    arm: { type: "string" },
   },
 });
 if (values.help) {
-  console.log(`Usage: pnpm start:viewer [--cloud-config FILE [--sign-in] [--arm ID]]
+  console.log(`Usage: pnpm start:viewer
 
 Add a model key in viewer Settings or set one of ${Object.values(API_KEY_VARIABLES).join(", ")} for agent runs.
 Connect to a server with a real arm whenever available. Reserve simulation for testing without hardware.
@@ -44,24 +38,31 @@ Configure LiveKit on the server for live camera previews.`);
 const environment = process.env;
 const port = Number(environment["AGENT_PORT"] ?? 8793);
 const host = environment["AGENT_HOST"] ?? "127.0.0.1";
-const cloudConfig = values["cloud-config"];
-if (!cloudConfig && (values["sign-in"] || values.arm))
-  throw new Error(
-    "--sign-in and --arm require --cloud-config or RUA_CLOUD_CONFIG",
-  );
-if (cloudConfig && host !== "127.0.0.1")
-  throw new Error("The account-backed viewer must listen on 127.0.0.1");
-const cloud = cloudConfig
-  ? await connectToCloud(cloudConfig, values.arm, values["sign-in"])
-  : undefined;
+const credentialCommand = environment["HEBBIAN_RUA_BEARER_COMMAND"];
 const serverUrl =
-  cloud?.serverUrl ??
-  environment["HEBBIAN_RUA_SERVER_URL"] ??
-  "http://127.0.0.1:8792";
-const mediaUrl = cloud
-  ? serverUrl
-  : (environment["HEBBIAN_MEDIA_SERVER"] ?? serverUrl);
-const auth = cloud ? { bearerToken: cloud.bearerToken } : {};
+  environment["HEBBIAN_RUA_SERVER_URL"] ?? "http://127.0.0.1:8792";
+const mediaUrl = environment["HEBBIAN_MEDIA_SERVER"] ?? serverUrl;
+const bearerToken = credentialCommand
+  ? createBearerTokenProvider(credentialCommand)
+  : undefined;
+if (bearerToken) {
+  if (host !== "127.0.0.1")
+    throw new Error(
+      "The viewer with a credential command must listen on 127.0.0.1",
+    );
+  const upstream = new URL(serverUrl);
+  if (
+    upstream.protocol !== "https:" &&
+    !(
+      upstream.protocol === "http:" &&
+      ["127.0.0.1", "[::1]", "localhost"].includes(upstream.hostname)
+    )
+  )
+    throw new Error(
+      "The credential command requires HTTPS or a loopback HTTP server.",
+    );
+}
+const auth = bearerToken ? { bearerToken } : {};
 const allowedOrigins = allowedViewerOrigins(
   `http://${host}:${port}`,
   environment["AGENT_ALLOWED_ORIGINS"],
@@ -93,7 +94,7 @@ app.post("/api/recording/stop", protectRecordingWrite, async (context) => {
   await recording.stop();
   return context.json(null);
 });
-app.route("/api/manual", manualSessions(serverUrl, cloud?.bearerToken));
+app.route("/api/manual", manualSessions(serverUrl, bearerToken));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));
 app.get("/api/controllers", forwardServerApi);
@@ -153,18 +154,20 @@ async function forwardServerRequest(
     const value = context.req.header(name);
     if (value !== undefined) headers.set(name, value);
   }
-  if (cloud)
-    headers.set("Authorization", `Bearer ${await cloud.bearerToken()}`);
+  const authenticated =
+    bearerToken && target.origin === new URL(serverUrl).origin;
+  if (authenticated)
+    headers.set("Authorization", `Bearer ${await bearerToken()}`);
   return proxy(target, {
     raw: context.req.raw,
     headers,
-    redirect: cloud ? "error" : "manual",
+    redirect: authenticated ? "error" : "manual",
   });
 }
 
 let viewerAuthority = "";
 const localApp = new Hono();
-if (cloud) {
+if (bearerToken) {
   localApp.use("*", async (context, next) => {
     const authority = context.req.header("host");
     const origin = context.req.header("origin");
@@ -187,7 +190,9 @@ localApp.route("/", app);
 const server = serve(
   { fetch: localApp.fetch, hostname: host, port },
   (address) => {
-    viewerAuthority = `${host}:${address.port}`;
+    viewerAuthority = bearerToken
+      ? new URL(`http://${host}:${address.port}`).host
+      : `${host}:${address.port}`;
     console.log(`Viewer on http://${viewerAuthority}, server ${serverUrl}`);
   },
 );

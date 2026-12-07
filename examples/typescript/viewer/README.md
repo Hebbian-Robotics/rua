@@ -47,30 +47,16 @@ operation and [the agent example](../agent/README.md) for model setup. Open
 
 [Options when LiveKit Cloud is unavailable](../../../docs/cameras.md#when-livekit-cloud-is-unavailable)
 
-## Connect to RUA Cloud
+## Connect to an authenticated server
 
-Accept your workspace invite and have an administrator assign your arm. Use a
-RUA CLI build with `rua auth token`, and download `rua-cloud.json` from your RUA
-Cloud dashboard origin. The file contains public connection settings for that
-environment. Use the file provided by the operator you trust.
-
-From a prepared source checkout, run:
-
-```sh
-pnpm build
-pnpm start:viewer --cloud-config /path/to/rua-cloud.json --sign-in
-```
-
-Approve sign-in in the browser, then pick an assigned arm when prompted. A
-single assignment is selected automatically. Open the local viewer URL printed
-by the launcher. On subsequent launches, omit `--sign-in` to reuse the saved
-account session. Use `--arm ARM_ID` to select an assignment non-interactively,
-or set `RUA_CLOUD_CONFIG` to reuse the configuration file path.
-
-The local viewer uses your account for arm control and requests camera access
-from the hosted server. Add a model provider key in Viewer Settings to run an
-agent. The viewer listens on loopback in this mode. The local server setup
-continues to use the default command above.
+Set `HEBBIAN_RUA_SERVER_URL` to the server base URL. For bearer authentication,
+set `HEBBIAN_RUA_BEARER_COMMAND` to a JSON array containing a trusted local
+executable and its arguments. The viewer runs it without a shell. It must return
+a JSON object containing `access_token` and `expires_at` (Unix seconds) on
+standard output. The viewer checks the command periodically and can keep using
+an unexpired credential while a refresh is in progress. Credentials stay in the
+viewer backend and are sent only to the configured server origin. The viewer
+listens on `127.0.0.1` in this mode.
 
 ## Model API keys
 
