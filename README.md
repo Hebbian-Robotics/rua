@@ -145,11 +145,17 @@ sh rua-install.sh
 rua --help
 ```
 
-Run `rua serve` to start a local station, `rua controller` to attach a
+Run `rua serve` to start a local RUA server, `rua controller` to attach a
 controller, `rua client --help` for robot commands, and `rua so101 --help`
 for hardware setup. Rerun the installer to update the standalone CLI.
 Set `RUA_VERSION` to pin a release tag. The installer verifies the release
 archive and puts the command in `~/.local/bin` by default.
+
+For account-scoped hosted access, use `rua arms list --api-url URL` with
+`HEBBIAN_RUA_BEARER_TOKEN` set to the account access token. Set
+`RUA_API_URL` to store the hosted API origin in your shell environment.
+Use an arm ID from the list to connect with
+`rua client --server "$RUA_API_URL/v1/arms/ARM_ID" state`.
 
 ## Python package
 

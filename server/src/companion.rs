@@ -5,7 +5,7 @@ use std::process::Command;
 
 use anyhow::Context;
 
-pub(crate) fn run_client(arguments: &[OsString]) -> anyhow::Result<()> {
+pub(crate) fn run_client(name: &str, arguments: &[OsString]) -> anyhow::Result<()> {
     let executable = std::env::current_exe()?
         .canonicalize()?
         .with_file_name("hebbian-rua");
@@ -13,7 +13,7 @@ pub(crate) fn run_client(arguments: &[OsString]) -> anyhow::Result<()> {
         executable.is_file(),
         "Cannot find the RUA client companion beside the server"
     );
-    exec(&executable, "rua client", arguments)
+    exec(&executable, name, arguments)
 }
 
 pub(crate) fn run_so101(arguments: &[OsString]) -> anyhow::Result<()> {

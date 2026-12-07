@@ -12,7 +12,7 @@ use crate::so101::SelectionArguments;
 #[derive(Parser)]
 #[command(
     name = "rua",
-    about = "Set up, run, and operate a RUA station",
+    about = "Set up, run, and operate a robot with RUA",
     version
 )]
 pub(crate) struct Arguments {
@@ -25,6 +25,12 @@ pub(crate) enum Command {
     /// Send commands to a running RUA server.
     #[command(disable_help_flag = true)]
     Client {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
+    /// List arms assigned to a hosted workspace.
+    #[command(disable_help_flag = true)]
+    Arms {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
