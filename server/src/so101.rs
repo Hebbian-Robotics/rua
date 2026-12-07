@@ -308,7 +308,7 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
-            .join("profiles")
+            .join("robots")
     }
 
     #[test]

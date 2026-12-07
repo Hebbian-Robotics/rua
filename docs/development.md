@@ -94,5 +94,5 @@ See [Contributing](../CONTRIBUTING.md#making-a-change) for dependencies we maint
 
 Update the [hardware runtime pin](../server-core/Cargo.toml), refresh `Cargo.lock`,
 and run the affected server tests. To update robot models, change the revision
-and checksums in [the asset manifest](../robots/so101-assets.toml), run
+and checksums in [the asset manifest](../robots/so101/assets.toml), run
 `uv run rua-dev setup`, and check the affected profiles and geometry.

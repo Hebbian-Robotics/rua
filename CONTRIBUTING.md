@@ -142,12 +142,27 @@ history. Update existing topic guides rather than adding overlapping ones.
 Link to the owning dependency’s documentation for its workflows and internals;
 keep RUA integration instructions in this repository.
 
-## Robot profiles
+## Robot integrations
 
-`profiles/` ships two runnable SO-101 starting points, `so101` for hardware and
-`so101-sim-only-no-real-arm` for the simulator socket. Use incomplete TOML
-fragments for settings shared across scenarios. Keep runnable combinations in
-the owning examples and keep per-server calibration and ports in local profiles.
-The [server-core profile test](server-core/src/profile/tests.rs)
-`bundled_profiles_offer_only_hardware_and_simulator_presets` checks the two
+Use `robots/<model>/` as the entry point for a new robot model. Keep its
+README, `profiles/`, and a minimal server configuration together.
+Use `assets.toml` to pin downloaded models. Source setup stages them in the
+model directory’s `model/` subdirectory. Keep checked-in model assets under
+`assets/` with their attribution. Document the joint order, effort units, and
+which operations you verified. Add the model to the [robot index](robots/README.md)
+with the modes it supports.
+
+If the robot needs a new hardware backend, put its Rust adapter in
+`server/src/controller_backend/<backend>.rs` or a same-named module directory.
+Register it once in [the backend registry](server/src/controller_backend.rs).
+If an existing backend fits, the robot directory and index entry are enough.
+Follow the [controller guide](docs/controller.md#adding-an-arm-backend) for
+feedback and powered operation. The fixed-feedback adapter is a runnable
+example of the backend boundary.
+
+Keep calibration, device paths, and other per-installation settings in local
+configuration. Keep application demos in `examples/`. The wheel and container preserve the robot directory layout. Profile names
+must be unique across robot directories.
+The [profile test](server-core/src/profile/tests.rs)
+`bundled_profiles_offer_only_hardware_and_simulator_presets` checks the
 bundled entry points.

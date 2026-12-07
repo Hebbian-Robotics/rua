@@ -5,7 +5,7 @@ below comes from other projects and keeps its own license.
 
 ## SO-ARM100 robot model (Apache-2.0)
 
-The stock `robots/so101/robot.urdf` and its original meshes come from the
+The stock `robots/so101/model/robot.urdf` and its original meshes come from the
 [TheRobotStudio SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100) repository
 (commit `a758567c3978dfeefe282ede0500085a48fe8f78`), licensed under the Apache
 License 2.0. The URDF is `Simulation/SO101/so101_new_calib.urdf` with mesh paths
@@ -15,7 +15,7 @@ provenance is in [SO-101 model attribution](https://github.com/Hebbian-Robotics/
 
 ## Optional soft gripper and wrist-camera geometry
 
-`robots/so101/robot-soft-gripper-camera.urdf` adds meshes under
+`robots/so101/model/robot-soft-gripper-camera.urdf` adds meshes under
 `soft-gripper-camera/`, derived from
 [xiehuangbao888/soarm_soft_gripper](https://github.com/xiehuangbao888/soarm_soft_gripper)
 at `9ea41e73bf16b6171310913c792bd20ebc6245d3`. That source declares no license;
@@ -76,5 +76,5 @@ List them with `uv run pip-licenses` (or `uvx pip-licenses --python .venv/bin/py
 `cargo metadata --format-version 1` and `pnpm licenses list --prod`.
 
 RUA distributions include the model license and attribution beside the bundled
-assets in `robots/so101`. Source checkouts prepare them from the checksum-pinned
-release in `robots/so101-assets.toml`.
+assets in `robots/so101/model`. Source checkouts prepare them from the checksum-pinned
+release in `robots/so101/assets.toml`.

@@ -178,8 +178,8 @@ def main() -> None:
     shared_data = Path(sysconfig.get_path("data")) / "share"
     check_so101_setup(command, shared_data)
     shared_assets = shared_data / "hebbian-rua"
-    asset_pin = tomllib.loads((shared_assets / "robots/so101-assets.toml").read_text())
-    model_directory = shared_assets / "robots/so101"
+    asset_pin = tomllib.loads((shared_assets / "robots/so101/assets.toml").read_text())
+    model_directory = shared_assets / "robots/so101/model"
     installed_files = {
         path.relative_to(model_directory).as_posix()
         for path in model_directory.rglob("*")

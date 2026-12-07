@@ -87,14 +87,14 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
     (repository / "hebbian_rua/__init__.py").write_text("")
     (repository / "schemas").mkdir()
     (repository / "schemas/sim-plant.schema.json").write_text("{}")
-    (repository / "robots").mkdir()
+    (repository / "robots/so101").mkdir(parents=True)
     model_assets = {
         "robot.urdf": b"stock robot geometry",
         "LICENSE.txt": b"model license",
         "README.md": b"model provenance",
         "soft-gripper-camera/finger.stl": b"soft gripper geometry",
     }
-    (repository / "robots/so101-assets.toml").write_text(
+    (repository / "robots/so101/assets.toml").write_text(
         tomli_w.dumps(
             {
                 "repository": "fixture/so101",
@@ -107,7 +107,9 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
             }
         )
     )
-    (repository / "profiles").mkdir()
+    profile_path = "robots/so101/profiles/so101.toml"
+    (repository / profile_path).parent.mkdir()
+    (repository / profile_path).write_text('name = "so101"\n')
     for filename in ("README.md", "LICENSE"):
         (repository / filename).write_text("Release fixture\n")
     server_wheel = tmp_path / "hebbian_rua_server-0.1.0-py3-none-linux_x86_64.whl"
@@ -121,9 +123,13 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
             "hebbian_rua_server-0.1.0.data/scripts/hebbian-rua-server",
             b"server executable",
         )
+        archive.writestr(
+            f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/{profile_path}",
+            (repository / profile_path).read_bytes(),
+        )
         for filename, content in model_assets.items():
             archive.writestr(
-                f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/robots/so101/{filename}",
+                f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/robots/so101/model/{filename}",
                 content,
             )
     with ZipFile(media_wheel, "w") as archive:
@@ -152,7 +158,15 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
             archive.read("hebbian_rua-0.1.0.data/scripts/hebbian-rua")
             == b"cli executable"
         )
-        model_prefix = "hebbian_rua-0.1.0.data/data/share/hebbian-rua/robots/so101/"
+        assert (
+            archive.read(
+                f"hebbian_rua-0.1.0.data/data/share/hebbian-rua/{profile_path}"
+            )
+            == (repository / profile_path).read_bytes()
+        )
+        model_prefix = (
+            "hebbian_rua-0.1.0.data/data/share/hebbian-rua/robots/so101/model/"
+        )
         assert archive.read(model_prefix + "robot.urdf") == b"stock robot geometry"
         assert (
             archive.read(model_prefix + "soft-gripper-camera/finger.stl")

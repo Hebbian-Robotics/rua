@@ -45,7 +45,7 @@ fn write_simulated_config(root: &Path, directory: &Path) -> PathBuf {
             "--urdf-limits",
             "--profile-directory",
         ])
-        .arg(root.join("profiles"))
+        .arg(root.join("robots"))
         .output()
         .unwrap();
     assert!(
@@ -633,7 +633,7 @@ fn server_command(root: &Path, directory: &Path, server_config: &Path) -> tokio:
     server
         .current_dir(root)
         .args(["serve", "--profile-directory"])
-        .arg(root.join("profiles"))
+        .arg(root.join("robots"))
         .arg("--config")
         .arg(server_config)
         .arg("--work-directory")

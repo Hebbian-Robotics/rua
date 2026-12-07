@@ -20,7 +20,7 @@ it) and Rust in `rust-toolchain.toml` (rustup selects it). From the checkout roo
 uv run rua-dev setup
 ```
 
-Setup prepares the checksum-pinned SO-101 models in ignored `robots/so101` and
+Setup prepares the checksum-pinned SO-101 models in ignored `robots/so101/model` and
 caches their pinned Git snapshot under `.cache/so101`. Once prepared, model assets
 need no network access for builds or runs. Installed wheels need no setup step.
 Sync the separate [Python example environment](../examples/python/README.md)

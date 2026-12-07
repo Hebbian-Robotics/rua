@@ -15,7 +15,7 @@ def setup() -> None:
     from rua_dev.robot_assets import prepare_robot_assets
 
     assets = prepare_robot_assets(Path.cwd())
-    print(f"Prepared {len(assets)} SO-101 assets in {assets[0].parent}")
+    print(f"Prepared {len(assets)} pinned robot assets")
 
 
 def contracts(
