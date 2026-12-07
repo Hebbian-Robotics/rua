@@ -13,13 +13,26 @@ esac
 
 source_revision=$(git rev-parse HEAD)
 target_directory=$(realpath -m "${CARGO_TARGET_DIR:-target}")
-image_context=$(mktemp -d)
-trap 'rm -rf "$image_context"' EXIT
+build_directory=$(mktemp -d)
+trap 'rm -rf "$build_directory"' EXIT
+image_context="$build_directory/image"
+build_messages="$build_directory/cargo-messages.jsonl"
+mkdir "$image_context"
 
 uv sync --locked --no-install-package hebbian-rua
 uv run --no-sync rua-dev setup
 time CC="${CC:-clang-21}" CXX="${CXX:-clang++-21}" cargo build --locked --release \
-    --target-dir "$target_directory" -p hebbian-rua-server -p livekit-cameras
+    --target-dir "$target_directory" -p hebbian-rua-server -p livekit-cameras \
+    --message-format=json-render-diagnostics > "$build_messages"
+
+uv run --no-sync python - "$image_context/notices" "$build_messages" <<'PYTHON'
+import sys
+from pathlib import Path
+
+from rua_dev.packaging import stage_container_notices
+
+stage_container_notices(Path.cwd(), Path(sys.argv[1]), Path(sys.argv[2]))
+PYTHON
 
 install -s "$target_directory"/release/hebbian-rua-{server,media} "$image_context/"
 cp -a profiles "$image_context/"

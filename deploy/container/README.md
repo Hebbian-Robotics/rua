@@ -29,7 +29,13 @@ It runs as UID and GID 1000 and starts `hebbian-rua-server serve` with
 an explicit `--config` path. For a local simulation, use a simulator or stand-in
 controller in the [server configuration](../../docs/controller.md#configuring-the-server).
 
-The build labels the image with the source commit.
+The HTTP and media APIs are unauthenticated. Keep their default loopback
+listeners or protect them with an authenticated gateway on a trusted network.
+See [deployment security](../../SECURITY.md#deployment-guidance).
+
+The build labels the image with the source commit and installs license notices
+under `/usr/share/doc/rua`. Mount persistent state owned by UID and GID 1000
+when you need history and recordings to survive container replacement.
 
 For repeated builds, keep the Cargo target directory between builds or set
 `CARGO_TARGET_DIR` to a persistent location. Keep the uv and Cargo dependency
