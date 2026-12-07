@@ -1,7 +1,4 @@
-use crate::{
-    error::PublisherError,
-    usb_camera::{self, UsbCameraIdentity, UsbMatch},
-};
+use crate::error::PublisherError;
 use cameras::config::configure_camera;
 use clap::Args;
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
@@ -34,6 +31,7 @@ pub struct ServeArguments {
 
 pub use livekit_camera_publisher::config::CameraConfiguration;
 use livekit_camera_publisher::config::CameraDevice;
+use livekit_camera_publisher::usb_camera::{self, UsbCameraIdentity, UsbMatch};
 
 enum CameraSelection {
     Explicit(String),

@@ -1,7 +1,8 @@
 use hebbian_contracts::{CameraPublication, CameraStatus};
 use livekit_camera_publisher::error::PublisherError as CaptureError;
+use livekit_camera_publisher::usb_camera::UsbMatch;
 
-use crate::{config::CameraConfiguration, error::PublisherError, usb_camera::UsbMatch};
+use crate::{config::CameraConfiguration, error::PublisherError};
 
 pub(super) enum CaptureDecision {
     Open(CameraConfiguration),

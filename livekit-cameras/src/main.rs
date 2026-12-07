@@ -2,7 +2,6 @@ mod camera_lifecycle;
 mod camera_worker;
 mod config;
 mod snapshots;
-mod usb_camera;
 
 use livekit_cameras::error;
 
