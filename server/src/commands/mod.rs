@@ -28,6 +28,12 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
+    /// Sign in to RUA Cloud.
+    #[command(disable_help_flag = true)]
+    Auth {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
     /// List arms assigned to a hosted workspace.
     #[command(disable_help_flag = true)]
     Arms {

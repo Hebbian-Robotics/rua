@@ -1,5 +1,7 @@
 mod commands;
 mod hosted;
+mod hosted_session;
+mod oauth;
 mod output;
 
 use std::collections::BTreeMap;
@@ -44,6 +46,9 @@ macro_rules! with_motion_lease {
 async fn main() -> ExitCode {
     let mut arguments = std::env::args_os();
     let executable = arguments.next();
+    if executable.as_deref().is_some_and(|name| name == "rua auth") {
+        return hosted::run_auth(arguments).await;
+    }
     if executable.as_deref().is_some_and(|name| name == "rua arms") {
         return hosted::run(arguments).await;
     }
@@ -97,7 +102,10 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
 }
 
 async fn execute(cli: Cli) -> Result<Value, Failure> {
-    let bearer_token = read_bearer_token()?;
+    let bearer_token = match read_bearer_token()? {
+        Some(token) => Some(token),
+        None => hosted_session::bearer_for_arm_url(&cli.server).await?,
+    };
     let server = RuaClient::connect_with_token(
         ConnectOptions {
             server: cli.server,

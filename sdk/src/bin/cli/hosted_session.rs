@@ -1,0 +1,230 @@
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hebbian_rua::hosted::parse_origin;
+use hebbian_rua::{Error, Result};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::oauth::{self, Grant, TokenResponse};
+
+#[derive(Serialize, Deserialize)]
+struct Session {
+    api_origin: HostedOrigin,
+    auth_origin: HostedOrigin,
+    client_id: Uuid,
+    access_token: String,
+    refresh_token: String,
+    expires_at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+#[derive(Clone)]
+struct HostedOrigin(Url);
+
+impl TryFrom<String> for HostedOrigin {
+    type Error = Error;
+    fn try_from(value: String) -> Result<Self> {
+        parse_origin(&value).map(Self)
+    }
+}
+
+impl From<HostedOrigin> for String {
+    fn from(value: HostedOrigin) -> Self {
+        value.0.into()
+    }
+}
+
+impl Session {
+    fn update(&mut self, tokens: TokenResponse) -> Result<()> {
+        self.access_token = tokens.access_token;
+        self.refresh_token = tokens.refresh_token;
+        self.expires_at = now()?.saturating_add(tokens.expires_in);
+        Ok(())
+    }
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Connection("invalid system clock".into()))?
+        .as_secs())
+}
+
+fn session_directory() -> Result<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .map(|path| path.join("rua"))
+        .ok_or_else(|| Error::Connection("RUA needs a home directory to store the sign-in".into()))
+}
+
+fn io_error(error: &std::io::Error) -> Error {
+    Error::Connection(format!("RUA sign-in storage: {error}"))
+}
+
+struct SessionStore {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl SessionStore {
+    fn lock(directory: &Path) -> Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        std::fs::create_dir_all(directory).map_err(|error| io_error(&error))?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let lock = options
+            .open(directory.join("cloud-session.lock"))
+            .map_err(|error| io_error(&error))?;
+        lock.lock().map_err(|error| io_error(&error))?;
+        Ok(Self {
+            path: directory.join("cloud-session.json"),
+            _lock: lock,
+        })
+    }
+
+    fn read(&self) -> Result<Option<Session>> {
+        let file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(&error)),
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if file
+                .metadata()
+                .map_err(|error| io_error(&error))?
+                .permissions()
+                .mode()
+                .trailing_zeros()
+                < 6
+            {
+                return Err(Error::Connection("RUA sign-in file must be private".into()));
+            }
+        }
+        serde_json::from_reader(file).map(Some).map_err(|_| {
+            Error::Connection("RUA sign-in file is invalid. Run rua auth login again.".into())
+        })
+    }
+
+    fn write(&self, session: &Session) -> Result<()> {
+        let directory = self
+            .path
+            .parent()
+            .ok_or_else(|| Error::Connection("RUA sign-in file must have a directory".into()))?;
+        let mut file =
+            tempfile::NamedTempFile::new_in(directory).map_err(|error| io_error(&error))?;
+        serde_json::to_writer(file.as_file_mut(), session)
+            .map_err(|error| Error::Connection(format!("could not save RUA sign-in: {error}")))?;
+        file.as_file()
+            .sync_all()
+            .map_err(|error| io_error(&error))?;
+        file.persist(&self.path)
+            .map_err(|error| io_error(&error.error))?;
+        Ok(())
+    }
+
+    fn clear(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_error(&error)),
+        }
+    }
+}
+
+pub(super) async fn login(api_origin: &str, auth_origin: &str, client_id: Uuid) -> Result<Url> {
+    let api_origin = parse_origin(api_origin)?;
+    let auth_origin = parse_origin(auth_origin)?;
+    let directory = session_directory()?;
+    let tokens = oauth::sign_in(&auth_origin, client_id).await?;
+    let expires_at = now()?.saturating_add(tokens.expires_in);
+    SessionStore::lock(&directory)?.write(&Session {
+        api_origin: HostedOrigin(api_origin.clone()),
+        auth_origin: HostedOrigin(auth_origin),
+        client_id,
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expires_at,
+    })?;
+    Ok(api_origin)
+}
+
+pub(super) fn logout() -> Result<()> {
+    SessionStore::lock(&session_directory()?)?.clear()
+}
+
+pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, String)> {
+    let requested_origin = api_origin.map(parse_origin).transpose()?;
+    if let Some(token) = crate::read_bearer_token()? {
+        let origin = requested_origin.ok_or_else(|| {
+            Error::Connection(
+                "Set --api-url or RUA_API_URL when using an explicit bearer token".into(),
+            )
+        })?;
+        return Ok((origin, token));
+    }
+    let (origin, bearer) = saved_bearer(requested_origin.as_ref())
+        .await?
+        .ok_or_else(|| Error::Connection("Run rua auth login to use this hosted RUA API".into()))?;
+    Ok((origin, bearer))
+}
+
+pub(super) async fn bearer_for_arm_url(server_url: &str) -> Result<Option<String>> {
+    let Ok(mut url) = Url::parse(server_url) else {
+        return Ok(None);
+    };
+    if !url.path_segments().is_some_and(|segments| {
+        let parts: Vec<_> = segments.collect();
+        matches!(parts.as_slice(), ["v1", "arms", arm] | ["v1", "arms", arm, ""] if !arm.is_empty())
+    }) || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Ok(None);
+    }
+    url.set_path("/");
+    Ok(saved_bearer(Some(&url)).await?.map(|(_, bearer)| bearer))
+}
+
+async fn saved_bearer(required_origin: Option<&Url>) -> Result<Option<(Url, String)>> {
+    let directory = session_directory()?;
+    if !directory
+        .join("cloud-session.json")
+        .try_exists()
+        .map_err(|error| io_error(&error))?
+    {
+        return Ok(None);
+    }
+    let store = SessionStore::lock(&directory)?;
+    let Some(mut session) = store.read()? else {
+        return Ok(None);
+    };
+    if required_origin.is_some_and(|origin| origin != &session.api_origin.0) {
+        return Ok(None);
+    }
+    if session.expires_at <= now()?.saturating_add(60) {
+        let tokens = oauth::exchange_tokens(
+            &session.auth_origin.0,
+            Grant::RefreshToken {
+                client_id: session.client_id,
+                refresh_token: &session.refresh_token,
+            },
+        )
+        .await?;
+        session.update(tokens)?;
+        store.write(&session)?;
+    }
+    Ok(Some((session.api_origin.0, session.access_token)))
+}
