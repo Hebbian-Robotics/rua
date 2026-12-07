@@ -497,7 +497,7 @@ async fn verify_grouped_server_job(
     let right_action = job.steps[1].arms["right"].clone();
     oversized_job.steps[1024]
         .arms
-        .insert("left".into(), right_action);
+        .insert("right".into(), right_action);
     let diagnostics = compile_job_diagnostics(http, address, &oversized_job).await?;
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].step, None);
