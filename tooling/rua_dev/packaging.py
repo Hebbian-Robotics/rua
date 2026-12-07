@@ -83,6 +83,23 @@ def stage_server_assets(
     )
 
 
+def stage_container_notices(
+    repository: Path, destination: Path, build_messages: Path
+) -> None:
+    licenses = destination / "licenses"
+    licenses.mkdir(parents=True)
+    for filename in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        shutil.copy2(repository / filename, destination / filename)
+    shutil.copy2(repository / "licenses/media-notices.md", licenses)
+    shutil.copytree(
+        repository / "licenses/recording-schema", licenses / "recording-schema"
+    )
+    target = host_target()
+    collect_rust_licenses(repository, "hebbian-rua-server", licenses / "server", target)
+    collect_rust_licenses(repository, "livekit-cameras", licenses / "media", target)
+    collect_webrtc_license(build_messages, licenses / "webrtc")
+
+
 @contextmanager
 def fresh_staging_directory(directory: Path) -> Generator[Path]:
     # INVARIANT: Never delete staging owned by an earlier or concurrent build.
