@@ -196,8 +196,8 @@ test("a disabled arm offers a direct link to Enable without submitting", async (
   await selectOption(modelSelect(), "GPT-6 Sol");
 
   const enableLink = requireControl<HTMLAnchorElement>('a[href="#enable-arm"]');
-  expect(enableLink.textContent).toContain("Go to Enable");
-  expect(view.querySelector('button[type="submit"]')).toBeNull();
+  expect(enableLink.textContent).toContain("Open arm controls");
+  expect(startButton().disabled).toBe(true);
   const blocker = document.getElementById(
     enableLink.getAttribute("aria-describedby") ?? "",
   );

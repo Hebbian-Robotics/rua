@@ -182,7 +182,7 @@ export function AgentControl({
     startBlocker || (decision.kind === "blocked" ? decision.reason : "");
   const blockerLink =
     armNeedsEnable && unavailable === "Enable the arm to start a task."
-      ? { label: "Go to Enable", href: "#enable-arm" }
+      ? { label: "Open arm controls", href: "#enable-arm" }
       : status === "unreachable" && serverState
         ? { label: "Connection settings", href: "#settings/agent" }
         : noProviders && !unavailable
@@ -418,14 +418,6 @@ export function AgentControl({
                       />
                     </ComposerPrimitive.Cancel>
                   </Tooltip>
-                ) : blockerLink && !startingRun ? (
-                  <a
-                    className="inline-flex min-h-9 items-center rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground"
-                    href={blockerLink.href}
-                    aria-describedby="agent-send-blocker"
-                  >
-                    {blockerLink.label}
-                  </a>
                 ) : blockerField ? (
                   <Button
                     type="button"
@@ -451,13 +443,30 @@ export function AgentControl({
                 )}
               </div>
             </div>
-            <p
-              id="agent-send-blocker"
-              className="text-sm empty:hidden"
-              role="status"
+            <div
+              className={
+                blockerLink && !active && !startingRun
+                  ? "flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-lg border border-border bg-background px-3 py-2"
+                  : "has-[p:empty]:hidden"
+              }
             >
-              {active ? "" : sendBlocker}
-            </p>
+              <p
+                id="agent-send-blocker"
+                className="text-sm text-foreground empty:hidden"
+                role="status"
+              >
+                {active ? "" : sendBlocker}
+              </p>
+              {blockerLink && !active && !startingRun && (
+                <a
+                  className="text-sm font-semibold underline underline-offset-4"
+                  href={blockerLink.href}
+                  aria-describedby="agent-send-blocker"
+                >
+                  {blockerLink.label}
+                </a>
+              )}
+            </div>
             <fieldset
               className="grid gap-4 border-0 sm:grid-cols-2"
               disabled={settingsLocked}
