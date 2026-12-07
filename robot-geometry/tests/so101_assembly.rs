@@ -1,3 +1,4 @@
+use approx::assert_abs_diff_eq;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -33,7 +34,11 @@ fn the_wrist_camera_is_included_when_it_is_the_lowest_moving_part() -> anyhow::R
             }
         }
     }
-    assert!((robot.lowest_point(&joints)? - lowest_camera_corner).abs() < 1e-8);
+    assert_abs_diff_eq!(
+        robot.lowest_point(&joints)?,
+        lowest_camera_corner,
+        epsilon = 1e-8
+    );
     assert!(
         SelfCollisionModel::new(robot, 0.001)?
             .collision(&joints)?

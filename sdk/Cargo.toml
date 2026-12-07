@@ -14,7 +14,7 @@ name = "hebbian_rua"
 
 [features]
 default = ["cli"]
-cli = ["dep:clap", "dep:sha2", "dep:tempfile"]
+cli = ["dep:axum", "dep:clap", "dep:oauth2", "dep:open", "dep:tempfile"]
 
 [[bin]]
 name = "hebbian-rua"
@@ -23,6 +23,8 @@ required-features = ["cli"]
 doc = false
 
 [dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"], optional = true }
+backon = { version = "1.6.0", default-features = false, features = ["std"] }
 clap = { version = "4.6.9", features = ["derive", "env"], optional = true }
 base64 = "0.22"
 hebbian-contracts = { package = "hebbian-rua-contracts", version = "0.1.11", path = "../contracts" }
@@ -30,7 +32,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = { version = "0.10", optional = true }
+oauth2 = { version = "5.0.0", default-features = false, optional = true }
+open = { version = "5.3.3", optional = true }
 tempfile = { version = "3", optional = true }
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }

@@ -547,6 +547,7 @@ fn solve_free(
 mod tests {
     use super::*;
     use crate::kinematics::ChainJoint;
+    use approx::assert_abs_diff_eq;
     use nalgebra::Unit;
 
     struct Sequence(u64);
@@ -798,7 +799,7 @@ mod tests {
         match solver.solve([0.0, 0.0, 0.0], orientation, &[0.0]).unwrap() {
             IkResult::Failed { reason, best } => {
                 assert_eq!(reason, IkFailure::AtJointLimit);
-                assert!((best.joints[0] - 1.0).abs() < 1e-6);
+                assert_abs_diff_eq!(best.joints[0], 1.0, epsilon = 1e-6);
                 assert!(best.orientation_error_radians > ORIENTATION_TOLERANCE_RADIANS);
             }
             IkResult::Solved(pose) => panic!("solved outside the limit: {pose:?}"),
@@ -868,7 +869,7 @@ mod tests {
         match solver.solve([7.5, 0.0, 0.0], OrientationGoal::Free, &seed) {
             Ok(IkResult::Failed { reason, best }) => {
                 assert_eq!(reason, IkFailure::OutOfReach);
-                assert!((best.position_error_meters - 0.5).abs() < 1e-3, "{best:?}");
+                assert_abs_diff_eq!(best.position_error_meters, 0.5, epsilon = 1e-3);
             }
             other => panic!("reached past the arm: {other:?}"),
         }
@@ -938,8 +939,8 @@ mod tests {
             let linear = (moved.translation.vector - frames.tool.translation.vector) / step;
             let angular = (moved.rotation * frames.tool.rotation.inverse()).scaled_axis() / step;
             for row in 0..3 {
-                assert!((jacobian[(row, column)] - linear[row]).abs() < 1e-5);
-                assert!((jacobian[(row + 3, column)] - angular[row]).abs() < 1e-5);
+                assert_abs_diff_eq!(jacobian[(row, column)], linear[row], epsilon = 1e-5);
+                assert_abs_diff_eq!(jacobian[(row + 3, column)], angular[row], epsilon = 1e-5);
             }
         }
     }

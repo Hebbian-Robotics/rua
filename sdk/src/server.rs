@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use backon::{ConstantBuilder, Retryable as _};
 use hebbian_contracts::{
     ArmRecord, CommandAnswer, CommandCancellationRequest, CommandOutcome, CommandRecord,
     CommandSubmissionRequest, ContinueJobRequest, GroupCommandSubmissionRequest, Job, JobRun,
@@ -1601,21 +1602,26 @@ async fn retry_operation_request<Reply, RequestFuture: Future<Output = Result<Re
 ) -> Result<Reply> {
     let retry_delay = Duration::from_millis(100);
     let deadline = tokio::time::Instant::now() + REPLY_TIMEOUT;
-    loop {
-        match tokio::time::timeout_at(deadline, request()).await {
-            Ok(Err(Error::Connection(_)))
-                if tokio::time::Instant::now() + retry_delay < deadline =>
-            {
-                tokio::time::sleep(retry_delay).await;
-            }
-            Ok(result) => return result,
-            Err(_) => {
-                return Err(Error::Connection(
-                    "Server operation request timed out".to_owned(),
-                ));
-            }
+    let attempt = || {
+        let request = request();
+        async move {
+            tokio::time::timeout_at(deadline, request)
+                .await
+                .map_err(|_| Error::Connection("Server operation request timed out".to_owned()))?
         }
-    }
+    };
+    attempt
+        .retry(
+            ConstantBuilder::new()
+                .with_delay(retry_delay)
+                .without_max_times(),
+        )
+        .sleep(tokio::time::sleep)
+        .when(|error| {
+            matches!(error, Error::Connection(_))
+                && tokio::time::Instant::now() + retry_delay < deadline
+        })
+        .await
 }
 
 struct OperationCancellation {

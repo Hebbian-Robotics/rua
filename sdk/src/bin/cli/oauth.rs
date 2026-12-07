@@ -1,219 +1,282 @@
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::time::{Duration, Instant};
+use std::future::IntoFuture as _;
+use std::sync::Arc;
+use std::time::Duration;
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use axum::extract::{RawQuery, State};
+use axum::http::{Method, StatusCode, header};
+use axum::response::{IntoResponse as _, Response};
+use axum::{Router, routing};
 use hebbian_rua::{Error, Result};
+use oauth2::basic::{BasicClient, BasicErrorResponse, BasicTokenResponse};
+use oauth2::{
+    AuthType, AuthUrl, AuthorizationCode, ClientId, CsrfToken, EndpointNotSet, EndpointSet,
+    HttpRequest, HttpResponse, PkceCodeChallenge, RedirectUrl, RefreshToken, RequestTokenError,
+    TokenResponse as _, TokenUrl,
+};
 use reqwest::{Client, Url};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, oneshot};
 use uuid::Uuid;
 
 const CALLBACK_ADDRESS: &str = "127.0.0.1:8764";
+const CALLBACK_PATH: &str = "/oauth/callback";
 const CALLBACK_URL: &str = "http://127.0.0.1:8764/oauth/callback";
 const CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
+const INVALID_CALLBACK: (StatusCode, &str) = (
+    StatusCode::BAD_REQUEST,
+    "This request does not match the current RUA sign-in.",
+);
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct TokenResponse {
+type OAuthClient =
+    BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
+
+pub(super) struct SessionTokens {
     pub access_token: String,
     pub refresh_token: String,
     pub expires_in: u64,
 }
 
-#[derive(Serialize)]
-#[serde(tag = "grant_type", rename_all = "snake_case")]
-pub(super) enum Grant<'a> {
-    AuthorizationCode {
-        client_id: Uuid,
-        code: &'a str,
-        code_verifier: &'a str,
-        redirect_uri: &'a str,
-    },
-    RefreshToken {
-        client_id: Uuid,
-        refresh_token: &'a str,
-    },
+fn oauth_client(issuer: &Url, client_id: Uuid) -> Result<OAuthClient> {
+    let endpoint = |path| {
+        issuer
+            .join(path)
+            .map_err(|_| Error::Connection("invalid RUA authorization server URL".into()))
+    };
+    let redirect = Url::parse(CALLBACK_URL)
+        .map_err(|_| Error::Connection("invalid RUA sign-in callback URL".into()))?;
+    Ok(BasicClient::new(ClientId::new(client_id.to_string()))
+        .set_auth_type(AuthType::RequestBody)
+        .set_auth_uri(AuthUrl::from_url(endpoint("/auth/v1/oauth/authorize")?))
+        .set_token_uri(TokenUrl::from_url(endpoint("/auth/v1/oauth/token")?))
+        .set_redirect_uri(RedirectUrl::from_url(redirect)))
 }
 
-pub(super) async fn exchange_tokens(issuer: &Url, grant: Grant<'_>) -> Result<TokenResponse> {
-    let client = Client::builder()
+fn token_http_client() -> Result<Client> {
+    Ok(Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let endpoint = issuer
-        .join("/auth/v1/oauth/token")
-        .map_err(|_| Error::Connection("invalid RUA authorization server URL".into()))?;
-    let response = client.post(endpoint).form(&grant).send().await?;
+        .build()?)
+}
+
+async fn send_token_request(client: Client, request: HttpRequest) -> Result<HttpResponse> {
+    // WHY: Preserve the HTTP status even when an upstream gateway returns a non-OAuth error.
+    let response = client.execute(request.try_into()?).await?;
     if !response.status().is_success() {
         return Err(Error::Http {
             status: response.status().as_u16(),
             body: "RUA authorization was declined or expired. Run rua auth login again.".into(),
         });
     }
-    Ok(response.json().await?)
+    let status = response.status();
+    let headers = response.headers().clone();
+    let mut token_response = HttpResponse::new(response.bytes().await?.to_vec());
+    *token_response.status_mut() = status;
+    *token_response.headers_mut() = headers;
+    Ok(token_response)
 }
 
-pub(super) async fn sign_in(issuer: &Url, client_id: Uuid) -> Result<TokenResponse> {
-    let callback = TcpListener::bind(CALLBACK_ADDRESS).map_err(|error| {
+fn session_tokens(
+    response: std::result::Result<BasicTokenResponse, RequestTokenError<Error, BasicErrorResponse>>,
+) -> Result<SessionTokens> {
+    let tokens = response.map_err(|error| match error {
+        RequestTokenError::Request(error) => error,
+        _ => {
+            Error::Connection("RUA authorization server returned an invalid token response".into())
+        }
+    })?;
+    let refresh_token = tokens.refresh_token().ok_or_else(|| {
+        Error::Connection("RUA authorization server omitted the refresh token".into())
+    })?;
+    let expiry = tokens.expires_in().ok_or_else(|| {
+        Error::Connection("RUA authorization server omitted the token expiry".into())
+    })?;
+    Ok(SessionTokens {
+        access_token: tokens.access_token().secret().clone(),
+        refresh_token: refresh_token.secret().clone(),
+        expires_in: expiry.as_secs(),
+    })
+}
+
+pub(super) async fn refresh(
+    issuer: &Url,
+    client_id: Uuid,
+    refresh_token: &str,
+) -> Result<SessionTokens> {
+    let client = token_http_client()?;
+    let refresh_token = RefreshToken::new(refresh_token.to_owned());
+    session_tokens(
+        oauth_client(issuer, client_id)?
+            .exchange_refresh_token(&refresh_token)
+            .request_async(&|request| send_token_request(client.clone(), request))
+            .await,
+    )
+}
+
+pub(super) async fn sign_in(issuer: &Url, client_id: Uuid) -> Result<SessionTokens> {
+    let listener = TcpListener::bind(CALLBACK_ADDRESS).await.map_err(|error| {
         Error::Connection(format!(
             "could not listen for RUA sign-in on {CALLBACK_ADDRESS}: {error}"
         ))
     })?;
-    callback
-        .set_nonblocking(true)
-        .map_err(|error| callback_error(&error))?;
-    let state = Uuid::new_v4().simple().to_string();
-    let verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let mut authorization_url = issuer
-        .join("/auth/v1/oauth/authorize")
-        .map_err(|_| Error::Connection("invalid RUA authorization server URL".into()))?;
-    authorization_url.query_pairs_mut().extend_pairs([
-        ("response_type", "code"),
-        ("client_id", &client_id.to_string()),
-        ("redirect_uri", CALLBACK_URL),
-        ("state", &state),
-        ("code_challenge", &challenge),
-        ("code_challenge_method", "S256"),
-    ]);
-
+    let oauth = oauth_client(issuer, client_id)?;
+    let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
+    let (authorization_url, state) = oauth
+        .authorize_url(CsrfToken::new_random)
+        .set_pkce_challenge(challenge)
+        .url();
     eprintln!("Open this URL in your browser to sign in:\n{authorization_url}");
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let _ = std::process::Command::new(opener)
-        .arg(authorization_url.as_str())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let _ = open::that_detached(authorization_url.as_str());
 
-    let code = tokio::task::spawn_blocking(move || wait_for_callback(&callback, &state))
-        .await
-        .map_err(|_| Error::Connection("RUA sign-in callback stopped".into()))??;
-    exchange_tokens(
-        issuer,
-        Grant::AuthorizationCode {
-            client_id,
-            code: &code,
-            code_verifier: &verifier,
-            redirect_uri: CALLBACK_URL,
-        },
+    let code = wait_for_callback(listener, state).await?;
+    let client = token_http_client()?;
+    session_tokens(
+        oauth
+            .exchange_code(code)
+            .set_pkce_verifier(verifier)
+            .request_async(&|request| send_token_request(client.clone(), request))
+            .await,
     )
-    .await
-}
-
-fn callback_error(error: &std::io::Error) -> Error {
-    Error::Connection(format!("RUA sign-in callback failed: {error}"))
 }
 
 enum Callback {
-    Code(String),
+    Code(AuthorizationCode),
     Denied,
 }
 
-fn read_callback(stream: &mut TcpStream, expected_state: &str) -> Option<Callback> {
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    let mut request_line = String::new();
-    BufReader::new(stream.take(8192))
-        .read_line(&mut request_line)
-        .ok()?;
-    let mut fields = request_line.split_ascii_whitespace();
-    if fields.next()? != "GET" {
-        return None;
-    }
-    parse_callback_target(fields.next()?, expected_state)
+struct PendingSignIn {
+    state: CsrfToken,
+    callback: Mutex<Option<oneshot::Sender<Callback>>>,
 }
 
-fn parse_callback_target(target: &str, expected_state: &str) -> Option<Callback> {
-    let (path, query) = target.split_once('?')?;
-    if path != "/oauth/callback" {
-        return None;
-    }
-
+fn parse_callback_query(query: &str, expected_state: &CsrfToken) -> Option<Callback> {
     let mut state = None;
     let mut outcome = None;
-    for (key, value) in reqwest::Url::parse(&format!("{CALLBACK_URL}?{query}"))
-        .ok()?
-        .query_pairs()
-    {
+    let mut callback = Url::parse(CALLBACK_URL).ok()?;
+    callback.set_query(Some(query));
+    for (key, value) in callback.query_pairs() {
         match key.as_ref() {
             "state" if state.is_none() => state = Some(value.into_owned()),
             "code" if outcome.is_none() && !value.is_empty() => {
-                outcome = Some(Callback::Code(value.into_owned()));
+                outcome = Some(Callback::Code(AuthorizationCode::new(value.into_owned())));
             }
             "error" if outcome.is_none() => outcome = Some(Callback::Denied),
             "state" | "code" | "error" => return None,
             _ => {}
         }
     }
-    (state.as_deref() == Some(expected_state))
+    (state.as_ref() == Some(expected_state.secret()))
         .then_some(outcome)
         .flatten()
 }
 
-fn wait_for_callback(listener: &TcpListener, state: &str) -> Result<String> {
-    let started = Instant::now();
-    while started.elapsed() < CALLBACK_TIMEOUT {
-        let mut stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-            Err(error) => return Err(callback_error(&error)),
+async fn receive_callback(
+    State(pending): State<Arc<PendingSignIn>>,
+    RawQuery(query): RawQuery,
+    method: Method,
+) -> Response {
+    let reply = if method == Method::GET
+        && let Some(outcome) = query.and_then(|query| parse_callback_query(&query, &pending.state))
+        && let Some(callback) = pending.callback.lock().await.take()
+    {
+        let message = match &outcome {
+            Callback::Code(_) => "Return to your terminal to finish RUA sign-in.",
+            Callback::Denied => "RUA sign-in was canceled.",
         };
-        let outcome = read_callback(&mut stream, state);
-        let (status, message) = match outcome {
-            Some(Callback::Code(_)) => ("200 OK", "Return to your terminal to finish RUA sign-in."),
-            Some(Callback::Denied) => ("200 OK", "RUA sign-in was canceled."),
-            None => (
-                "400 Bad Request",
-                "This request does not match the current RUA sign-in.",
-            ),
-        };
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{message}",
-            message.len()
-        );
-        match outcome {
-            Some(Callback::Code(code)) => return Ok(code),
-            Some(Callback::Denied) => {
-                return Err(Error::Connection("RUA sign-in was canceled".into()));
-            }
-            None => {}
+        let _ = callback.send(outcome);
+        (StatusCode::OK, message)
+    } else {
+        INVALID_CALLBACK
+    };
+    (
+        reply.0,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONNECTION, "close"),
+        ],
+        reply.1,
+    )
+        .into_response()
+}
+
+async fn wait_for_callback(listener: TcpListener, state: CsrfToken) -> Result<AuthorizationCode> {
+    let (callback, outcome) = oneshot::channel();
+    let (stop, shutdown) = oneshot::channel::<()>();
+    let app = Router::new()
+        .route(CALLBACK_PATH, routing::get(receive_callback))
+        .with_state(Arc::new(PendingSignIn {
+            state,
+            callback: Mutex::new(Some(callback)),
+        }));
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = shutdown.await;
+        })
+        .into_future();
+    tokio::pin!(server);
+    let outcome = tokio::select! {
+        result = tokio::time::timeout(CALLBACK_TIMEOUT, outcome) => result
+            .map_err(|_| Error::Timeout("browser sign-in"))?
+            .map_err(|_| Error::Connection("RUA sign-in callback stopped".into()))?,
+        result = &mut server => {
+            return Err(Error::Connection(format!("RUA sign-in callback stopped: {result:?}")));
         }
+    };
+    // WHY: Give the browser response time to flush without extending the OAuth exchange indefinitely.
+    let _ = stop.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(1), server).await;
+    match outcome {
+        Callback::Code(code) => Ok(code),
+        Callback::Denied => Err(Error::Connection("RUA sign-in was canceled".into())),
     }
-    Err(Error::Timeout("browser sign-in"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn callbacks_match_only_the_active_sign_in() {
-        assert!(parse_callback_target("/oauth/callback?code=ok&state=wrong", "pending").is_none());
-        assert!(
-            parse_callback_target(
-                "/oauth/callback?code=ok&state=pending&state=wrong",
-                "pending"
-            )
-            .is_none()
-        );
-        assert!(matches!(
-            parse_callback_target("/oauth/callback?code=ok&state=pending", "pending"),
-            Some(Callback::Code(code)) if code == "ok"
+    #[tokio::test]
+    async fn callbacks_match_only_the_active_sign_in() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|error| Error::Connection(error.to_string()))?;
+        let address = listener
+            .local_addr()
+            .map_err(|error| Error::Connection(error.to_string()))?;
+        let callback = tokio::spawn(wait_for_callback(
+            listener,
+            CsrfToken::new("pending".into()),
         ));
+        let client = token_http_client()?;
+        let base = format!("http://{address}{CALLBACK_PATH}");
+        let rejected = [
+            (Method::GET, "code=ok&state=wrong"),
+            (Method::GET, "code=ok&state=pending&state=wrong"),
+            (Method::GET, "code=ok&error=access_denied&state=pending"),
+            (Method::HEAD, "code=ok&state=pending"),
+        ];
+        for (method, query) in rejected {
+            let response = client
+                .request(method, format!("{base}?{query}"))
+                .send()
+                .await?;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let response = client
+            .get(format!("{base}?code=ok&state=pending"))
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let code = callback.await.unwrap()?;
+        assert_eq!(code.secret(), "ok");
+        Ok(())
+    }
+
+    #[test]
+    fn a_denied_callback_with_the_active_state_can_end_sign_in() {
+        let state = CsrfToken::new("pending".into());
         assert!(matches!(
-            parse_callback_target(
-                "/oauth/callback?error=access_denied&state=pending",
-                "pending"
-            ),
+            parse_callback_query("error=access_denied&state=pending", &state),
             Some(Callback::Denied)
         ));
     }
