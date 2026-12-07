@@ -5,6 +5,7 @@ models. Source development additionally needs Rust, Python and uv. This workflow
 is exercised on Ubuntu 24.04 x86-64 and macOS 14+ (Apple Silicon).
 Native Windows is not validated for RUA.
 For Windows setup considerations, see [Windows with WSL2](windows-wsl.md).
+To package a Linux server and media companion, see [Build a RUA container image](../deploy/container/README.md).
 
 ## Prepare the checkout
 
