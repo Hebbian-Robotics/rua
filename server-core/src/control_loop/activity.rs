@@ -569,6 +569,7 @@ pub(super) fn initialize_loop<'a>(
             gripper_angle: first.gripper_angle,
         });
     }
+    let policy_lead_law = config.policy_lead_law();
     Ok(Loop {
         trajectory_tracking,
         config,
@@ -576,8 +577,19 @@ pub(super) fn initialize_loop<'a>(
         filter: ReferenceFilter::new(config, &first.positions)?,
         guard: build_guard(config, robot.as_ref())?,
         self_collision,
-        policy: crate::policy::build_runtime(config, robot.as_ref())?,
-        policy_lead_law: TargetLeadLaw::of(config),
+        policy: config
+            .policy
+            .as_ref()
+            .map(|settings| {
+                crate::policy::build_runtime(
+                    settings,
+                    std::path::Path::new(&config.urdf),
+                    &policy_lead_law,
+                    robot.as_ref(),
+                )
+            })
+            .transpose()?,
+        policy_lead_law,
         policy_stall_limit: config.policy.as_ref().map(|settings| PolicyStallLimit {
             stall_seconds: settings.stall_seconds,
             settled_speed: settings.settled_velocity_radians_per_second,

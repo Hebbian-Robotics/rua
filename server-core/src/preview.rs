@@ -61,13 +61,16 @@ pub struct Preview {
 
 impl Preview {
     pub fn new(config: &ControllerConfig) -> anyhow::Result<Option<Self>> {
-        if config.policy.is_none() {
-            return Ok(None);
-        }
-        let robot = load_shared_robot(config)?;
-        let Some(runtime) = crate::policy::build_runtime(config, robot.as_ref())? else {
+        let Some(settings) = &config.policy else {
             return Ok(None);
         };
+        let robot = load_shared_robot(config)?;
+        let runtime = crate::policy::build_runtime(
+            settings,
+            std::path::Path::new(&config.urdf),
+            &config.policy_lead_law(),
+            robot.as_ref(),
+        )?;
         Ok(Some(Self {
             config: config.clone(),
             runtime,

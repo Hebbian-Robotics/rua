@@ -1,7 +1,5 @@
 use anyhow::ensure;
 
-use crate::config::ControllerConfig;
-
 // CONSTRAINT: How far ahead of a measured joint a policy may set its target: the tracking
 // guard's allowance at the joint's measured speed (capped at the top speed), so a policy trails
 // its command exactly as far as the guard allows any controller.
@@ -20,25 +18,6 @@ pub(crate) struct TargetLeadLaw {
 }
 
 impl TargetLeadLaw {
-    pub(crate) fn of(config: &ControllerConfig) -> Self {
-        let mut load_limited_radians = vec![f64::INFINITY; config.joint_count];
-        if let Some(slopes) = &config.reported_load_percent_per_radian_of_lead {
-            for ((limit, effort_limit), slope) in load_limited_radians
-                .iter_mut()
-                .zip(&config.joint_effort_limits)
-                .zip(slopes)
-            {
-                *limit = effort_limit / slope;
-            }
-        }
-        Self {
-            static_radians: config.tracking_static_margin_radians,
-            following_seconds: config.tracking_following_lag_seconds,
-            max_joint_speed: config.max_joint_speed,
-            load_limited_radians,
-        }
-    }
-
     pub(crate) fn allowance_speed(&self, measured_velocity: f64) -> f64 {
         measured_velocity.abs().min(self.max_joint_speed)
     }

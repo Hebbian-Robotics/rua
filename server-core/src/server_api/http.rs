@@ -393,16 +393,7 @@ async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Res
 }
 
 async fn read_latest_job_run(State(server_state): State<Arc<ServerHttpState>>) -> Response {
-    match server_state
-        .admission
-        .decide(|state| {
-            state
-                .executions
-                .current()
-                .map(|receiver| receiver.borrow().clone())
-        })
-        .await
-    {
+    match server_state.admission.latest_job_run().await {
         Ok(current) => Json(current).into_response(),
         Err(error) => admission_unavailable(error).into_response(),
     }
@@ -448,14 +439,7 @@ async fn read_job_run_by_id(
         Ok(id) => id,
         Err(error) => return error.into_response(),
     };
-    match server_state
-        .admission
-        .decide({
-            let id = id.clone();
-            move |state| state.executions.lookup(&id)
-        })
-        .await
-    {
+    match server_state.admission.find_job_run(id.clone()).await {
         Ok(Some(job_run)) => Json(job_run).into_response(),
         Ok(None) => {
             let Some(history) = server_state.job_history.get() else {
@@ -528,7 +512,7 @@ async fn wait_job_run_completion_by_id(
     let id = OperationId::parse(&id);
     let mut progress = server_state
         .admission
-        .decide(move |state| id.and_then(|id| state.operations.job_completion(id)))
+        .subscribe_job_completion(id)
         .await
         .map_err(admission_unavailable)?
         .ok_or((StatusCode::NOT_FOUND, "Job is not retained".to_owned()))?;
@@ -559,7 +543,7 @@ async fn read_operation(
     let operation_id = parse_operation_id(&id)?;
     server_state
         .admission
-        .decide(move |state| state.operations.status(operation_id))
+        .operation_status(operation_id)
         .await
         .map_err(admission_unavailable)?
         .map(Json)
@@ -576,13 +560,13 @@ async fn wait_operation(
 ) -> Result<Json<Option<hebbian_contracts::OperationCompletion>>, (StatusCode, String)> {
     server_state.require_server_instance(&instance.id)?;
     let operation_id = parse_operation_id(&id)?;
-    let operations = server_state
+    let operation_completion = server_state
         .admission
-        .decide(|state| state.operations.clone())
+        .operation_completion(operation_id)
         .await
         .map_err(admission_unavailable)?;
     let completion = tokio::time::timeout(OPERATION_WAIT, async {
-        let outcome = operations.wait_for_completion(operation_id).await.ok_or((
+        let outcome = operation_completion.await.ok_or((
             StatusCode::NOT_FOUND,
             format!("Operation {id} is not retained"),
         ))?;
@@ -673,7 +657,7 @@ async fn cancel_job_run_by_id(
 ) -> Result<StatusCode, (StatusCode, String)> {
     if server_state
         .admission
-        .decide(move |state| state.executions.cancel(&id))
+        .cancel_job_run(id)
         .await
         .map_err(admission_unavailable)?
     {
@@ -696,9 +680,7 @@ async fn report_lease_camera(
     let camera = input.camera.clone();
     match server_state
         .admission
-        .decide(move |_| {
-            link.report_camera(&input.lease_token, input.camera.as_str(), input.available)
-        })
+        .report_lease_camera(link, input)
         .await
         .map_err(admission_unavailable)?
     {
@@ -792,20 +774,19 @@ async fn renew_lease(
     Json(input): Json<hebbian_contracts::LeaseToken>,
 ) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
     let link = lease_link(&server_state)?.clone();
-    server_state
+    if server_state
         .admission
-        .decide(move |_| {
-            if link.retain_lease(&input.lease_token) {
-                Ok(axum::http::StatusCode::NO_CONTENT)
-            } else {
-                Err((
-                    axum::http::StatusCode::CONFLICT,
-                    "The lease has expired or is no longer held".to_owned(),
-                ))
-            }
-        })
+        .renew_lease(link, input.lease_token)
         .await
         .map_err(admission_unavailable)?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err((
+            StatusCode::CONFLICT,
+            "The lease has expired or is no longer held".to_owned(),
+        ))
+    }
 }
 
 async fn cancel_operation(
