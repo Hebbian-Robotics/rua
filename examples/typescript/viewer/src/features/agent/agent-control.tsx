@@ -104,15 +104,16 @@ export function AgentControl({
     Record<string, z.infer<typeof cameraModeSchema>>
   >({});
   const { run, status, providers, providersError } = agent;
-  const selectedProvider = modelSelection?.provider;
-  const currentProvider = providers?.find(
-    ({ provider }) => provider === selectedProvider,
+  const usableProviders =
+    providers?.filter(
+      ({ available, provider }) => available || !!agent.browserKey(provider),
+    ) ?? [];
+  const currentProvider = usableProviders.find(
+    ({ provider }) => provider === modelSelection?.provider,
   );
-  const keyMissing =
-    currentProvider &&
-    !currentProvider.available &&
-    !agent.browserKey(currentProvider.provider);
-  const customModelSelected = modelSelection?.custom === true;
+  const selectedProvider = currentProvider?.provider;
+  const customModelSelected =
+    currentProvider !== undefined && modelSelection?.custom === true;
   const presetModel =
     currentProvider?.models.find(({ id }) => id === modelSelection?.model)
       ?.id ?? "";
@@ -172,24 +173,34 @@ export function AgentControl({
         ? "Enable the arm to start a task."
         : "Wait for the arm to hold before starting a task.";
   }
-  const providerKeyBlocker = keyMissing
-    ? `Add a ${currentProvider.label} API key to send a task.`
-    : "";
+  const noProviders = providers !== null && usableProviders.length === 0;
   const startBlocker =
     unavailable ||
-    providerKeyBlocker ||
+    (noProviders ? "Add a model API key to send a task." : "") ||
     (preparingPromptImage ? "Preparing image…" : "");
   const sendBlocker =
     startBlocker || (decision.kind === "blocked" ? decision.reason : "");
-  const sendBlockerLink = unavailable
-    ? armNeedsEnable && unavailable === "Enable the arm to start a task."
+  const blockerLink =
+    armNeedsEnable && unavailable === "Enable the arm to start a task."
       ? { label: "Go to Enable", href: "#enable-arm" }
-      : status === "unreachable"
+      : status === "unreachable" && serverState
         ? { label: "Connection settings", href: "#settings/agent" }
-        : undefined
-    : keyMissing
-      ? { label: "Set key", href: `#settings/key-${currentProvider.provider}` }
-      : undefined;
+        : noProviders && !unavailable
+          ? { label: "Add API key", href: "#settings/model-keys" }
+          : undefined;
+  const blockerField =
+    startBlocker || settingsLocked
+      ? undefined
+      : !task.trim()
+        ? { label: "Write task", id: "agent-task" }
+        : !selectedProvider
+          ? { label: "Choose provider", id: "agent-provider" }
+          : !model.trim()
+            ? {
+                label: "Choose model",
+                id: customModelSelected ? "agent-custom-model" : "agent-model",
+              }
+            : undefined;
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages: showRunActivity ? taskMessages(run, runSpans) : [],
     convertMessage: (message) => message,
@@ -407,6 +418,24 @@ export function AgentControl({
                       />
                     </ComposerPrimitive.Cancel>
                   </Tooltip>
+                ) : blockerLink && !startingRun ? (
+                  <a
+                    className="inline-flex min-h-9 items-center rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground"
+                    href={blockerLink.href}
+                    aria-describedby="agent-send-blocker"
+                  >
+                    {blockerLink.label}
+                  </a>
+                ) : blockerField ? (
+                  <Button
+                    type="button"
+                    aria-describedby="agent-send-blocker"
+                    onClick={() =>
+                      document.getElementById(blockerField.id)?.focus()
+                    }
+                  >
+                    {blockerField.label}
+                  </Button>
                 ) : (
                   <ComposerPrimitive.Send
                     className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground disabled:bg-disabled disabled:text-disabled-foreground"
@@ -422,34 +451,35 @@ export function AgentControl({
                 )}
               </div>
             </div>
-            <p className="text-xs">
-              Each task starts a new run; history is not carried over.
-            </p>
             <p
               id="agent-send-blocker"
               className="text-sm empty:hidden"
               role="status"
             >
-              {!active && sendBlocker && (
-                <>
-                  {sendBlocker}{" "}
-                  {sendBlockerLink && (
-                    <a href={sendBlockerLink.href}>{sendBlockerLink.label}</a>
-                  )}
-                </>
-              )}
+              {active ? "" : sendBlocker}
             </p>
             <fieldset
               className="grid gap-4 border-0 sm:grid-cols-2"
               disabled={settingsLocked}
             >
               <legend className="sr-only">Model selection</legend>
-              <label htmlFor="agent-provider">
-                Provider
+              <div className="grid gap-1.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                  <label htmlFor="agent-provider">Provider</label>
+                  <a
+                    className="text-sm underline underline-offset-2"
+                    href="#settings/model-keys"
+                  >
+                    {usableProviders.length > 0
+                      ? "Add more in Settings"
+                      : "Add providers in Settings"}
+                  </a>
+                </div>
                 <NativeSelect
                   id="agent-provider"
                   name="provider"
                   required
+                  disabled={usableProviders.length === 0}
                   value={selectedProvider ?? ""}
                   onChange={(event) => {
                     onModelSelectionChange({
@@ -459,15 +489,19 @@ export function AgentControl({
                   }}
                 >
                   <NativeSelectOption value="" disabled>
-                    Select a provider
+                    {providers === null
+                      ? "Loading providers…"
+                      : noProviders
+                        ? "No providers configured"
+                        : "Select a provider"}
                   </NativeSelectOption>
-                  {providers?.map(({ provider, label }) => (
+                  {usableProviders.map(({ provider, label }) => (
                     <NativeSelectOption key={provider} value={provider}>
                       {label}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-              </label>
+              </div>
               <label htmlFor="agent-model">
                 Model
                 <NativeSelect
