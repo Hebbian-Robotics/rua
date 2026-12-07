@@ -907,7 +907,17 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     let retry_id: String = retry?.error_for_status()?.json().await?;
     assert_eq!(first_id, submission.request_id);
     assert_eq!(first_id, retry_id);
-    let completed = within(client.wait_for_job_run(&first_id)).await??;
+    let completed =
+        within(client.wait_instance_job_run_completion(&submission.server_instance_id, &first_id))
+            .await??
+            .ok_or("compiled execution did not finish")?;
+    let stale_instance = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        client
+            .cancel_instance_job_run(&stale_instance, &first_id)
+            .await,
+        Err(hebbian_rua::Error::Http { status: 409, .. })
+    ));
     assert_eq!(completed.phase, JobRunPhase::Completed);
     assert_eq!(completed.steps.len(), 1);
     let command_id = completed.steps[0][0].record.command_id.clone();

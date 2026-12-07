@@ -193,8 +193,12 @@ Cancel a command or job through `POST /operations/{id}/cancel`
 using its original server instance and lease. This also fences a submission
 that has yet to reach the server.
 
-The SDKs wait for jobs by job run ID through
-`GET /job-runs/{id}/completion`. The server returns the terminal
+The SDKs wait for jobs through
+`GET /job-runs/{server_instance_id}/{id}/completion`. The adjacent
+`GET /job-runs/{server_instance_id}/{id}` and
+`POST /job-runs/{server_instance_id}/{id}/cancel` routes inspect and cancel a run.
+These routes return HTTP 409 if the accepting server instance has changed.
+The completion route returns the terminal
 record, `null` if the job is still running after twenty seconds, or
 HTTP 404 if the execution is unknown or has been evicted. A caller can
 stop waiting without cancelling the execution. Use the updated SDKs with

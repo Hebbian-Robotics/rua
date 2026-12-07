@@ -16,7 +16,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::BufReader;
 use tokio::sync::oneshot;
@@ -316,6 +316,15 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/job-runs/{id}/trace", get(read_execution_trace))
         .route("/job-runs/{id}/completion", get(wait_job_run_completion))
         .route("/job-runs/{id}/images", get(read_job_camera_history))
+        .route("/job-runs/{server_instance_id}/{id}", get(read_job_run))
+        .route(
+            "/job-runs/{server_instance_id}/{id}/cancel",
+            post(cancel_job_run),
+        )
+        .route(
+            "/job-runs/{server_instance_id}/{id}/completion",
+            get(wait_job_run_completion),
+        )
         .route("/operations/{id}", get(read_operation))
         .route("/operations/{id}/completion", post(wait_operation))
         .with_state(server_state)
@@ -396,11 +405,27 @@ async fn read_latest_job_run(State(server_state): State<Arc<ServerHttpState>>) -
     }
 }
 
+#[derive(Deserialize)]
+struct JobRunPath {
+    server_instance_id: Option<String>,
+    id: String,
+}
+
+impl JobRunPath {
+    fn resolve(self, state: &ServerHttpState) -> Result<String, (StatusCode, String)> {
+        if let Some(instance) = self.server_instance_id {
+            state.require_server_instance(&instance)?;
+            return Ok(self.id);
+        }
+        state.job_run_id(self.id)
+    }
+}
+
 async fn read_job_run(
     State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
+    UrlPath(job_path): UrlPath<JobRunPath>,
 ) -> Response {
-    let id = match server_state.job_run_id(id) {
+    let id = match job_path.resolve(&server_state) {
         Ok(id) => id,
         Err(error) => return error.into_response(),
     };
@@ -465,9 +490,9 @@ async fn read_execution_trace(
 
 async fn wait_job_run_completion(
     State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
+    UrlPath(job_path): UrlPath<JobRunPath>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let id = OperationId::parse(&server_state.job_run_id(id)?);
+    let id = OperationId::parse(&job_path.resolve(&server_state)?);
     let mut progress = server_state
         .admission
         .decide(move |state| id.and_then(|id| state.operations.job_completion(id)))
@@ -597,9 +622,9 @@ impl std::fmt::Display for PosePreviewBatchError {
 
 async fn cancel_job_run(
     State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
+    UrlPath(job_path): UrlPath<JobRunPath>,
 ) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
-    let id = server_state.job_run_id(id)?;
+    let id = job_path.resolve(&server_state)?;
     if server_state
         .admission
         .decide(move |state| state.executions.cancel(&id))

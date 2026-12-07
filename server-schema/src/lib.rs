@@ -351,6 +351,33 @@ pub fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            "inspect_instance_run",
+            "get",
+            "/job-runs/{server_instance_id}/{id}",
+            "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
+            None,
+            Reply::Json(schema_of::<JobRun>),
+            true,
+        ),
+        route(
+            "cancel_instance_job_run",
+            "post",
+            "/job-runs/{server_instance_id}/{id}/cancel",
+            "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
+            None,
+            Reply::NoContent,
+            true,
+        ),
+        route(
+            "wait_instance_job_run_completion",
+            "get",
+            "/job-runs/{server_instance_id}/{id}/completion",
+            "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
+            None,
+            Reply::Json(schema_of::<Option<JobRun>>),
+            true,
+        ),
+        route(
             "get_job_camera_history",
             "get",
             "/job-runs/{id}/images",
@@ -656,8 +683,8 @@ fn path_parameters(path: &str) -> Vec<Value> {
         .map(|name| {
             let schema = if path == "/cameras/{name}" {
                 json!({"type": "string", "pattern": hebbian_contracts::SnapshotName::PATTERN})
-            } else if matches!(path, "/job-runs/{id}" | "/job-runs/{id}/completion" | "/job-runs/{id}/cancel") {
-                json!({"type": "string", "description": "Execution ID or {server_instance_id}~{job_run_id}. A mismatched server instance returns HTTP 409."})
+            } else if name == "server_instance_id" {
+                json!({"type": "string", "format": "uuid"})
             } else {
                 json!({"type":"string"})
             };
