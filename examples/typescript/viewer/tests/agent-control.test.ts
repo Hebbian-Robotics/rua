@@ -197,16 +197,21 @@ test("a disabled arm offers a direct link to Enable without submitting", async (
 
   const enableLink = requireControl<HTMLAnchorElement>('a[href="#enable-arm"]');
   expect(enableLink.textContent).toContain("Open arm controls");
-  expect(startButton().disabled).toBe(true);
+  expect(view.querySelector('button[type="submit"]')).toBeNull();
+  const blockedSend = requireControl<HTMLButtonElement>(
+    'button[aria-label="Send unavailable. Show why"]',
+  );
   const blocker = document.getElementById(
     enableLink.getAttribute("aria-describedby") ?? "",
   );
   expect(blocker?.textContent).toContain("Enable the arm to start a task.");
   await act(async () => {
+    blockedSend.click();
     input.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
   });
+  expect(document.activeElement).toBe(blocker);
   expect(requests).toHaveLength(0);
 });
 
@@ -271,7 +276,7 @@ test("providers appear with a configured key and switching requires a new model"
   const settingsLink = requireControl<HTMLAnchorElement>(
     'a[href="#settings/model-keys"]',
   );
-  expect(settingsLink.textContent).toContain("Add more in Settings");
+  expect(settingsLink.textContent).toContain("Add more providers in Settings");
 
   localStorage.setItem("rua.viewer.keys.gemini", "test-key");
   await mountAgentControl(requests);

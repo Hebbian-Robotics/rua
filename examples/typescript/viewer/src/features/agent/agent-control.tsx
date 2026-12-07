@@ -92,6 +92,7 @@ export function AgentControl({
       return "";
     }
   });
+  const sendBlockerNotice = useRef<HTMLParagraphElement>(null);
   const lastCompositionEnd = useRef<number | null>(null);
   const [reasoning, setReasoning] = useState(DEFAULT_REASONING_EFFORT);
   const [preparingImages, setPreparingImages] = useState(0);
@@ -428,6 +429,18 @@ export function AgentControl({
                   >
                     {blockerField.label}
                   </Button>
+                ) : sendBlocker && !startingRun ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="lg"
+                    aria-label="Send unavailable. Show why"
+                    aria-describedby="agent-send-blocker"
+                    onClick={() => sendBlockerNotice.current?.focus()}
+                  >
+                    <ArrowUp aria-hidden="true" className="size-4" />
+                    Send
+                  </Button>
                 ) : (
                   <ComposerPrimitive.Send
                     className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground disabled:bg-disabled disabled:text-disabled-foreground"
@@ -444,14 +457,13 @@ export function AgentControl({
               </div>
             </div>
             <div
-              className={
-                blockerLink && !active && !startingRun
-                  ? "flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-lg border border-border bg-background px-3 py-2"
-                  : "has-[p:empty]:hidden"
-              }
+              hidden={!sendBlocker || active}
+              className="not-hidden:flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-lg border border-border bg-background px-3 py-2 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-current"
             >
               <p
                 id="agent-send-blocker"
+                ref={sendBlockerNotice}
+                tabIndex={-1}
                 className="text-sm text-foreground empty:hidden"
                 role="status"
               >
@@ -472,18 +484,8 @@ export function AgentControl({
               disabled={settingsLocked}
             >
               <legend className="sr-only">Model selection</legend>
-              <div className="grid gap-1.5">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <label htmlFor="agent-provider">Provider</label>
-                  <a
-                    className="text-sm underline underline-offset-2"
-                    href="#settings/model-keys"
-                  >
-                    {usableProviders.length > 0
-                      ? "Add more in Settings"
-                      : "Add providers in Settings"}
-                  </a>
-                </div>
+              <label htmlFor="agent-provider">
+                Provider
                 <NativeSelect
                   id="agent-provider"
                   name="provider"
@@ -510,7 +512,7 @@ export function AgentControl({
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-              </div>
+              </label>
               <label htmlFor="agent-model">
                 Model
                 <NativeSelect
@@ -545,6 +547,14 @@ export function AgentControl({
                   </NativeSelectOption>
                 </NativeSelect>
               </label>
+              <a
+                className="w-fit text-sm underline underline-offset-2 sm:col-span-2"
+                href="#settings/model-keys"
+              >
+                {usableProviders.length > 0
+                  ? "Add more providers in Settings"
+                  : "Add providers in Settings"}
+              </a>
               {customModelSelected && (
                 <label className="sm:col-span-2" htmlFor="agent-custom-model">
                   Model ID

@@ -108,10 +108,15 @@ export function RecordingControls({
     /recording .* failed:/i.test(line),
   );
   const error = (recording.enabled && recording.error) || runFailure;
+  if (!recording.enabled && !error && !recording.controllerInterrupted)
+    return null;
 
   return (
-    <section className="grid gap-2" aria-labelledby="recording-heading">
-      <h3 id="recording-heading">Recording</h3>
+    <section
+      className="grid gap-2 border-t border-border p-4"
+      aria-labelledby="recording-heading"
+    >
+      <h3 id="recording-heading">Session recording</h3>
       <div className="empty:hidden" role="status">
         {error ? (
           <Alert role="presentation" variant="destructive">
