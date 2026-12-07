@@ -171,18 +171,30 @@ export function AgentControl({
       selectedArmState?.mode === "reconnected"
         ? "Enable the arm to start a task."
         : "Wait for the arm to hold before starting a task.";
-  } else if (task.trim() && decision.kind === "blocked") {
-    unavailable = decision.reason;
   }
+  const providerKeyBlocker = keyMissing
+    ? `Add a ${currentProvider.label} API key to send a task.`
+    : "";
+  const startBlocker =
+    unavailable ||
+    providerKeyBlocker ||
+    (preparingPromptImage ? "Preparing image…" : "");
+  const sendBlocker =
+    startBlocker || (decision.kind === "blocked" ? decision.reason : "");
+  const sendBlockerLink = unavailable
+    ? armNeedsEnable && unavailable === "Enable the arm to start a task."
+      ? { label: "Go to Enable", href: "#enable-arm" }
+      : status === "unreachable"
+        ? { label: "Connection settings", href: "#settings/agent" }
+        : undefined
+    : keyMissing
+      ? { label: "Set key", href: `#settings/key-${currentProvider.provider}` }
+      : undefined;
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages: showRunActivity ? taskMessages(run, runSpans) : [],
     convertMessage: (message) => message,
     isRunning: active,
-    isSendDisabled:
-      preparingPromptImage ||
-      !!keyMissing ||
-      !!unavailable ||
-      decision.kind === "blocked",
+    isSendDisabled: !!sendBlocker,
     onCancel: onStopRun,
     adapters: {
       attachments: {
@@ -224,6 +236,7 @@ export function AgentControl({
       },
     },
     onNew: async (message) => {
+      if (startBlocker) throw new MessageNotSentError();
       const messageText = message.content
         .filter((part) => part.type === "text")
         .map((part) => part.text)
@@ -234,39 +247,34 @@ export function AgentControl({
         armNames,
         startingRun,
       );
-      if (submission.kind === "allowed") {
-        const promptImages = (message.attachments ?? []).flatMap(
-          (attachment) => {
-            const image = attachment.content.find(
-              (part) => part.type === "image",
-            );
-            return image?.image.startsWith(JPEG_DATA_URL_PREFIX)
-              ? [
-                  {
-                    filename: attachment.name,
-                    jpegBase64: image.image.slice(JPEG_DATA_URL_PREFIX.length),
-                  },
-                ]
-              : [];
-          },
+      if (submission.kind === "blocked") throw new MessageNotSentError();
+      const promptImages = (message.attachments ?? []).flatMap((attachment) => {
+        const image = attachment.content.find((part) => part.type === "image");
+        return image?.image.startsWith(JPEG_DATA_URL_PREFIX)
+          ? [
+              {
+                filename: attachment.name,
+                jpegBase64: image.image.slice(JPEG_DATA_URL_PREFIX.length),
+              },
+            ]
+          : [];
+      });
+      const request = promptImages.length
+        ? { ...submission.request, promptImages }
+        : submission.request;
+      const requestSize = new TextEncoder().encode(
+        JSON.stringify(request),
+      ).byteLength;
+      if (requestSize > MAX_RUN_REQUEST_BYTES - 64 * 1024) {
+        setPromptImageError(
+          "The task and images are too large. Remove some images and try again.",
         );
-        const request = promptImages.length
-          ? { ...submission.request, promptImages }
-          : submission.request;
-        const requestSize = new TextEncoder().encode(
-          JSON.stringify(request),
-        ).byteLength;
-        if (requestSize > MAX_RUN_REQUEST_BYTES - 64 * 1024) {
-          setPromptImageError(
-            "The task and images are too large. Remove some images and try again.",
-          );
-          throw new MessageNotSentError();
-        }
-        const started = await onStartRun(request);
-        if (!started) throw new MessageNotSentError();
-        if (!runtime.thread.composer.getState().text) {
-          runtime.thread.composer.setText(messageText);
-        }
+        throw new MessageNotSentError();
+      }
+      const started = await onStartRun(request);
+      if (!started) throw new MessageNotSentError();
+      if (!runtime.thread.composer.getState().text) {
+        runtime.thread.composer.setText(messageText);
       }
     },
   });
@@ -400,63 +408,37 @@ export function AgentControl({
                     </ComposerPrimitive.Cancel>
                   </Tooltip>
                 ) : (
-                  <Tooltip
-                    text={
-                      armNeedsEnable
-                        ? "Enable the arm before starting a task."
-                        : startingRun
-                          ? "Starting task…"
-                          : "Start task"
+                  <ComposerPrimitive.Send
+                    className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground disabled:bg-disabled disabled:text-disabled-foreground"
+                    type="submit"
+                    aria-describedby={
+                      sendBlocker ? "agent-send-blocker" : undefined
                     }
-                    disabled={
-                      preparingPromptImage ||
-                      !!keyMissing ||
-                      !!unavailable ||
-                      decision.kind === "blocked"
-                    }
-                    className="inline-flex"
+                    disabled={!!sendBlocker}
                   >
-                    {armNeedsEnable ? (
-                      <a
-                        href="#enable-arm"
-                        className="inline-flex size-8 cursor-default items-center justify-center rounded-lg bg-disabled !text-disabled-foreground no-underline"
-                        aria-label="Enable the arm before starting a task"
-                        aria-describedby="enable-arm-hint"
-                      >
-                        <ArrowUp aria-hidden="true" className="size-4" />
-                      </a>
-                    ) : (
-                      <ComposerPrimitive.Send
-                        className="inline-flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground disabled:pointer-events-none disabled:bg-disabled disabled:text-disabled-foreground"
-                        type="submit"
-                        aria-label={
-                          startingRun ? "Starting task" : "Start task"
-                        }
-                        aria-describedby={
-                          armNeedsEnable ? "enable-arm-hint" : undefined
-                        }
-                        disabled={
-                          preparingPromptImage ||
-                          !!keyMissing ||
-                          !!unavailable ||
-                          decision.kind === "blocked"
-                        }
-                      >
-                        <ArrowUp aria-hidden="true" className="size-4" />
-                      </ComposerPrimitive.Send>
-                    )}
-                  </Tooltip>
+                    <ArrowUp aria-hidden="true" className="size-4" />
+                    {startingRun ? "Sending…" : "Send"}
+                  </ComposerPrimitive.Send>
                 )}
               </div>
             </div>
             <p className="text-xs">
               Each task starts a new run; history is not carried over.
             </p>
-            {!settingsLocked && armNeedsEnable && (
-              <p id="enable-arm-hint">
-                <a href="#enable-arm">Enable the arm</a> before starting a task.
-              </p>
-            )}
+            <p
+              id="agent-send-blocker"
+              className="text-sm empty:hidden"
+              role="status"
+            >
+              {!active && sendBlocker && (
+                <>
+                  {sendBlocker}{" "}
+                  {sendBlockerLink && (
+                    <a href={sendBlockerLink.href}>{sendBlockerLink.label}</a>
+                  )}
+                </>
+              )}
+            </p>
             <fieldset
               className="grid gap-4 border-0 sm:grid-cols-2"
               disabled={settingsLocked}
@@ -520,14 +502,6 @@ export function AgentControl({
                   </NativeSelectOption>
                 </NativeSelect>
               </label>
-              {keyMissing && (
-                <p className="sm:col-span-2" role="status">
-                  Add a {currentProvider.label} API key to run this agent.{" "}
-                  <a href={`#settings/key-${currentProvider.provider}`}>
-                    Set key
-                  </a>
-                </p>
-              )}
               {customModelSelected && (
                 <label className="sm:col-span-2" htmlFor="agent-custom-model">
                   Model ID
@@ -644,16 +618,6 @@ export function AgentControl({
           </ComposerPrimitive.Root>
         </ThreadPrimitive.Root>
       </AssistantRuntimeProvider>
-      {!settingsLocked &&
-        unavailable &&
-        unavailable !== "Enable the arm to start a task." && (
-          <p>
-            {unavailable}{" "}
-            {status === "unreachable" && (
-              <a href="#settings/agent">Agent connection status</a>
-            )}
-          </p>
-        )}
       <p className="empty:hidden" role="status">
         {runError}
       </p>
