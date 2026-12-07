@@ -20,7 +20,11 @@ const goal = z.object({
 
 export const manualRequest = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("heartbeat") }),
-  z.object({ kind: z.literal("acquire"), label: z.string() }),
+  z.object({
+    kind: z.literal("acquire"),
+    label: z.string(),
+    take: z.literal(true).optional(),
+  }),
   z.object({ kind: z.literal("return"), leaseId }),
   z.object({ kind: z.literal("cancel"), leaseId, operationId }),
   z.object({ kind: z.literal("finishStream"), leaseId, operationId }),

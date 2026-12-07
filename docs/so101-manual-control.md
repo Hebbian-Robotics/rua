@@ -151,9 +151,10 @@ exit 4 and report the holder. See the [CLI guide](../cli/README.md) for the
 command installed by the release wheel.
 
 Choose **Manual** while the arm is disabled, then select and enable the arm.
-Enabling acquires the manual lease. If another client holds control, it must
-release control first. Disabling the last enabled arm releases the lease and
-clears the goal and preview. To continue in Agent mode, follow the
+Enabling acquires the manual lease when control is available. If another viewer
+or agent holds it, choose **Take control** and confirm the handoff. The server
+stops active motion before granting the new lease. Disabling the last enabled
+arm releases the lease and clears the goal and preview. To continue in Agent mode, follow the
 [viewer handoff](getting-started.md#enable-the-arm-in-agent-mode).
 If the viewer loses its lease while the arm is still enabled, the goal clears.
 Use **Reconnect manual control** when control is available again.
