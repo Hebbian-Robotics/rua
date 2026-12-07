@@ -1,10 +1,21 @@
 //! Origin-scoped credentials shared by HTTP requests and the event stream.
 
+use std::future::Future;
+use std::pin::Pin;
+
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Method, RequestBuilder, Url};
 
 use crate::error::{Error, Result};
+
+type TokenFuture = Pin<Box<dyn Future<Output = Result<String>> + Send>>;
+type TokenProvider = Box<dyn Fn() -> TokenFuture + Send + Sync>;
+
+pub(crate) enum BearerCredential {
+    Fixed(HeaderValue),
+    Refreshing(TokenProvider),
+}
 
 #[derive(Default)]
 pub(crate) enum ServerAuthentication {
@@ -12,7 +23,7 @@ pub(crate) enum ServerAuthentication {
     Unauthenticated,
     Bearer {
         server_url: Url,
-        header: HeaderValue,
+        credential: BearerCredential,
     },
 }
 
@@ -21,6 +32,24 @@ impl ServerAuthentication {
         let Some(token) = token else {
             return Ok(Self::Unauthenticated);
         };
+        Ok(Self::Bearer {
+            server_url: server.clone(),
+            credential: BearerCredential::Fixed(Self::bearer_header(token)?),
+        })
+    }
+
+    pub(crate) fn refreshing<F, Fut>(server_url: Url, provider: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String>> + Send + 'static,
+    {
+        Self::Bearer {
+            server_url,
+            credential: BearerCredential::Refreshing(Box::new(move || Box::pin(provider()))),
+        }
+    }
+
+    fn bearer_header(token: &str) -> Result<HeaderValue> {
         let unpadded = token.trim_end_matches('=');
         if unpadded.is_empty()
             || !unpadded.bytes().all(|byte| {
@@ -33,10 +62,7 @@ impl ServerAuthentication {
         let mut header = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| Error::Connection("invalid RUA bearer token".into()))?;
         header.set_sensitive(true);
-        Ok(Self::Bearer {
-            server_url: server.clone(),
-            header,
-        })
+        Ok(header)
     }
 
     pub(crate) fn configure(&self, client: ClientBuilder) -> ClientBuilder {
@@ -60,12 +86,32 @@ impl ServerAuthentication {
         }
     }
 
-    pub(crate) fn request(&self, client: &Client, method: Method, url: Url) -> RequestBuilder {
-        match self {
-            Self::Bearer { server_url, header } if url.origin() == server_url.origin() => client
-                .request(method, url)
-                .header(AUTHORIZATION, header.clone()),
-            _ => client.request(method, url),
-        }
+    pub(crate) async fn request(
+        &self,
+        client: &Client,
+        method: Method,
+        url: Url,
+    ) -> Result<RequestBuilder> {
+        let header = match self {
+            Self::Bearer {
+                server_url,
+                credential,
+            } if url.origin() == server_url.origin() => {
+                let header = match credential {
+                    BearerCredential::Fixed(header) => header.clone(),
+                    BearerCredential::Refreshing(provider) => {
+                        Self::bearer_header(&provider().await?)?
+                    }
+                };
+                Some(header)
+            }
+            _ => None,
+        };
+        let request = client.request(method, url);
+        Ok(if let Some(header) = header {
+            request.header(AUTHORIZATION, header)
+        } else {
+            request
+        })
     }
 }

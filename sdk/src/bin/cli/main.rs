@@ -102,20 +102,21 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
 }
 
 async fn execute(cli: Cli) -> Result<Value, Failure> {
-    let bearer_token = match read_bearer_token()? {
-        Some(token) => Some(token),
-        None => hosted_session::bearer_for_arm_url(&cli.server).await?,
+    let options = ConnectOptions {
+        server: cli.server,
+        media_server: cli.media_server.unwrap_or_default(),
+        run_after: None,
     };
-    let server = RuaClient::connect_with_token(
-        ConnectOptions {
-            server: cli.server,
-            media_server: cli.media_server.unwrap_or_default(),
-            run_after: None,
-        },
-        bearer_token.as_deref(),
-    )
-    .await?
-    .0;
+    let (server, _) = if let Some(token) = read_bearer_token()? {
+        RuaClient::connect_with_token(options, Some(&token)).await?
+    } else if let Some(origin) = hosted_session::signed_in_arm_origin(&options.server).await? {
+        RuaClient::connect_with_token_provider(options, move || {
+            hosted_session::bearer_for_origin(origin.clone())
+        })
+        .await?
+    } else {
+        RuaClient::connect_with(options).await?
+    };
     let session = Session {
         options: CommandOptions {
             operation_id: None,

@@ -526,6 +526,8 @@ impl Shared {
             let mut request = self
                 .authentication
                 .request(&client, reqwest::Method::GET, url.clone())
+                .await
+                .map_err(|error| error.to_string())?
                 .header("x-rua-run-cursor", run_cursor);
             if let Some(cursor) = &cursor {
                 request = request.header("Last-Event-ID", cursor);

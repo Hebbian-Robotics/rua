@@ -180,7 +180,7 @@ pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, St
     Ok((origin, bearer))
 }
 
-pub(super) async fn bearer_for_arm_url(server_url: &str) -> Result<Option<String>> {
+pub(super) async fn signed_in_arm_origin(server_url: &str) -> Result<Option<Url>> {
     let Ok(mut url) = Url::parse(server_url) else {
         return Ok(None);
     };
@@ -195,7 +195,14 @@ pub(super) async fn bearer_for_arm_url(server_url: &str) -> Result<Option<String
         return Ok(None);
     }
     url.set_path("/");
-    Ok(saved_bearer(Some(&url)).await?.map(|(_, bearer)| bearer))
+    Ok(saved_bearer(Some(&url)).await?.map(|(origin, _)| origin))
+}
+
+pub(super) async fn bearer_for_origin(origin: Url) -> Result<String> {
+    saved_bearer(Some(&origin))
+        .await?
+        .map(|(_, token)| token)
+        .ok_or_else(|| Error::Connection("Run rua auth login to use this hosted RUA API".into()))
 }
 
 async fn saved_bearer(required_origin: Option<&Url>) -> Result<Option<(Url, String)>> {
@@ -207,7 +214,9 @@ async fn saved_bearer(required_origin: Option<&Url>) -> Result<Option<(Url, Stri
     {
         return Ok(None);
     }
-    let store = SessionStore::lock(&directory)?;
+    let store = tokio::task::spawn_blocking(move || SessionStore::lock(&directory))
+        .await
+        .map_err(|error| Error::Connection(format!("RUA sign-in storage: {error}")))??;
     let Some(mut session) = store.read()? else {
         return Ok(None);
     };
