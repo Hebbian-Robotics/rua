@@ -16,7 +16,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::BufReader;
 use tokio::sync::oneshot;
@@ -316,6 +316,18 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/job-runs/{id}/trace", get(read_execution_trace))
         .route("/job-runs/{id}/completion", get(wait_job_run_completion))
         .route("/job-runs/{id}/images", get(read_job_camera_history))
+        .route(
+            "/job-runs/{server_instance_id}/{id}",
+            get(read_instance_job_run),
+        )
+        .route(
+            "/job-runs/{server_instance_id}/{id}/cancel",
+            post(cancel_instance_job_run),
+        )
+        .route(
+            "/job-runs/{server_instance_id}/{id}/completion",
+            get(wait_instance_job_run_completion),
+        )
         .route("/operations/{id}", get(read_operation))
         .route("/operations/{id}/completion", post(wait_operation))
         .with_state(server_state)
@@ -396,11 +408,43 @@ async fn read_latest_job_run(State(server_state): State<Arc<ServerHttpState>>) -
     }
 }
 
+#[derive(Deserialize)]
+struct InstanceJobRunPath {
+    server_instance_id: uuid::Uuid,
+    id: String,
+}
+
+impl InstanceJobRunPath {
+    fn resolve(self, state: &ServerHttpState) -> Result<String, (StatusCode, String)> {
+        state.require_server_instance(&self.server_instance_id.to_string())?;
+        OperationId::parse(&self.id)
+            .map(OperationId::canonical_string)
+            .ok_or((
+                StatusCode::BAD_REQUEST,
+                "Expected a UUID v4 job ID".to_owned(),
+            ))
+    }
+}
+
 async fn read_job_run(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
-    let id = match server_state.job_run_id(id) {
+    read_job_run_by_id(&server_state, server_state.job_run_id(id)).await
+}
+
+async fn read_instance_job_run(
+    State(server_state): State<Arc<ServerHttpState>>,
+    UrlPath(job_path): UrlPath<InstanceJobRunPath>,
+) -> Response {
+    read_job_run_by_id(&server_state, job_path.resolve(&server_state)).await
+}
+
+async fn read_job_run_by_id(
+    server_state: &ServerHttpState,
+    id: Result<String, (StatusCode, String)>,
+) -> Response {
+    let id = match id {
         Ok(id) => id,
         Err(error) => return error.into_response(),
     };
@@ -467,7 +511,21 @@ async fn wait_job_run_completion(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let id = OperationId::parse(&server_state.job_run_id(id)?);
+    wait_job_run_completion_by_id(&server_state, server_state.job_run_id(id)?).await
+}
+
+async fn wait_instance_job_run_completion(
+    State(server_state): State<Arc<ServerHttpState>>,
+    UrlPath(job_path): UrlPath<InstanceJobRunPath>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    wait_job_run_completion_by_id(&server_state, job_path.resolve(&server_state)?).await
+}
+
+async fn wait_job_run_completion_by_id(
+    server_state: &ServerHttpState,
+    id: String,
+) -> Result<impl IntoResponse + use<>, (StatusCode, String)> {
+    let id = OperationId::parse(&id);
     let mut progress = server_state
         .admission
         .decide(move |state| id.and_then(|id| state.operations.job_completion(id)))
@@ -598,8 +656,21 @@ impl std::fmt::Display for PosePreviewBatchError {
 async fn cancel_job_run(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
-) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
-    let id = server_state.job_run_id(id)?;
+) -> Result<StatusCode, (StatusCode, String)> {
+    cancel_job_run_by_id(&server_state, server_state.job_run_id(id)?).await
+}
+
+async fn cancel_instance_job_run(
+    State(server_state): State<Arc<ServerHttpState>>,
+    UrlPath(job_path): UrlPath<InstanceJobRunPath>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    cancel_job_run_by_id(&server_state, job_path.resolve(&server_state)?).await
+}
+
+async fn cancel_job_run_by_id(
+    server_state: &ServerHttpState,
+    id: String,
+) -> Result<StatusCode, (StatusCode, String)> {
     if server_state
         .admission
         .decide(move |state| state.executions.cancel(&id))

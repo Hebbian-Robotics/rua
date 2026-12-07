@@ -1377,16 +1377,58 @@ export function createRuaClient(
         submit({ ...payload, request_id, server_instance_id }),
       );
       const executionId = yield* retryOperationEffect(submission);
-      const reference = `${server_instance_id}~${executionId}`;
       return {
         id: executionId,
         serverInstanceId: server_instance_id,
-        status: () => connection.inspectRun(reference),
+        status: () =>
+          runServerEffect(
+            api.inspectInstanceRun(server_instance_id, executionId),
+            requestSignal(),
+          ),
         wait: (options?: Parameters<JobRunHandle["wait"]>[0]) =>
-          connection.waitForJobRun(reference, options),
-        cancel: () => connection.cancelJobRun(reference),
+          waitForJobRun(
+            executionId,
+            api.waitInstanceJobRunCompletion(server_instance_id, executionId),
+            options,
+          ),
+        cancel: () =>
+          runServerEffect(
+            ignoreHttpStatus(
+              api.cancelInstanceJobRun(server_instance_id, executionId),
+              404,
+            ),
+            requestSignal(),
+          ),
       } satisfies JobRunHandle;
     });
+  }
+
+  async function waitForJobRun(
+    jobRunId: string,
+    request: ReturnType<typeof api.waitJobRunCompletion>,
+    options: Parameters<JobRunHandle["wait"]>[0] = {},
+  ) {
+    const { signal, timeoutMilliseconds } = options;
+    if (
+      timeoutMilliseconds !== undefined &&
+      (!Number.isFinite(timeoutMilliseconds) ||
+        timeoutMilliseconds > 4_294_967_295)
+    )
+      throw new RangeError("Invalid job timeout");
+    const completion = waitForCompletion(request);
+    const wait =
+      timeoutMilliseconds === undefined
+        ? completion
+        : completion.pipe(
+            Effect.timeoutOrElse({
+              duration: Math.max(0, Math.trunc(timeoutMilliseconds)),
+              orElse: () =>
+                Effect.fail(
+                  new RuaTimeoutError(`Timed out waiting for job ${jobRunId}`),
+                ),
+            }),
+          );
+    return runServerEffect(wait, requestSignal(signal));
   }
 
   function startJob(
@@ -1698,31 +1740,8 @@ export function createRuaClient(
     inspectRun: (id) => runServerEffect(api.inspectRun(id), requestSignal()),
     getJobCameraHistory: (id, signal) =>
       runServerEffect(api.getJobCameraHistory(id), requestSignal(signal)),
-    async waitForJobRun(jobRunId, options = {}) {
-      const { signal, timeoutMilliseconds } = options;
-      if (
-        timeoutMilliseconds !== undefined &&
-        (!Number.isFinite(timeoutMilliseconds) ||
-          timeoutMilliseconds > 4_294_967_295)
-      )
-        throw new RangeError("Invalid job timeout");
-      const completion = waitForCompletion(api.waitJobRunCompletion(jobRunId));
-      const wait =
-        timeoutMilliseconds === undefined
-          ? completion
-          : completion.pipe(
-              Effect.timeoutOrElse({
-                duration: Math.max(0, Math.trunc(timeoutMilliseconds)),
-                orElse: () =>
-                  Effect.fail(
-                    new RuaTimeoutError(
-                      `Timed out waiting for job ${jobRunId}`,
-                    ),
-                  ),
-              }),
-            );
-      return runServerEffect(wait, requestSignal(signal));
-    },
+    waitForJobRun: (jobRunId, options) =>
+      waitForJobRun(jobRunId, api.waitJobRunCompletion(jobRunId), options),
     cancelJobRun: (id) =>
       runServerEffect(
         ignoreHttpStatus(api.cancelJobRunHttp(id), 404),

@@ -145,26 +145,35 @@ impl JobRunHandle {
         &self.instance_id
     }
 
-    fn reference(&self) -> String {
-        format!("{}~{}", self.instance_id, self.job_run_id)
-    }
-
     /// # Errors
     /// The server changed or no longer retains this execution.
     pub async fn status(&self) -> Result<JobRun> {
-        self.server.inspect_run(&self.reference()).await
+        self.server
+            .inspect_instance_run(&self.instance_id, &self.job_run_id)
+            .await
     }
 
     /// # Errors
     /// The server changed or cannot report completion.
     pub async fn wait(&self) -> Result<JobRun> {
-        self.server.wait_for_job_run(&self.reference()).await
+        loop {
+            if let Some(record) = retry_operation_request(|| {
+                self.server
+                    .wait_instance_job_run_completion(&self.instance_id, &self.job_run_id)
+            })
+            .await?
+            {
+                return Ok(record);
+            }
+        }
     }
 
     /// # Errors
     /// The server changed or cannot cancel the execution.
     pub async fn cancel(&self) -> Result<()> {
-        self.server.cancel_job_run_http(&self.reference()).await
+        self.server
+            .cancel_instance_job_run(&self.instance_id, &self.job_run_id)
+            .await
     }
 }
 
