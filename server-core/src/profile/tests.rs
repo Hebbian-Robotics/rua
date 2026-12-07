@@ -171,6 +171,14 @@ fn the_policy_controller_runs_at_its_own_rate_and_speed() {
     )
     .unwrap();
     let policy = profile.policy.as_ref().unwrap();
+    assert_eq!(
+        policy.onnx.as_deref(),
+        Some(
+            bundled_profiles()
+                .join("so101/profiles/../../../.cache/so101-policy-assets/policy.onnx")
+                .as_path()
+        )
+    );
     assert_eq!(policy.kind, PolicyKind::So101PoseV1);
     assert!((profile.control.frequency_hertz - 50.0).abs() < 1e-12);
     assert!((profile.motion.max_joint_speed - policy.max_joint_speed).abs() < 1e-12);
