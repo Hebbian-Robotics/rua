@@ -105,6 +105,14 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
+    // WHY: LiveKit signaling needs a default when a workspace build also enables AWS-LC.
+    if rustls::crypto::ring::default_provider()
+        .install_default()
+        .is_err()
+    {
+        tracing::error!("A rustls crypto provider is already installed");
+        return ExitCode::FAILURE;
+    }
     let result = if std::env::args_os()
         .nth(1)
         .is_some_and(|argument| argument == "__capture")

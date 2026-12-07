@@ -28,6 +28,9 @@ controller, server, `LiveKit` or axum. Wire types are re-exported as
 Use the [motion unit converters](../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
 
+HTTPS uses the platform certificate verifier. If a private CA issues the
+server or proxy certificate, trust that CA on the machine running the SDK.
+
 ```rust
 use hebbian_rua::{LeaseRequest, RuaClient, contracts::LeaseHolder};
 

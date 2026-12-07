@@ -16,6 +16,10 @@ use clap::Parser;
 use crate::commands::{Arguments, Command};
 
 fn main() -> anyhow::Result<()> {
+    // WHY: Tonic's server builder needs a default when both AWS-LC and ring are enabled.
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("A rustls crypto provider is already installed"))?;
     let _ = dotenvy::dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(

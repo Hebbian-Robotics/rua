@@ -29,7 +29,7 @@ clap = { version = "4.6.9", features = ["derive", "env"], optional = true }
 base64 = "0.22"
 hebbian-contracts = { package = "hebbian-rua-contracts", version = "0.1.11", path = "../contracts" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 oauth2 = { version = "5.0.0", default-features = false, optional = true }
