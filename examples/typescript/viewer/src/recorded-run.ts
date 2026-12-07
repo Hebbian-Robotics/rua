@@ -51,7 +51,7 @@ export function recordedRunTelemetry(timeline: RecordingTimeline) {
   for (const { timestamp, event } of updates) {
     switch (event.type) {
       case "run_started":
-        memory = { ...emptyMemory(), task: event.task };
+        memory = { ...emptyMemory(), task: event.task ?? null };
         break;
       case "plan_update":
         memory = { ...memory, plan: event.steps };

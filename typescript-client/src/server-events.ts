@@ -21,10 +21,9 @@ const serverMessagesByKind = new Map<
   string,
   (typeof serverMessageSchema.options)[number]
 >(
-  serverMessageSchema.options.map((schema) => [
-    schema.shape.kind.value,
-    schema,
-  ]),
+  serverMessageSchema.options.flatMap((schema) =>
+    schema.shape.kind.options.map((kind) => [kind, schema] as const),
+  ),
 );
 
 export type IncomingServerMessage =

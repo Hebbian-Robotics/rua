@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import tomllib
 from pathlib import Path
@@ -213,30 +214,11 @@ def generate_python_models() -> None:
 
 
 def generate_typescript_models() -> None:
-    inlined_schema = subprocess.run(
-        ["node", "scripts/inline-schema-refs.ts", str(OPENAPI_PATH)],
-        capture_output=True,
-        text=True,
+    subprocess.run(
+        ["pnpm", "exec", "kubb", "generate", "--no-lockfile"],
+        env={**os.environ, "KUBB_DISABLE_TELEMETRY": "1"},
         check=True,
-    ).stdout
-    generated_schema = subprocess.run(
-        [
-            "pnpm",
-            "exec",
-            "json-schema-to-zod",
-            "-n",
-            "apiSchemas",
-            "-t",
-            "ApiSchemas",
-            "--noImport",
-        ],
-        input=inlined_schema,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    TYPESCRIPT_MODELS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    TYPESCRIPT_MODELS_PATH.write_text('import * as z from "zod";\n' + generated_schema)
+    )
     subprocess.run(
         [
             "pnpm",

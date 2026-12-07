@@ -3,6 +3,7 @@
   "workspaces": {
     ".": {
       "entry": [
+        "kubb.config.ts",
         "examples/typescript/viewer/src/app/{main,recordings-main}.tsx",
         "examples/typescript/viewer/tests/*.test.ts",
         "examples/typescript/viewer/tests/simulated-viewer-cancellation.ts",
@@ -15,18 +16,15 @@
         "tests/*.test.ts",
         "tests/simulated-{robot-tools,command-recovery}.ts"
       ],
+      "ignoreIssues": { "src/generated/api-schemas.ts": ["exports"] },
       "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "examples/typescript/agent": {
       "entry": ["tests/*.test.ts"],
+      "ignoreIssues": { "src/generated/api-schemas.ts": ["exports"] },
       "project": ["src/**/*.ts", "tests/**/*.ts"]
     }
   },
   "ignoreBinaries": ["uv"],
-  "ignoreDependencies": [
-    "json-schema-to-zod",
-    "shadcn",
-    "tailwindcss",
-    "tw-animate-css"
-  ]
+  "ignoreDependencies": ["shadcn", "tailwindcss", "tw-animate-css"]
 }

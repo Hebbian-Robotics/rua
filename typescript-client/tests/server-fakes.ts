@@ -48,7 +48,9 @@ function armState(options: ArmOptions) {
     active_command: options.activeCommandId
       ? commandRecord(options.activeCommandId)
       : null,
+    active_trip: null,
     arm: options.arm ?? "follower",
+    base_pose: null,
     commanded_joints: null,
     controller: "ik",
     fault: null,

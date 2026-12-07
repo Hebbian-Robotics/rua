@@ -33,6 +33,7 @@
     "examples/typescript/viewer/tests/**/*.ts",
     "typescript-client/src/**/*.ts",
     "typescript-client/tests/**/*.ts",
+    "kubb.config.ts",
     "vite.config.ts",
     "examples/typescript/viewer/server/**/*.ts",
     "examples/typescript/viewer/shared/**/*.ts",

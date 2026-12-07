@@ -51,7 +51,7 @@ const recordedSpanSchema = z
 
 const armSampleSchema = z.object({
   arm: z.string(),
-  base_pose: apiSchemas.shape.ArmState.shape.base_pose,
+  base_pose: apiSchemas.shape.ArmState.shape.base_pose.default(null),
   measured_joints: z.array(z.number()),
   commanded_joints: z.array(z.number()).nullish(),
   gripper_opening: z.number().nullish(),
