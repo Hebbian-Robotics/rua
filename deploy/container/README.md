@@ -15,8 +15,10 @@ docker run --rm rua:local --help
 
 ## Run the server
 
-Use the image for the RUA server in the cloud or on a local Linux machine. For
-a physical arm, run the RUA controller natively on the machine connected to
+The [native CLI](../../docs/getting-started.md) is the default for local setup.
+Use this image when you want to deploy the server as a container in the cloud
+or on a local Linux machine. For a physical arm, run the RUA controller
+natively on the machine connected to
 the servo board by USB. Configure the server to accept that remote controller,
 even when both processes are on one laptop. See
 [configuring the server and controller](../../docs/controller.md#configuring-the-server).
