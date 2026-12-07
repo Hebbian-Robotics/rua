@@ -1,15 +1,82 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 const CODE_TTL: Duration = Duration::from_mins(15);
 const MAXIMUM_CODE_FILE_BYTES: u64 = 1024;
+
+#[derive(Clone)]
+pub struct PairingIssuer {
+    path: PathBuf,
+    issuer_credential: Uuid,
+}
+
+impl PairingIssuer {
+    #[must_use]
+    pub fn new(path: PathBuf, issuer_credential: Uuid) -> Self {
+        Self {
+            path,
+            issuer_credential,
+        }
+    }
+
+    pub(crate) async fn issue(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<axum::response::Response, crate::lease_routes::Refusal> {
+        use crate::lease_routes::refusal;
+        use axum::Json;
+        use axum::http::{StatusCode, header};
+        use axum::response::IntoResponse as _;
+
+        let credential = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|header| header.strip_prefix("Bearer "))
+            .and_then(|credential| Uuid::parse_str(credential).ok());
+        if !credential.is_some_and(|credential| {
+            bool::from(
+                credential
+                    .as_bytes()
+                    .ct_eq(self.issuer_credential.as_bytes()),
+            )
+        }) {
+            return Err(refusal(
+                StatusCode::UNAUTHORIZED,
+                "Invalid pairing issuer credential",
+            ));
+        }
+        let path = self.path.clone();
+        let code = tokio::task::spawn_blocking(move || issue_code(&path))
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "Controller pairing issuer stopped");
+                refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Cannot issue a pairing code",
+                )
+            })?
+            .map_err(|error| {
+                tracing::warn!(%error, "Cannot write controller pairing code");
+                refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Cannot issue a pairing code",
+                )
+            })?;
+        Ok((
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({"code": code})),
+        )
+            .into_response())
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct PendingCode {

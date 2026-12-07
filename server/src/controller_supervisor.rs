@@ -21,6 +21,7 @@ use hebbian_rua_core::lease::Lease;
 
 use hebbian_contracts::{ControllerStatus, ReconnectRequest};
 
+use crate::controller_pairing::PairingIssuer;
 use crate::controller_process::{ControllerLaunch, ControllerProcess, PlantSelection};
 use crate::recording::RecordingManager;
 
@@ -159,6 +160,7 @@ impl ControllerPhase {
 #[derive(Clone)]
 pub struct ControllerSupervisor {
     group: Option<Arc<str>>,
+    pairing_issuer: Option<PairingIssuer>,
     phase: Arc<Mutex<ControllerPhase>>,
     wake_worker: mpsc::Sender<()>,
     recording: Arc<Mutex<Option<RecordingManager>>>,
@@ -170,6 +172,7 @@ impl ControllerSupervisor {
         let (wake_worker, _receiver) = mpsc::channel();
         Self {
             group: None,
+            pairing_issuer: None,
             phase: Arc::new(Mutex::new(ControllerPhase::Unmanaged)),
             wake_worker,
             recording: Arc::new(Mutex::new(None)),
@@ -256,6 +259,7 @@ pub fn start(
     let (wake_worker, wakeups) = mpsc::channel();
     let supervisor = ControllerSupervisor {
         group: Some(group),
+        pairing_issuer: None,
         phase: Arc::new(Mutex::new(ControllerPhase::Starting)),
         wake_worker,
         recording: Arc::new(Mutex::new(None)),
@@ -285,6 +289,7 @@ pub struct RemoteControllerListener {
     pub identity: tonic::transport::Identity,
     pub usb_serials: BTreeMap<String, String>,
     pub pairing_code_file: Option<std::path::PathBuf>,
+    pub pairing_issuer: Option<PairingIssuer>,
 }
 
 pub fn start_remote(
@@ -329,6 +334,7 @@ pub fn start_remote(
     let (wake_worker, _) = mpsc::channel();
     let supervisor = ControllerSupervisor {
         group: Some(group),
+        pairing_issuer: configuration.pairing_issuer,
         phase: Arc::new(Mutex::new(ControllerPhase::AwaitingRemote {
             reason: "Waiting for the assigned controller".into(),
         })),
@@ -582,6 +588,18 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         refusal(StatusCode::NOT_FOUND, "Unknown controller group")
     }
 
+    async fn issue_group_pairing_code(
+        State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
+        Path(group): Path<String>,
+        headers: axum::http::HeaderMap,
+    ) -> Result<axum::response::Response, crate::lease_routes::Refusal> {
+        let issuer = supervisors
+            .get(&group)
+            .and_then(|supervisor| supervisor.pairing_issuer.as_ref())
+            .ok_or_else(unknown_controller_group)?;
+        issuer.issue(&headers).await
+    }
+
     async fn reconnect_group(
         State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
         Path(group): Path<String>,
@@ -606,6 +624,10 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         .route("/controllers", get(statuses))
         .route("/controllers/{group}", get(group_status))
         .route("/controllers/{group}/reconnect", post(reconnect_group))
+        .route(
+            "/controllers/{group}/pairing-code",
+            post(issue_group_pairing_code),
+        )
         .with_state(supervisors)
 }
 
