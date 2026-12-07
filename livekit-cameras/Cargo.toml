@@ -16,15 +16,13 @@ path = "src/main.rs"
 [dependencies]
 tracing.workspace = true
 tracing-subscriber.workspace = true
-livekit-camera-frames = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "de08446090cddf84bf53ebafdf930aa0be90bcff" }
-livekit-camera-recorder = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "de08446090cddf84bf53ebafdf930aa0be90bcff" }
-cameras = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "de08446090cddf84bf53ebafdf930aa0be90bcff" }
-livekit-camera-publisher = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "de08446090cddf84bf53ebafdf930aa0be90bcff" }
+livekit-camera-frames = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "3513121df834b040a398275a3c5bbdbb1870d118" }
+livekit-camera-recorder = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "3513121df834b040a398275a3c5bbdbb1870d118" }
+cameras = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "3513121df834b040a398275a3c5bbdbb1870d118" }
+livekit-camera-publisher = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "3513121df834b040a398275a3c5bbdbb1870d118" }
 clap = { version = "4.6.9", features = ["derive"] }
 livekit = { version = "=0.11.0", features = ["rustls-tls-native-roots"] }
 server-access = { path = "../server-access" }
-# Keep the SDK's signaling dependency on the matching release.
-livekit-signaling = "=0.2.0"
 mcap = "=0.26.0"
 hebbian-mcap = { git = "https://github.com/Hebbian-Robotics/mcap-tools", rev = "0f85b02b304afbac5a0f74b1eadce9e27694f939" }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts" }
@@ -37,12 +35,6 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "process", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-v4l = "0.14"
-
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-nusb = "0.2.9"
-
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false }
 prost = "0.14"
@@ -53,7 +45,3 @@ tempfile = "3"
 
 [lints]
 workspace = true
-
-[package.metadata.cargo-machete]
-# WHY: This direct dependency constrains the SDK's transitive signaling release.
-ignored = ["livekit-signaling"]
