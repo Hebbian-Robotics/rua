@@ -1,4 +1,5 @@
 mod commands;
+mod hosted;
 mod output;
 
 use std::collections::BTreeMap;
@@ -42,11 +43,12 @@ macro_rules! with_motion_lease {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let mut arguments = std::env::args_os();
+    let executable = arguments.next();
+    if executable.as_deref().is_some_and(|name| name == "rua arms") {
+        return hosted::run(arguments).await;
+    }
     let command = Cli::command();
-    let command = if arguments
-        .next()
-        .is_some_and(|executable| executable == "rua client")
-    {
+    let command = if executable.is_some_and(|name| name == "rua client") {
         command.bin_name("rua client")
     } else {
         command
@@ -84,14 +86,18 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn execute(cli: Cli) -> Result<Value, Failure> {
-    let bearer_token = std::env::var_os("HEBBIAN_RUA_BEARER_TOKEN")
+fn read_bearer_token() -> Result<Option<String>, Error> {
+    std::env::var_os("HEBBIAN_RUA_BEARER_TOKEN")
         .map(|token| {
             token
                 .into_string()
                 .map_err(|_| Error::Connection("invalid RUA bearer token".into()))
         })
-        .transpose()?;
+        .transpose()
+}
+
+async fn execute(cli: Cli) -> Result<Value, Failure> {
+    let bearer_token = read_bearer_token()?;
     let server = RuaClient::connect_with_token(
         ConnectOptions {
             server: cli.server,

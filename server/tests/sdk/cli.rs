@@ -640,3 +640,93 @@ async fn a_timed_job_runs_from_a_model_unit_file() -> TestResult {
     std::fs::remove_file(file)?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin() -> TestResult {
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::{IntoResponse, Redirect};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let install = tempfile::tempdir()?;
+    let rua = install.path().join("rua");
+    std::fs::copy(env!("CARGO_BIN_EXE_hebbian-rua-server"), &rua)?;
+    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let redirect_followed = Arc::new(AtomicBool::new(false));
+    let redirected = Arc::clone(&redirect_followed);
+    let expected = serde_json::json!([{
+        "id": "left",
+        "name": "Left SO-101",
+        "workspace_id": "5cff7626-815b-41f8-9720-bc8045913d13",
+    }]);
+    let reply = expected.clone();
+    let router = axum::Router::new()
+        .route(
+            "/v1/arms",
+            axum::routing::get(move |headers: HeaderMap| async move {
+                match headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                {
+                    Some("Bearer account-test-token") => {
+                        axum::Json(serde_json::json!({ "arms": reply })).into_response()
+                    }
+                    Some("Bearer account-redirect-test") => {
+                        Redirect::temporary("/destination").into_response()
+                    }
+                    _ => StatusCode::UNAUTHORIZED.into_response(),
+                }
+            }),
+        )
+        .route(
+            "/destination",
+            axum::routing::get(move || async move {
+                redirected.store(true, Ordering::Release);
+                axum::Json(serde_json::json!({ "arms": [] }))
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let run = |api: &str, bearer: &str| {
+        let mut command = tokio::process::Command::new(&rua);
+        command
+            .args(["arms", "list", "--api-url", api])
+            .env("HEBBIAN_RUA_BEARER_TOKEN", bearer)
+            .current_dir(install.path())
+            .kill_on_drop(true);
+        async move {
+            Run {
+                output: tokio::time::timeout(Duration::from_secs(15), command.output())
+                    .await
+                    .expect("the hosted command finishes")
+                    .expect("the installed binary runs"),
+            }
+        }
+    };
+
+    let listed = run(&origin, "account-test-token").await;
+    assert_eq!(listed.code(), Some(0), "{:?}", listed.output);
+    assert_eq!(listed.stdout_json(), expected);
+
+    let refused = run(&origin, "invalid-account").await;
+    assert_eq!(refused.code(), Some(1));
+    assert_eq!(refused.stderr_json()["error"]["status"], 401);
+
+    let cleartext = run("http://example.invalid", "account-test-token").await;
+    assert_eq!(cleartext.code(), Some(3));
+    assert!(
+        cleartext.stderr_json()["error"]["detail"]
+            .as_str()
+            .expect("configuration error detail")
+            .contains("HTTPS or loopback")
+    );
+
+    let redirected = run(&origin, "account-redirect-test").await;
+    assert_eq!(redirected.code(), Some(3));
+    assert!(!redirect_followed.load(Ordering::Acquire));
+    server.abort();
+    Ok(())
+}
