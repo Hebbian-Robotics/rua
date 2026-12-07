@@ -4,11 +4,12 @@ import { parseArgs } from "node:util";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { createRecordingClient } from "hebbian-rua";
-import type { Context } from "hono";
+import { type Context, Hono } from "hono";
 import { csrf } from "hono/csrf";
 import { proxy } from "hono/proxy";
 import { API_KEY_VARIABLES } from "../../../agent/src/providers/types.js";
 import { configuredProviders } from "../../../agent/src/run.js";
+import { createBearerTokenProvider } from "./bearer-token-provider.js";
 import { manualSessions } from "./manual-sessions.js";
 import { allowedViewerOrigins } from "./origins.js";
 import { RunManager } from "./run-manager.js";
@@ -37,9 +38,31 @@ Configure LiveKit on the server for live camera previews.`);
 const environment = process.env;
 const port = Number(environment["AGENT_PORT"] ?? 8793);
 const host = environment["AGENT_HOST"] ?? "127.0.0.1";
+const credentialCommand = environment["HEBBIAN_RUA_BEARER_COMMAND"];
 const serverUrl =
   environment["HEBBIAN_RUA_SERVER_URL"] ?? "http://127.0.0.1:8792";
 const mediaUrl = environment["HEBBIAN_MEDIA_SERVER"] ?? serverUrl;
+const bearerToken = credentialCommand
+  ? createBearerTokenProvider(credentialCommand)
+  : undefined;
+if (bearerToken) {
+  if (host !== "127.0.0.1")
+    throw new Error(
+      "The viewer with a credential command must listen on 127.0.0.1",
+    );
+  const upstream = new URL(serverUrl);
+  if (
+    upstream.protocol !== "https:" &&
+    !(
+      upstream.protocol === "http:" &&
+      ["127.0.0.1", "[::1]", "localhost"].includes(upstream.hostname)
+    )
+  )
+    throw new Error(
+      "The credential command requires HTTPS or a loopback HTTP server.",
+    );
+}
+const auth = bearerToken ? { bearerToken } : {};
 const allowedOrigins = allowedViewerOrigins(
   `http://${host}:${port}`,
   environment["AGENT_ALLOWED_ORIGINS"],
@@ -47,6 +70,7 @@ const allowedOrigins = allowedViewerOrigins(
 
 const manager = new RunManager({
   serverUrl,
+  ...auth,
   environment,
   now: Date.now,
   newId: randomUUID,
@@ -57,7 +81,7 @@ const app = createApp({
   allowedOrigins,
   configuredProviders: configuredProviders(environment),
 });
-const recording = createRecordingClient(serverUrl);
+const recording = createRecordingClient(serverUrl, auth);
 const protectRecordingWrite = csrf({
   origin: (origin, context) =>
     origin === new URL(context.req.url).origin ||
@@ -70,7 +94,7 @@ app.post("/api/recording/stop", protectRecordingWrite, async (context) => {
   await recording.stop();
   return context.json(null);
 });
-app.route("/api/manual", manualSessions(serverUrl));
+app.route("/api/manual", manualSessions(serverUrl, bearerToken));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));
 app.get("/api/controllers", forwardServerApi);
@@ -130,11 +154,47 @@ async function forwardServerRequest(
     const value = context.req.header(name);
     if (value !== undefined) headers.set(name, value);
   }
-  return proxy(target, { raw: context.req.raw, headers, redirect: "manual" });
+  const authenticated =
+    bearerToken && target.origin === new URL(serverUrl).origin;
+  if (authenticated)
+    headers.set("Authorization", `Bearer ${await bearerToken()}`);
+  return proxy(target, {
+    raw: context.req.raw,
+    headers,
+    redirect: authenticated ? "error" : "manual",
+  });
 }
 
-const server = serve({ fetch: app.fetch, hostname: host, port }, (address) =>
-  console.log(`Viewer on http://${host}:${address.port}, server ${serverUrl}`),
+let viewerAuthority = "";
+const localApp = new Hono();
+if (bearerToken) {
+  localApp.use("*", async (context, next) => {
+    const authority = context.req.header("host");
+    const origin = context.req.header("origin");
+    if (
+      authority !== viewerAuthority ||
+      (origin !== undefined && origin !== `http://${authority}`) ||
+      context.req.header("sec-fetch-site") === "cross-site"
+    ) {
+      return context.json(
+        { detail: "Open the viewer on its local address." },
+        403,
+      );
+    }
+    await next();
+    context.header("Cache-Control", "no-store");
+    return context.res;
+  });
+}
+localApp.route("/", app);
+const server = serve(
+  { fetch: localApp.fetch, hostname: host, port },
+  (address) => {
+    viewerAuthority = bearerToken
+      ? new URL(`http://${host}:${address.port}`).host
+      : `${host}:${address.port}`;
+    console.log(`Viewer on http://${viewerAuthority}, server ${serverUrl}`);
+  },
 );
 
 let shuttingDown = false;

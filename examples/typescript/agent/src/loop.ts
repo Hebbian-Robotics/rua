@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Span } from "@opentelemetry/api";
+import type { BearerToken } from "hebbian-rua";
 import {
   ArmRecoveryEndedError,
   createRecordingClient,
@@ -73,7 +74,7 @@ export interface LoopConfig {
 }
 
 export interface ServerEndpoints {
-  bearerToken?: string;
+  bearerToken?: BearerToken;
   connection: RuaClient;
   serverUrl: string;
 }

@@ -1,7 +1,7 @@
 // WHY: The agent loop as a library: one typed config in, one typed outcome out. The CLI (cli.ts)
 // and the agent server (examples/typescript/viewer/server) both call runAgent.
 
-import { createRuaClient } from "hebbian-rua";
+import { type BearerToken, createRuaClient } from "hebbian-rua";
 import { type DriveOptions, drive, type LoopConfig } from "./loop.js";
 import {
   API_KEY_VARIABLES,
@@ -12,7 +12,7 @@ import type { UsageSnapshot } from "./usage.js";
 
 export interface AgentConfig extends LoopConfig {
   serverUrl: string;
-  bearerToken?: string;
+  bearerToken?: BearerToken;
 
   apiKey: string;
 }

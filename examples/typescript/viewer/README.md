@@ -47,6 +47,17 @@ operation and [the agent example](../agent/README.md) for model setup. Open
 
 [Options when LiveKit Cloud is unavailable](../../../docs/cameras.md#when-livekit-cloud-is-unavailable)
 
+## Connect to an authenticated server
+
+Set `HEBBIAN_RUA_SERVER_URL` to the server base URL. For bearer authentication,
+set `HEBBIAN_RUA_BEARER_COMMAND` to a JSON array containing a trusted local
+executable and its arguments. The viewer runs it without a shell. It must return
+a JSON object containing `access_token` and `expires_at` (Unix seconds) on
+standard output. The viewer checks the command periodically and can keep using
+an unexpired credential while a refresh is in progress. Credentials stay in the
+viewer backend and are sent only to the configured server origin. The viewer
+listens on `127.0.0.1` in this mode.
+
 ## Model API keys
 
 Choose a provider in Agent Run. Follow **Set key** to save its API key in
