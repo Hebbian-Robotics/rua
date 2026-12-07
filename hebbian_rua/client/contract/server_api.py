@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from typing import Annotated, Any, Literal, cast
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -435,6 +436,14 @@ class ControlAction(StrEnum):
 class ControllerKind(StrEnum):
     ik = "ik"
     policy = "policy"
+
+
+class ControllerPairingCode(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    code: UUID
 
 
 class ControllerStatus1(BaseModel):

@@ -7228,6 +7228,9 @@ export const apiSchemas = z.object({
     ])
     .describe("State-changing commands with no position target."),
   ControllerKind: z.enum(["ik", "policy"]),
+  ControllerPairingCode: z
+    .object({ code: z.string().uuid() })
+    .describe("A one-time code for enrolling a controller."),
   ControllerStatus: z.union([
     z.object({ phase: z.literal("unmanaged") }),
     z.object({ phase: z.literal("starting") }),

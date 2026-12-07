@@ -636,6 +636,100 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pairing_codes_require_the_assigned_group_issuer_and_redeem_once() -> anyhow::Result<()> {
+        use hebbian_rua_core::server_api::{DiscardTelemetry, HttpServer};
+        use reqwest::StatusCode;
+
+        let directory = tempfile::tempdir()?;
+        let left_code_file = directory.path().join("left.pairing");
+        let right_code_file = directory.path().join("right.pairing");
+        let left_credential = uuid::Uuid::new_v4();
+        let right_credential = uuid::Uuid::new_v4();
+        let supervisor = |path, credential| {
+            let mut supervisor = ControllerSupervisor::unmanaged();
+            supervisor.pairing_issuer = Some(PairingIssuer::new(path, credential));
+            supervisor
+        };
+        let groups = BTreeMap::from([
+            (
+                "left".to_owned(),
+                supervisor(left_code_file.clone(), left_credential),
+            ),
+            (
+                "right".to_owned(),
+                supervisor(right_code_file.clone(), right_credential),
+            ),
+            ("local".to_owned(), ControllerSupervisor::unmanaged()),
+        ]);
+        let server = HttpServer::start(
+            "127.0.0.1:0",
+            vec![],
+            Arc::new(DiscardTelemetry),
+            Arc::default(),
+            |_, _| Ok(group_router(groups)),
+        )?;
+        let address = server.local_address();
+        let code = server.runtime_handle().block_on(async {
+            let client = reqwest::Client::new();
+            let request =
+                |group| client.post(format!("http://{address}/controllers/{group}/pairing-code"));
+            assert_eq!(
+                request("left").send().await?.status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                request("left")
+                    .bearer_auth(uuid::Uuid::new_v4())
+                    .send()
+                    .await?
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                request("left")
+                    .bearer_auth(right_credential)
+                    .send()
+                    .await?
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                request("local")
+                    .bearer_auth(left_credential)
+                    .send()
+                    .await?
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            assert!(!left_code_file.exists());
+            let response = request("left")
+                .bearer_auth(left_credential)
+                .send()
+                .await?
+                .error_for_status()?;
+            assert_eq!(response.headers()["Cache-Control"], "no-store");
+            Ok::<_, reqwest::Error>(
+                response
+                    .json::<hebbian_contracts::ControllerPairingCode>()
+                    .await?
+                    .code,
+            )
+        })?;
+        let code = uuid::Uuid::parse_str(&code)?;
+        assert!(!right_code_file.exists());
+        assert!(crate::controller_pairing::redeem_code(
+            &left_code_file,
+            code
+        )?);
+        assert!(!crate::controller_pairing::redeem_code(
+            &left_code_file,
+            code
+        )?);
+        server.close();
+        Ok(())
+    }
+
+    #[test]
     fn reconnect_requires_both_an_operator_request_and_guard_release() {
         let mut phase = ControllerPhase::Unavailable {
             reason: "Controller exited".into(),

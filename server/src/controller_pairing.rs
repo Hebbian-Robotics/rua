@@ -72,7 +72,9 @@ impl PairingIssuer {
             })?;
         Ok((
             [(header::CACHE_CONTROL, "no-store")],
-            Json(serde_json::json!({"code": code})),
+            Json(hebbian_contracts::ControllerPairingCode {
+                code: code.to_string(),
+            }),
         )
             .into_response())
     }

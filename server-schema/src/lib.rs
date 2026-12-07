@@ -1,13 +1,13 @@
 use hebbian_contracts::{
     CameraListing, ClientMessage, CommandAnswer, CommandCancellationRequest,
-    CommandSubmissionRequest, CompilationOutcome, CompiledJob, ControllerStatus,
-    GroupCommandSubmissionRequest, Job, JobCameraHistory, JobRun, LeaseAcquireRequest,
-    LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest, LeaseToken, MediaStatusReport,
-    ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus, PhoneInvite,
-    PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse, ReconnectRequest,
-    RecordingStatus, Recordings, RobotState, RoomAccess, RunCompiledJobRequest, RunEvent,
-    RunSpansRequest, ServerInstance, ServerMessage, SimPlantContract, StartJobRequest,
-    StreamGoalUpdateRequest, TraceFile,
+    CommandSubmissionRequest, CompilationOutcome, CompiledJob, ControllerPairingCode,
+    ControllerStatus, GroupCommandSubmissionRequest, Job, JobCameraHistory, JobRun,
+    LeaseAcquireRequest, LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest,
+    LeaseToken, MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion,
+    OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
+    PosePreviewBatchResponse, ReconnectRequest, RecordingStatus, Recordings, RobotState,
+    RoomAccess, RunCompiledJobRequest, RunEvent, RunSpansRequest, ServerInstance, ServerMessage,
+    SimPlantContract, StartJobRequest, StreamGoalUpdateRequest, TraceFile,
 };
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, SchemaGenerator};
@@ -513,6 +513,15 @@ pub fn routes() -> Vec<Route> {
             "The availability and guard reports for one controller group.",
             None,
             Reply::Json(schema_of::<ControllerStatus>),
+            false,
+        ),
+        route(
+            "issue_controller_pairing_code",
+            "post",
+            "/controllers/{group}/pairing-code",
+            "Issue a one-time pairing code with the configured group's bearer credential. A new code replaces the pending code and expires after 15 minutes.",
+            None,
+            Reply::Json(schema_of::<ControllerPairingCode>),
             false,
         ),
         route(
