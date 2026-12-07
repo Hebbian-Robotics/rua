@@ -164,17 +164,17 @@ async fn manage_keys(command: KeyCommand) -> Result<Value, Failure> {
     }
     let response = request.send().await.map_err(Error::from)?;
     let status = response.status();
-    let body: Value = response.json().await.map_err(Error::from)?;
     if status.is_success() {
-        return Ok(body);
+        return Ok(response.json().await.map_err(Error::from)?);
     }
+    let detail = response.json::<Value>().await.ok().and_then(|body| {
+        body.get("detail")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
     Err(Error::Http {
         status: status.as_u16(),
-        body: body
-            .get("detail")
-            .and_then(Value::as_str)
-            .unwrap_or("RUA API key request failed")
-            .to_owned(),
+        body: detail.unwrap_or_else(|| "RUA API key request failed".to_owned()),
     }
     .into())
 }

@@ -855,3 +855,45 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
     server.abort();
     Ok(())
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_key_cli_retains_non_json_http_failure_status() -> TestResult {
+    let install = tempfile::tempdir()?;
+    let rua = install.path().join("rua");
+    std::fs::copy(env!("CARGO_BIN_EXE_hebbian-rua-server"), &rua)?;
+    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let router = axum::Router::new().route(
+        "/v1/workspaces/{workspace}/api-keys",
+        axum::routing::get(|| async {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                axum::response::Html("<html>Service unavailable</html>"),
+            )
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let workspace = uuid::Uuid::new_v4().to_string();
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::process::Command::new(rua)
+            .args([
+                "auth",
+                "keys",
+                "list",
+                "--api-url",
+                &origin,
+                "--workspace",
+                &workspace,
+            ])
+            .env("HEBBIAN_RUA_BEARER_TOKEN", "account-test-token")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    let result = Run { output };
+    assert_eq!(result.code(), Some(1), "{:?}", result.output);
+    assert_eq!(result.stderr_json()["error"]["status"], 502);
+    server.abort();
+    Ok(())
+}
