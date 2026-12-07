@@ -18,7 +18,9 @@ mod state;
 mod submissions;
 mod telemetry;
 
-pub use http::{HttpServer, controller_trace_directories, trace_directories};
+pub use http::{
+    HttpListener, HttpScope, HttpServer, controller_trace_directories, trace_directories,
+};
 pub use job_images::JobCameraSource;
 pub use state::server_state;
 pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};

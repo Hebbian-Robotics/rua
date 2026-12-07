@@ -46,77 +46,32 @@ struct Health {
     status: &'static str,
 }
 
-pub struct HttpServer {
+pub struct HttpScope {
     server_state: Arc<ServerHttpState>,
-    runtime: Option<tokio::runtime::Runtime>,
-    shutdown: Option<oneshot::Sender<()>>,
-    address: SocketAddr,
+    runtime: tokio::runtime::Handle,
 }
 
-impl HttpServer {
-    // CONSTRAINT: Extra HTTP routes run outside the motor loop and must never make the control path wait on network I/O.
-    pub fn start(
-        address: &str,
+impl HttpScope {
+    #[must_use]
+    pub fn new(
+        runtime: &tokio::runtime::Handle,
         trace_directories: Vec<PathBuf>,
         telemetry: Arc<dyn crate::server_api::telemetry::RunTelemetry>,
         shutdown_requested: Arc<AtomicBool>,
-        extra_routes: impl FnOnce(&tokio::runtime::Handle, SocketAddr) -> anyhow::Result<Router>,
-    ) -> anyhow::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(WORKER_THREADS)
-            .thread_name("server-http")
-            .enable_all()
-            .build()
-            .context("Cannot start the HTTP runtime")?;
-        let listener = runtime
-            .block_on(tokio::net::TcpListener::bind(address))
-            .with_context(|| format!("Cannot listen for HTTP on {address}"))?;
-        let bound = listener.local_addr()?;
-        let server_state = Arc::new(ServerHttpState::new(
-            runtime.handle(),
-            shutdown_requested,
-            trace_directories,
-            telemetry,
-        ));
-        let extra = extra_routes(runtime.handle(), bound)?;
-        let router = router(Arc::clone(&server_state)).merge(extra);
-        let (shutdown, shutdown_requested) = oneshot::channel::<()>();
-        runtime.spawn(async move {
-            let http_server = axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(async {
-                let _ = shutdown_requested.await;
-            });
-            if let Err(error) = http_server.await {
-                tracing::error!(%error, "The HTTP server stopped");
-            }
-        });
-        Ok(Self {
-            server_state,
-            runtime: Some(runtime),
-            shutdown: Some(shutdown),
-            address: bound,
-        })
+    ) -> Self {
+        Self {
+            server_state: Arc::new(ServerHttpState::new(
+                runtime,
+                shutdown_requested,
+                trace_directories,
+                telemetry,
+            )),
+            runtime: runtime.clone(),
+        }
     }
 
-    #[must_use]
-    pub fn local_address(&self) -> SocketAddr {
-        self.address
-    }
-
-    #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "Only consuming close or Drop removes the runtime, so every borrowed server still has one."
-    )]
-    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
-        self.runtime
-            .as_ref()
-            .expect("the runtime lives until the server closes")
-            .handle()
-            .clone()
+    pub fn routes(&self) -> Router {
+        router(Arc::clone(&self.server_state))
     }
 
     pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
@@ -143,10 +98,133 @@ impl HttpServer {
     }
 
     pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>) {
-        self.server_state.attach_arms(
-            arms,
-            self.runtime.as_ref().map(tokio::runtime::Runtime::handle),
-        );
+        self.server_state.attach_arms(arms, Some(&self.runtime));
+    }
+}
+
+pub struct HttpServer {
+    scope: HttpScope,
+    listener: HttpListener,
+}
+
+impl HttpServer {
+    // CONSTRAINT: Extra HTTP routes run outside the motor loop and must never make the control path wait on network I/O.
+    pub fn start(
+        address: &str,
+        trace_directories: Vec<PathBuf>,
+        telemetry: Arc<dyn crate::server_api::telemetry::RunTelemetry>,
+        shutdown_requested: Arc<AtomicBool>,
+        extra_routes: impl FnOnce(&tokio::runtime::Handle, SocketAddr) -> anyhow::Result<Router>,
+    ) -> anyhow::Result<Self> {
+        let (listener, scope) = HttpListener::start(address, |runtime, bound| {
+            let scope = HttpScope::new(runtime, trace_directories, telemetry, shutdown_requested);
+            let router = scope.routes().merge(extra_routes(runtime, bound)?);
+            Ok((router, scope))
+        })?;
+        Ok(Self { scope, listener })
+    }
+
+    #[must_use]
+    pub fn local_address(&self) -> SocketAddr {
+        self.listener.local_address()
+    }
+
+    #[must_use]
+    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.listener.runtime_handle()
+    }
+
+    #[must_use]
+    pub fn scope(&self) -> &HttpScope {
+        &self.scope
+    }
+
+    pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
+        self.scope.attach_job_cameras(source);
+    }
+
+    pub fn attach_camera_inventory(&self, source: CameraInventorySource) {
+        self.scope.attach_camera_inventory(source);
+    }
+
+    pub fn attach_job_history(
+        &self,
+        path: &Path,
+        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> anyhow::Result<()> {
+        self.scope.attach_job_history(path, active_recording)
+    }
+
+    pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>) {
+        self.scope.attach_arms(arms);
+    }
+
+    pub fn close(self) {
+        self.listener.close();
+    }
+}
+
+pub struct HttpListener {
+    runtime: Option<tokio::runtime::Runtime>,
+    shutdown: Option<oneshot::Sender<()>>,
+    address: SocketAddr,
+}
+
+impl HttpListener {
+    pub fn start<Mounted>(
+        address: &str,
+        mount: impl FnOnce(&tokio::runtime::Handle, SocketAddr) -> anyhow::Result<(Router, Mounted)>,
+    ) -> anyhow::Result<(Self, Mounted)> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(WORKER_THREADS)
+            .thread_name("server-http")
+            .enable_all()
+            .build()
+            .context("Cannot start the HTTP runtime")?;
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind(address))
+            .with_context(|| format!("Cannot listen for HTTP on {address}"))?;
+        let bound = listener.local_addr()?;
+        let (router, mounted) = mount(runtime.handle(), bound)?;
+        let (shutdown, shutdown_requested) = oneshot::channel::<()>();
+        runtime.spawn(async move {
+            let http_server = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = shutdown_requested.await;
+            });
+            if let Err(error) = http_server.await {
+                tracing::error!(%error, "The HTTP server stopped");
+            }
+        });
+        Ok((
+            Self {
+                runtime: Some(runtime),
+                shutdown: Some(shutdown),
+                address: bound,
+            },
+            mounted,
+        ))
+    }
+
+    #[must_use]
+    pub fn local_address(&self) -> SocketAddr {
+        self.address
+    }
+
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "Only consuming close or Drop removes the runtime, so every borrowed listener still has one."
+    )]
+    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.runtime
+            .as_ref()
+            .expect("the runtime lives until the listener closes")
+            .handle()
+            .clone()
     }
 
     pub fn close(mut self) {
@@ -163,7 +241,7 @@ impl HttpServer {
     }
 }
 
-impl Drop for HttpServer {
+impl Drop for HttpListener {
     fn drop(&mut self) {
         self.stop();
     }
@@ -1456,7 +1534,7 @@ mod event_stream_tests {
             |_, _| Ok(axum::Router::new()),
         )
         .unwrap();
-        server.server_state.publish_event(ready_state());
+        server.scope.server_state.publish_event(ready_state());
         let url = format!("http://{}/events", server.local_address());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1479,7 +1557,7 @@ mod event_stream_tests {
                 .unwrap();
             let cursor = cursor.to_owned();
             drop(response);
-            server.server_state.resync_arm("replayed".to_owned());
+            server.scope.server_state.resync_arm("replayed".to_owned());
             let mut resumed = client
                 .get(&url)
                 .header("Last-Event-ID", cursor)

@@ -47,6 +47,27 @@ For a separately launched controller, use `remote` with `address`,
 its own listen address and random UUID credential. Set `credential_env` to
 the name of the server environment variable holding that credential.
 
+### Serving independent arms from one process
+
+When each arm has its own controller group, add an `api_groups` object to
+the server configuration. Include every controller group and give each
+one a distinct loopback media address.
+
+```json
+"api_groups": {
+  "left_controller": { "media_address": "127.0.0.1:8871" },
+  "right_controller": { "media_address": "127.0.0.1:8872" }
+}
+```
+
+Point the gateway to the server's private HTTP origin. Each arm's API is
+mounted below `/groups/<controller-group>` and has its own instance ID,
+lease, jobs, event stream, history, recordings, and LiveKit room. Configure
+any server-side cameras in the corresponding group's `cameras` and
+`usb_cameras` maps. The simulator camera socket is available in the
+unscoped deployment. Protect the HTTP origin so participant requests go
+through the authenticated gateway.
+
 ### Enrolling a remote SO-101
 
 On the server, make the existing [SO-101 arm registry](so101-manual-control.md#automatically-select-a-registered-so-101) available. Set an

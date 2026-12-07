@@ -132,7 +132,7 @@ impl SimulatedServer {
             .map(|(name, _, link, _)| (name.clone(), link.handle()))
             .collect();
         if let Some(mounted) = mounted {
-            mounted.attach_job_cameras(&server);
+            mounted.attach_job_cameras(server.scope());
             mounted.attach_arms(&server.runtime_handle(), &handles);
         }
         server.attach_arms(handles);
