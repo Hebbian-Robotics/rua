@@ -47,7 +47,9 @@ export function SettingsPage({
           ? "settings-agent"
           : section === "recording"
             ? "settings-recording"
-            : "settings-heading",
+            : section === "model-keys"
+              ? "settings-model-keys"
+              : "settings-heading",
     );
     heading?.focus();
   }, [section, focusOnMount]);
@@ -232,7 +234,9 @@ export function SettingsPage({
         <p role="status">
           {status === "unreachable" ? connectionError : status}
         </p>
-        <h2>Model API keys</h2>
+        <h2 id="settings-model-keys" tabIndex={-1}>
+          Model API keys
+        </h2>
         {agent.providersError && <p role="alert">{agent.providersError}</p>}
         {agent.providers?.map(({ provider, label, available }) => {
           const saved = Boolean(agent.browserKey(provider));

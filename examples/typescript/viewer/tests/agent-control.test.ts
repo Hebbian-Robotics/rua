@@ -48,7 +48,8 @@ const serverState: RobotState = {
 const agent: ComponentProps<typeof AgentControl>["agent"] = {
   run: null,
   setRun: () => {},
-  browserKey: () => undefined,
+  browserKey: (provider) =>
+    localStorage.getItem(`rua.viewer.keys.${provider}`) ?? undefined,
   saveKey: () => {},
   status: "reachable",
   providers: [
@@ -61,7 +62,7 @@ const agent: ComponentProps<typeof AgentControl>["agent"] = {
     {
       provider: "gemini",
       label: "Gemini",
-      available: true,
+      available: false,
       models: [{ id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }],
     },
   ],
@@ -71,10 +72,21 @@ const agent: ComponentProps<typeof AgentControl>["agent"] = {
 
 function AgentControlWithPreferences({
   onStartRun,
-}: Pick<ComponentProps<typeof AgentControl>, "onStartRun">) {
+  armDisabled = false,
+}: Pick<ComponentProps<typeof AgentControl>, "onStartRun"> & {
+  armDisabled?: boolean;
+}) {
   const { preferences, updatePreferences } = useViewerPreferences();
   return createElement(AgentControl, {
-    serverState,
+    serverState: armDisabled
+      ? {
+          ...serverState,
+          arms: serverState.arms.map((arm) => ({
+            ...arm,
+            mode: "disabled" as const,
+          })),
+        }
+      : serverState,
     cameraNames: [],
     agent,
     startingRun: false,
@@ -114,12 +126,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mountAgentControl(requests: RunRequest[]) {
+async function mountAgentControl(requests: RunRequest[], armDisabled = false) {
   await act(async () => {
     root?.unmount();
     root = createRoot(view);
     root.render(
       createElement(AgentControlWithPreferences, {
+        armDisabled,
         onStartRun: async (request) => {
           requests.push(request);
           return true;
@@ -174,6 +187,29 @@ async function enterText(
   });
 }
 
+test("a disabled arm offers a direct link to Enable without submitting", async () => {
+  const requests: RunRequest[] = [];
+  await mountAgentControl(requests, true);
+  const input = requireControl<HTMLTextAreaElement>("textarea");
+  await enterText(input, "Inspect the work area");
+  await selectOption(providerSelect(), "OpenAI");
+  await selectOption(modelSelect(), "GPT-6 Sol");
+
+  const enableLink = requireControl<HTMLAnchorElement>('a[href="#enable-arm"]');
+  expect(enableLink.textContent).toContain("Open arm controls");
+  expect(startButton().disabled).toBe(true);
+  const blocker = document.getElementById(
+    enableLink.getAttribute("aria-describedby") ?? "",
+  );
+  expect(blocker?.textContent).toContain("Enable the arm to start a task.");
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+  });
+  expect(requests).toHaveLength(0);
+});
+
 test("a custom model is saved, restored on reload, and submitted by ID", async () => {
   const requests: RunRequest[] = [];
   await mountAgentControl(requests);
@@ -184,7 +220,12 @@ test("a custom model is saved, restored on reload, and submitted by ID", async (
   await selectOption(providerSelect(), "OpenAI");
   await selectOption(modelSelect(), "Other");
 
-  expect(startButton().disabled).toBe(true);
+  const chooseModel = requireControl<HTMLButtonElement>(
+    'button[aria-describedby="agent-send-blocker"]',
+  );
+  await act(async () => chooseModel.click());
+  expect(document.activeElement).toBe(customModelInput());
+  expect(requests).toHaveLength(0);
   await enterText(customModelInput(), " gpt-custom-preview ");
   expect(readViewerPreferences(localStorage).agentModelSelection).toEqual({
     provider: "openai",
@@ -220,8 +261,19 @@ test("a custom model is saved, restored on reload, and submitted by ID", async (
   );
 });
 
-test("changing providers clears a custom model and requires a fresh selection", async () => {
+test("providers appear with a configured key and switching requires a new model", async () => {
   const requests: RunRequest[] = [];
+  await mountAgentControl(requests);
+  expect(Array.from(providerSelect().options, ({ value }) => value)).toEqual([
+    "",
+    "openai",
+  ]);
+  const settingsLink = requireControl<HTMLAnchorElement>(
+    'a[href="#settings/model-keys"]',
+  );
+  expect(settingsLink.textContent).toContain("Add more in Settings");
+
+  localStorage.setItem("rua.viewer.keys.gemini", "test-key");
   await mountAgentControl(requests);
   await enterText(
     requireControl<HTMLTextAreaElement>("textarea"),
@@ -239,7 +291,7 @@ test("changing providers clears a custom model and requires a fresh selection", 
     provider: "gemini",
     model: null,
   });
-  expect(startButton().disabled).toBe(true);
+  expect(view.querySelector('button[type="submit"]')).toBeNull();
 
   await selectOption(modelSelect(), "Gemini 4 Hydrogen");
   expect(readViewerPreferences(localStorage).agentModelSelection).toEqual({

@@ -104,15 +104,16 @@ export function AgentControl({
     Record<string, z.infer<typeof cameraModeSchema>>
   >({});
   const { run, status, providers, providersError } = agent;
-  const selectedProvider = modelSelection?.provider;
-  const currentProvider = providers?.find(
-    ({ provider }) => provider === selectedProvider,
+  const usableProviders =
+    providers?.filter(
+      ({ available, provider }) => available || !!agent.browserKey(provider),
+    ) ?? [];
+  const currentProvider = usableProviders.find(
+    ({ provider }) => provider === modelSelection?.provider,
   );
-  const keyMissing =
-    currentProvider &&
-    !currentProvider.available &&
-    !agent.browserKey(currentProvider.provider);
-  const customModelSelected = modelSelection?.custom === true;
+  const selectedProvider = currentProvider?.provider;
+  const customModelSelected =
+    currentProvider !== undefined && modelSelection?.custom === true;
   const presetModel =
     currentProvider?.models.find(({ id }) => id === modelSelection?.model)
       ?.id ?? "";
@@ -171,18 +172,40 @@ export function AgentControl({
       selectedArmState?.mode === "reconnected"
         ? "Enable the arm to start a task."
         : "Wait for the arm to hold before starting a task.";
-  } else if (task.trim() && decision.kind === "blocked") {
-    unavailable = decision.reason;
   }
+  const noProviders = providers !== null && usableProviders.length === 0;
+  const startBlocker =
+    unavailable ||
+    (noProviders ? "Add a model API key to send a task." : "") ||
+    (preparingPromptImage ? "Preparing image…" : "");
+  const sendBlocker =
+    startBlocker || (decision.kind === "blocked" ? decision.reason : "");
+  const blockerLink =
+    armNeedsEnable && unavailable === "Enable the arm to start a task."
+      ? { label: "Open arm controls", href: "#enable-arm" }
+      : status === "unreachable" && serverState
+        ? { label: "Connection settings", href: "#settings/agent" }
+        : noProviders && !unavailable
+          ? { label: "Add API key", href: "#settings/model-keys" }
+          : undefined;
+  const blockerField =
+    startBlocker || settingsLocked
+      ? undefined
+      : !task.trim()
+        ? { label: "Write task", id: "agent-task" }
+        : !selectedProvider
+          ? { label: "Choose provider", id: "agent-provider" }
+          : !model.trim()
+            ? {
+                label: "Choose model",
+                id: customModelSelected ? "agent-custom-model" : "agent-model",
+              }
+            : undefined;
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages: showRunActivity ? taskMessages(run, runSpans) : [],
     convertMessage: (message) => message,
     isRunning: active,
-    isSendDisabled:
-      preparingPromptImage ||
-      !!keyMissing ||
-      !!unavailable ||
-      decision.kind === "blocked",
+    isSendDisabled: !!sendBlocker,
     onCancel: onStopRun,
     adapters: {
       attachments: {
@@ -224,6 +247,7 @@ export function AgentControl({
       },
     },
     onNew: async (message) => {
+      if (startBlocker) throw new MessageNotSentError();
       const messageText = message.content
         .filter((part) => part.type === "text")
         .map((part) => part.text)
@@ -234,39 +258,34 @@ export function AgentControl({
         armNames,
         startingRun,
       );
-      if (submission.kind === "allowed") {
-        const promptImages = (message.attachments ?? []).flatMap(
-          (attachment) => {
-            const image = attachment.content.find(
-              (part) => part.type === "image",
-            );
-            return image?.image.startsWith(JPEG_DATA_URL_PREFIX)
-              ? [
-                  {
-                    filename: attachment.name,
-                    jpegBase64: image.image.slice(JPEG_DATA_URL_PREFIX.length),
-                  },
-                ]
-              : [];
-          },
+      if (submission.kind === "blocked") throw new MessageNotSentError();
+      const promptImages = (message.attachments ?? []).flatMap((attachment) => {
+        const image = attachment.content.find((part) => part.type === "image");
+        return image?.image.startsWith(JPEG_DATA_URL_PREFIX)
+          ? [
+              {
+                filename: attachment.name,
+                jpegBase64: image.image.slice(JPEG_DATA_URL_PREFIX.length),
+              },
+            ]
+          : [];
+      });
+      const request = promptImages.length
+        ? { ...submission.request, promptImages }
+        : submission.request;
+      const requestSize = new TextEncoder().encode(
+        JSON.stringify(request),
+      ).byteLength;
+      if (requestSize > MAX_RUN_REQUEST_BYTES - 64 * 1024) {
+        setPromptImageError(
+          "The task and images are too large. Remove some images and try again.",
         );
-        const request = promptImages.length
-          ? { ...submission.request, promptImages }
-          : submission.request;
-        const requestSize = new TextEncoder().encode(
-          JSON.stringify(request),
-        ).byteLength;
-        if (requestSize > MAX_RUN_REQUEST_BYTES - 64 * 1024) {
-          setPromptImageError(
-            "The task and images are too large. Remove some images and try again.",
-          );
-          throw new MessageNotSentError();
-        }
-        const started = await onStartRun(request);
-        if (!started) throw new MessageNotSentError();
-        if (!runtime.thread.composer.getState().text) {
-          runtime.thread.composer.setText(messageText);
-        }
+        throw new MessageNotSentError();
+      }
+      const started = await onStartRun(request);
+      if (!started) throw new MessageNotSentError();
+      if (!runtime.thread.composer.getState().text) {
+        runtime.thread.composer.setText(messageText);
       }
     },
   });
@@ -399,75 +418,77 @@ export function AgentControl({
                       />
                     </ComposerPrimitive.Cancel>
                   </Tooltip>
-                ) : (
-                  <Tooltip
-                    text={
-                      armNeedsEnable
-                        ? "Enable the arm before starting a task."
-                        : startingRun
-                          ? "Starting task…"
-                          : "Start task"
+                ) : blockerField ? (
+                  <Button
+                    type="button"
+                    aria-describedby="agent-send-blocker"
+                    onClick={() =>
+                      document.getElementById(blockerField.id)?.focus()
                     }
-                    disabled={
-                      preparingPromptImage ||
-                      !!keyMissing ||
-                      !!unavailable ||
-                      decision.kind === "blocked"
-                    }
-                    className="inline-flex"
                   >
-                    {armNeedsEnable ? (
-                      <a
-                        href="#enable-arm"
-                        className="inline-flex size-8 cursor-default items-center justify-center rounded-lg bg-disabled !text-disabled-foreground no-underline"
-                        aria-label="Enable the arm before starting a task"
-                        aria-describedby="enable-arm-hint"
-                      >
-                        <ArrowUp aria-hidden="true" className="size-4" />
-                      </a>
-                    ) : (
-                      <ComposerPrimitive.Send
-                        className="inline-flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground disabled:pointer-events-none disabled:bg-disabled disabled:text-disabled-foreground"
-                        type="submit"
-                        aria-label={
-                          startingRun ? "Starting task" : "Start task"
-                        }
-                        aria-describedby={
-                          armNeedsEnable ? "enable-arm-hint" : undefined
-                        }
-                        disabled={
-                          preparingPromptImage ||
-                          !!keyMissing ||
-                          !!unavailable ||
-                          decision.kind === "blocked"
-                        }
-                      >
-                        <ArrowUp aria-hidden="true" className="size-4" />
-                      </ComposerPrimitive.Send>
-                    )}
-                  </Tooltip>
+                    {blockerField.label}
+                  </Button>
+                ) : (
+                  <ComposerPrimitive.Send
+                    className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground disabled:bg-disabled disabled:text-disabled-foreground"
+                    type="submit"
+                    aria-describedby={
+                      sendBlocker ? "agent-send-blocker" : undefined
+                    }
+                    disabled={!!sendBlocker}
+                  >
+                    <ArrowUp aria-hidden="true" className="size-4" />
+                    {startingRun ? "Sending…" : "Send"}
+                  </ComposerPrimitive.Send>
                 )}
               </div>
             </div>
-            <p className="text-xs">
-              Each task starts a new run; history is not carried over.
-            </p>
-            {!settingsLocked && armNeedsEnable && (
-              <p id="enable-arm-hint">
-                <a href="#enable-arm">Enable the arm</a> before starting a task.
+            <div
+              className={
+                blockerLink && !active && !startingRun
+                  ? "flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-lg border border-border bg-background px-3 py-2"
+                  : "has-[p:empty]:hidden"
+              }
+            >
+              <p
+                id="agent-send-blocker"
+                className="text-sm text-foreground empty:hidden"
+                role="status"
+              >
+                {active ? "" : sendBlocker}
               </p>
-            )}
+              {blockerLink && !active && !startingRun && (
+                <a
+                  className="text-sm font-semibold underline underline-offset-4"
+                  href={blockerLink.href}
+                  aria-describedby="agent-send-blocker"
+                >
+                  {blockerLink.label}
+                </a>
+              )}
+            </div>
             <fieldset
               className="grid gap-4 border-0 sm:grid-cols-2"
               disabled={settingsLocked}
             >
               <legend className="sr-only">Model selection</legend>
-              <label htmlFor="agent-provider">
-                Provider
+              <div className="grid gap-1.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                  <label htmlFor="agent-provider">Provider</label>
+                  <a
+                    className="text-sm underline underline-offset-2"
+                    href="#settings/model-keys"
+                  >
+                    {usableProviders.length > 0
+                      ? "Add more in Settings"
+                      : "Add providers in Settings"}
+                  </a>
+                </div>
                 <NativeSelect
                   id="agent-provider"
                   name="provider"
                   required
+                  disabled={usableProviders.length === 0}
                   value={selectedProvider ?? ""}
                   onChange={(event) => {
                     onModelSelectionChange({
@@ -477,15 +498,19 @@ export function AgentControl({
                   }}
                 >
                   <NativeSelectOption value="" disabled>
-                    Select a provider
+                    {providers === null
+                      ? "Loading providers…"
+                      : noProviders
+                        ? "No providers configured"
+                        : "Select a provider"}
                   </NativeSelectOption>
-                  {providers?.map(({ provider, label }) => (
+                  {usableProviders.map(({ provider, label }) => (
                     <NativeSelectOption key={provider} value={provider}>
                       {label}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-              </label>
+              </div>
               <label htmlFor="agent-model">
                 Model
                 <NativeSelect
@@ -520,14 +545,6 @@ export function AgentControl({
                   </NativeSelectOption>
                 </NativeSelect>
               </label>
-              {keyMissing && (
-                <p className="sm:col-span-2" role="status">
-                  Add a {currentProvider.label} API key to run this agent.{" "}
-                  <a href={`#settings/key-${currentProvider.provider}`}>
-                    Set key
-                  </a>
-                </p>
-              )}
               {customModelSelected && (
                 <label className="sm:col-span-2" htmlFor="agent-custom-model">
                   Model ID
@@ -644,16 +661,6 @@ export function AgentControl({
           </ComposerPrimitive.Root>
         </ThreadPrimitive.Root>
       </AssistantRuntimeProvider>
-      {!settingsLocked &&
-        unavailable &&
-        unavailable !== "Enable the arm to start a task." && (
-          <p>
-            {unavailable}{" "}
-            {status === "unreachable" && (
-              <a href="#settings/agent">Agent connection status</a>
-            )}
-          </p>
-        )}
       <p className="empty:hidden" role="status">
         {runError}
       </p>
