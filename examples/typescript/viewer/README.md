@@ -47,6 +47,30 @@ operation and [the agent example](../agent/README.md) for model setup. Open
 
 [Options when LiveKit Cloud is unavailable](../../../docs/cameras.md#when-livekit-cloud-is-unavailable)
 
+## Run with Docker
+
+The image runs the example viewer and its agent backend. Run the RUA server
+and controller separately. The native commands above remain the development
+workflow with hot reload.
+
+From the checkout root:
+
+```sh
+docker build -f deploy/container/viewer.Dockerfile -t rua-viewer:local .
+docker run --rm --init \
+  --publish 127.0.0.1:8793:8793 \
+  --env HEBBIAN_RUA_SERVER_URL=https://your-rua-server.example/ \
+  rua-viewer:local
+```
+
+Open <http://127.0.0.1:8793/viewer/>. For a server on the same host, use
+`host.docker.internal` on Docker Desktop. The server must listen on an address
+reachable by the container. On Linux, a loopback-only server can be reached with
+`--network host --env AGENT_HOST=127.0.0.1` in place of `--publish`.
+Use the same build command after editing the example to test your changes.
+The release workflow publishes Linux x86-64 builds to
+`ghcr.io/hebbian-robotics/rua-viewer:<release-tag>`.
+
 ## Connect to an authenticated server
 
 Set `HEBBIAN_RUA_SERVER_URL` to the server base URL. For bearer authentication,
