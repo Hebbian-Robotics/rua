@@ -155,15 +155,15 @@ pub struct Mounted {
 }
 
 impl Mounted {
-    pub fn attach_job_cameras(&self, server: &hebbian_rua_core::server_api::HttpServer) {
+    pub fn attach_job_cameras(&self, scope: &hebbian_rua_core::server_api::HttpScope) {
         if let Some(proxy) = &self.camera_proxy {
             let inventory_proxy = Arc::clone(proxy);
-            server.attach_camera_inventory(Arc::new(move || {
+            scope.attach_camera_inventory(Arc::new(move || {
                 let proxy = Arc::clone(&inventory_proxy);
                 Box::pin(async move { proxy.inventory().await })
             }));
             let proxy = Arc::clone(proxy);
-            server.attach_job_cameras(Arc::new(move |name, maximum_bytes| {
+            scope.attach_job_cameras(Arc::new(move |name, maximum_bytes| {
                 let proxy = Arc::clone(&proxy);
                 Box::pin(async move {
                     proxy

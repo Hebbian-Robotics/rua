@@ -14,7 +14,7 @@ use hebbian_rua_core::control_loop::{
 use hebbian_rua_core::controller_service::ControllerConnection;
 use hebbian_rua_core::lease::{LEASE, Lease};
 use hebbian_rua_core::plant::{CommunicationFailure, NoPhysicsStandIn, Pacing, Plant};
-use hebbian_rua_core::server_api::{self, HttpServer};
+use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
 use hebbian_rua_core::sim_plant::SocketPlant;
 use hebbian_rua_server::controller_grpc::connect_controller;
 use hebbian_rua_server::controller_process::{
@@ -347,47 +347,47 @@ pub(crate) fn run_supervised(
         .collect();
     let directories = server_api::trace_directories(group_directories.iter().map(PathBuf::as_path));
     let mut controllers = start_controller_groups(groups, &shutdown_requested)?;
-    let mut mounted = None;
     let media_status = web.media_status.clone();
     let remote_cameras = capabilities.remote_cameras();
     let history_path = web.recordings_directory.join("history.sqlite3");
-    let live_run = Arc::new(LiveRunStore::default());
-    let server = HttpServer::start(
-        http_address,
-        directories,
-        live_run.clone(),
-        Arc::clone(&shutdown_requested),
-        |runtime, bound| {
-            let availability: Vec<_> = controllers
-                .supervisors
-                .values()
-                .map(controller_supervisor::ControllerSupervisor::availability_reader)
-                .collect();
-            let (routes, mounted_routes) =
-                web::mount(runtime, bound, web, capabilities, move || {
-                    availability.iter().all(|available| available())
-                });
-            for supervisor in controllers.supervisors.values() {
-                supervisor.attach_recording(mounted_routes.recording.clone());
-            }
-            mounted = Some(mounted_routes);
-            Ok(routes.merge(run_telemetry::routes(live_run)).merge(
-                controller_supervisor::group_router(controllers.supervisors.clone()),
-            ))
-        },
-    );
-    let server = server?;
-    let mounted = mounted.context("The server routes were not mounted")?;
-    let recording = mounted.recording.clone();
-    server.attach_job_history(&history_path, move || recording.active_recording())?;
-    let handles = controllers
-        .links
-        .iter()
-        .map(|(name, link)| (name.clone(), link.handle()))
-        .collect();
-    mounted.attach_job_cameras(&server);
-    mounted.attach_arms(&server.runtime_handle(), &handles);
-    server.attach_arms(handles);
+    let (server, mounted) = HttpListener::start(http_address, |runtime, bound| {
+        let live_run = Arc::new(LiveRunStore::default());
+        let scope = HttpScope::new(
+            runtime,
+            directories,
+            live_run.clone(),
+            Arc::clone(&shutdown_requested),
+        );
+        let availability: Vec<_> = controllers
+            .supervisors
+            .values()
+            .map(controller_supervisor::ControllerSupervisor::availability_reader)
+            .collect();
+        let (routes, mounted) = web::mount(runtime, bound, web, capabilities, move || {
+            availability.iter().all(|available| available())
+        });
+        for supervisor in controllers.supervisors.values() {
+            supervisor.attach_recording(mounted.recording.clone());
+        }
+        let recording = mounted.recording.clone();
+        scope.attach_job_history(&history_path, move || recording.active_recording())?;
+        let handles = controllers
+            .links
+            .iter()
+            .map(|(name, link)| (name.clone(), link.handle()))
+            .collect();
+        mounted.attach_job_cameras(&scope);
+        mounted.attach_arms(runtime, &handles);
+        scope.attach_arms(handles);
+        let routes = scope
+            .routes()
+            .merge(routes)
+            .merge(run_telemetry::routes(live_run))
+            .merge(controller_supervisor::group_router(
+                controllers.supervisors.clone(),
+            ));
+        Ok((routes, mounted))
+    })?;
     let runtime = server.runtime_handle();
     let media = crate::media::MediaSupervisor::start(
         &runtime,
