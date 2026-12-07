@@ -6,6 +6,8 @@ use hebbian_rua::hosted::parse_origin;
 use hebbian_rua::{Error, Result};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::oauth::{self, Grant, TokenResponse};
@@ -92,8 +94,8 @@ impl SessionStore {
         })
     }
 
-    fn read(&self) -> Result<Option<Session>> {
-        let file = match File::open(&self.path) {
+    fn read(path: &Path) -> Result<Option<Session>> {
+        let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error(&error)),
@@ -198,32 +200,101 @@ pub(super) async fn signed_in_arm_origin(server_url: &str) -> Result<Option<Url>
     Ok(saved_bearer(Some(&url)).await?.map(|(origin, _)| origin))
 }
 
-pub(super) async fn bearer_for_origin(origin: Url) -> Result<String> {
-    saved_bearer(Some(&origin))
-        .await?
-        .map(|(_, token)| token)
-        .ok_or_else(|| Error::Connection("Run rua auth login to use this hosted RUA API".into()))
+const REFRESH_WINDOW_SECONDS: u64 = 60;
+
+type SavedBearer = Option<(Url, String)>;
+
+pub(super) struct ArmSession {
+    origin: Url,
+    directory: PathBuf,
+    refresh: Mutex<Option<JoinHandle<Result<SavedBearer>>>>,
 }
 
-async fn saved_bearer(required_origin: Option<&Url>) -> Result<Option<(Url, String)>> {
-    let directory = session_directory()?;
-    if !directory
-        .join("cloud-session.json")
-        .try_exists()
-        .map_err(|error| io_error(&error))?
-    {
-        return Ok(None);
+impl ArmSession {
+    pub(super) fn new(origin: Url) -> Result<Self> {
+        Ok(Self {
+            origin,
+            directory: session_directory()?,
+            refresh: Mutex::new(None),
+        })
     }
-    let store = tokio::task::spawn_blocking(move || SessionStore::lock(&directory))
-        .await
-        .map_err(|error| Error::Connection(format!("RUA sign-in storage: {error}")))??;
-    let Some(mut session) = store.read()? else {
+
+    pub(super) async fn bearer(&self) -> Result<String> {
+        let session = SessionStore::read(&self.directory.join("cloud-session.json"))?
+            .filter(|session| session.api_origin.0 == self.origin)
+            .ok_or_else(sign_in_required)?;
+        let remaining_seconds = session.expires_at.saturating_sub(now()?);
+        if remaining_seconds > REFRESH_WINDOW_SECONDS {
+            return Ok(session.access_token);
+        }
+
+        let mut refresh = self.refresh.lock().await;
+        if refresh.as_ref().is_some_and(JoinHandle::is_finished) {
+            refresh.take();
+        }
+        let task = refresh.get_or_insert_with(|| {
+            tokio::spawn(refresh_saved_bearer(
+                self.directory.clone(),
+                Some(self.origin.clone()),
+            ))
+        });
+        // WHY: Arm requests and lease renewals can use the current token while it is valid.
+        if remaining_seconds > 0 {
+            return Ok(session.access_token);
+        }
+
+        let result = task.await;
+        refresh.take();
+        result
+            .map_err(|error| Error::Connection(format!("RUA sign-in refresh: {error}")))??
+            .map(|(_, token)| token)
+            .ok_or_else(sign_in_required)
+    }
+
+    pub(super) async fn finish_refresh(&self) {
+        if let Some(task) = self.refresh.lock().await.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+fn sign_in_required() -> Error {
+    Error::Connection("Run rua auth login to use this hosted RUA API".into())
+}
+
+async fn saved_bearer(required_origin: Option<&Url>) -> Result<SavedBearer> {
+    let directory = session_directory()?;
+    let Some(session) = SessionStore::read(&directory.join("cloud-session.json"))? else {
         return Ok(None);
     };
     if required_origin.is_some_and(|origin| origin != &session.api_origin.0) {
         return Ok(None);
     }
-    if session.expires_at <= now()?.saturating_add(60) {
+    if session.expires_at > now()?.saturating_add(REFRESH_WINDOW_SECONDS) {
+        return Ok(Some((session.api_origin.0, session.access_token)));
+    }
+    tokio::spawn(refresh_saved_bearer(directory, required_origin.cloned()))
+        .await
+        .map_err(|error| Error::Connection(format!("RUA sign-in refresh: {error}")))?
+}
+
+async fn refresh_saved_bearer(
+    directory: PathBuf,
+    required_origin: Option<Url>,
+) -> Result<SavedBearer> {
+    let store = tokio::task::spawn_blocking(move || SessionStore::lock(&directory))
+        .await
+        .map_err(|error| Error::Connection(format!("RUA sign-in storage: {error}")))??;
+    let Some(mut session) = SessionStore::read(&store.path)? else {
+        return Ok(None);
+    };
+    if required_origin
+        .as_ref()
+        .is_some_and(|origin| origin != &session.api_origin.0)
+    {
+        return Ok(None);
+    }
+    if session.expires_at <= now()?.saturating_add(REFRESH_WINDOW_SECONDS) {
         let tokens = oauth::exchange_tokens(
             &session.auth_origin.0,
             Grant::RefreshToken {
@@ -236,4 +307,79 @@ async fn saved_bearer(required_origin: Option<&Url>) -> Result<Option<(Url, Stri
         store.write(&session)?;
     }
     Ok(Some((session.api_origin.0, session.access_token)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::{Json, Router, routing};
+    use tokio::{net::TcpListener, sync::Notify, time::timeout};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn active_arm_requests_use_the_valid_token_during_refresh() -> Result<()> {
+        let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|error| io_error(&error))?;
+        let origin = parse_origin(&format!(
+            "http://{}/",
+            listener.local_addr().map_err(|error| io_error(&error))?
+        ))?;
+        SessionStore::lock(directory.path())?.write(&Session {
+            api_origin: HostedOrigin(origin.clone()),
+            auth_origin: HostedOrigin(origin.clone()),
+            client_id: Uuid::new_v4(),
+            access_token: "current".into(),
+            refresh_token: "refresh".into(),
+            expires_at: now()? + 30,
+        })?;
+
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let handler_started = Arc::clone(&started);
+        let handler_release = Arc::clone(&release);
+        let app = Router::new().route(
+            "/auth/v1/oauth/token",
+            routing::post(move || async move {
+                handler_started.notify_one();
+                handler_release.notified().await;
+                Json(serde_json::json!({
+                    "access_token": "updated",
+                    "refresh_token": "rotated",
+                    "expires_in": 3600
+                }))
+            }),
+        );
+        let oauth = tokio::spawn(async move { axum::serve(listener, app).await });
+        let credentials = ArmSession {
+            origin,
+            directory: directory.path().to_path_buf(),
+            refresh: Mutex::new(None),
+        };
+        let request_timeout = Duration::from_secs(2);
+        assert_eq!(
+            timeout(request_timeout, credentials.bearer())
+                .await
+                .unwrap()?,
+            "current"
+        );
+        timeout(request_timeout, started.notified()).await.unwrap();
+        assert_eq!(
+            timeout(request_timeout, credentials.bearer())
+                .await
+                .unwrap()?,
+            "current"
+        );
+        release.notify_one();
+        timeout(request_timeout, credentials.finish_refresh())
+            .await
+            .unwrap();
+        assert_eq!(credentials.bearer().await?, "updated");
+        oauth.abort();
+        Ok(())
+    }
 }

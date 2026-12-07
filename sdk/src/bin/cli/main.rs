@@ -103,20 +103,34 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
 
 async fn execute(cli: Cli) -> Result<Value, Failure> {
     let options = ConnectOptions {
-        server: cli.server,
-        media_server: cli.media_server.unwrap_or_default(),
+        server: cli.server.clone(),
+        media_server: cli.media_server.clone().unwrap_or_default(),
         run_after: None,
     };
-    let (server, _) = if let Some(token) = read_bearer_token()? {
-        RuaClient::connect_with_token(options, Some(&token)).await?
-    } else if let Some(origin) = hosted_session::signed_in_arm_origin(&options.server).await? {
-        RuaClient::connect_with_token_provider(options, move || {
-            hosted_session::bearer_for_origin(origin.clone())
+    let explicit_token = read_bearer_token()?;
+    if explicit_token.is_none()
+        && let Some(origin) = hosted_session::signed_in_arm_origin(&options.server).await?
+    {
+        let credentials = std::sync::Arc::new(hosted_session::ArmSession::new(origin)?);
+        let provider = std::sync::Arc::clone(&credentials);
+        let connection = RuaClient::connect_with_token_provider(options, move || {
+            let provider = std::sync::Arc::clone(&provider);
+            async move { provider.bearer().await }
         })
-        .await?
-    } else {
-        RuaClient::connect_with(options).await?
-    };
+        .await;
+        let result = match connection {
+            Ok((server, _)) => execute_connected(&server, cli).await,
+            Err(error) => Err(error.into()),
+        };
+        credentials.finish_refresh().await;
+        return result;
+    }
+
+    let (server, _) = RuaClient::connect_with_token(options, explicit_token.as_deref()).await?;
+    execute_connected(&server, cli).await
+}
+
+async fn execute_connected(server: &RuaClient, cli: Cli) -> Result<Value, Failure> {
     let session = Session {
         options: CommandOptions {
             operation_id: None,
@@ -126,7 +140,7 @@ async fn execute(cli: Cli) -> Result<Value, Failure> {
         },
         take_lease: cli.take_lease,
     };
-    match dispatch(&server, &session, cli.command).await {
+    match dispatch(server, &session, cli.command).await {
         Err(Failure::Sdk {
             error: error @ Error::Refused { .. },
             ..
