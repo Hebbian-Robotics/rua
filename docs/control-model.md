@@ -197,6 +197,8 @@ step from the arm trajectories and other jaws. The check allows up to 3 mm of
 modeled overlap. Verify clearance from arms outside the step and objects in the
 workspace.
 
+See [geometry guards](control-invariants.md#geometry-guards) for the scope and timing of collision checks.
+
 ## Compile before running
 
 Normal job submissions compile automatically. To inspect a

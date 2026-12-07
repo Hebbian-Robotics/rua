@@ -10,7 +10,7 @@ use crate::config::ControllerConfig;
 // at rest or blocked the policy may lead only by the static margin, like a held command.
 // ROBOT-SAFETY: The servo reports load in proportion to the lead ([effort]
 // reported_load_percent_per_radian_of_lead), so no joint leads further than its effort limit
-// allows by that slope; a station without the slope allows no policy lead law.
+// allows by that slope; a controller without the slope allows no policy lead law.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TargetLeadLaw {
     pub(crate) static_radians: f64,
@@ -49,31 +49,31 @@ impl TargetLeadLaw {
     }
 
     // ROBOT-SAFETY: A model learned to move under its training law; under any other the
-    // station's clip and guard would not be the plant it was trained on.
-    pub(crate) fn require_trained_under(&self, station: &Self) -> anyhow::Result<()> {
+    // controller's clip and guard would not be the plant it was trained on.
+    pub(crate) fn require_trained_under(&self, controller_law: &Self) -> anyhow::Result<()> {
         let matches = |left: f64, right: f64| (left - right).abs() <= 1e-9;
         ensure!(
-            self.load_limited_radians.len() == station.load_limited_radians.len()
+            self.load_limited_radians.len() == controller_law.load_limited_radians.len()
                 && self
                     .load_limited_radians
                     .iter()
-                    .zip(&station.load_limited_radians)
+                    .zip(&controller_law.load_limited_radians)
                     .all(|(trained, allowed)| matches(*trained, *allowed)),
-            "The policy model was trained to lead its targets at most {:?} rad by the servos' reported load, but this station allows {:?} rad: [effort] joint_effort_limits / reported_load_percent_per_radian_of_lead",
+            "The policy model was trained to lead its targets at most {:?} rad by the servos' reported load, but this controller allows {:?} rad: [effort] joint_effort_limits / reported_load_percent_per_radian_of_lead",
             self.load_limited_radians,
-            station.load_limited_radians
+            controller_law.load_limited_radians
         );
         ensure!(
-            matches(self.static_radians, station.static_radians)
-                && matches(self.following_seconds, station.following_seconds)
-                && matches(self.max_joint_speed, station.max_joint_speed),
-            "The policy model was trained to lead its targets by {} rad + {} s x speed (up to {} rad/s), but this station allows {} rad + {} s x speed (up to {} rad/s): [tracking] static_margin_radians, following_lag_seconds and [policy] max_joint_speed",
+            matches(self.static_radians, controller_law.static_radians)
+                && matches(self.following_seconds, controller_law.following_seconds)
+                && matches(self.max_joint_speed, controller_law.max_joint_speed),
+            "The policy model was trained to lead its targets by {} rad + {} s x speed (up to {} rad/s), but this controller allows {} rad + {} s x speed (up to {} rad/s): [tracking] static_margin_radians, following_lag_seconds and [policy] max_joint_speed",
             self.static_radians,
             self.following_seconds,
             self.max_joint_speed,
-            station.static_radians,
-            station.following_seconds,
-            station.max_joint_speed
+            controller_law.static_radians,
+            controller_law.following_seconds,
+            controller_law.max_joint_speed
         );
         Ok(())
     }

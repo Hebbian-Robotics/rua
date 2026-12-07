@@ -20,10 +20,16 @@ setpoints throughout execution.
 
 ## Geometry guards
 
-The [planner](../server-core/src/planning/mod.rs) checks paths against configured
-geometry. The motor loop applies [setpoint guards](../server-core/src/motion_guards.rs)
-before commanding the arm. Check physical clearance from objects and arms
-outside a coordinated step. See [coordinated arm clearance](control-model.md#coordinated-arm-clearance).
+Collision checks, including the table surface guard, are best effort. They
+depend on configured geometry, calibration, and available feedback.
+Modeled overlap does not measure physical contact or force. Check physical
+clearance from objects and arms outside a coordinated step.
+
+The [planner](../server-core/src/planning/mod.rs) checks paths against
+configured geometry off the motor control thread. The motor loop applies
+[setpoint guards](../server-core/src/motion_guards.rs) before commanding the
+arm. Per-cycle checks must fit within the control loop's timing budget. See
+[coordinated arm clearance](control-model.md#coordinated-arm-clearance).
 
 ### Self-contact
 
