@@ -268,8 +268,10 @@ impl Policy {
         }))
     }
 
-    pub(crate) fn require_lead_law(&self, station: &TargetLeadLaw) -> anyhow::Result<()> {
-        self.action_mapping.lead_law.require_trained_under(station)
+    pub(crate) fn require_lead_law(&self, controller_law: &TargetLeadLaw) -> anyhow::Result<()> {
+        self.action_mapping
+            .lead_law
+            .require_trained_under(controller_law)
     }
 
     pub fn reset(&mut self) {
@@ -510,7 +512,7 @@ mod tests {
     use crate::policy::{PolicyDefinition, ProfileLayout, TargetLeadLaw};
     use std::path::Path;
 
-    fn station_law() -> TargetLeadLaw {
+    fn configured_controller_law() -> TargetLeadLaw {
         TargetLeadLaw {
             static_radians: 0.1,
             following_seconds: 0.11,
@@ -518,11 +520,11 @@ mod tests {
             load_limited_radians: vec![0.4, 0.4, 0.25, 0.4, 0.4],
         }
     }
-    const STATION_LOAD_LIMITS: &str = "[0.4, 0.4, 0.25, 0.4, 0.4]";
+    const CONTROLLER_LOAD_LIMITS: &str = "[0.4, 0.4, 0.25, 0.4, 0.4]";
 
     fn mapping() -> ActionMapping {
         ActionMapping::parse(
-            station_law(),
+            configured_controller_law(),
             "[0.1, 0, 0, 0, 0]",
             "[0.4, 0.4, 0.4, 0.4, 0.4]",
         )
@@ -550,38 +552,40 @@ mod tests {
 
     #[test]
     fn a_model_trained_under_another_lead_law_or_with_malformed_metadata_is_refused() {
-        let trained = parse_lead_law("0.1", "0.11", "2.5", STATION_LOAD_LIMITS).unwrap();
-        trained.require_trained_under(&station_law()).unwrap();
-        for station in [
+        let trained = parse_lead_law("0.1", "0.11", "2.5", CONTROLLER_LOAD_LIMITS).unwrap();
+        trained
+            .require_trained_under(&configured_controller_law())
+            .unwrap();
+        for controller_law in [
             TargetLeadLaw {
                 static_radians: 0.12,
-                ..station_law()
+                ..configured_controller_law()
             },
             TargetLeadLaw {
                 following_seconds: 0.05,
-                ..station_law()
+                ..configured_controller_law()
             },
             TargetLeadLaw {
                 max_joint_speed: 1.0,
-                ..station_law()
+                ..configured_controller_law()
             },
             TargetLeadLaw {
                 load_limited_radians: vec![0.4, 0.4, 0.3, 0.4, 0.4],
-                ..station_law()
+                ..configured_controller_law()
             },
             TargetLeadLaw {
                 load_limited_radians: vec![f64::INFINITY; 5],
-                ..station_law()
+                ..configured_controller_law()
             },
         ] {
             assert!(
-                trained.require_trained_under(&station).is_err(),
-                "accepted {station:?}"
+                trained.require_trained_under(&controller_law).is_err(),
+                "accepted {controller_law:?}"
             );
         }
         for invalid in ["", "not-a-number", "NaN", "inf", "-0.12"] {
             assert!(
-                parse_lead_law(invalid, "0.11", "2.5", STATION_LOAD_LIMITS).is_err(),
+                parse_lead_law(invalid, "0.11", "2.5", CONTROLLER_LOAD_LIMITS).is_err(),
                 "accepted {invalid}"
             );
         }
@@ -601,7 +605,7 @@ mod tests {
             ("[0, 0, 0, 0, NaN]", "[1, 1, 1, 1, 1]"),
         ] {
             assert!(
-                ActionMapping::parse(station_law(), offset, scale).is_err(),
+                ActionMapping::parse(configured_controller_law(), offset, scale).is_err(),
                 "accepted {offset} {scale}"
             );
         }
