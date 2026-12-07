@@ -47,6 +47,16 @@ For a separately launched controller, use `remote` with `address`,
 its own listen address and random UUID credential. Set `credential_env` to
 the name of the server environment variable holding that credential.
 
+Updated server and controller processes prefer hybrid `X25519MLKEM768` key
+exchange over TLS 1.3. Classical key exchange remains available for older
+peers. You can keep your current certificate and private key.
+
+For newly issued certificates, P-384 and RSA-3072 are classical options.
+For private PKI, consider ML-DSA after verifying that every TLS peer,
+including any proxy that terminates the connection, accepts the certificate
+chain and supports the leaf key. Keep a classical certificate while older
+controllers still need to connect.
+
 ### Serving independent arms from one process
 
 When each arm has its own controller group, add an `api_groups` object to
