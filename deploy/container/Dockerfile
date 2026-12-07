@@ -13,3 +13,4 @@ COPY --link --chmod=755 hebbian-rua-media /opt/rua/bin/hebbian-rua-media
 WORKDIR /var/lib/rua
 USER 1000:1000
 ENTRYPOINT ["/opt/rua/bin/hebbian-rua-server", "serve", "--profile-directory", "/opt/rua/profiles"]
+CMD ["--config", "/etc/rua/server.json"]
