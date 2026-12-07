@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
@@ -37,8 +38,11 @@ struct ServerConfiguration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ArmConfiguration {
+    #[serde(default)]
     profile: String,
+    #[serde(default)]
     profile_arm: String,
+    so101_serial: Option<String>,
     base_pose: Option<BasePose>,
     policy_onnx: Option<PathBuf>,
     mirror_so101_serial: Option<String>,
@@ -65,6 +69,7 @@ enum DeploymentConfiguration {
         usb_serials: BTreeMap<String, String>,
         tls_certificate: PathBuf,
         tls_key: PathBuf,
+        pairing_code_file: Option<PathBuf>,
     },
 }
 
@@ -88,6 +93,7 @@ impl DeploymentConfiguration {
                 usb_serials,
                 tls_certificate,
                 tls_key,
+                pairing_code_file,
             } => {
                 let credential = std::env::var(&credential_env)
                     .with_context(|| format!("Missing controller credential in {credential_env}"))?
@@ -101,6 +107,7 @@ impl DeploymentConfiguration {
                     address,
                     credential,
                     usb_serials,
+                    pairing_code_file,
                     identity: tonic::transport::Identity::from_pem(
                         std::fs::read(config_directory.join(tls_certificate))?,
                         std::fs::read(config_directory.join(tls_key))?,
@@ -124,6 +131,7 @@ impl ServerConfiguration {
                         ArmConfiguration {
                             profile: "auto".into(),
                             profile_arm: arm.clone(),
+                            so101_serial: None,
                             base_pose: None,
                             policy_onnx: None,
                             mirror_so101_serial: None,
@@ -142,6 +150,65 @@ impl ServerConfiguration {
             cameras: profile.cameras.clone(),
             usb_cameras: profile.usb_cameras.clone(),
         }
+    }
+
+    fn assign_registered_serials(&mut self) -> anyhow::Result<()> {
+        for (name, group) in &mut self.controllers {
+            for arm_name in &group.arms {
+                let Some(arm) = self.arms.get(arm_name) else {
+                    continue;
+                };
+                let Some(serial) = &arm.so101_serial else {
+                    continue;
+                };
+                let DeploymentConfiguration::Remote { usb_serials, .. } = &mut group.deployment
+                else {
+                    anyhow::bail!("Arm {arm_name} needs a remote controller to use so101_serial");
+                };
+                ensure!(
+                    arm.profile.is_empty()
+                        && arm.profile_arm.is_empty()
+                        && arm.mirror_so101_serial.is_none(),
+                    "Arm {arm_name}: use so101_serial by itself to select the registered profile"
+                );
+                match usb_serials.entry(arm_name.clone()) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(serial.clone());
+                    }
+                    std::collections::btree_map::Entry::Occupied(entry) => {
+                        ensure!(
+                            entry.get() == serial,
+                            "Controller {name} assigns a different serial to arm {arm_name}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_pairing_files(&mut self, config_directory: &Path) -> anyhow::Result<()> {
+        let mut locations = BTreeSet::new();
+        let mut existing_files = BTreeSet::new();
+        for (controller, group) in &mut self.controllers {
+            let DeploymentConfiguration::Remote {
+                pairing_code_file: Some(path),
+                ..
+            } = &mut group.deployment
+            else {
+                continue;
+            };
+            let declared = config_directory.join(&*path);
+            let (location, identity) = pairing_file_location(&declared)
+                .with_context(|| format!("Controller {controller} pairing code file"))?;
+            ensure!(
+                locations.insert(location.clone())
+                    && identity.is_none_or(|identity| existing_files.insert(identity)),
+                "Controller {controller} must have its own pairing code file"
+            );
+            *path = location;
+        }
+        Ok(())
     }
 
     fn validate_assignments(&self) -> anyhow::Result<()> {
@@ -185,6 +252,32 @@ impl ServerConfiguration {
             ensure!(assigned.contains(name), "Arm {name} needs a controller");
         }
         Ok(())
+    }
+}
+
+type FileIdentity = (u64, u64);
+
+fn pairing_file_location(path: &Path) -> anyhow::Result<(PathBuf, Option<FileIdentity>)> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            let location = path.canonicalize()?;
+            let metadata = location.metadata()?;
+            ensure!(
+                metadata.is_file(),
+                "Pairing code path must be a regular file"
+            );
+            Ok((location, Some((metadata.dev(), metadata.ino()))))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .context("Pairing code file has no parent directory")?;
+            let name = path
+                .file_name()
+                .context("Pairing code path needs a filename")?;
+            Ok((parent.canonicalize()?.join(name), None))
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -240,7 +333,33 @@ fn configured_arm(
     work_directory: &Path,
     arm_count: usize,
 ) -> anyhow::Result<ConfiguredArm> {
-    let robot = profiles.load(arm)?;
+    let registry_calibration = work_directory.join("registered-calibration");
+    let local_calibration = profile::lerobot_calibration_root();
+    let (robot, profile_arm, calibration_root) = if let Some(serial) = &arm.so101_serial {
+        let selection = SelectionArguments {
+            so101_serial: Some(serial.clone()),
+            so101_config_directory: arm
+                .so101_config_directory
+                .as_ref()
+                .map(|path| profiles.config_directory.join(path)),
+        };
+        let policy = arm
+            .policy_onnx
+            .as_ref()
+            .map(|path| profiles.config_directory.join(path));
+        let robot = selection.registered_remote_profile(
+            profiles.profile_directory,
+            &registry_calibration,
+            policy.as_deref(),
+        )?;
+        (std::borrow::Cow::Owned(robot), "arm", &registry_calibration)
+    } else {
+        (
+            profiles.load(arm)?,
+            arm.profile_arm.as_str(),
+            &local_calibration,
+        )
+    };
     let joint_limits = match deployment {
         DeploymentConfiguration::Hardware | DeploymentConfiguration::Remote { .. } => {
             JointLimitSource::Calibration
@@ -249,13 +368,11 @@ fn configured_arm(
             JointLimitSource::Urdf
         }
     };
-    let mut input = profile::controller_config_input(
-        &robot,
-        &arm.profile_arm,
-        joint_limits,
-        &profile::lerobot_calibration_root(),
-    )?;
-    if arm.mirror_so101_serial.is_some() || arm.so101_config_directory.is_some() {
+    let mut input =
+        profile::controller_config_input(&robot, profile_arm, joint_limits, calibration_root)?;
+    if arm.so101_serial.is_none()
+        && (arm.mirror_so101_serial.is_some() || arm.so101_config_directory.is_some())
+    {
         ensure!(
             matches!(
                 deployment,
@@ -318,14 +435,12 @@ fn configured_arm(
     write_arm_config(name, work_directory, input, uses_local_hardware)
 }
 
-pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
-    let capabilities = MediaCapabilities::resolve(&web)?;
-    web.media_address = Some(arguments.media_address);
-    let profile_directory = arguments
-        .profile_directory
-        .take()
-        .map_or_else(profile::default_profile_directory, Ok)?;
-    let (configuration, config_directory, discovered) = if let Some(path) = arguments.config.take()
+fn load_server_configuration(
+    arguments: &mut ServeArguments,
+    profile_directory: &Path,
+) -> anyhow::Result<(ServerConfiguration, PathBuf, Option<RobotProfile>)> {
+    let (mut configuration, config_directory, discovered) = if let Some(path) =
+        arguments.config.take()
     {
         let path = std::fs::canonicalize(&path)
             .with_context(|| format!("Cannot open {}", path.display()))?;
@@ -338,14 +453,28 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
     } else {
         let profile = arguments
             .selection
-            .load_profile("auto", &profile_directory, false, None)?;
+            .load_profile("auto", profile_directory, false, None)?;
         (
             ServerConfiguration::discovered(&profile),
             std::env::current_dir()?,
             Some(profile),
         )
     };
+    configuration.assign_registered_serials()?;
     configuration.validate_assignments()?;
+    configuration.resolve_pairing_files(&config_directory)?;
+    Ok((configuration, config_directory, discovered))
+}
+
+pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
+    let capabilities = MediaCapabilities::resolve(&web)?;
+    web.media_address = Some(arguments.media_address);
+    let profile_directory = arguments
+        .profile_directory
+        .take()
+        .map_or_else(profile::default_profile_directory, Ok)?;
+    let (configuration, config_directory, discovered) =
+        load_server_configuration(&mut arguments, &profile_directory)?;
     let profiles = ArmProfiles {
         config_directory: &config_directory,
         profile_directory: &profile_directory,
@@ -419,4 +548,61 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
             .then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),
     };
     run_supervised(groups, &arguments.http_address, (web, capabilities), &media)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configuration_with_pairing_paths(
+        first: &Path,
+        second: &Path,
+    ) -> anyhow::Result<ServerConfiguration> {
+        let deployment = |path: &Path| {
+            serde_json::json!({
+                "mode": "remote",
+                "address": "127.0.0.1:8793",
+                "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+                "tls_certificate": "unused.pem",
+                "tls_key": "unused-key.pem",
+                "pairing_code_file": path,
+            })
+        };
+        Ok(serde_json::from_value(serde_json::json!({
+            "arms": {"left": {}, "right": {}},
+            "controllers": {
+                "left": {"arms": ["left"], "deployment": deployment(first)},
+                "right": {"arms": ["right"], "deployment": deployment(second)},
+            },
+        }))?)
+    }
+
+    #[test]
+    fn remote_groups_cannot_share_pairing_files_through_aliases() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let file = root.join("pairing");
+        let alias_dir = root.join("alias-dir");
+        std::os::unix::fs::symlink(root, &alias_dir)?;
+
+        for alias in [&file, &alias_dir.join("pairing")] {
+            let mut configuration = configuration_with_pairing_paths(Path::new("pairing"), alias)?;
+            assert!(configuration.resolve_pairing_files(root).is_err());
+        }
+
+        std::fs::write(&file, "")?;
+        let symlink = root.join("symlink");
+        std::os::unix::fs::symlink(&file, &symlink)?;
+        let hard_link = root.join("hard-link");
+        std::fs::hard_link(&file, &hard_link)?;
+        for alias in [&symlink, &hard_link] {
+            let mut configuration = configuration_with_pairing_paths(Path::new("pairing"), alias)?;
+            assert!(configuration.resolve_pairing_files(root).is_err());
+        }
+
+        let mut distinct =
+            configuration_with_pairing_paths(Path::new("pairing"), Path::new("other"))?;
+        distinct.resolve_pairing_files(root)?;
+        Ok(())
+    }
 }

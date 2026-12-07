@@ -5,6 +5,7 @@ package rua.controller.v1;
 service ControllerLink {
   rpc Attach(stream ControllerFrame) returns (stream ServerFrame);
   rpc GetConfiguration(ConfigurationRequest) returns (ControllerConfiguration);
+  rpc RedeemPairingCode(PairingRequest) returns (PairingResponse);
 }
 
 // The authenticated stream carries one controller instance.
@@ -67,4 +68,12 @@ message AssignedArm {
 message ModelAsset {
   string path = 1;
   bytes content = 2;
+}
+
+message PairingRequest {
+  string code = 1;
+}
+
+message PairingResponse {
+  string credential = 1;
 }

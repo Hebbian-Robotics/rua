@@ -12,19 +12,21 @@ use hebbian_rua_core::control_loop::{
     ArmSetup, Report, TrajectoryTracking, run_arms, validate_group_frequency, validate_group_pacing,
 };
 use hebbian_rua_core::controller_service::ControllerConnection;
-use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::lease::{LEASE, Lease};
-use hebbian_rua_core::plant::{NoPhysicsStandIn, Pacing, Plant};
+use hebbian_rua_core::plant::{CommunicationFailure, NoPhysicsStandIn, Pacing, Plant};
 use hebbian_rua_core::server_api::{self, HttpServer};
 use hebbian_rua_core::sim_plant::SocketPlant;
 use hebbian_rua_server::controller_grpc::connect_controller;
-use hebbian_rua_server::controller_process::{ControllerLaunch, PlantSelection};
+use hebbian_rua_server::controller_process::{
+    ControllerLaunch, ENROLLED_CONTROLLER_RETRY, PlantSelection, supervise_enrolled_controller,
+};
 use hebbian_rua_server::controller_supervisor;
 use hebbian_rua_server::run_telemetry::{self, LiveRunStore};
 use hebbian_rua_server::web::{self, WebSettings};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 use crate::controller_backend::{ControllerPlant, backend_for};
+use crate::controller_connection::ControllerTarget;
 use crate::controller_setup::load_config;
 use crate::timing::print_timing;
 
@@ -408,47 +410,62 @@ pub(crate) fn run_supervised(
     Ok(())
 }
 
-struct ControllerTarget {
-    endpoint: tonic::transport::Endpoint,
-    credential: String,
-    instance: ControllerInstanceId,
-    configuration_id: Option<uuid::Uuid>,
+pub(crate) fn supervise_enrolled(
+    connection_file: &Path,
+    socket_directory: Option<&Path>,
+    plant_lag_seconds: f64,
+    hardware: bool,
+) -> anyhow::Result<()> {
+    let shutdown = shutdown_flag()?;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .arg("controller")
+        .arg("--managed-child")
+        .arg("--connection-file")
+        .arg(connection_file)
+        .arg("--plant-lag-seconds")
+        .arg(plant_lag_seconds.to_string());
+    if let Some(directory) = socket_directory {
+        command.arg("--socket-directory").arg(directory);
+    }
+    if hardware {
+        command.arg("--hardware");
+    }
+    supervise_enrolled_controller(&mut command, &shutdown)
 }
 
-impl ControllerTarget {
-    fn parse(endpoint: &str, instance: uuid::Uuid) -> anyhow::Result<Self> {
-        use tonic::transport::{ClientTlsConfig, Endpoint};
-
-        let endpoint = Endpoint::from_shared(endpoint.to_owned())?;
-        let endpoint = match endpoint.uri().scheme_str() {
-            Some("https") => endpoint.tls_config(ClientTlsConfig::new().with_native_roots())?,
-            Some("http")
-                if endpoint
-                    .uri()
-                    .host()
-                    .and_then(|host| host.parse::<std::net::IpAddr>().ok())
-                    .is_some_and(|address| address.is_loopback()) =>
-            {
-                endpoint
-            }
-            _ => anyhow::bail!("Controller endpoint must use HTTPS or a loopback IP"),
-        };
-        let credential =
-            std::env::var("RUA_CONTROLLER_CREDENTIAL").context("Missing controller credential")?;
-        ensure!(!credential.is_empty(), "Empty controller credential");
-        Ok(Self {
-            endpoint,
-            credential,
-            instance: ControllerInstanceId(*instance.as_bytes()),
-            configuration_id: None,
+fn is_retryable_startup_failure(error: &anyhow::Error) -> bool {
+    error.is::<crate::controller_setup::MissingUsbAdapter>()
+        || error.is::<CommunicationFailure>()
+        || error.is::<tonic::transport::Error>()
+        || error.is::<tokio::time::error::Elapsed>()
+        || error.downcast_ref::<tonic::Status>().is_some_and(|status| {
+            matches!(
+                status.code(),
+                tonic::Code::Unavailable
+                    | tonic::Code::DeadlineExceeded
+                    | tonic::Code::AlreadyExists
+                    | tonic::Code::Aborted
+            )
         })
+}
+
+pub(crate) fn retry_connection(result: anyhow::Result<()>, managed: bool) -> anyhow::Result<()> {
+    if let Err(error) = &result
+        && managed
+        && is_retryable_startup_failure(error)
+    {
+        eprintln!("Controller will retry: {error:#}");
+        std::process::exit(ENROLLED_CONTROLLER_RETRY);
     }
+    result
 }
 
 fn run_connected(
     setups: &mut [ControllerArm],
     links: &[Link],
     target: &ControllerTarget,
+    managed: bool,
     shutdown_requested: &Arc<AtomicBool>,
 ) -> anyhow::Result<Vec<(String, Report)>> {
     let arms: BTreeMap<String, LinkHandle> = setups
@@ -485,7 +502,11 @@ fn run_connected(
             tracing::error!(?result, "Server connection lost");
             // INVARIANT: The guard, when present, takes over after the controller exits.
             // Do not run the normal return-to-rest shutdown without the server.
-            std::process::exit(1);
+            std::process::exit(if managed {
+                ENROLLED_CONTROLLER_RETRY
+            } else {
+                1
+            });
         }
     });
     let reports = run_arms(setups, None, shutdown_requested);
@@ -497,28 +518,32 @@ fn run_connected(
 
 pub(crate) fn run_configured(
     arm_arguments: &[(String, PathBuf)],
-    server_endpoint: &str,
+    mut target: ControllerTarget,
     server_pid: Option<u32>,
-    instance: Option<uuid::Uuid>,
     socket_directory: Option<PathBuf>,
     plant_lag_seconds: f64,
     hardware: bool,
+    managed: bool,
 ) -> anyhow::Result<()> {
     ensure!(
         plant_lag_seconds.is_finite() && plant_lag_seconds > 0.0,
         "--plant-lag-seconds must be positive"
     );
-    let mut target =
-        ControllerTarget::parse(server_endpoint, instance.unwrap_or_else(uuid::Uuid::new_v4))?;
+    let shutdown_requested = shutdown_flag()?;
     let downloaded = if arm_arguments.is_empty() {
         ensure!(
             target.endpoint.uri().scheme_str() == Some("https"),
             "Fetching arm configuration requires HTTPS"
         );
-        Some(crate::controller_setup::download_arms(
+        let downloaded = crate::controller_setup::download_arms(
             &target.endpoint,
             &target.credential,
-        )?)
+            managed.then_some(shutdown_requested.as_ref()),
+        );
+        if shutdown_requested.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        Some(downloaded?)
     } else {
         None
     };
@@ -537,7 +562,6 @@ pub(crate) fn run_configured(
     let arms = arms.as_slice();
     validate_arms(arms)?;
     validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))?;
-    let shutdown_requested = shutdown_flag()?;
     let control = Arc::new(Lease::new(LEASE));
     let uses_simulator = |arm: &ConfiguredArm| arm.config.simulator_timeouts().is_some();
     let setups_and_links = if arms.iter().any(uses_simulator) {
@@ -572,7 +596,7 @@ pub(crate) fn run_configured(
             .iter()
             .map(|setup| (setup.name.as_str(), setup.plant().pacing())),
     )?;
-    let reports = run_connected(&mut setups, &links, &target, &shutdown_requested)?;
+    let reports = run_connected(&mut setups, &links, &target, managed, &shutdown_requested)?;
     for ((setup, link), (name, report)) in setups.into_iter().zip(links).zip(&reports) {
         print_timing(name, report, setup.plant().bus_timing());
         link.close();
