@@ -2,7 +2,7 @@ import * as z from "zod";
 export const apiSchemas = z.object({
   Achieved: z
     .object({
-      joint_error_radians: z.union([z.number().gte(0), z.null()]).optional(),
+      joint_error_radians: z.union([z.number().gte(0), z.null()]),
       joint_errors_radians: z
         .union([
           z
@@ -12,39 +12,36 @@ export const apiSchemas = z.object({
             .null()
             .describe("Each joint's absolute distance from the target joints."),
         ])
-        .describe("Each joint's absolute distance from the target joints.")
-        .optional(),
+        .describe("Each joint's absolute distance from the target joints."),
       joints: z.array(z.number()),
       orientation: z
         .union([
           z
             .object({
               approach: z.array(z.number()).min(3).max(3),
-              goal: z
-                .union([
-                  z
-                    .object({
-                      approach_error_radians: z
-                        .number()
-                        .gte(0)
-                        .lte(3.141592653589793),
-                      jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
-                      jaw_yaw_reference: z
-                        .enum(["world_x", "world_y"])
-                        .describe(
-                          "The world axis jaw yaw zero is projected from.",
-                        ),
-                      orientation_error_radians: z
-                        .number()
-                        .gte(0)
-                        .lte(3.141592653589793),
-                    })
-                    .describe(
-                      "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
-                    ),
-                  z.null(),
-                ])
-                .optional(),
+              goal: z.union([
+                z
+                  .object({
+                    approach_error_radians: z
+                      .number()
+                      .gte(0)
+                      .lte(3.141592653589793),
+                    jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
+                    jaw_yaw_reference: z
+                      .enum(["world_x", "world_y"])
+                      .describe(
+                        "The world axis jaw yaw zero is projected from.",
+                      ),
+                    orientation_error_radians: z
+                      .number()
+                      .gte(0)
+                      .lte(3.141592653589793),
+                  })
+                  .describe(
+                    "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                  ),
+                z.null(),
+              ]),
               jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
               jaw_yaw_reference: z
                 .enum(["world_x", "world_y"])
@@ -58,11 +55,8 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "The tool orientation in grasp terms, against the target's when there is one.",
-        )
-        .optional(),
-      orientation_error_radians: z
-        .union([z.number().gte(0), z.null()])
-        .optional(),
+        ),
+      orientation_error_radians: z.union([z.number().gte(0), z.null()]),
       position: z
         .union([
           z
@@ -80,12 +74,9 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "The tool pose at `joints`; absent when the controller has no tool link.",
-        )
-        .optional(),
-      position_error_meters: z.union([z.number().gte(0), z.null()]).optional(),
-      quaternion: z
-        .union([z.array(z.number()).min(4).max(4), z.null()])
-        .optional(),
+        ),
+      position_error_meters: z.union([z.number().gte(0), z.null()]),
+      quaternion: z.union([z.array(z.number()).min(4).max(4), z.null()]),
       sampled_at: z.number(),
     })
     .describe("Where the arm was, measured, when a command ended."),
@@ -567,12 +558,14 @@ export const apiSchemas = z.object({
           checkpoints: z.array(
             z
               .object({
-                destination_position: z
-                  .union([z.array(z.number()).min(3).max(3), z.null()])
-                  .optional(),
-                destination_quaternion: z
-                  .union([z.array(z.number()).min(4).max(4), z.null()])
-                  .optional(),
+                destination_position: z.union([
+                  z.array(z.number()).min(3).max(3),
+                  z.null(),
+                ]),
+                destination_quaternion: z.union([
+                  z.array(z.number()).min(4).max(4),
+                  z.null(),
+                ]),
                 label: z.string(),
                 measured_joints: z.array(z.number()),
               })
@@ -585,12 +578,14 @@ export const apiSchemas = z.object({
               z
                 .object({
                   destination_joints: z.array(z.number()),
-                  destination_position: z
-                    .union([z.array(z.number()).min(3).max(3), z.null()])
-                    .optional(),
-                  destination_quaternion: z
-                    .union([z.array(z.number()).min(4).max(4), z.null()])
-                    .optional(),
+                  destination_position: z.union([
+                    z.array(z.number()).min(3).max(3),
+                    z.null(),
+                  ]),
+                  destination_quaternion: z.union([
+                    z.array(z.number()).min(4).max(4),
+                    z.null(),
+                  ]),
                   effective_motion_limits: z
                     .union([
                       z
@@ -604,78 +599,74 @@ export const apiSchemas = z.object({
                     ])
                     .describe("The effective trajectory caps at admission.")
                     .optional(),
-                  group_id: z.union([z.string(), z.null()]).optional(),
+                  group_id: z.union([z.string(), z.null()]),
                   joint_speed: z.number(),
                   kind: z.literal("move"),
-                  path_limited: z
-                    .union([
-                      z
-                        .object({ reason: z.string() })
-                        .describe(
-                          "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
-                  pose_limited: z
-                    .union([
-                      z
-                        .object({
-                          advice: z
-                            .string()
-                            .describe(
-                              "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                            ),
-                          orientation_shortfall_radians: z
-                            .number()
-                            .gte(0)
-                            .describe(
-                              "From the closest pose's orientation to the requested one.",
-                            ),
-                          position_shortfall_meters: z
-                            .number()
-                            .gte(0)
-                            .describe(
-                              "From the closest pose's tool position to the requested one.",
-                            ),
-                          reason: z
-                            .union([
-                              z
-                                .literal("at_joint_limit")
-                                .describe(
-                                  "The best pose it found has a joint at its limit, and no step improves it.",
-                                ),
-                              z
-                                .literal("stalled")
-                                .describe(
-                                  "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                ),
-                              z
-                                .literal("iteration_limit")
-                                .describe(
-                                  "It was still improving when it ran out of iterations.",
-                                ),
-                              z
-                                .literal("out_of_reach")
-                                .describe(
-                                  "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                ),
-                            ])
-                            .describe("Why a solve stopped short."),
-                          waypoint: z
-                            .number()
-                            .int()
-                            .gte(0)
-                            .describe(
-                              "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                            ),
-                        })
-                        .describe(
-                          "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                  path_limited: z.union([
+                    z
+                      .object({ reason: z.string() })
+                      .describe(
+                        "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                      ),
+                    z.null(),
+                  ]),
+                  pose_limited: z.union([
+                    z
+                      .object({
+                        advice: z
+                          .string()
+                          .describe(
+                            "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                          ),
+                        orientation_shortfall_radians: z
+                          .number()
+                          .gte(0)
+                          .describe(
+                            "From the closest pose's orientation to the requested one.",
+                          ),
+                        position_shortfall_meters: z
+                          .number()
+                          .gte(0)
+                          .describe(
+                            "From the closest pose's tool position to the requested one.",
+                          ),
+                        reason: z
+                          .union([
+                            z
+                              .literal("at_joint_limit")
+                              .describe(
+                                "The best pose it found has a joint at its limit, and no step improves it.",
+                              ),
+                            z
+                              .literal("stalled")
+                              .describe(
+                                "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                              ),
+                            z
+                              .literal("iteration_limit")
+                              .describe(
+                                "It was still improving when it ran out of iterations.",
+                              ),
+                            z
+                              .literal("out_of_reach")
+                              .describe(
+                                "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                              ),
+                          ])
+                          .describe("Why a solve stopped short."),
+                        waypoint: z
+                          .number()
+                          .int()
+                          .gte(0)
+                          .describe(
+                            "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                          ),
+                      })
+                      .describe(
+                        "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                      ),
+                    z.null(),
+                  ]),
                 })
                 .strict(),
               z
@@ -732,8 +723,7 @@ export const apiSchemas = z.object({
                     ])
                     .describe(
                       "The motion or joint stream that owns this jaw command, if any.",
-                    )
-                    .optional(),
+                    ),
                   target_angle_radians: z.number(),
                 })
                 .strict(),
@@ -774,7 +764,7 @@ export const apiSchemas = z.object({
                 .describe("Accepted and awaiting a terminal result."),
               z
                 .object({
-                  detail: z.union([z.string(), z.null()]).optional(),
+                  detail: z.union([z.string(), z.null()]),
                   finished_unix_nano: z.string().regex(/^[0-9]+$/),
                   kind: z.literal("not_started"),
                   outcome: z
@@ -786,129 +776,123 @@ export const apiSchemas = z.object({
                 .strict(),
               z
                 .object({
-                  achieved: z
-                    .union([
-                      z
-                        .object({
-                          joint_error_radians: z
-                            .union([z.number().gte(0), z.null()])
-                            .optional(),
-                          joint_errors_radians: z
-                            .union([
-                              z
-                                .array(z.number())
-                                .describe(
-                                  "Each joint's absolute distance from the target joints.",
-                                ),
-                              z
-                                .null()
-                                .describe(
-                                  "Each joint's absolute distance from the target joints.",
-                                ),
-                            ])
-                            .describe(
-                              "Each joint's absolute distance from the target joints.",
-                            )
-                            .optional(),
-                          joints: z.array(z.number()),
-                          orientation: z
-                            .union([
-                              z
-                                .object({
-                                  approach: z.array(z.number()).min(3).max(3),
-                                  goal: z
-                                    .union([
-                                      z
-                                        .object({
-                                          approach_error_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lte(3.141592653589793),
-                                          jaw_yaw_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lt(6.283185307179586),
-                                          jaw_yaw_reference: z
-                                            .enum(["world_x", "world_y"])
-                                            .describe(
-                                              "The world axis jaw yaw zero is projected from.",
-                                            ),
-                                          orientation_error_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lte(3.141592653589793),
-                                        })
+                  achieved: z.union([
+                    z
+                      .object({
+                        joint_error_radians: z.union([
+                          z.number().gte(0),
+                          z.null(),
+                        ]),
+                        joint_errors_radians: z
+                          .union([
+                            z
+                              .array(z.number())
+                              .describe(
+                                "Each joint's absolute distance from the target joints.",
+                              ),
+                            z
+                              .null()
+                              .describe(
+                                "Each joint's absolute distance from the target joints.",
+                              ),
+                          ])
+                          .describe(
+                            "Each joint's absolute distance from the target joints.",
+                          ),
+                        joints: z.array(z.number()),
+                        orientation: z
+                          .union([
+                            z
+                              .object({
+                                approach: z.array(z.number()).min(3).max(3),
+                                goal: z.union([
+                                  z
+                                    .object({
+                                      approach_error_radians: z
+                                        .number()
+                                        .gte(0)
+                                        .lte(3.141592653589793),
+                                      jaw_yaw_radians: z
+                                        .number()
+                                        .gte(0)
+                                        .lt(6.283185307179586),
+                                      jaw_yaw_reference: z
+                                        .enum(["world_x", "world_y"])
                                         .describe(
-                                          "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                          "The world axis jaw yaw zero is projected from.",
                                         ),
-                                      z.null(),
-                                    ])
-                                    .optional(),
-                                  jaw_yaw_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .lt(6.283185307179586),
-                                  jaw_yaw_reference: z
-                                    .enum(["world_x", "world_y"])
+                                      orientation_error_radians: z
+                                        .number()
+                                        .gte(0)
+                                        .lte(3.141592653589793),
+                                    })
                                     .describe(
-                                      "The world axis jaw yaw zero is projected from.",
+                                      "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                     ),
-                                  radians_from_down: z
-                                    .number()
-                                    .gte(0)
-                                    .lte(3.141592653589793),
-                                })
-                                .describe(
-                                  "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                ),
-                              z.null(),
-                            ])
-                            .describe(
-                              "The tool orientation in grasp terms, against the target's when there is one.",
-                            )
-                            .optional(),
-                          orientation_error_radians: z
-                            .union([z.number().gte(0), z.null()])
-                            .optional(),
-                          position: z
-                            .union([
-                              z
-                                .array(z.number())
-                                .min(3)
-                                .max(3)
-                                .describe(
-                                  "The tool pose at `joints`; absent when the controller has no tool link.",
-                                ),
-                              z
-                                .null()
-                                .describe(
-                                  "The tool pose at `joints`; absent when the controller has no tool link.",
-                                ),
-                            ])
-                            .describe(
-                              "The tool pose at `joints`; absent when the controller has no tool link.",
-                            )
-                            .optional(),
-                          position_error_meters: z
-                            .union([z.number().gte(0), z.null()])
-                            .optional(),
-                          quaternion: z
-                            .union([
-                              z.array(z.number()).min(4).max(4),
-                              z.null(),
-                            ])
-                            .optional(),
-                          sampled_at: z.number(),
-                        })
-                        .describe(
-                          "Where the arm was, measured, when a command ended.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                                  z.null(),
+                                ]),
+                                jaw_yaw_radians: z
+                                  .number()
+                                  .gte(0)
+                                  .lt(6.283185307179586),
+                                jaw_yaw_reference: z
+                                  .enum(["world_x", "world_y"])
+                                  .describe(
+                                    "The world axis jaw yaw zero is projected from.",
+                                  ),
+                                radians_from_down: z
+                                  .number()
+                                  .gte(0)
+                                  .lte(3.141592653589793),
+                              })
+                              .describe(
+                                "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                              ),
+                            z.null(),
+                          ])
+                          .describe(
+                            "The tool orientation in grasp terms, against the target's when there is one.",
+                          ),
+                        orientation_error_radians: z.union([
+                          z.number().gte(0),
+                          z.null(),
+                        ]),
+                        position: z
+                          .union([
+                            z
+                              .array(z.number())
+                              .min(3)
+                              .max(3)
+                              .describe(
+                                "The tool pose at `joints`; absent when the controller has no tool link.",
+                              ),
+                            z
+                              .null()
+                              .describe(
+                                "The tool pose at `joints`; absent when the controller has no tool link.",
+                              ),
+                          ])
+                          .describe(
+                            "The tool pose at `joints`; absent when the controller has no tool link.",
+                          ),
+                        position_error_meters: z.union([
+                          z.number().gte(0),
+                          z.null(),
+                        ]),
+                        quaternion: z.union([
+                          z.array(z.number()).min(4).max(4),
+                          z.null(),
+                        ]),
+                        sampled_at: z.number(),
+                      })
+                      .describe(
+                        "Where the arm was, measured, when a command ended.",
+                      ),
+                    z.null(),
+                  ]),
                   completion: z
                     .object({
-                      detail: z.union([z.string(), z.null()]).optional(),
+                      detail: z.union([z.string(), z.null()]),
                       finished_unix_nano: z.string().regex(/^[0-9]+$/),
                       gripper: z
                         .union([
@@ -939,8 +923,7 @@ export const apiSchemas = z.object({
                         ])
                         .describe(
                           "How a gripper command ended, when jaw feedback was available.",
-                        )
-                        .optional(),
+                        ),
                       outcome: z
                         .enum([
                           "completed",
@@ -964,7 +947,7 @@ export const apiSchemas = z.object({
                 .strict(),
               z
                 .object({
-                  detail: z.union([z.string(), z.null()]).optional(),
+                  detail: z.union([z.string(), z.null()]),
                   finished_unix_nano: z.string().regex(/^[0-9]+$/),
                   kind: z.literal("outcome_unknown"),
                 })
@@ -974,21 +957,19 @@ export const apiSchemas = z.object({
                 ),
             ])
             .describe("Evidence of how an accepted command ended."),
-          trace_context: z
-            .union([
-              z
-                .object({
-                  traceparent: z
-                    .string()
-                    .describe("`00-<trace id>-<parent span id>-<flags>`."),
-                  tracestate: z.union([z.string(), z.null()]).default(null),
-                })
-                .describe(
-                  "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                ),
-              z.null(),
-            ])
-            .optional(),
+          trace_context: z.union([
+            z
+              .object({
+                traceparent: z
+                  .string()
+                  .describe("`00-<trace id>-<parent span id>-<flags>`."),
+                tracestate: z.union([z.string(), z.null()]).default(null),
+              })
+              .describe(
+                "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+              ),
+            z.null(),
+          ]),
         })
         .strict()
         .describe("One command, from acceptance to its end."),
@@ -1004,447 +985,432 @@ export const apiSchemas = z.object({
     ),
   ArmState: z
     .object({
-      active_command: z
-        .union([
-          z
-            .object({
-              accepted_unix_nano: z.string().regex(/^[0-9]+$/),
-              checkpoints: z.array(
+      active_command: z.union([
+        z
+          .object({
+            accepted_unix_nano: z.string().regex(/^[0-9]+$/),
+            checkpoints: z.array(
+              z
+                .object({
+                  destination_position: z.union([
+                    z.array(z.number()).min(3).max(3),
+                    z.null(),
+                  ]),
+                  destination_quaternion: z.union([
+                    z.array(z.number()).min(4).max(4),
+                    z.null(),
+                  ]),
+                  label: z.string(),
+                  measured_joints: z.array(z.number()),
+                })
+                .describe(
+                  "Where the arm stood, as measured, when it settled at the end of a segment.",
+                ),
+            ),
+            command: z
+              .union([
                 z
                   .object({
-                    destination_position: z
-                      .union([z.array(z.number()).min(3).max(3), z.null()])
+                    destination_joints: z.array(z.number()),
+                    destination_position: z.union([
+                      z.array(z.number()).min(3).max(3),
+                      z.null(),
+                    ]),
+                    destination_quaternion: z.union([
+                      z.array(z.number()).min(4).max(4),
+                      z.null(),
+                    ]),
+                    effective_motion_limits: z
+                      .union([
+                        z
+                          .object({
+                            max_joint_acceleration: z.number(),
+                            max_joint_jerk: z.number(),
+                            max_joint_speed: z.number(),
+                          })
+                          .strict(),
+                        z.null(),
+                      ])
+                      .describe("The effective trajectory caps at admission.")
                       .optional(),
-                    destination_quaternion: z
-                      .union([z.array(z.number()).min(4).max(4), z.null()])
-                      .optional(),
-                    label: z.string(),
-                    measured_joints: z.array(z.number()),
-                  })
-                  .describe(
-                    "Where the arm stood, as measured, when it settled at the end of a segment.",
-                  ),
-              ),
-              command: z
-                .union([
-                  z
-                    .object({
-                      destination_joints: z.array(z.number()),
-                      destination_position: z
-                        .union([z.array(z.number()).min(3).max(3), z.null()])
-                        .optional(),
-                      destination_quaternion: z
-                        .union([z.array(z.number()).min(4).max(4), z.null()])
-                        .optional(),
-                      effective_motion_limits: z
-                        .union([
-                          z
-                            .object({
-                              max_joint_acceleration: z.number(),
-                              max_joint_jerk: z.number(),
-                              max_joint_speed: z.number(),
-                            })
-                            .strict(),
-                          z.null(),
-                        ])
-                        .describe("The effective trajectory caps at admission.")
-                        .optional(),
-                      group_id: z.union([z.string(), z.null()]).optional(),
-                      joint_speed: z.number(),
-                      kind: z.literal("move"),
-                      path_limited: z
-                        .union([
-                          z
-                            .object({ reason: z.string() })
-                            .describe(
-                              "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                            ),
-                          z.null(),
-                        ])
-                        .optional(),
-                      pose_limited: z
-                        .union([
-                          z
-                            .object({
-                              advice: z
-                                .string()
-                                .describe(
-                                  "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                ),
-                              orientation_shortfall_radians: z
-                                .number()
-                                .gte(0)
-                                .describe(
-                                  "From the closest pose's orientation to the requested one.",
-                                ),
-                              position_shortfall_meters: z
-                                .number()
-                                .gte(0)
-                                .describe(
-                                  "From the closest pose's tool position to the requested one.",
-                                ),
-                              reason: z
-                                .union([
-                                  z
-                                    .literal("at_joint_limit")
-                                    .describe(
-                                      "The best pose it found has a joint at its limit, and no step improves it.",
-                                    ),
-                                  z
-                                    .literal("stalled")
-                                    .describe(
-                                      "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                    ),
-                                  z
-                                    .literal("iteration_limit")
-                                    .describe(
-                                      "It was still improving when it ran out of iterations.",
-                                    ),
-                                  z
-                                    .literal("out_of_reach")
-                                    .describe(
-                                      "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                    ),
-                                ])
-                                .describe("Why a solve stopped short."),
-                              waypoint: z
-                                .number()
-                                .int()
-                                .gte(0)
-                                .describe(
-                                  "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                ),
-                            })
-                            .describe(
-                              "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                            ),
-                          z.null(),
-                        ])
-                        .optional(),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      goal_pose: z
-                        .object({
-                          position: z.array(z.number()).min(3).max(3),
-                          quaternion: z.array(z.number()).min(4).max(4),
-                        })
-                        .strict()
+                    group_id: z.union([z.string(), z.null()]),
+                    joint_speed: z.number(),
+                    kind: z.literal("move"),
+                    path_limited: z.union([
+                      z
+                        .object({ reason: z.string() })
                         .describe(
-                          "The target pose or streamed goal in the server world frame.",
+                          "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
                         ),
-                      kind: z.literal("policy_reach"),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      goal_joints: z.array(z.number()),
-                      joint_speed: z.number(),
-                      kind: z.literal("joint_stream"),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      goal_pose: z
+                      z.null(),
+                    ]),
+                    pose_limited: z.union([
+                      z
                         .object({
-                          position: z.array(z.number()).min(3).max(3),
-                          quaternion: z.array(z.number()).min(4).max(4),
-                        })
-                        .strict()
-                        .describe(
-                          "The target pose or streamed goal in the server world frame.",
-                        ),
-                      kind: z.literal("pose_stream"),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      joint_speed: z.number(),
-                      kind: z.literal("gripper"),
-                      stream_command_id: z
-                        .union([
-                          z
+                          advice: z
                             .string()
                             .describe(
-                              "The motion or joint stream that owns this jaw command, if any.",
+                              "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
                             ),
-                          z
-                            .null()
+                          orientation_shortfall_radians: z
+                            .number()
+                            .gte(0)
                             .describe(
-                              "The motion or joint stream that owns this jaw command, if any.",
+                              "From the closest pose's orientation to the requested one.",
                             ),
-                        ])
-                        .describe(
-                          "The motion or joint stream that owns this jaw command, if any.",
-                        )
-                        .optional(),
-                      target_angle_radians: z.number(),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      action: z
-                        .enum([
-                          "enable",
-                          "disable",
-                          "approve_recovery",
-                          "clear_fault",
-                          "stop",
-                          "shutdown",
-                        ])
-                        .describe(
-                          "State-changing commands with no position target.",
-                        ),
-                      kind: z.literal("control"),
-                    })
-                    .strict(),
-                ])
-                .describe(
-                  "Data specific to the command the controller accepted.",
-                ),
-              command_id: z
-                .string()
-                .describe(
-                  "Server identifier for one accepted command and its subsequent records.",
-                ),
-              label: z
-                .string()
-                .describe(
-                  "A readable description, including the originating operation's name.",
-                ),
-              phase: z
-                .union([
-                  z
-                    .object({ kind: z.literal("pending") })
-                    .strict()
-                    .describe("Accepted and awaiting a terminal result."),
-                  z
-                    .object({
-                      detail: z.union([z.string(), z.null()]).optional(),
-                      finished_unix_nano: z.string().regex(/^[0-9]+$/),
-                      kind: z.literal("not_started"),
-                      outcome: z
-                        .enum(["stopped", "failed"])
-                        .describe(
-                          "The command was stopped or failed before it started.",
-                        ),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      achieved: z
-                        .union([
-                          z
-                            .object({
-                              joint_error_radians: z
-                                .union([z.number().gte(0), z.null()])
-                                .optional(),
-                              joint_errors_radians: z
-                                .union([
-                                  z
-                                    .array(z.number())
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    ),
-                                  z
-                                    .null()
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    ),
-                                ])
-                                .describe(
-                                  "Each joint's absolute distance from the target joints.",
-                                )
-                                .optional(),
-                              joints: z.array(z.number()),
-                              orientation: z
-                                .union([
-                                  z
-                                    .object({
-                                      approach: z
-                                        .array(z.number())
-                                        .min(3)
-                                        .max(3),
-                                      goal: z
-                                        .union([
-                                          z
-                                            .object({
-                                              approach_error_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lte(3.141592653589793),
-                                              jaw_yaw_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lt(6.283185307179586),
-                                              jaw_yaw_reference: z
-                                                .enum(["world_x", "world_y"])
-                                                .describe(
-                                                  "The world axis jaw yaw zero is projected from.",
-                                                ),
-                                              orientation_error_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lte(3.141592653589793),
-                                            })
-                                            .describe(
-                                              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
-                                            ),
-                                          z.null(),
-                                        ])
-                                        .optional(),
-                                      jaw_yaw_radians: z
-                                        .number()
-                                        .gte(0)
-                                        .lt(6.283185307179586),
-                                      jaw_yaw_reference: z
-                                        .enum(["world_x", "world_y"])
-                                        .describe(
-                                          "The world axis jaw yaw zero is projected from.",
-                                        ),
-                                      radians_from_down: z
-                                        .number()
-                                        .gte(0)
-                                        .lte(3.141592653589793),
-                                    })
-                                    .describe(
-                                      "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                    ),
-                                  z.null(),
-                                ])
-                                .describe(
-                                  "The tool orientation in grasp terms, against the target's when there is one.",
-                                )
-                                .optional(),
-                              orientation_error_radians: z
-                                .union([z.number().gte(0), z.null()])
-                                .optional(),
-                              position: z
-                                .union([
-                                  z
-                                    .array(z.number())
-                                    .min(3)
-                                    .max(3)
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    ),
-                                  z
-                                    .null()
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    ),
-                                ])
-                                .describe(
-                                  "The tool pose at `joints`; absent when the controller has no tool link.",
-                                )
-                                .optional(),
-                              position_error_meters: z
-                                .union([z.number().gte(0), z.null()])
-                                .optional(),
-                              quaternion: z
-                                .union([
-                                  z.array(z.number()).min(4).max(4),
-                                  z.null(),
-                                ])
-                                .optional(),
-                              sampled_at: z.number(),
-                            })
+                          position_shortfall_meters: z
+                            .number()
+                            .gte(0)
                             .describe(
-                              "Where the arm was, measured, when a command ended.",
+                              "From the closest pose's tool position to the requested one.",
                             ),
-                          z.null(),
-                        ])
-                        .optional(),
-                      completion: z
-                        .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
-                          finished_unix_nano: z.string().regex(/^[0-9]+$/),
-                          gripper: z
+                          reason: z
                             .union([
                               z
-                                .union([
-                                  z
-                                    .object({
-                                      kind: z.literal("reached"),
-                                      measured_angle_radians: z.number(),
-                                    })
-                                    .describe(
-                                      "The jaw arrived at the angle it was asked for.",
-                                    ),
-                                  z
-                                    .object({
-                                      kind: z.literal("stopped_short"),
-                                      measured_angle_radians: z.number(),
-                                      target_angle_radians: z.number(),
-                                    })
-                                    .describe(
-                                      "The jaw stopped short of its target and stayed there: it closed on something,\nwas blocked opening, or its target was clipped to the jaw's range.",
-                                    ),
-                                ])
+                                .literal("at_joint_limit")
                                 .describe(
-                                  "How a gripper command ended, in the jaw's own angle. The controller sees where the jaw\nstopped, not what stopped it, so it cannot tell a held object from a blocked jaw.",
+                                  "The best pose it found has a joint at its limit, and no step improves it.",
+                                ),
+                              z
+                                .literal("stalled")
+                                .describe(
+                                  "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                ),
+                              z
+                                .literal("iteration_limit")
+                                .describe(
+                                  "It was still improving when it ran out of iterations.",
+                                ),
+                              z
+                                .literal("out_of_reach")
+                                .describe(
+                                  "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                ),
+                            ])
+                            .describe("Why a solve stopped short."),
+                          waypoint: z
+                            .number()
+                            .int()
+                            .gte(0)
+                            .describe(
+                              "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                            ),
+                        })
+                        .describe(
+                          "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                        ),
+                      z.null(),
+                    ]),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    goal_pose: z
+                      .object({
+                        position: z.array(z.number()).min(3).max(3),
+                        quaternion: z.array(z.number()).min(4).max(4),
+                      })
+                      .strict()
+                      .describe(
+                        "The target pose or streamed goal in the server world frame.",
+                      ),
+                    kind: z.literal("policy_reach"),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    goal_joints: z.array(z.number()),
+                    joint_speed: z.number(),
+                    kind: z.literal("joint_stream"),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    goal_pose: z
+                      .object({
+                        position: z.array(z.number()).min(3).max(3),
+                        quaternion: z.array(z.number()).min(4).max(4),
+                      })
+                      .strict()
+                      .describe(
+                        "The target pose or streamed goal in the server world frame.",
+                      ),
+                    kind: z.literal("pose_stream"),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    joint_speed: z.number(),
+                    kind: z.literal("gripper"),
+                    stream_command_id: z
+                      .union([
+                        z
+                          .string()
+                          .describe(
+                            "The motion or joint stream that owns this jaw command, if any.",
+                          ),
+                        z
+                          .null()
+                          .describe(
+                            "The motion or joint stream that owns this jaw command, if any.",
+                          ),
+                      ])
+                      .describe(
+                        "The motion or joint stream that owns this jaw command, if any.",
+                      ),
+                    target_angle_radians: z.number(),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    action: z
+                      .enum([
+                        "enable",
+                        "disable",
+                        "approve_recovery",
+                        "clear_fault",
+                        "stop",
+                        "shutdown",
+                      ])
+                      .describe(
+                        "State-changing commands with no position target.",
+                      ),
+                    kind: z.literal("control"),
+                  })
+                  .strict(),
+              ])
+              .describe(
+                "Data specific to the command the controller accepted.",
+              ),
+            command_id: z
+              .string()
+              .describe(
+                "Server identifier for one accepted command and its subsequent records.",
+              ),
+            label: z
+              .string()
+              .describe(
+                "A readable description, including the originating operation's name.",
+              ),
+            phase: z
+              .union([
+                z
+                  .object({ kind: z.literal("pending") })
+                  .strict()
+                  .describe("Accepted and awaiting a terminal result."),
+                z
+                  .object({
+                    detail: z.union([z.string(), z.null()]),
+                    finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                    kind: z.literal("not_started"),
+                    outcome: z
+                      .enum(["stopped", "failed"])
+                      .describe(
+                        "The command was stopped or failed before it started.",
+                      ),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    achieved: z.union([
+                      z
+                        .object({
+                          joint_error_radians: z.union([
+                            z.number().gte(0),
+                            z.null(),
+                          ]),
+                          joint_errors_radians: z
+                            .union([
+                              z
+                                .array(z.number())
+                                .describe(
+                                  "Each joint's absolute distance from the target joints.",
+                                ),
+                              z
+                                .null()
+                                .describe(
+                                  "Each joint's absolute distance from the target joints.",
+                                ),
+                            ])
+                            .describe(
+                              "Each joint's absolute distance from the target joints.",
+                            ),
+                          joints: z.array(z.number()),
+                          orientation: z
+                            .union([
+                              z
+                                .object({
+                                  approach: z.array(z.number()).min(3).max(3),
+                                  goal: z.union([
+                                    z
+                                      .object({
+                                        approach_error_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lte(3.141592653589793),
+                                        jaw_yaw_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lt(6.283185307179586),
+                                        jaw_yaw_reference: z
+                                          .enum(["world_x", "world_y"])
+                                          .describe(
+                                            "The world axis jaw yaw zero is projected from.",
+                                          ),
+                                        orientation_error_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lte(3.141592653589793),
+                                      })
+                                      .describe(
+                                        "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                      ),
+                                    z.null(),
+                                  ]),
+                                  jaw_yaw_radians: z
+                                    .number()
+                                    .gte(0)
+                                    .lt(6.283185307179586),
+                                  jaw_yaw_reference: z
+                                    .enum(["world_x", "world_y"])
+                                    .describe(
+                                      "The world axis jaw yaw zero is projected from.",
+                                    ),
+                                  radians_from_down: z
+                                    .number()
+                                    .gte(0)
+                                    .lte(3.141592653589793),
+                                })
+                                .describe(
+                                  "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
                                 ),
                               z.null(),
                             ])
                             .describe(
-                              "How a gripper command ended, when jaw feedback was available.",
-                            )
-                            .optional(),
-                          outcome: z
-                            .enum([
-                              "completed",
-                              "stopped",
-                              "tripped",
-                              "timed_out",
-                              "stopped_short",
-                              "superseded",
-                              "faulted",
-                              "failed",
+                              "The tool orientation in grasp terms, against the target's when there is one.",
+                            ),
+                          orientation_error_radians: z.union([
+                            z.number().gte(0),
+                            z.null(),
+                          ]),
+                          position: z
+                            .union([
+                              z
+                                .array(z.number())
+                                .min(3)
+                                .max(3)
+                                .describe(
+                                  "The tool pose at `joints`; absent when the controller has no tool link.",
+                                ),
+                              z
+                                .null()
+                                .describe(
+                                  "The tool pose at `joints`; absent when the controller has no tool link.",
+                                ),
                             ])
                             .describe(
-                              "A command outcome established by the controller.",
+                              "The tool pose at `joints`; absent when the controller has no tool link.",
                             ),
+                          position_error_meters: z.union([
+                            z.number().gte(0),
+                            z.null(),
+                          ]),
+                          quaternion: z.union([
+                            z.array(z.number()).min(4).max(4),
+                            z.null(),
+                          ]),
+                          sampled_at: z.number(),
                         })
                         .describe(
-                          "The outcome and timestamp for a command with a known end.",
+                          "Where the arm was, measured, when a command ended.",
                         ),
-                      kind: z.literal("finished"),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      detail: z.union([z.string(), z.null()]).optional(),
-                      finished_unix_nano: z.string().regex(/^[0-9]+$/),
-                      kind: z.literal("outcome_unknown"),
-                    })
-                    .strict()
-                    .describe(
-                      "Control was interrupted and the final arm position could not be confirmed.",
-                    ),
-                ])
-                .describe("Evidence of how an accepted command ended."),
-              trace_context: z
-                .union([
-                  z
-                    .object({
-                      traceparent: z
-                        .string()
-                        .describe("`00-<trace id>-<parent span id>-<flags>`."),
-                      tracestate: z.union([z.string(), z.null()]).default(null),
-                    })
-                    .describe(
-                      "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                    ),
-                  z.null(),
-                ])
-                .optional(),
-            })
-            .strict()
-            .describe("One command, from acceptance to its end."),
-          z.null(),
-        ])
-        .optional(),
+                      z.null(),
+                    ]),
+                    completion: z
+                      .object({
+                        detail: z.union([z.string(), z.null()]),
+                        finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                        gripper: z
+                          .union([
+                            z
+                              .union([
+                                z
+                                  .object({
+                                    kind: z.literal("reached"),
+                                    measured_angle_radians: z.number(),
+                                  })
+                                  .describe(
+                                    "The jaw arrived at the angle it was asked for.",
+                                  ),
+                                z
+                                  .object({
+                                    kind: z.literal("stopped_short"),
+                                    measured_angle_radians: z.number(),
+                                    target_angle_radians: z.number(),
+                                  })
+                                  .describe(
+                                    "The jaw stopped short of its target and stayed there: it closed on something,\nwas blocked opening, or its target was clipped to the jaw's range.",
+                                  ),
+                              ])
+                              .describe(
+                                "How a gripper command ended, in the jaw's own angle. The controller sees where the jaw\nstopped, not what stopped it, so it cannot tell a held object from a blocked jaw.",
+                              ),
+                            z.null(),
+                          ])
+                          .describe(
+                            "How a gripper command ended, when jaw feedback was available.",
+                          ),
+                        outcome: z
+                          .enum([
+                            "completed",
+                            "stopped",
+                            "tripped",
+                            "timed_out",
+                            "stopped_short",
+                            "superseded",
+                            "faulted",
+                            "failed",
+                          ])
+                          .describe(
+                            "A command outcome established by the controller.",
+                          ),
+                      })
+                      .describe(
+                        "The outcome and timestamp for a command with a known end.",
+                      ),
+                    kind: z.literal("finished"),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    detail: z.union([z.string(), z.null()]),
+                    finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                    kind: z.literal("outcome_unknown"),
+                  })
+                  .strict()
+                  .describe(
+                    "Control was interrupted and the final arm position could not be confirmed.",
+                  ),
+              ])
+              .describe("Evidence of how an accepted command ended."),
+            trace_context: z.union([
+              z
+                .object({
+                  traceparent: z
+                    .string()
+                    .describe("`00-<trace id>-<parent span id>-<flags>`."),
+                  tracestate: z.union([z.string(), z.null()]).default(null),
+                })
+                .describe(
+                  "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                ),
+              z.null(),
+            ]),
+          })
+          .strict()
+          .describe("One command, from acceptance to its end."),
+        z.null(),
+      ]),
       active_trip: z
         .union([
           z
@@ -1495,12 +1461,11 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "Joint setpoint sent in the latest sample, if the arm was commanded.",
-        )
-        .optional(),
+        ),
       controller: z
         .enum(["ik", "policy"])
         .describe("Which controller turns commands into motion."),
-      fault: z.union([z.string(), z.null()]).optional(),
+      fault: z.union([z.string(), z.null()]),
       fixed_joint_origins: z
         .array(
           z
@@ -1536,8 +1501,7 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "Measured jaw opening relative to the calibrated endpoints (0 closed, 1 open).\nFeedback beyond either endpoint can fall outside that range.",
-        )
-        .optional(),
+        ),
       interlocks: z
         .array(
           z
@@ -1569,447 +1533,432 @@ export const apiSchemas = z.object({
             ),
         )
         .describe("Conditions refusing motion on this arm until they clear."),
-      last_command: z
-        .union([
-          z
-            .object({
-              accepted_unix_nano: z.string().regex(/^[0-9]+$/),
-              checkpoints: z.array(
+      last_command: z.union([
+        z
+          .object({
+            accepted_unix_nano: z.string().regex(/^[0-9]+$/),
+            checkpoints: z.array(
+              z
+                .object({
+                  destination_position: z.union([
+                    z.array(z.number()).min(3).max(3),
+                    z.null(),
+                  ]),
+                  destination_quaternion: z.union([
+                    z.array(z.number()).min(4).max(4),
+                    z.null(),
+                  ]),
+                  label: z.string(),
+                  measured_joints: z.array(z.number()),
+                })
+                .describe(
+                  "Where the arm stood, as measured, when it settled at the end of a segment.",
+                ),
+            ),
+            command: z
+              .union([
                 z
                   .object({
-                    destination_position: z
-                      .union([z.array(z.number()).min(3).max(3), z.null()])
+                    destination_joints: z.array(z.number()),
+                    destination_position: z.union([
+                      z.array(z.number()).min(3).max(3),
+                      z.null(),
+                    ]),
+                    destination_quaternion: z.union([
+                      z.array(z.number()).min(4).max(4),
+                      z.null(),
+                    ]),
+                    effective_motion_limits: z
+                      .union([
+                        z
+                          .object({
+                            max_joint_acceleration: z.number(),
+                            max_joint_jerk: z.number(),
+                            max_joint_speed: z.number(),
+                          })
+                          .strict(),
+                        z.null(),
+                      ])
+                      .describe("The effective trajectory caps at admission.")
                       .optional(),
-                    destination_quaternion: z
-                      .union([z.array(z.number()).min(4).max(4), z.null()])
-                      .optional(),
-                    label: z.string(),
-                    measured_joints: z.array(z.number()),
-                  })
-                  .describe(
-                    "Where the arm stood, as measured, when it settled at the end of a segment.",
-                  ),
-              ),
-              command: z
-                .union([
-                  z
-                    .object({
-                      destination_joints: z.array(z.number()),
-                      destination_position: z
-                        .union([z.array(z.number()).min(3).max(3), z.null()])
-                        .optional(),
-                      destination_quaternion: z
-                        .union([z.array(z.number()).min(4).max(4), z.null()])
-                        .optional(),
-                      effective_motion_limits: z
-                        .union([
-                          z
-                            .object({
-                              max_joint_acceleration: z.number(),
-                              max_joint_jerk: z.number(),
-                              max_joint_speed: z.number(),
-                            })
-                            .strict(),
-                          z.null(),
-                        ])
-                        .describe("The effective trajectory caps at admission.")
-                        .optional(),
-                      group_id: z.union([z.string(), z.null()]).optional(),
-                      joint_speed: z.number(),
-                      kind: z.literal("move"),
-                      path_limited: z
-                        .union([
-                          z
-                            .object({ reason: z.string() })
-                            .describe(
-                              "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                            ),
-                          z.null(),
-                        ])
-                        .optional(),
-                      pose_limited: z
-                        .union([
-                          z
-                            .object({
-                              advice: z
-                                .string()
-                                .describe(
-                                  "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                ),
-                              orientation_shortfall_radians: z
-                                .number()
-                                .gte(0)
-                                .describe(
-                                  "From the closest pose's orientation to the requested one.",
-                                ),
-                              position_shortfall_meters: z
-                                .number()
-                                .gte(0)
-                                .describe(
-                                  "From the closest pose's tool position to the requested one.",
-                                ),
-                              reason: z
-                                .union([
-                                  z
-                                    .literal("at_joint_limit")
-                                    .describe(
-                                      "The best pose it found has a joint at its limit, and no step improves it.",
-                                    ),
-                                  z
-                                    .literal("stalled")
-                                    .describe(
-                                      "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                    ),
-                                  z
-                                    .literal("iteration_limit")
-                                    .describe(
-                                      "It was still improving when it ran out of iterations.",
-                                    ),
-                                  z
-                                    .literal("out_of_reach")
-                                    .describe(
-                                      "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                    ),
-                                ])
-                                .describe("Why a solve stopped short."),
-                              waypoint: z
-                                .number()
-                                .int()
-                                .gte(0)
-                                .describe(
-                                  "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                ),
-                            })
-                            .describe(
-                              "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                            ),
-                          z.null(),
-                        ])
-                        .optional(),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      goal_pose: z
-                        .object({
-                          position: z.array(z.number()).min(3).max(3),
-                          quaternion: z.array(z.number()).min(4).max(4),
-                        })
-                        .strict()
+                    group_id: z.union([z.string(), z.null()]),
+                    joint_speed: z.number(),
+                    kind: z.literal("move"),
+                    path_limited: z.union([
+                      z
+                        .object({ reason: z.string() })
                         .describe(
-                          "The target pose or streamed goal in the server world frame.",
+                          "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
                         ),
-                      kind: z.literal("policy_reach"),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      goal_joints: z.array(z.number()),
-                      joint_speed: z.number(),
-                      kind: z.literal("joint_stream"),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      goal_pose: z
+                      z.null(),
+                    ]),
+                    pose_limited: z.union([
+                      z
                         .object({
-                          position: z.array(z.number()).min(3).max(3),
-                          quaternion: z.array(z.number()).min(4).max(4),
-                        })
-                        .strict()
-                        .describe(
-                          "The target pose or streamed goal in the server world frame.",
-                        ),
-                      kind: z.literal("pose_stream"),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      joint_speed: z.number(),
-                      kind: z.literal("gripper"),
-                      stream_command_id: z
-                        .union([
-                          z
+                          advice: z
                             .string()
                             .describe(
-                              "The motion or joint stream that owns this jaw command, if any.",
+                              "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
                             ),
-                          z
-                            .null()
+                          orientation_shortfall_radians: z
+                            .number()
+                            .gte(0)
                             .describe(
-                              "The motion or joint stream that owns this jaw command, if any.",
+                              "From the closest pose's orientation to the requested one.",
                             ),
-                        ])
-                        .describe(
-                          "The motion or joint stream that owns this jaw command, if any.",
-                        )
-                        .optional(),
-                      target_angle_radians: z.number(),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      action: z
-                        .enum([
-                          "enable",
-                          "disable",
-                          "approve_recovery",
-                          "clear_fault",
-                          "stop",
-                          "shutdown",
-                        ])
-                        .describe(
-                          "State-changing commands with no position target.",
-                        ),
-                      kind: z.literal("control"),
-                    })
-                    .strict(),
-                ])
-                .describe(
-                  "Data specific to the command the controller accepted.",
-                ),
-              command_id: z
-                .string()
-                .describe(
-                  "Server identifier for one accepted command and its subsequent records.",
-                ),
-              label: z
-                .string()
-                .describe(
-                  "A readable description, including the originating operation's name.",
-                ),
-              phase: z
-                .union([
-                  z
-                    .object({ kind: z.literal("pending") })
-                    .strict()
-                    .describe("Accepted and awaiting a terminal result."),
-                  z
-                    .object({
-                      detail: z.union([z.string(), z.null()]).optional(),
-                      finished_unix_nano: z.string().regex(/^[0-9]+$/),
-                      kind: z.literal("not_started"),
-                      outcome: z
-                        .enum(["stopped", "failed"])
-                        .describe(
-                          "The command was stopped or failed before it started.",
-                        ),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      achieved: z
-                        .union([
-                          z
-                            .object({
-                              joint_error_radians: z
-                                .union([z.number().gte(0), z.null()])
-                                .optional(),
-                              joint_errors_radians: z
-                                .union([
-                                  z
-                                    .array(z.number())
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    ),
-                                  z
-                                    .null()
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    ),
-                                ])
-                                .describe(
-                                  "Each joint's absolute distance from the target joints.",
-                                )
-                                .optional(),
-                              joints: z.array(z.number()),
-                              orientation: z
-                                .union([
-                                  z
-                                    .object({
-                                      approach: z
-                                        .array(z.number())
-                                        .min(3)
-                                        .max(3),
-                                      goal: z
-                                        .union([
-                                          z
-                                            .object({
-                                              approach_error_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lte(3.141592653589793),
-                                              jaw_yaw_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lt(6.283185307179586),
-                                              jaw_yaw_reference: z
-                                                .enum(["world_x", "world_y"])
-                                                .describe(
-                                                  "The world axis jaw yaw zero is projected from.",
-                                                ),
-                                              orientation_error_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lte(3.141592653589793),
-                                            })
-                                            .describe(
-                                              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
-                                            ),
-                                          z.null(),
-                                        ])
-                                        .optional(),
-                                      jaw_yaw_radians: z
-                                        .number()
-                                        .gte(0)
-                                        .lt(6.283185307179586),
-                                      jaw_yaw_reference: z
-                                        .enum(["world_x", "world_y"])
-                                        .describe(
-                                          "The world axis jaw yaw zero is projected from.",
-                                        ),
-                                      radians_from_down: z
-                                        .number()
-                                        .gte(0)
-                                        .lte(3.141592653589793),
-                                    })
-                                    .describe(
-                                      "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                    ),
-                                  z.null(),
-                                ])
-                                .describe(
-                                  "The tool orientation in grasp terms, against the target's when there is one.",
-                                )
-                                .optional(),
-                              orientation_error_radians: z
-                                .union([z.number().gte(0), z.null()])
-                                .optional(),
-                              position: z
-                                .union([
-                                  z
-                                    .array(z.number())
-                                    .min(3)
-                                    .max(3)
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    ),
-                                  z
-                                    .null()
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    ),
-                                ])
-                                .describe(
-                                  "The tool pose at `joints`; absent when the controller has no tool link.",
-                                )
-                                .optional(),
-                              position_error_meters: z
-                                .union([z.number().gte(0), z.null()])
-                                .optional(),
-                              quaternion: z
-                                .union([
-                                  z.array(z.number()).min(4).max(4),
-                                  z.null(),
-                                ])
-                                .optional(),
-                              sampled_at: z.number(),
-                            })
+                          position_shortfall_meters: z
+                            .number()
+                            .gte(0)
                             .describe(
-                              "Where the arm was, measured, when a command ended.",
+                              "From the closest pose's tool position to the requested one.",
                             ),
-                          z.null(),
-                        ])
-                        .optional(),
-                      completion: z
-                        .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
-                          finished_unix_nano: z.string().regex(/^[0-9]+$/),
-                          gripper: z
+                          reason: z
                             .union([
                               z
-                                .union([
-                                  z
-                                    .object({
-                                      kind: z.literal("reached"),
-                                      measured_angle_radians: z.number(),
-                                    })
-                                    .describe(
-                                      "The jaw arrived at the angle it was asked for.",
-                                    ),
-                                  z
-                                    .object({
-                                      kind: z.literal("stopped_short"),
-                                      measured_angle_radians: z.number(),
-                                      target_angle_radians: z.number(),
-                                    })
-                                    .describe(
-                                      "The jaw stopped short of its target and stayed there: it closed on something,\nwas blocked opening, or its target was clipped to the jaw's range.",
-                                    ),
-                                ])
+                                .literal("at_joint_limit")
                                 .describe(
-                                  "How a gripper command ended, in the jaw's own angle. The controller sees where the jaw\nstopped, not what stopped it, so it cannot tell a held object from a blocked jaw.",
+                                  "The best pose it found has a joint at its limit, and no step improves it.",
+                                ),
+                              z
+                                .literal("stalled")
+                                .describe(
+                                  "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                ),
+                              z
+                                .literal("iteration_limit")
+                                .describe(
+                                  "It was still improving when it ran out of iterations.",
+                                ),
+                              z
+                                .literal("out_of_reach")
+                                .describe(
+                                  "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                ),
+                            ])
+                            .describe("Why a solve stopped short."),
+                          waypoint: z
+                            .number()
+                            .int()
+                            .gte(0)
+                            .describe(
+                              "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                            ),
+                        })
+                        .describe(
+                          "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                        ),
+                      z.null(),
+                    ]),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    goal_pose: z
+                      .object({
+                        position: z.array(z.number()).min(3).max(3),
+                        quaternion: z.array(z.number()).min(4).max(4),
+                      })
+                      .strict()
+                      .describe(
+                        "The target pose or streamed goal in the server world frame.",
+                      ),
+                    kind: z.literal("policy_reach"),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    goal_joints: z.array(z.number()),
+                    joint_speed: z.number(),
+                    kind: z.literal("joint_stream"),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    goal_pose: z
+                      .object({
+                        position: z.array(z.number()).min(3).max(3),
+                        quaternion: z.array(z.number()).min(4).max(4),
+                      })
+                      .strict()
+                      .describe(
+                        "The target pose or streamed goal in the server world frame.",
+                      ),
+                    kind: z.literal("pose_stream"),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    joint_speed: z.number(),
+                    kind: z.literal("gripper"),
+                    stream_command_id: z
+                      .union([
+                        z
+                          .string()
+                          .describe(
+                            "The motion or joint stream that owns this jaw command, if any.",
+                          ),
+                        z
+                          .null()
+                          .describe(
+                            "The motion or joint stream that owns this jaw command, if any.",
+                          ),
+                      ])
+                      .describe(
+                        "The motion or joint stream that owns this jaw command, if any.",
+                      ),
+                    target_angle_radians: z.number(),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    action: z
+                      .enum([
+                        "enable",
+                        "disable",
+                        "approve_recovery",
+                        "clear_fault",
+                        "stop",
+                        "shutdown",
+                      ])
+                      .describe(
+                        "State-changing commands with no position target.",
+                      ),
+                    kind: z.literal("control"),
+                  })
+                  .strict(),
+              ])
+              .describe(
+                "Data specific to the command the controller accepted.",
+              ),
+            command_id: z
+              .string()
+              .describe(
+                "Server identifier for one accepted command and its subsequent records.",
+              ),
+            label: z
+              .string()
+              .describe(
+                "A readable description, including the originating operation's name.",
+              ),
+            phase: z
+              .union([
+                z
+                  .object({ kind: z.literal("pending") })
+                  .strict()
+                  .describe("Accepted and awaiting a terminal result."),
+                z
+                  .object({
+                    detail: z.union([z.string(), z.null()]),
+                    finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                    kind: z.literal("not_started"),
+                    outcome: z
+                      .enum(["stopped", "failed"])
+                      .describe(
+                        "The command was stopped or failed before it started.",
+                      ),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    achieved: z.union([
+                      z
+                        .object({
+                          joint_error_radians: z.union([
+                            z.number().gte(0),
+                            z.null(),
+                          ]),
+                          joint_errors_radians: z
+                            .union([
+                              z
+                                .array(z.number())
+                                .describe(
+                                  "Each joint's absolute distance from the target joints.",
+                                ),
+                              z
+                                .null()
+                                .describe(
+                                  "Each joint's absolute distance from the target joints.",
+                                ),
+                            ])
+                            .describe(
+                              "Each joint's absolute distance from the target joints.",
+                            ),
+                          joints: z.array(z.number()),
+                          orientation: z
+                            .union([
+                              z
+                                .object({
+                                  approach: z.array(z.number()).min(3).max(3),
+                                  goal: z.union([
+                                    z
+                                      .object({
+                                        approach_error_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lte(3.141592653589793),
+                                        jaw_yaw_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lt(6.283185307179586),
+                                        jaw_yaw_reference: z
+                                          .enum(["world_x", "world_y"])
+                                          .describe(
+                                            "The world axis jaw yaw zero is projected from.",
+                                          ),
+                                        orientation_error_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lte(3.141592653589793),
+                                      })
+                                      .describe(
+                                        "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                      ),
+                                    z.null(),
+                                  ]),
+                                  jaw_yaw_radians: z
+                                    .number()
+                                    .gte(0)
+                                    .lt(6.283185307179586),
+                                  jaw_yaw_reference: z
+                                    .enum(["world_x", "world_y"])
+                                    .describe(
+                                      "The world axis jaw yaw zero is projected from.",
+                                    ),
+                                  radians_from_down: z
+                                    .number()
+                                    .gte(0)
+                                    .lte(3.141592653589793),
+                                })
+                                .describe(
+                                  "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
                                 ),
                               z.null(),
                             ])
                             .describe(
-                              "How a gripper command ended, when jaw feedback was available.",
-                            )
-                            .optional(),
-                          outcome: z
-                            .enum([
-                              "completed",
-                              "stopped",
-                              "tripped",
-                              "timed_out",
-                              "stopped_short",
-                              "superseded",
-                              "faulted",
-                              "failed",
+                              "The tool orientation in grasp terms, against the target's when there is one.",
+                            ),
+                          orientation_error_radians: z.union([
+                            z.number().gte(0),
+                            z.null(),
+                          ]),
+                          position: z
+                            .union([
+                              z
+                                .array(z.number())
+                                .min(3)
+                                .max(3)
+                                .describe(
+                                  "The tool pose at `joints`; absent when the controller has no tool link.",
+                                ),
+                              z
+                                .null()
+                                .describe(
+                                  "The tool pose at `joints`; absent when the controller has no tool link.",
+                                ),
                             ])
                             .describe(
-                              "A command outcome established by the controller.",
+                              "The tool pose at `joints`; absent when the controller has no tool link.",
                             ),
+                          position_error_meters: z.union([
+                            z.number().gte(0),
+                            z.null(),
+                          ]),
+                          quaternion: z.union([
+                            z.array(z.number()).min(4).max(4),
+                            z.null(),
+                          ]),
+                          sampled_at: z.number(),
                         })
                         .describe(
-                          "The outcome and timestamp for a command with a known end.",
+                          "Where the arm was, measured, when a command ended.",
                         ),
-                      kind: z.literal("finished"),
-                    })
-                    .strict(),
-                  z
-                    .object({
-                      detail: z.union([z.string(), z.null()]).optional(),
-                      finished_unix_nano: z.string().regex(/^[0-9]+$/),
-                      kind: z.literal("outcome_unknown"),
-                    })
-                    .strict()
-                    .describe(
-                      "Control was interrupted and the final arm position could not be confirmed.",
-                    ),
-                ])
-                .describe("Evidence of how an accepted command ended."),
-              trace_context: z
-                .union([
-                  z
-                    .object({
-                      traceparent: z
-                        .string()
-                        .describe("`00-<trace id>-<parent span id>-<flags>`."),
-                      tracestate: z.union([z.string(), z.null()]).default(null),
-                    })
-                    .describe(
-                      "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                    ),
-                  z.null(),
-                ])
-                .optional(),
-            })
-            .strict()
-            .describe("One command, from acceptance to its end."),
-          z.null(),
-        ])
-        .optional(),
+                      z.null(),
+                    ]),
+                    completion: z
+                      .object({
+                        detail: z.union([z.string(), z.null()]),
+                        finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                        gripper: z
+                          .union([
+                            z
+                              .union([
+                                z
+                                  .object({
+                                    kind: z.literal("reached"),
+                                    measured_angle_radians: z.number(),
+                                  })
+                                  .describe(
+                                    "The jaw arrived at the angle it was asked for.",
+                                  ),
+                                z
+                                  .object({
+                                    kind: z.literal("stopped_short"),
+                                    measured_angle_radians: z.number(),
+                                    target_angle_radians: z.number(),
+                                  })
+                                  .describe(
+                                    "The jaw stopped short of its target and stayed there: it closed on something,\nwas blocked opening, or its target was clipped to the jaw's range.",
+                                  ),
+                              ])
+                              .describe(
+                                "How a gripper command ended, in the jaw's own angle. The controller sees where the jaw\nstopped, not what stopped it, so it cannot tell a held object from a blocked jaw.",
+                              ),
+                            z.null(),
+                          ])
+                          .describe(
+                            "How a gripper command ended, when jaw feedback was available.",
+                          ),
+                        outcome: z
+                          .enum([
+                            "completed",
+                            "stopped",
+                            "tripped",
+                            "timed_out",
+                            "stopped_short",
+                            "superseded",
+                            "faulted",
+                            "failed",
+                          ])
+                          .describe(
+                            "A command outcome established by the controller.",
+                          ),
+                      })
+                      .describe(
+                        "The outcome and timestamp for a command with a known end.",
+                      ),
+                    kind: z.literal("finished"),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    detail: z.union([z.string(), z.null()]),
+                    finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                    kind: z.literal("outcome_unknown"),
+                  })
+                  .strict()
+                  .describe(
+                    "Control was interrupted and the final arm position could not be confirmed.",
+                  ),
+              ])
+              .describe("Evidence of how an accepted command ended."),
+            trace_context: z.union([
+              z
+                .object({
+                  traceparent: z
+                    .string()
+                    .describe("`00-<trace id>-<parent span id>-<flags>`."),
+                  tracestate: z.union([z.string(), z.null()]).default(null),
+                })
+                .describe(
+                  "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                ),
+              z.null(),
+            ]),
+          })
+          .strict()
+          .describe("One command, from acceptance to its end."),
+        z.null(),
+      ]),
       measured_joint_efforts: z
         .array(z.number())
         .describe(
@@ -2045,19 +1994,17 @@ export const apiSchemas = z.object({
             ),
         ])
         .describe("Where the arm stands."),
-      recovery_issue: z
-        .union([
-          z
-            .object({
-              detail: z.string(),
-              motors_without_torque: z.array(z.number().int().gte(0).lte(255)),
-            })
-            .describe(
-              "Why automatic recovery stopped, including motors found without torque.",
-            ),
-          z.null(),
-        ])
-        .optional(),
+      recovery_issue: z.union([
+        z
+          .object({
+            detail: z.string(),
+            motors_without_torque: z.array(z.number().int().gte(0).lte(255)),
+          })
+          .describe(
+            "Why automatic recovery stopped, including motors found without torque.",
+          ),
+        z.null(),
+      ]),
       rest_pose: z
         .union([
           z
@@ -2073,8 +2020,7 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "The pose the arm was enabled at; shutdown returns there first.",
-        )
-        .optional(),
+        ),
       revision: z
         .number()
         .int()
@@ -2086,9 +2032,8 @@ export const apiSchemas = z.object({
         .union([z.string().regex(/^[0-9]+$/), z.null()])
         .describe(
           "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
-        )
-        .optional(),
-      segment: z.union([z.string(), z.null()]).optional(),
+        ),
+      segment: z.union([z.string(), z.null()]),
       tool: z
         .union([
           z
@@ -2101,34 +2046,32 @@ export const apiSchemas = z.object({
               orientation: z
                 .object({
                   approach: z.array(z.number()).min(3).max(3),
-                  goal: z
-                    .union([
-                      z
-                        .object({
-                          approach_error_radians: z
-                            .number()
-                            .gte(0)
-                            .lte(3.141592653589793),
-                          jaw_yaw_radians: z
-                            .number()
-                            .gte(0)
-                            .lt(6.283185307179586),
-                          jaw_yaw_reference: z
-                            .enum(["world_x", "world_y"])
-                            .describe(
-                              "The world axis jaw yaw zero is projected from.",
-                            ),
-                          orientation_error_radians: z
-                            .number()
-                            .gte(0)
-                            .lte(3.141592653589793),
-                        })
-                        .describe(
-                          "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                  goal: z.union([
+                    z
+                      .object({
+                        approach_error_radians: z
+                          .number()
+                          .gte(0)
+                          .lte(3.141592653589793),
+                        jaw_yaw_radians: z
+                          .number()
+                          .gte(0)
+                          .lt(6.283185307179586),
+                        jaw_yaw_reference: z
+                          .enum(["world_x", "world_y"])
+                          .describe(
+                            "The world axis jaw yaw zero is projected from.",
+                          ),
+                        orientation_error_radians: z
+                          .number()
+                          .gte(0)
+                          .lte(3.141592653589793),
+                      })
+                      .describe(
+                        "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                      ),
+                    z.null(),
+                  ]),
                   jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
                   jaw_yaw_reference: z
                     .enum(["world_x", "world_y"])
@@ -2148,8 +2091,7 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "The tool's pose at the measured joints, its orientation in grasp terms,\nand the joint origins a viewer sketches the arm through.",
-        )
-        .optional(),
+        ),
     })
     .describe("One arm as clients see it."),
   BasePose: z
@@ -2205,12 +2147,14 @@ export const apiSchemas = z.object({
     .describe("The current lifecycle of a configured camera."),
   Checkpoint: z
     .object({
-      destination_position: z
-        .union([z.array(z.number()).min(3).max(3), z.null()])
-        .optional(),
-      destination_quaternion: z
-        .union([z.array(z.number()).min(4).max(4), z.null()])
-        .optional(),
+      destination_position: z.union([
+        z.array(z.number()).min(3).max(3),
+        z.null(),
+      ]),
+      destination_quaternion: z.union([
+        z.array(z.number()).min(4).max(4),
+        z.null(),
+      ]),
       label: z.string(),
       measured_joints: z.array(z.number()),
     })
@@ -3323,12 +3267,14 @@ export const apiSchemas = z.object({
                   checkpoints: z.array(
                     z
                       .object({
-                        destination_position: z
-                          .union([z.array(z.number()).min(3).max(3), z.null()])
-                          .optional(),
-                        destination_quaternion: z
-                          .union([z.array(z.number()).min(4).max(4), z.null()])
-                          .optional(),
+                        destination_position: z.union([
+                          z.array(z.number()).min(3).max(3),
+                          z.null(),
+                        ]),
+                        destination_quaternion: z.union([
+                          z.array(z.number()).min(4).max(4),
+                          z.null(),
+                        ]),
                         label: z.string(),
                         measured_joints: z.array(z.number()),
                       })
@@ -3341,18 +3287,14 @@ export const apiSchemas = z.object({
                       z
                         .object({
                           destination_joints: z.array(z.number()),
-                          destination_position: z
-                            .union([
-                              z.array(z.number()).min(3).max(3),
-                              z.null(),
-                            ])
-                            .optional(),
-                          destination_quaternion: z
-                            .union([
-                              z.array(z.number()).min(4).max(4),
-                              z.null(),
-                            ])
-                            .optional(),
+                          destination_position: z.union([
+                            z.array(z.number()).min(3).max(3),
+                            z.null(),
+                          ]),
+                          destination_quaternion: z.union([
+                            z.array(z.number()).min(4).max(4),
+                            z.null(),
+                          ]),
                           effective_motion_limits: z
                             .union([
                               z
@@ -3368,78 +3310,74 @@ export const apiSchemas = z.object({
                               "The effective trajectory caps at admission.",
                             )
                             .optional(),
-                          group_id: z.union([z.string(), z.null()]).optional(),
+                          group_id: z.union([z.string(), z.null()]),
                           joint_speed: z.number(),
                           kind: z.literal("move"),
-                          path_limited: z
-                            .union([
-                              z
-                                .object({ reason: z.string() })
-                                .describe(
-                                  "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
-                          pose_limited: z
-                            .union([
-                              z
-                                .object({
-                                  advice: z
-                                    .string()
-                                    .describe(
-                                      "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                    ),
-                                  orientation_shortfall_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's orientation to the requested one.",
-                                    ),
-                                  position_shortfall_meters: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's tool position to the requested one.",
-                                    ),
-                                  reason: z
-                                    .union([
-                                      z
-                                        .literal("at_joint_limit")
-                                        .describe(
-                                          "The best pose it found has a joint at its limit, and no step improves it.",
-                                        ),
-                                      z
-                                        .literal("stalled")
-                                        .describe(
-                                          "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                        ),
-                                      z
-                                        .literal("iteration_limit")
-                                        .describe(
-                                          "It was still improving when it ran out of iterations.",
-                                        ),
-                                      z
-                                        .literal("out_of_reach")
-                                        .describe(
-                                          "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                        ),
-                                    ])
-                                    .describe("Why a solve stopped short."),
-                                  waypoint: z
-                                    .number()
-                                    .int()
-                                    .gte(0)
-                                    .describe(
-                                      "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                    ),
-                                })
-                                .describe(
-                                  "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                          path_limited: z.union([
+                            z
+                              .object({ reason: z.string() })
+                              .describe(
+                                "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
+                          pose_limited: z.union([
+                            z
+                              .object({
+                                advice: z
+                                  .string()
+                                  .describe(
+                                    "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                                  ),
+                                orientation_shortfall_radians: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's orientation to the requested one.",
+                                  ),
+                                position_shortfall_meters: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's tool position to the requested one.",
+                                  ),
+                                reason: z
+                                  .union([
+                                    z
+                                      .literal("at_joint_limit")
+                                      .describe(
+                                        "The best pose it found has a joint at its limit, and no step improves it.",
+                                      ),
+                                    z
+                                      .literal("stalled")
+                                      .describe(
+                                        "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                      ),
+                                    z
+                                      .literal("iteration_limit")
+                                      .describe(
+                                        "It was still improving when it ran out of iterations.",
+                                      ),
+                                    z
+                                      .literal("out_of_reach")
+                                      .describe(
+                                        "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                      ),
+                                  ])
+                                  .describe("Why a solve stopped short."),
+                                waypoint: z
+                                  .number()
+                                  .int()
+                                  .gte(0)
+                                  .describe(
+                                    "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                  ),
+                              })
+                              .describe(
+                                "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
                         })
                         .strict(),
                       z
@@ -3496,8 +3434,7 @@ export const apiSchemas = z.object({
                             ])
                             .describe(
                               "The motion or joint stream that owns this jaw command, if any.",
-                            )
-                            .optional(),
+                            ),
                           target_angle_radians: z.number(),
                         })
                         .strict(),
@@ -3540,7 +3477,7 @@ export const apiSchemas = z.object({
                         .describe("Accepted and awaiting a terminal result."),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("not_started"),
                           outcome: z
@@ -3552,137 +3489,126 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          achieved: z
-                            .union([
-                              z
-                                .object({
-                                  joint_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  joint_errors_radians: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    )
-                                    .optional(),
-                                  joints: z.array(z.number()),
-                                  orientation: z
-                                    .union([
-                                      z
-                                        .object({
-                                          approach: z
-                                            .array(z.number())
-                                            .min(3)
-                                            .max(3),
-                                          goal: z
-                                            .union([
-                                              z
-                                                .object({
-                                                  approach_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                  jaw_yaw_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lt(6.283185307179586),
-                                                  jaw_yaw_reference: z
-                                                    .enum([
-                                                      "world_x",
-                                                      "world_y",
-                                                    ])
-                                                    .describe(
-                                                      "The world axis jaw yaw zero is projected from.",
-                                                    ),
-                                                  orientation_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                })
+                          achieved: z.union([
+                            z
+                              .object({
+                                joint_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                joint_errors_radians: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "Each joint's absolute distance from the target joints.",
+                                  ),
+                                joints: z.array(z.number()),
+                                orientation: z
+                                  .union([
+                                    z
+                                      .object({
+                                        approach: z
+                                          .array(z.number())
+                                          .min(3)
+                                          .max(3),
+                                        goal: z.union([
+                                          z
+                                            .object({
+                                              approach_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                              jaw_yaw_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lt(6.283185307179586),
+                                              jaw_yaw_reference: z
+                                                .enum(["world_x", "world_y"])
                                                 .describe(
-                                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                                  "The world axis jaw yaw zero is projected from.",
                                                 ),
-                                              z.null(),
-                                            ])
-                                            .optional(),
-                                          jaw_yaw_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lt(6.283185307179586),
-                                          jaw_yaw_reference: z
-                                            .enum(["world_x", "world_y"])
+                                              orientation_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                            })
                                             .describe(
-                                              "The world axis jaw yaw zero is projected from.",
+                                              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                             ),
-                                          radians_from_down: z
-                                            .number()
-                                            .gte(0)
-                                            .lte(3.141592653589793),
-                                        })
-                                        .describe(
-                                          "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                        ),
-                                      z.null(),
-                                    ])
-                                    .describe(
-                                      "The tool orientation in grasp terms, against the target's when there is one.",
-                                    )
-                                    .optional(),
-                                  orientation_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  position: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .min(3)
-                                        .max(3)
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    )
-                                    .optional(),
-                                  position_error_meters: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  quaternion: z
-                                    .union([
-                                      z.array(z.number()).min(4).max(4),
-                                      z.null(),
-                                    ])
-                                    .optional(),
-                                  sampled_at: z.number(),
-                                })
-                                .describe(
-                                  "Where the arm was, measured, when a command ended.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                                          z.null(),
+                                        ]),
+                                        jaw_yaw_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lt(6.283185307179586),
+                                        jaw_yaw_reference: z
+                                          .enum(["world_x", "world_y"])
+                                          .describe(
+                                            "The world axis jaw yaw zero is projected from.",
+                                          ),
+                                        radians_from_down: z
+                                          .number()
+                                          .gte(0)
+                                          .lte(3.141592653589793),
+                                      })
+                                      .describe(
+                                        "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                                      ),
+                                    z.null(),
+                                  ])
+                                  .describe(
+                                    "The tool orientation in grasp terms, against the target's when there is one.",
+                                  ),
+                                orientation_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                position: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .min(3)
+                                      .max(3)
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "The tool pose at `joints`; absent when the controller has no tool link.",
+                                  ),
+                                position_error_meters: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                quaternion: z.union([
+                                  z.array(z.number()).min(4).max(4),
+                                  z.null(),
+                                ]),
+                                sampled_at: z.number(),
+                              })
+                              .describe(
+                                "Where the arm was, measured, when a command ended.",
+                              ),
+                            z.null(),
+                          ]),
                           completion: z
                             .object({
-                              detail: z
-                                .union([z.string(), z.null()])
-                                .optional(),
+                              detail: z.union([z.string(), z.null()]),
                               finished_unix_nano: z.string().regex(/^[0-9]+$/),
                               gripper: z
                                 .union([
@@ -3713,8 +3639,7 @@ export const apiSchemas = z.object({
                                 ])
                                 .describe(
                                   "How a gripper command ended, when jaw feedback was available.",
-                                )
-                                .optional(),
+                                ),
                               outcome: z
                                 .enum([
                                   "completed",
@@ -3738,7 +3663,7 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("outcome_unknown"),
                         })
@@ -3748,25 +3673,23 @@ export const apiSchemas = z.object({
                         ),
                     ])
                     .describe("Evidence of how an accepted command ended."),
-                  trace_context: z
-                    .union([
-                      z
-                        .object({
-                          traceparent: z
-                            .string()
-                            .describe(
-                              "`00-<trace id>-<parent span id>-<flags>`.",
-                            ),
-                          tracestate: z
-                            .union([z.string(), z.null()])
-                            .default(null),
-                        })
-                        .describe(
-                          "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                  trace_context: z.union([
+                    z
+                      .object({
+                        traceparent: z
+                          .string()
+                          .describe(
+                            "`00-<trace id>-<parent span id>-<flags>`.",
+                          ),
+                        tracestate: z
+                          .union([z.string(), z.null()])
+                          .default(null),
+                      })
+                      .describe(
+                        "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                      ),
+                    z.null(),
+                  ]),
                 })
                 .strict()
                 .describe("One command, from acceptance to its end."),
@@ -3805,7 +3728,7 @@ export const apiSchemas = z.object({
     ),
   CommandCompletion: z
     .object({
-      detail: z.union([z.string(), z.null()]).optional(),
+      detail: z.union([z.string(), z.null()]),
       finished_unix_nano: z.string().regex(/^[0-9]+$/),
       gripper: z
         .union([
@@ -3834,8 +3757,7 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "How a gripper command ended, when jaw feedback was available.",
-        )
-        .optional(),
+        ),
       outcome: z
         .enum([
           "completed",
@@ -3871,7 +3793,7 @@ export const apiSchemas = z.object({
         .describe("Accepted and awaiting a terminal result."),
       z
         .object({
-          detail: z.union([z.string(), z.null()]).optional(),
+          detail: z.union([z.string(), z.null()]),
           finished_unix_nano: z.string().regex(/^[0-9]+$/),
           kind: z.literal("not_started"),
           outcome: z
@@ -3881,124 +3803,115 @@ export const apiSchemas = z.object({
         .strict(),
       z
         .object({
-          achieved: z
-            .union([
-              z
-                .object({
-                  joint_error_radians: z
-                    .union([z.number().gte(0), z.null()])
-                    .optional(),
-                  joint_errors_radians: z
-                    .union([
-                      z
-                        .array(z.number())
-                        .describe(
-                          "Each joint's absolute distance from the target joints.",
-                        ),
-                      z
-                        .null()
-                        .describe(
-                          "Each joint's absolute distance from the target joints.",
-                        ),
-                    ])
-                    .describe(
-                      "Each joint's absolute distance from the target joints.",
-                    )
-                    .optional(),
-                  joints: z.array(z.number()),
-                  orientation: z
-                    .union([
-                      z
-                        .object({
-                          approach: z.array(z.number()).min(3).max(3),
-                          goal: z
-                            .union([
-                              z
-                                .object({
-                                  approach_error_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .lte(3.141592653589793),
-                                  jaw_yaw_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .lt(6.283185307179586),
-                                  jaw_yaw_reference: z
-                                    .enum(["world_x", "world_y"])
-                                    .describe(
-                                      "The world axis jaw yaw zero is projected from.",
-                                    ),
-                                  orientation_error_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .lte(3.141592653589793),
-                                })
+          achieved: z.union([
+            z
+              .object({
+                joint_error_radians: z.union([z.number().gte(0), z.null()]),
+                joint_errors_radians: z
+                  .union([
+                    z
+                      .array(z.number())
+                      .describe(
+                        "Each joint's absolute distance from the target joints.",
+                      ),
+                    z
+                      .null()
+                      .describe(
+                        "Each joint's absolute distance from the target joints.",
+                      ),
+                  ])
+                  .describe(
+                    "Each joint's absolute distance from the target joints.",
+                  ),
+                joints: z.array(z.number()),
+                orientation: z
+                  .union([
+                    z
+                      .object({
+                        approach: z.array(z.number()).min(3).max(3),
+                        goal: z.union([
+                          z
+                            .object({
+                              approach_error_radians: z
+                                .number()
+                                .gte(0)
+                                .lte(3.141592653589793),
+                              jaw_yaw_radians: z
+                                .number()
+                                .gte(0)
+                                .lt(6.283185307179586),
+                              jaw_yaw_reference: z
+                                .enum(["world_x", "world_y"])
                                 .describe(
-                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                  "The world axis jaw yaw zero is projected from.",
                                 ),
-                              z.null(),
-                            ])
-                            .optional(),
-                          jaw_yaw_radians: z
-                            .number()
-                            .gte(0)
-                            .lt(6.283185307179586),
-                          jaw_yaw_reference: z
-                            .enum(["world_x", "world_y"])
+                              orientation_error_radians: z
+                                .number()
+                                .gte(0)
+                                .lte(3.141592653589793),
+                            })
                             .describe(
-                              "The world axis jaw yaw zero is projected from.",
+                              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                             ),
-                          radians_from_down: z
-                            .number()
-                            .gte(0)
-                            .lte(3.141592653589793),
-                        })
-                        .describe(
-                          "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                        ),
-                      z.null(),
-                    ])
-                    .describe(
-                      "The tool orientation in grasp terms, against the target's when there is one.",
-                    )
-                    .optional(),
-                  orientation_error_radians: z
-                    .union([z.number().gte(0), z.null()])
-                    .optional(),
-                  position: z
-                    .union([
-                      z
-                        .array(z.number())
-                        .min(3)
-                        .max(3)
-                        .describe(
-                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                        ),
-                      z
-                        .null()
-                        .describe(
-                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                        ),
-                    ])
-                    .describe(
-                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                    )
-                    .optional(),
-                  position_error_meters: z
-                    .union([z.number().gte(0), z.null()])
-                    .optional(),
-                  quaternion: z
-                    .union([z.array(z.number()).min(4).max(4), z.null()])
-                    .optional(),
-                  sampled_at: z.number(),
-                })
-                .describe("Where the arm was, measured, when a command ended."),
-              z.null(),
-            ])
-            .optional(),
+                          z.null(),
+                        ]),
+                        jaw_yaw_radians: z
+                          .number()
+                          .gte(0)
+                          .lt(6.283185307179586),
+                        jaw_yaw_reference: z
+                          .enum(["world_x", "world_y"])
+                          .describe(
+                            "The world axis jaw yaw zero is projected from.",
+                          ),
+                        radians_from_down: z
+                          .number()
+                          .gte(0)
+                          .lte(3.141592653589793),
+                      })
+                      .describe(
+                        "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                      ),
+                    z.null(),
+                  ])
+                  .describe(
+                    "The tool orientation in grasp terms, against the target's when there is one.",
+                  ),
+                orientation_error_radians: z.union([
+                  z.number().gte(0),
+                  z.null(),
+                ]),
+                position: z
+                  .union([
+                    z
+                      .array(z.number())
+                      .min(3)
+                      .max(3)
+                      .describe(
+                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                      ),
+                    z
+                      .null()
+                      .describe(
+                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                      ),
+                  ])
+                  .describe(
+                    "The tool pose at `joints`; absent when the controller has no tool link.",
+                  ),
+                position_error_meters: z.union([z.number().gte(0), z.null()]),
+                quaternion: z.union([
+                  z.array(z.number()).min(4).max(4),
+                  z.null(),
+                ]),
+                sampled_at: z.number(),
+              })
+              .describe("Where the arm was, measured, when a command ended."),
+            z.null(),
+          ]),
           completion: z
             .object({
-              detail: z.union([z.string(), z.null()]).optional(),
+              detail: z.union([z.string(), z.null()]),
               finished_unix_nano: z.string().regex(/^[0-9]+$/),
               gripper: z
                 .union([
@@ -4029,8 +3942,7 @@ export const apiSchemas = z.object({
                 ])
                 .describe(
                   "How a gripper command ended, when jaw feedback was available.",
-                )
-                .optional(),
+                ),
               outcome: z
                 .enum([
                   "completed",
@@ -4052,7 +3964,7 @@ export const apiSchemas = z.object({
         .strict(),
       z
         .object({
-          detail: z.union([z.string(), z.null()]).optional(),
+          detail: z.union([z.string(), z.null()]),
           finished_unix_nano: z.string().regex(/^[0-9]+$/),
           kind: z.literal("outcome_unknown"),
         })
@@ -7266,8 +7178,7 @@ export const apiSchemas = z.object({
                 .describe("The command being carried out, when one is."),
               z.null().describe("The command being carried out, when one is."),
             ])
-            .describe("The command being carried out, when one is.")
-            .optional(),
+            .describe("The command being carried out, when one is."),
           active_trip: z
             .union([
               z
@@ -7298,8 +7209,7 @@ export const apiSchemas = z.object({
                   "Joint setpoint successfully sent this cycle, if any.",
                 ),
             ])
-            .describe("Joint setpoint successfully sent this cycle, if any.")
-            .optional(),
+            .describe("Joint setpoint successfully sent this cycle, if any."),
           cycle: z.number().int().gte(0),
           cycle_seconds: z.number(),
           efforts: z
@@ -7322,9 +7232,8 @@ export const apiSchemas = z.object({
             ])
             .describe(
               "A fault the hardware reports this cycle, tripped or not.",
-            )
-            .optional(),
-          gripper_angle: z.union([z.number(), z.null()]).optional(),
+            ),
+          gripper_angle: z.union([z.number(), z.null()]),
           hold_pose: z
             .union([
               z
@@ -7340,8 +7249,7 @@ export const apiSchemas = z.object({
             ])
             .describe(
               "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-            )
-            .optional(),
+            ),
           mode: z
             .union([
               z
@@ -7369,21 +7277,19 @@ export const apiSchemas = z.object({
             ])
             .describe("Where the arm stands."),
           positions: z.array(z.number()),
-          recovery_issue: z
-            .union([
-              z
-                .object({
-                  detail: z.string(),
-                  motors_without_torque: z.array(
-                    z.number().int().gte(0).lte(255),
-                  ),
-                })
-                .describe(
-                  "Why automatic recovery stopped, including motors found without torque.",
+          recovery_issue: z.union([
+            z
+              .object({
+                detail: z.string(),
+                motors_without_torque: z.array(
+                  z.number().int().gte(0).lte(255),
                 ),
-              z.null(),
-            ])
-            .optional(),
+              })
+              .describe(
+                "Why automatic recovery stopped, including motors found without torque.",
+              ),
+            z.null(),
+          ]),
           rest_pose: z
             .union([
               z
@@ -7399,8 +7305,7 @@ export const apiSchemas = z.object({
             ])
             .describe(
               "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-            )
-            .optional(),
+            ),
           segment: z
             .union([
               z
@@ -7410,8 +7315,7 @@ export const apiSchemas = z.object({
                 .null()
                 .describe("The segment of the active motion being followed."),
             ])
-            .describe("The segment of the active motion being followed.")
-            .optional(),
+            .describe("The segment of the active motion being followed."),
           temperatures_celsius: z
             .array(z.number())
             .describe(
@@ -7430,7 +7334,7 @@ export const apiSchemas = z.object({
         ),
       z
         .object({
-          fault: z.union([z.string(), z.null()]).optional(),
+          fault: z.union([z.string(), z.null()]),
           kind: z.literal("snapshot"),
           log: z
             .array(
@@ -7460,8 +7364,7 @@ export const apiSchemas = z.object({
                     ])
                     .describe(
                       "Present on log events only; numbers rise by one with no gaps.",
-                    )
-                    .optional(),
+                    ),
                 })
                 .describe(
                   "One line from the controller: a sequenced log event or an unsequenced feedback frame.",
@@ -7502,12 +7405,14 @@ export const apiSchemas = z.object({
                   checkpoints: z.array(
                     z
                       .object({
-                        destination_position: z
-                          .union([z.array(z.number()).min(3).max(3), z.null()])
-                          .optional(),
-                        destination_quaternion: z
-                          .union([z.array(z.number()).min(4).max(4), z.null()])
-                          .optional(),
+                        destination_position: z.union([
+                          z.array(z.number()).min(3).max(3),
+                          z.null(),
+                        ]),
+                        destination_quaternion: z.union([
+                          z.array(z.number()).min(4).max(4),
+                          z.null(),
+                        ]),
                         label: z.string(),
                         measured_joints: z.array(z.number()),
                       })
@@ -7520,18 +7425,14 @@ export const apiSchemas = z.object({
                       z
                         .object({
                           destination_joints: z.array(z.number()),
-                          destination_position: z
-                            .union([
-                              z.array(z.number()).min(3).max(3),
-                              z.null(),
-                            ])
-                            .optional(),
-                          destination_quaternion: z
-                            .union([
-                              z.array(z.number()).min(4).max(4),
-                              z.null(),
-                            ])
-                            .optional(),
+                          destination_position: z.union([
+                            z.array(z.number()).min(3).max(3),
+                            z.null(),
+                          ]),
+                          destination_quaternion: z.union([
+                            z.array(z.number()).min(4).max(4),
+                            z.null(),
+                          ]),
                           effective_motion_limits: z
                             .union([
                               z
@@ -7547,78 +7448,74 @@ export const apiSchemas = z.object({
                               "The effective trajectory caps at admission.",
                             )
                             .optional(),
-                          group_id: z.union([z.string(), z.null()]).optional(),
+                          group_id: z.union([z.string(), z.null()]),
                           joint_speed: z.number(),
                           kind: z.literal("move"),
-                          path_limited: z
-                            .union([
-                              z
-                                .object({ reason: z.string() })
-                                .describe(
-                                  "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
-                          pose_limited: z
-                            .union([
-                              z
-                                .object({
-                                  advice: z
-                                    .string()
-                                    .describe(
-                                      "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                    ),
-                                  orientation_shortfall_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's orientation to the requested one.",
-                                    ),
-                                  position_shortfall_meters: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's tool position to the requested one.",
-                                    ),
-                                  reason: z
-                                    .union([
-                                      z
-                                        .literal("at_joint_limit")
-                                        .describe(
-                                          "The best pose it found has a joint at its limit, and no step improves it.",
-                                        ),
-                                      z
-                                        .literal("stalled")
-                                        .describe(
-                                          "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                        ),
-                                      z
-                                        .literal("iteration_limit")
-                                        .describe(
-                                          "It was still improving when it ran out of iterations.",
-                                        ),
-                                      z
-                                        .literal("out_of_reach")
-                                        .describe(
-                                          "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                        ),
-                                    ])
-                                    .describe("Why a solve stopped short."),
-                                  waypoint: z
-                                    .number()
-                                    .int()
-                                    .gte(0)
-                                    .describe(
-                                      "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                    ),
-                                })
-                                .describe(
-                                  "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                          path_limited: z.union([
+                            z
+                              .object({ reason: z.string() })
+                              .describe(
+                                "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
+                          pose_limited: z.union([
+                            z
+                              .object({
+                                advice: z
+                                  .string()
+                                  .describe(
+                                    "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                                  ),
+                                orientation_shortfall_radians: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's orientation to the requested one.",
+                                  ),
+                                position_shortfall_meters: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's tool position to the requested one.",
+                                  ),
+                                reason: z
+                                  .union([
+                                    z
+                                      .literal("at_joint_limit")
+                                      .describe(
+                                        "The best pose it found has a joint at its limit, and no step improves it.",
+                                      ),
+                                    z
+                                      .literal("stalled")
+                                      .describe(
+                                        "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                      ),
+                                    z
+                                      .literal("iteration_limit")
+                                      .describe(
+                                        "It was still improving when it ran out of iterations.",
+                                      ),
+                                    z
+                                      .literal("out_of_reach")
+                                      .describe(
+                                        "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                      ),
+                                  ])
+                                  .describe("Why a solve stopped short."),
+                                waypoint: z
+                                  .number()
+                                  .int()
+                                  .gte(0)
+                                  .describe(
+                                    "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                  ),
+                              })
+                              .describe(
+                                "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
                         })
                         .strict(),
                       z
@@ -7675,8 +7572,7 @@ export const apiSchemas = z.object({
                             ])
                             .describe(
                               "The motion or joint stream that owns this jaw command, if any.",
-                            )
-                            .optional(),
+                            ),
                           target_angle_radians: z.number(),
                         })
                         .strict(),
@@ -7719,7 +7615,7 @@ export const apiSchemas = z.object({
                         .describe("Accepted and awaiting a terminal result."),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("not_started"),
                           outcome: z
@@ -7731,137 +7627,126 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          achieved: z
-                            .union([
-                              z
-                                .object({
-                                  joint_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  joint_errors_radians: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    )
-                                    .optional(),
-                                  joints: z.array(z.number()),
-                                  orientation: z
-                                    .union([
-                                      z
-                                        .object({
-                                          approach: z
-                                            .array(z.number())
-                                            .min(3)
-                                            .max(3),
-                                          goal: z
-                                            .union([
-                                              z
-                                                .object({
-                                                  approach_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                  jaw_yaw_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lt(6.283185307179586),
-                                                  jaw_yaw_reference: z
-                                                    .enum([
-                                                      "world_x",
-                                                      "world_y",
-                                                    ])
-                                                    .describe(
-                                                      "The world axis jaw yaw zero is projected from.",
-                                                    ),
-                                                  orientation_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                })
+                          achieved: z.union([
+                            z
+                              .object({
+                                joint_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                joint_errors_radians: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "Each joint's absolute distance from the target joints.",
+                                  ),
+                                joints: z.array(z.number()),
+                                orientation: z
+                                  .union([
+                                    z
+                                      .object({
+                                        approach: z
+                                          .array(z.number())
+                                          .min(3)
+                                          .max(3),
+                                        goal: z.union([
+                                          z
+                                            .object({
+                                              approach_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                              jaw_yaw_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lt(6.283185307179586),
+                                              jaw_yaw_reference: z
+                                                .enum(["world_x", "world_y"])
                                                 .describe(
-                                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                                  "The world axis jaw yaw zero is projected from.",
                                                 ),
-                                              z.null(),
-                                            ])
-                                            .optional(),
-                                          jaw_yaw_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lt(6.283185307179586),
-                                          jaw_yaw_reference: z
-                                            .enum(["world_x", "world_y"])
+                                              orientation_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                            })
                                             .describe(
-                                              "The world axis jaw yaw zero is projected from.",
+                                              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                             ),
-                                          radians_from_down: z
-                                            .number()
-                                            .gte(0)
-                                            .lte(3.141592653589793),
-                                        })
-                                        .describe(
-                                          "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                        ),
-                                      z.null(),
-                                    ])
-                                    .describe(
-                                      "The tool orientation in grasp terms, against the target's when there is one.",
-                                    )
-                                    .optional(),
-                                  orientation_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  position: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .min(3)
-                                        .max(3)
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    )
-                                    .optional(),
-                                  position_error_meters: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  quaternion: z
-                                    .union([
-                                      z.array(z.number()).min(4).max(4),
-                                      z.null(),
-                                    ])
-                                    .optional(),
-                                  sampled_at: z.number(),
-                                })
-                                .describe(
-                                  "Where the arm was, measured, when a command ended.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                                          z.null(),
+                                        ]),
+                                        jaw_yaw_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lt(6.283185307179586),
+                                        jaw_yaw_reference: z
+                                          .enum(["world_x", "world_y"])
+                                          .describe(
+                                            "The world axis jaw yaw zero is projected from.",
+                                          ),
+                                        radians_from_down: z
+                                          .number()
+                                          .gte(0)
+                                          .lte(3.141592653589793),
+                                      })
+                                      .describe(
+                                        "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                                      ),
+                                    z.null(),
+                                  ])
+                                  .describe(
+                                    "The tool orientation in grasp terms, against the target's when there is one.",
+                                  ),
+                                orientation_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                position: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .min(3)
+                                      .max(3)
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "The tool pose at `joints`; absent when the controller has no tool link.",
+                                  ),
+                                position_error_meters: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                quaternion: z.union([
+                                  z.array(z.number()).min(4).max(4),
+                                  z.null(),
+                                ]),
+                                sampled_at: z.number(),
+                              })
+                              .describe(
+                                "Where the arm was, measured, when a command ended.",
+                              ),
+                            z.null(),
+                          ]),
                           completion: z
                             .object({
-                              detail: z
-                                .union([z.string(), z.null()])
-                                .optional(),
+                              detail: z.union([z.string(), z.null()]),
                               finished_unix_nano: z.string().regex(/^[0-9]+$/),
                               gripper: z
                                 .union([
@@ -7892,8 +7777,7 @@ export const apiSchemas = z.object({
                                 ])
                                 .describe(
                                   "How a gripper command ended, when jaw feedback was available.",
-                                )
-                                .optional(),
+                                ),
                               outcome: z
                                 .enum([
                                   "completed",
@@ -7917,7 +7801,7 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("outcome_unknown"),
                         })
@@ -7927,25 +7811,23 @@ export const apiSchemas = z.object({
                         ),
                     ])
                     .describe("Evidence of how an accepted command ended."),
-                  trace_context: z
-                    .union([
-                      z
-                        .object({
-                          traceparent: z
-                            .string()
-                            .describe(
-                              "`00-<trace id>-<parent span id>-<flags>`.",
-                            ),
-                          tracestate: z
-                            .union([z.string(), z.null()])
-                            .default(null),
-                        })
-                        .describe(
-                          "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                  trace_context: z.union([
+                    z
+                      .object({
+                        traceparent: z
+                          .string()
+                          .describe(
+                            "`00-<trace id>-<parent span id>-<flags>`.",
+                          ),
+                        tracestate: z
+                          .union([z.string(), z.null()])
+                          .default(null),
+                      })
+                      .describe(
+                        "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                      ),
+                    z.null(),
+                  ]),
                 })
                 .strict()
                 .describe("One command, from acceptance to its end."),
@@ -7953,197 +7835,181 @@ export const apiSchemas = z.object({
             .describe(
               "The commands the arm still remembers, oldest first, as they stand.",
             ),
-          sample: z
-            .union([
-              z
-                .object({
-                  active_command: z
-                    .union([
-                      z
-                        .string()
-                        .describe(
-                          "The command being carried out, when one is.",
-                        ),
-                      z
-                        .null()
-                        .describe(
-                          "The command being carried out, when one is.",
-                        ),
-                    ])
-                    .describe("The command being carried out, when one is.")
-                    .optional(),
-                  active_trip: z
-                    .union([
-                      z
-                        .string()
-                        .describe(
-                          "The protective check currently preventing new motion, if any.",
-                        ),
-                      z
-                        .null()
-                        .describe(
-                          "The protective check currently preventing new motion, if any.",
-                        ),
-                    ])
+          sample: z.union([
+            z
+              .object({
+                active_command: z
+                  .union([
+                    z
+                      .string()
+                      .describe("The command being carried out, when one is."),
+                    z
+                      .null()
+                      .describe("The command being carried out, when one is."),
+                  ])
+                  .describe("The command being carried out, when one is."),
+                active_trip: z
+                  .union([
+                    z
+                      .string()
+                      .describe(
+                        "The protective check currently preventing new motion, if any.",
+                      ),
+                    z
+                      .null()
+                      .describe(
+                        "The protective check currently preventing new motion, if any.",
+                      ),
+                  ])
+                  .describe(
+                    "The protective check currently preventing new motion, if any.",
+                  )
+                  .default(null),
+                commanded_positions: z
+                  .union([
+                    z
+                      .array(z.number())
+                      .describe(
+                        "Joint setpoint successfully sent this cycle, if any.",
+                      ),
+                    z
+                      .null()
+                      .describe(
+                        "Joint setpoint successfully sent this cycle, if any.",
+                      ),
+                  ])
+                  .describe(
+                    "Joint setpoint successfully sent this cycle, if any.",
+                  ),
+                cycle: z.number().int().gte(0),
+                cycle_seconds: z.number(),
+                efforts: z
+                  .array(z.number())
+                  .describe(
+                    "Each arm joint's load, in percent of the servo's rated load.",
+                  ),
+                fault: z
+                  .union([
+                    z
+                      .string()
+                      .describe(
+                        "A fault the hardware reports this cycle, tripped or not.",
+                      ),
+                    z
+                      .null()
+                      .describe(
+                        "A fault the hardware reports this cycle, tripped or not.",
+                      ),
+                  ])
+                  .describe(
+                    "A fault the hardware reports this cycle, tripped or not.",
+                  ),
+                gripper_angle: z.union([z.number(), z.null()]),
+                hold_pose: z
+                  .union([
+                    z
+                      .array(z.number())
+                      .describe(
+                        "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
+                      ),
+                    z
+                      .null()
+                      .describe(
+                        "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
+                      ),
+                  ])
+                  .describe(
+                    "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
+                  ),
+                mode: z
+                  .union([
+                    z
+                      .literal("disabled")
+                      .describe("Torque off; only `enable` is accepted."),
+                    z
+                      .literal("holding")
+                      .describe("Torque on, holding between commands."),
+                    z
+                      .literal("moving")
+                      .describe("Following a motion or a stream."),
+                    z
+                      .literal("faulted")
+                      .describe(
+                        "Powered off after a hard fault; refuses everything until `clear_fault`.",
+                      ),
+                    z
+                      .literal("disconnected")
+                      .describe(
+                        "The bus stopped answering: torque is off as far as the bus allowed, and\nthe port is opened again every second. Refuses everything meanwhile.",
+                      ),
+                    z
+                      .literal("reconnected")
+                      .describe(
+                        "The bus answers again, set up as at startup, with torque off. Nothing\nresumes on its own: as when disabled, only `enable` is accepted.",
+                      ),
+                  ])
+                  .describe("Where the arm stands."),
+                positions: z.array(z.number()),
+                recovery_issue: z.union([
+                  z
+                    .object({
+                      detail: z.string(),
+                      motors_without_torque: z.array(
+                        z.number().int().gte(0).lte(255),
+                      ),
+                    })
                     .describe(
-                      "The protective check currently preventing new motion, if any.",
-                    )
-                    .default(null),
-                  commanded_positions: z
-                    .union([
-                      z
-                        .array(z.number())
-                        .describe(
-                          "Joint setpoint successfully sent this cycle, if any.",
-                        ),
-                      z
-                        .null()
-                        .describe(
-                          "Joint setpoint successfully sent this cycle, if any.",
-                        ),
-                    ])
-                    .describe(
-                      "Joint setpoint successfully sent this cycle, if any.",
-                    )
-                    .optional(),
-                  cycle: z.number().int().gte(0),
-                  cycle_seconds: z.number(),
-                  efforts: z
-                    .array(z.number())
-                    .describe(
-                      "Each arm joint's load, in percent of the servo's rated load.",
+                      "Why automatic recovery stopped, including motors found without torque.",
                     ),
-                  fault: z
-                    .union([
-                      z
-                        .string()
-                        .describe(
-                          "A fault the hardware reports this cycle, tripped or not.",
-                        ),
-                      z
-                        .null()
-                        .describe(
-                          "A fault the hardware reports this cycle, tripped or not.",
-                        ),
-                    ])
-                    .describe(
-                      "A fault the hardware reports this cycle, tripped or not.",
-                    )
-                    .optional(),
-                  gripper_angle: z.union([z.number(), z.null()]).optional(),
-                  hold_pose: z
-                    .union([
-                      z
-                        .array(z.number())
-                        .describe(
-                          "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-                        ),
-                      z
-                        .null()
-                        .describe(
-                          "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-                        ),
-                    ])
-                    .describe(
-                      "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-                    )
-                    .optional(),
-                  mode: z
-                    .union([
-                      z
-                        .literal("disabled")
-                        .describe("Torque off; only `enable` is accepted."),
-                      z
-                        .literal("holding")
-                        .describe("Torque on, holding between commands."),
-                      z
-                        .literal("moving")
-                        .describe("Following a motion or a stream."),
-                      z
-                        .literal("faulted")
-                        .describe(
-                          "Powered off after a hard fault; refuses everything until `clear_fault`.",
-                        ),
-                      z
-                        .literal("disconnected")
-                        .describe(
-                          "The bus stopped answering: torque is off as far as the bus allowed, and\nthe port is opened again every second. Refuses everything meanwhile.",
-                        ),
-                      z
-                        .literal("reconnected")
-                        .describe(
-                          "The bus answers again, set up as at startup, with torque off. Nothing\nresumes on its own: as when disabled, only `enable` is accepted.",
-                        ),
-                    ])
-                    .describe("Where the arm stands."),
-                  positions: z.array(z.number()),
-                  recovery_issue: z
-                    .union([
-                      z
-                        .object({
-                          detail: z.string(),
-                          motors_without_torque: z.array(
-                            z.number().int().gte(0).lte(255),
-                          ),
-                        })
-                        .describe(
-                          "Why automatic recovery stopped, including motors found without torque.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
-                  rest_pose: z
-                    .union([
-                      z
-                        .array(z.number())
-                        .describe(
-                          "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-                        ),
-                      z
-                        .null()
-                        .describe(
-                          "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-                        ),
-                    ])
-                    .describe(
-                      "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-                    )
-                    .optional(),
-                  segment: z
-                    .union([
-                      z
-                        .string()
-                        .describe(
-                          "The segment of the active motion being followed.",
-                        ),
-                      z
-                        .null()
-                        .describe(
-                          "The segment of the active motion being followed.",
-                        ),
-                    ])
-                    .describe(
-                      "The segment of the active motion being followed.",
-                    )
-                    .optional(),
-                  temperatures_celsius: z
-                    .array(z.number())
-                    .describe(
-                      "The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows.",
-                    ),
-                  velocities: z.array(z.number()),
-                  voltages_volts: z
-                    .array(z.number())
-                    .describe(
-                      "The supply voltage each driven motor last reported, as the temperatures.",
-                    ),
-                })
-                .describe(
-                  "One control cycle's state; a sample, so a slow client may miss some.",
-                ),
-              z.null(),
-            ])
-            .optional(),
+                  z.null(),
+                ]),
+                rest_pose: z
+                  .union([
+                    z
+                      .array(z.number())
+                      .describe(
+                        "Where the arm rested unpowered when it was enabled; shutdown returns there.",
+                      ),
+                    z
+                      .null()
+                      .describe(
+                        "Where the arm rested unpowered when it was enabled; shutdown returns there.",
+                      ),
+                  ])
+                  .describe(
+                    "Where the arm rested unpowered when it was enabled; shutdown returns there.",
+                  ),
+                segment: z
+                  .union([
+                    z
+                      .string()
+                      .describe(
+                        "The segment of the active motion being followed.",
+                      ),
+                    z
+                      .null()
+                      .describe(
+                        "The segment of the active motion being followed.",
+                      ),
+                  ])
+                  .describe("The segment of the active motion being followed."),
+                temperatures_celsius: z
+                  .array(z.number())
+                  .describe(
+                    "The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows.",
+                  ),
+                velocities: z.array(z.number()),
+                voltages_volts: z
+                  .array(z.number())
+                  .describe(
+                    "The supply voltage each driven motor last reported, as the temperatures.",
+                  ),
+              })
+              .describe(
+                "One control cycle's state; a sample, so a slow client may miss some.",
+              ),
+            z.null(),
+          ]),
           seq: z
             .number()
             .int()
@@ -8171,12 +8037,14 @@ export const apiSchemas = z.object({
           checkpoints: z.array(
             z
               .object({
-                destination_position: z
-                  .union([z.array(z.number()).min(3).max(3), z.null()])
-                  .optional(),
-                destination_quaternion: z
-                  .union([z.array(z.number()).min(4).max(4), z.null()])
-                  .optional(),
+                destination_position: z.union([
+                  z.array(z.number()).min(3).max(3),
+                  z.null(),
+                ]),
+                destination_quaternion: z.union([
+                  z.array(z.number()).min(4).max(4),
+                  z.null(),
+                ]),
                 label: z.string(),
                 measured_joints: z.array(z.number()),
               })
@@ -8189,12 +8057,14 @@ export const apiSchemas = z.object({
               z
                 .object({
                   destination_joints: z.array(z.number()),
-                  destination_position: z
-                    .union([z.array(z.number()).min(3).max(3), z.null()])
-                    .optional(),
-                  destination_quaternion: z
-                    .union([z.array(z.number()).min(4).max(4), z.null()])
-                    .optional(),
+                  destination_position: z.union([
+                    z.array(z.number()).min(3).max(3),
+                    z.null(),
+                  ]),
+                  destination_quaternion: z.union([
+                    z.array(z.number()).min(4).max(4),
+                    z.null(),
+                  ]),
                   effective_motion_limits: z
                     .union([
                       z
@@ -8208,78 +8078,74 @@ export const apiSchemas = z.object({
                     ])
                     .describe("The effective trajectory caps at admission.")
                     .optional(),
-                  group_id: z.union([z.string(), z.null()]).optional(),
+                  group_id: z.union([z.string(), z.null()]),
                   joint_speed: z.number(),
                   kind: z.literal("move"),
-                  path_limited: z
-                    .union([
-                      z
-                        .object({ reason: z.string() })
-                        .describe(
-                          "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
-                  pose_limited: z
-                    .union([
-                      z
-                        .object({
-                          advice: z
-                            .string()
-                            .describe(
-                              "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                            ),
-                          orientation_shortfall_radians: z
-                            .number()
-                            .gte(0)
-                            .describe(
-                              "From the closest pose's orientation to the requested one.",
-                            ),
-                          position_shortfall_meters: z
-                            .number()
-                            .gte(0)
-                            .describe(
-                              "From the closest pose's tool position to the requested one.",
-                            ),
-                          reason: z
-                            .union([
-                              z
-                                .literal("at_joint_limit")
-                                .describe(
-                                  "The best pose it found has a joint at its limit, and no step improves it.",
-                                ),
-                              z
-                                .literal("stalled")
-                                .describe(
-                                  "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                ),
-                              z
-                                .literal("iteration_limit")
-                                .describe(
-                                  "It was still improving when it ran out of iterations.",
-                                ),
-                              z
-                                .literal("out_of_reach")
-                                .describe(
-                                  "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                ),
-                            ])
-                            .describe("Why a solve stopped short."),
-                          waypoint: z
-                            .number()
-                            .int()
-                            .gte(0)
-                            .describe(
-                              "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                            ),
-                        })
-                        .describe(
-                          "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                  path_limited: z.union([
+                    z
+                      .object({ reason: z.string() })
+                      .describe(
+                        "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                      ),
+                    z.null(),
+                  ]),
+                  pose_limited: z.union([
+                    z
+                      .object({
+                        advice: z
+                          .string()
+                          .describe(
+                            "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                          ),
+                        orientation_shortfall_radians: z
+                          .number()
+                          .gte(0)
+                          .describe(
+                            "From the closest pose's orientation to the requested one.",
+                          ),
+                        position_shortfall_meters: z
+                          .number()
+                          .gte(0)
+                          .describe(
+                            "From the closest pose's tool position to the requested one.",
+                          ),
+                        reason: z
+                          .union([
+                            z
+                              .literal("at_joint_limit")
+                              .describe(
+                                "The best pose it found has a joint at its limit, and no step improves it.",
+                              ),
+                            z
+                              .literal("stalled")
+                              .describe(
+                                "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                              ),
+                            z
+                              .literal("iteration_limit")
+                              .describe(
+                                "It was still improving when it ran out of iterations.",
+                              ),
+                            z
+                              .literal("out_of_reach")
+                              .describe(
+                                "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                              ),
+                          ])
+                          .describe("Why a solve stopped short."),
+                        waypoint: z
+                          .number()
+                          .int()
+                          .gte(0)
+                          .describe(
+                            "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                          ),
+                      })
+                      .describe(
+                        "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                      ),
+                    z.null(),
+                  ]),
                 })
                 .strict(),
               z
@@ -8336,8 +8202,7 @@ export const apiSchemas = z.object({
                     ])
                     .describe(
                       "The motion or joint stream that owns this jaw command, if any.",
-                    )
-                    .optional(),
+                    ),
                   target_angle_radians: z.number(),
                 })
                 .strict(),
@@ -8379,7 +8244,7 @@ export const apiSchemas = z.object({
                 .describe("Accepted and awaiting a terminal result."),
               z
                 .object({
-                  detail: z.union([z.string(), z.null()]).optional(),
+                  detail: z.union([z.string(), z.null()]),
                   finished_unix_nano: z.string().regex(/^[0-9]+$/),
                   kind: z.literal("not_started"),
                   outcome: z
@@ -8391,129 +8256,123 @@ export const apiSchemas = z.object({
                 .strict(),
               z
                 .object({
-                  achieved: z
-                    .union([
-                      z
-                        .object({
-                          joint_error_radians: z
-                            .union([z.number().gte(0), z.null()])
-                            .optional(),
-                          joint_errors_radians: z
-                            .union([
-                              z
-                                .array(z.number())
-                                .describe(
-                                  "Each joint's absolute distance from the target joints.",
-                                ),
-                              z
-                                .null()
-                                .describe(
-                                  "Each joint's absolute distance from the target joints.",
-                                ),
-                            ])
-                            .describe(
-                              "Each joint's absolute distance from the target joints.",
-                            )
-                            .optional(),
-                          joints: z.array(z.number()),
-                          orientation: z
-                            .union([
-                              z
-                                .object({
-                                  approach: z.array(z.number()).min(3).max(3),
-                                  goal: z
-                                    .union([
-                                      z
-                                        .object({
-                                          approach_error_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lte(3.141592653589793),
-                                          jaw_yaw_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lt(6.283185307179586),
-                                          jaw_yaw_reference: z
-                                            .enum(["world_x", "world_y"])
-                                            .describe(
-                                              "The world axis jaw yaw zero is projected from.",
-                                            ),
-                                          orientation_error_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lte(3.141592653589793),
-                                        })
+                  achieved: z.union([
+                    z
+                      .object({
+                        joint_error_radians: z.union([
+                          z.number().gte(0),
+                          z.null(),
+                        ]),
+                        joint_errors_radians: z
+                          .union([
+                            z
+                              .array(z.number())
+                              .describe(
+                                "Each joint's absolute distance from the target joints.",
+                              ),
+                            z
+                              .null()
+                              .describe(
+                                "Each joint's absolute distance from the target joints.",
+                              ),
+                          ])
+                          .describe(
+                            "Each joint's absolute distance from the target joints.",
+                          ),
+                        joints: z.array(z.number()),
+                        orientation: z
+                          .union([
+                            z
+                              .object({
+                                approach: z.array(z.number()).min(3).max(3),
+                                goal: z.union([
+                                  z
+                                    .object({
+                                      approach_error_radians: z
+                                        .number()
+                                        .gte(0)
+                                        .lte(3.141592653589793),
+                                      jaw_yaw_radians: z
+                                        .number()
+                                        .gte(0)
+                                        .lt(6.283185307179586),
+                                      jaw_yaw_reference: z
+                                        .enum(["world_x", "world_y"])
                                         .describe(
-                                          "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                          "The world axis jaw yaw zero is projected from.",
                                         ),
-                                      z.null(),
-                                    ])
-                                    .optional(),
-                                  jaw_yaw_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .lt(6.283185307179586),
-                                  jaw_yaw_reference: z
-                                    .enum(["world_x", "world_y"])
+                                      orientation_error_radians: z
+                                        .number()
+                                        .gte(0)
+                                        .lte(3.141592653589793),
+                                    })
                                     .describe(
-                                      "The world axis jaw yaw zero is projected from.",
+                                      "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                     ),
-                                  radians_from_down: z
-                                    .number()
-                                    .gte(0)
-                                    .lte(3.141592653589793),
-                                })
-                                .describe(
-                                  "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                ),
-                              z.null(),
-                            ])
-                            .describe(
-                              "The tool orientation in grasp terms, against the target's when there is one.",
-                            )
-                            .optional(),
-                          orientation_error_radians: z
-                            .union([z.number().gte(0), z.null()])
-                            .optional(),
-                          position: z
-                            .union([
-                              z
-                                .array(z.number())
-                                .min(3)
-                                .max(3)
-                                .describe(
-                                  "The tool pose at `joints`; absent when the controller has no tool link.",
-                                ),
-                              z
-                                .null()
-                                .describe(
-                                  "The tool pose at `joints`; absent when the controller has no tool link.",
-                                ),
-                            ])
-                            .describe(
-                              "The tool pose at `joints`; absent when the controller has no tool link.",
-                            )
-                            .optional(),
-                          position_error_meters: z
-                            .union([z.number().gte(0), z.null()])
-                            .optional(),
-                          quaternion: z
-                            .union([
-                              z.array(z.number()).min(4).max(4),
-                              z.null(),
-                            ])
-                            .optional(),
-                          sampled_at: z.number(),
-                        })
-                        .describe(
-                          "Where the arm was, measured, when a command ended.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                                  z.null(),
+                                ]),
+                                jaw_yaw_radians: z
+                                  .number()
+                                  .gte(0)
+                                  .lt(6.283185307179586),
+                                jaw_yaw_reference: z
+                                  .enum(["world_x", "world_y"])
+                                  .describe(
+                                    "The world axis jaw yaw zero is projected from.",
+                                  ),
+                                radians_from_down: z
+                                  .number()
+                                  .gte(0)
+                                  .lte(3.141592653589793),
+                              })
+                              .describe(
+                                "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                              ),
+                            z.null(),
+                          ])
+                          .describe(
+                            "The tool orientation in grasp terms, against the target's when there is one.",
+                          ),
+                        orientation_error_radians: z.union([
+                          z.number().gte(0),
+                          z.null(),
+                        ]),
+                        position: z
+                          .union([
+                            z
+                              .array(z.number())
+                              .min(3)
+                              .max(3)
+                              .describe(
+                                "The tool pose at `joints`; absent when the controller has no tool link.",
+                              ),
+                            z
+                              .null()
+                              .describe(
+                                "The tool pose at `joints`; absent when the controller has no tool link.",
+                              ),
+                          ])
+                          .describe(
+                            "The tool pose at `joints`; absent when the controller has no tool link.",
+                          ),
+                        position_error_meters: z.union([
+                          z.number().gte(0),
+                          z.null(),
+                        ]),
+                        quaternion: z.union([
+                          z.array(z.number()).min(4).max(4),
+                          z.null(),
+                        ]),
+                        sampled_at: z.number(),
+                      })
+                      .describe(
+                        "Where the arm was, measured, when a command ended.",
+                      ),
+                    z.null(),
+                  ]),
                   completion: z
                     .object({
-                      detail: z.union([z.string(), z.null()]).optional(),
+                      detail: z.union([z.string(), z.null()]),
                       finished_unix_nano: z.string().regex(/^[0-9]+$/),
                       gripper: z
                         .union([
@@ -8544,8 +8403,7 @@ export const apiSchemas = z.object({
                         ])
                         .describe(
                           "How a gripper command ended, when jaw feedback was available.",
-                        )
-                        .optional(),
+                        ),
                       outcome: z
                         .enum([
                           "completed",
@@ -8569,7 +8427,7 @@ export const apiSchemas = z.object({
                 .strict(),
               z
                 .object({
-                  detail: z.union([z.string(), z.null()]).optional(),
+                  detail: z.union([z.string(), z.null()]),
                   finished_unix_nano: z.string().regex(/^[0-9]+$/),
                   kind: z.literal("outcome_unknown"),
                 })
@@ -8579,21 +8437,19 @@ export const apiSchemas = z.object({
                 ),
             ])
             .describe("Evidence of how an accepted command ended."),
-          trace_context: z
-            .union([
-              z
-                .object({
-                  traceparent: z
-                    .string()
-                    .describe("`00-<trace id>-<parent span id>-<flags>`."),
-                  tracestate: z.union([z.string(), z.null()]).default(null),
-                })
-                .describe(
-                  "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                ),
-              z.null(),
-            ])
-            .optional(),
+          trace_context: z.union([
+            z
+              .object({
+                traceparent: z
+                  .string()
+                  .describe("`00-<trace id>-<parent span id>-<flags>`."),
+                tracestate: z.union([z.string(), z.null()]).default(null),
+              })
+              .describe(
+                "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+              ),
+            z.null(),
+          ]),
         })
         .strict()
         .describe(
@@ -8606,8 +8462,7 @@ export const apiSchemas = z.object({
               z.string().describe("Why, after a fault."),
               z.null().describe("Why, after a fault."),
             ])
-            .describe("Why, after a fault.")
-            .optional(),
+            .describe("Why, after a fault."),
           kind: z.literal("mode"),
           mode: z
             .union([
@@ -9438,20 +9293,18 @@ export const apiSchemas = z.object({
             .object({
               arms: z.array(z.string()),
               compilation_id: z.string(),
-              continuation: z
-                .union([
-                  z
-                    .object({
-                      next_step: z.number().int().gte(0),
-                      prior_job_run_id: z.string(),
-                    })
-                    .strict()
-                    .describe(
-                      "Explicitly select the unattempted suffix of a finished execution.",
-                    ),
-                  z.null(),
-                ])
-                .optional(),
+              continuation: z.union([
+                z
+                  .object({
+                    next_step: z.number().int().gte(0),
+                    prior_job_run_id: z.string(),
+                  })
+                  .strict()
+                  .describe(
+                    "Explicitly select the unattempted suffix of a finished execution.",
+                  ),
+                z.null(),
+              ]),
               id: z.string(),
               phase: z
                 .union([
@@ -9908,18 +9761,14 @@ export const apiSchemas = z.object({
                             checkpoints: z.array(
                               z
                                 .object({
-                                  destination_position: z
-                                    .union([
-                                      z.array(z.number()).min(3).max(3),
-                                      z.null(),
-                                    ])
-                                    .optional(),
-                                  destination_quaternion: z
-                                    .union([
-                                      z.array(z.number()).min(4).max(4),
-                                      z.null(),
-                                    ])
-                                    .optional(),
+                                  destination_position: z.union([
+                                    z.array(z.number()).min(3).max(3),
+                                    z.null(),
+                                  ]),
+                                  destination_quaternion: z.union([
+                                    z.array(z.number()).min(4).max(4),
+                                    z.null(),
+                                  ]),
                                   label: z.string(),
                                   measured_joints: z.array(z.number()),
                                 })
@@ -9932,18 +9781,14 @@ export const apiSchemas = z.object({
                                 z
                                   .object({
                                     destination_joints: z.array(z.number()),
-                                    destination_position: z
-                                      .union([
-                                        z.array(z.number()).min(3).max(3),
-                                        z.null(),
-                                      ])
-                                      .optional(),
-                                    destination_quaternion: z
-                                      .union([
-                                        z.array(z.number()).min(4).max(4),
-                                        z.null(),
-                                      ])
-                                      .optional(),
+                                    destination_position: z.union([
+                                      z.array(z.number()).min(3).max(3),
+                                      z.null(),
+                                    ]),
+                                    destination_quaternion: z.union([
+                                      z.array(z.number()).min(4).max(4),
+                                      z.null(),
+                                    ]),
                                     effective_motion_limits: z
                                       .union([
                                         z
@@ -9959,82 +9804,76 @@ export const apiSchemas = z.object({
                                         "The effective trajectory caps at admission.",
                                       )
                                       .optional(),
-                                    group_id: z
-                                      .union([z.string(), z.null()])
-                                      .optional(),
+                                    group_id: z.union([z.string(), z.null()]),
                                     joint_speed: z.number(),
                                     kind: z.literal("move"),
-                                    path_limited: z
-                                      .union([
-                                        z
-                                          .object({ reason: z.string() })
-                                          .describe(
-                                            "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                                          ),
-                                        z.null(),
-                                      ])
-                                      .optional(),
-                                    pose_limited: z
-                                      .union([
-                                        z
-                                          .object({
-                                            advice: z
-                                              .string()
-                                              .describe(
-                                                "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                              ),
-                                            orientation_shortfall_radians: z
-                                              .number()
-                                              .gte(0)
-                                              .describe(
-                                                "From the closest pose's orientation to the requested one.",
-                                              ),
-                                            position_shortfall_meters: z
-                                              .number()
-                                              .gte(0)
-                                              .describe(
-                                                "From the closest pose's tool position to the requested one.",
-                                              ),
-                                            reason: z
-                                              .union([
-                                                z
-                                                  .literal("at_joint_limit")
-                                                  .describe(
-                                                    "The best pose it found has a joint at its limit, and no step improves it.",
-                                                  ),
-                                                z
-                                                  .literal("stalled")
-                                                  .describe(
-                                                    "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                                  ),
-                                                z
-                                                  .literal("iteration_limit")
-                                                  .describe(
-                                                    "It was still improving when it ran out of iterations.",
-                                                  ),
-                                                z
-                                                  .literal("out_of_reach")
-                                                  .describe(
-                                                    "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                                  ),
-                                              ])
-                                              .describe(
-                                                "Why a solve stopped short.",
-                                              ),
-                                            waypoint: z
-                                              .number()
-                                              .int()
-                                              .gte(0)
-                                              .describe(
-                                                "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                              ),
-                                          })
-                                          .describe(
-                                            "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                                          ),
-                                        z.null(),
-                                      ])
-                                      .optional(),
+                                    path_limited: z.union([
+                                      z
+                                        .object({ reason: z.string() })
+                                        .describe(
+                                          "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                                        ),
+                                      z.null(),
+                                    ]),
+                                    pose_limited: z.union([
+                                      z
+                                        .object({
+                                          advice: z
+                                            .string()
+                                            .describe(
+                                              "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                                            ),
+                                          orientation_shortfall_radians: z
+                                            .number()
+                                            .gte(0)
+                                            .describe(
+                                              "From the closest pose's orientation to the requested one.",
+                                            ),
+                                          position_shortfall_meters: z
+                                            .number()
+                                            .gte(0)
+                                            .describe(
+                                              "From the closest pose's tool position to the requested one.",
+                                            ),
+                                          reason: z
+                                            .union([
+                                              z
+                                                .literal("at_joint_limit")
+                                                .describe(
+                                                  "The best pose it found has a joint at its limit, and no step improves it.",
+                                                ),
+                                              z
+                                                .literal("stalled")
+                                                .describe(
+                                                  "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                                ),
+                                              z
+                                                .literal("iteration_limit")
+                                                .describe(
+                                                  "It was still improving when it ran out of iterations.",
+                                                ),
+                                              z
+                                                .literal("out_of_reach")
+                                                .describe(
+                                                  "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                                ),
+                                            ])
+                                            .describe(
+                                              "Why a solve stopped short.",
+                                            ),
+                                          waypoint: z
+                                            .number()
+                                            .int()
+                                            .gte(0)
+                                            .describe(
+                                              "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                            ),
+                                        })
+                                        .describe(
+                                          "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                                        ),
+                                      z.null(),
+                                    ]),
                                   })
                                   .strict(),
                                 z
@@ -10103,8 +9942,7 @@ export const apiSchemas = z.object({
                                       ])
                                       .describe(
                                         "The motion or joint stream that owns this jaw command, if any.",
-                                      )
-                                      .optional(),
+                                      ),
                                     target_angle_radians: z.number(),
                                   })
                                   .strict(),
@@ -10149,9 +9987,7 @@ export const apiSchemas = z.object({
                                   ),
                                 z
                                   .object({
-                                    detail: z
-                                      .union([z.string(), z.null()])
-                                      .optional(),
+                                    detail: z.union([z.string(), z.null()]),
                                     finished_unix_nano: z
                                       .string()
                                       .regex(/^[0-9]+$/),
@@ -10165,160 +10001,140 @@ export const apiSchemas = z.object({
                                   .strict(),
                                 z
                                   .object({
-                                    achieved: z
-                                      .union([
-                                        z
-                                          .object({
-                                            joint_error_radians: z
-                                              .union([
-                                                z.number().gte(0),
-                                                z.null(),
-                                              ])
-                                              .optional(),
-                                            joint_errors_radians: z
-                                              .union([
-                                                z
-                                                  .array(z.number())
-                                                  .describe(
-                                                    "Each joint's absolute distance from the target joints.",
-                                                  ),
-                                                z
-                                                  .null()
-                                                  .describe(
-                                                    "Each joint's absolute distance from the target joints.",
-                                                  ),
-                                              ])
-                                              .describe(
-                                                "Each joint's absolute distance from the target joints.",
-                                              )
-                                              .optional(),
-                                            joints: z.array(z.number()),
-                                            orientation: z
-                                              .union([
-                                                z
-                                                  .object({
-                                                    approach: z
-                                                      .array(z.number())
-                                                      .min(3)
-                                                      .max(3),
-                                                    goal: z
-                                                      .union([
-                                                        z
-                                                          .object({
-                                                            approach_error_radians:
-                                                              z
-                                                                .number()
-                                                                .gte(0)
-                                                                .lte(
-                                                                  3.141592653589793,
-                                                                ),
-                                                            jaw_yaw_radians: z
-                                                              .number()
-                                                              .gte(0)
-                                                              .lt(
-                                                                6.283185307179586,
-                                                              ),
-                                                            jaw_yaw_reference: z
-                                                              .enum([
-                                                                "world_x",
-                                                                "world_y",
-                                                              ])
-                                                              .describe(
-                                                                "The world axis jaw yaw zero is projected from.",
-                                                              ),
-                                                            orientation_error_radians:
-                                                              z
-                                                                .number()
-                                                                .gte(0)
-                                                                .lte(
-                                                                  3.141592653589793,
-                                                                ),
-                                                          })
-                                                          .describe(
-                                                            "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                    achieved: z.union([
+                                      z
+                                        .object({
+                                          joint_error_radians: z.union([
+                                            z.number().gte(0),
+                                            z.null(),
+                                          ]),
+                                          joint_errors_radians: z
+                                            .union([
+                                              z
+                                                .array(z.number())
+                                                .describe(
+                                                  "Each joint's absolute distance from the target joints.",
+                                                ),
+                                              z
+                                                .null()
+                                                .describe(
+                                                  "Each joint's absolute distance from the target joints.",
+                                                ),
+                                            ])
+                                            .describe(
+                                              "Each joint's absolute distance from the target joints.",
+                                            ),
+                                          joints: z.array(z.number()),
+                                          orientation: z
+                                            .union([
+                                              z
+                                                .object({
+                                                  approach: z
+                                                    .array(z.number())
+                                                    .min(3)
+                                                    .max(3),
+                                                  goal: z.union([
+                                                    z
+                                                      .object({
+                                                        approach_error_radians:
+                                                          z
+                                                            .number()
+                                                            .gte(0)
+                                                            .lte(
+                                                              3.141592653589793,
+                                                            ),
+                                                        jaw_yaw_radians: z
+                                                          .number()
+                                                          .gte(0)
+                                                          .lt(
+                                                            6.283185307179586,
                                                           ),
-                                                        z.null(),
-                                                      ])
-                                                      .optional(),
-                                                    jaw_yaw_radians: z
-                                                      .number()
-                                                      .gte(0)
-                                                      .lt(6.283185307179586),
-                                                    jaw_yaw_reference: z
-                                                      .enum([
-                                                        "world_x",
-                                                        "world_y",
-                                                      ])
+                                                        jaw_yaw_reference: z
+                                                          .enum([
+                                                            "world_x",
+                                                            "world_y",
+                                                          ])
+                                                          .describe(
+                                                            "The world axis jaw yaw zero is projected from.",
+                                                          ),
+                                                        orientation_error_radians:
+                                                          z
+                                                            .number()
+                                                            .gte(0)
+                                                            .lte(
+                                                              3.141592653589793,
+                                                            ),
+                                                      })
                                                       .describe(
-                                                        "The world axis jaw yaw zero is projected from.",
+                                                        "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                                       ),
-                                                    radians_from_down: z
-                                                      .number()
-                                                      .gte(0)
-                                                      .lte(3.141592653589793),
-                                                  })
-                                                  .describe(
-                                                    "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                                  ),
-                                                z.null(),
-                                              ])
-                                              .describe(
-                                                "The tool orientation in grasp terms, against the target's when there is one.",
-                                              )
-                                              .optional(),
-                                            orientation_error_radians: z
-                                              .union([
-                                                z.number().gte(0),
-                                                z.null(),
-                                              ])
-                                              .optional(),
-                                            position: z
-                                              .union([
-                                                z
-                                                  .array(z.number())
-                                                  .min(3)
-                                                  .max(3)
-                                                  .describe(
-                                                    "The tool pose at `joints`; absent when the controller has no tool link.",
-                                                  ),
-                                                z
-                                                  .null()
-                                                  .describe(
-                                                    "The tool pose at `joints`; absent when the controller has no tool link.",
-                                                  ),
-                                              ])
-                                              .describe(
-                                                "The tool pose at `joints`; absent when the controller has no tool link.",
-                                              )
-                                              .optional(),
-                                            position_error_meters: z
-                                              .union([
-                                                z.number().gte(0),
-                                                z.null(),
-                                              ])
-                                              .optional(),
-                                            quaternion: z
-                                              .union([
-                                                z
-                                                  .array(z.number())
-                                                  .min(4)
-                                                  .max(4),
-                                                z.null(),
-                                              ])
-                                              .optional(),
-                                            sampled_at: z.number(),
-                                          })
-                                          .describe(
-                                            "Where the arm was, measured, when a command ended.",
-                                          ),
-                                        z.null(),
-                                      ])
-                                      .optional(),
+                                                    z.null(),
+                                                  ]),
+                                                  jaw_yaw_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lt(6.283185307179586),
+                                                  jaw_yaw_reference: z
+                                                    .enum([
+                                                      "world_x",
+                                                      "world_y",
+                                                    ])
+                                                    .describe(
+                                                      "The world axis jaw yaw zero is projected from.",
+                                                    ),
+                                                  radians_from_down: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lte(3.141592653589793),
+                                                })
+                                                .describe(
+                                                  "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                                                ),
+                                              z.null(),
+                                            ])
+                                            .describe(
+                                              "The tool orientation in grasp terms, against the target's when there is one.",
+                                            ),
+                                          orientation_error_radians: z.union([
+                                            z.number().gte(0),
+                                            z.null(),
+                                          ]),
+                                          position: z
+                                            .union([
+                                              z
+                                                .array(z.number())
+                                                .min(3)
+                                                .max(3)
+                                                .describe(
+                                                  "The tool pose at `joints`; absent when the controller has no tool link.",
+                                                ),
+                                              z
+                                                .null()
+                                                .describe(
+                                                  "The tool pose at `joints`; absent when the controller has no tool link.",
+                                                ),
+                                            ])
+                                            .describe(
+                                              "The tool pose at `joints`; absent when the controller has no tool link.",
+                                            ),
+                                          position_error_meters: z.union([
+                                            z.number().gte(0),
+                                            z.null(),
+                                          ]),
+                                          quaternion: z.union([
+                                            z.array(z.number()).min(4).max(4),
+                                            z.null(),
+                                          ]),
+                                          sampled_at: z.number(),
+                                        })
+                                        .describe(
+                                          "Where the arm was, measured, when a command ended.",
+                                        ),
+                                      z.null(),
+                                    ]),
                                     completion: z
                                       .object({
-                                        detail: z
-                                          .union([z.string(), z.null()])
-                                          .optional(),
+                                        detail: z.union([z.string(), z.null()]),
                                         finished_unix_nano: z
                                           .string()
                                           .regex(/^[0-9]+$/),
@@ -10356,8 +10172,7 @@ export const apiSchemas = z.object({
                                           ])
                                           .describe(
                                             "How a gripper command ended, when jaw feedback was available.",
-                                          )
-                                          .optional(),
+                                          ),
                                         outcome: z
                                           .enum([
                                             "completed",
@@ -10381,9 +10196,7 @@ export const apiSchemas = z.object({
                                   .strict(),
                                 z
                                   .object({
-                                    detail: z
-                                      .union([z.string(), z.null()])
-                                      .optional(),
+                                    detail: z.union([z.string(), z.null()]),
                                     finished_unix_nano: z
                                       .string()
                                       .regex(/^[0-9]+$/),
@@ -10397,25 +10210,23 @@ export const apiSchemas = z.object({
                               .describe(
                                 "Evidence of how an accepted command ended.",
                               ),
-                            trace_context: z
-                              .union([
-                                z
-                                  .object({
-                                    traceparent: z
-                                      .string()
-                                      .describe(
-                                        "`00-<trace id>-<parent span id>-<flags>`.",
-                                      ),
-                                    tracestate: z
-                                      .union([z.string(), z.null()])
-                                      .default(null),
-                                  })
-                                  .describe(
-                                    "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                                  ),
-                                z.null(),
-                              ])
-                              .optional(),
+                            trace_context: z.union([
+                              z
+                                .object({
+                                  traceparent: z
+                                    .string()
+                                    .describe(
+                                      "`00-<trace id>-<parent span id>-<flags>`.",
+                                    ),
+                                  tracestate: z
+                                    .union([z.string(), z.null()])
+                                    .default(null),
+                                })
+                                .describe(
+                                  "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                                ),
+                              z.null(),
+                            ]),
                           })
                           .strict()
                           .describe("One command, from acceptance to its end."),
@@ -11317,8 +11128,7 @@ export const apiSchemas = z.object({
                     .null()
                     .describe("The command being carried out, when one is."),
                 ])
-                .describe("The command being carried out, when one is.")
-                .optional(),
+                .describe("The command being carried out, when one is."),
               active_trip: z
                 .union([
                   z
@@ -11351,8 +11161,7 @@ export const apiSchemas = z.object({
                 ])
                 .describe(
                   "Joint setpoint successfully sent this cycle, if any.",
-                )
-                .optional(),
+                ),
               cycle: z.number().int().gte(0),
               cycle_seconds: z.number(),
               efforts: z
@@ -11375,9 +11184,8 @@ export const apiSchemas = z.object({
                 ])
                 .describe(
                   "A fault the hardware reports this cycle, tripped or not.",
-                )
-                .optional(),
-              gripper_angle: z.union([z.number(), z.null()]).optional(),
+                ),
+              gripper_angle: z.union([z.number(), z.null()]),
               hold_pose: z
                 .union([
                   z
@@ -11393,8 +11201,7 @@ export const apiSchemas = z.object({
                 ])
                 .describe(
                   "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-                )
-                .optional(),
+                ),
               mode: z
                 .union([
                   z
@@ -11424,21 +11231,19 @@ export const apiSchemas = z.object({
                 ])
                 .describe("Where the arm stands."),
               positions: z.array(z.number()),
-              recovery_issue: z
-                .union([
-                  z
-                    .object({
-                      detail: z.string(),
-                      motors_without_torque: z.array(
-                        z.number().int().gte(0).lte(255),
-                      ),
-                    })
-                    .describe(
-                      "Why automatic recovery stopped, including motors found without torque.",
+              recovery_issue: z.union([
+                z
+                  .object({
+                    detail: z.string(),
+                    motors_without_torque: z.array(
+                      z.number().int().gte(0).lte(255),
                     ),
-                  z.null(),
-                ])
-                .optional(),
+                  })
+                  .describe(
+                    "Why automatic recovery stopped, including motors found without torque.",
+                  ),
+                z.null(),
+              ]),
               rest_pose: z
                 .union([
                   z
@@ -11454,8 +11259,7 @@ export const apiSchemas = z.object({
                 ])
                 .describe(
                   "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-                )
-                .optional(),
+                ),
               segment: z
                 .union([
                   z
@@ -11469,8 +11273,7 @@ export const apiSchemas = z.object({
                       "The segment of the active motion being followed.",
                     ),
                 ])
-                .describe("The segment of the active motion being followed.")
-                .optional(),
+                .describe("The segment of the active motion being followed."),
               temperatures_celsius: z
                 .array(z.number())
                 .describe(
@@ -11489,7 +11292,7 @@ export const apiSchemas = z.object({
             ),
           z
             .object({
-              fault: z.union([z.string(), z.null()]).optional(),
+              fault: z.union([z.string(), z.null()]),
               kind: z.literal("snapshot"),
               log: z.array(z.any()).describe("The retained log, oldest first."),
               mode: z
@@ -11528,18 +11331,14 @@ export const apiSchemas = z.object({
                       checkpoints: z.array(
                         z
                           .object({
-                            destination_position: z
-                              .union([
-                                z.array(z.number()).min(3).max(3),
-                                z.null(),
-                              ])
-                              .optional(),
-                            destination_quaternion: z
-                              .union([
-                                z.array(z.number()).min(4).max(4),
-                                z.null(),
-                              ])
-                              .optional(),
+                            destination_position: z.union([
+                              z.array(z.number()).min(3).max(3),
+                              z.null(),
+                            ]),
+                            destination_quaternion: z.union([
+                              z.array(z.number()).min(4).max(4),
+                              z.null(),
+                            ]),
                             label: z.string(),
                             measured_joints: z.array(z.number()),
                           })
@@ -11552,18 +11351,14 @@ export const apiSchemas = z.object({
                           z
                             .object({
                               destination_joints: z.array(z.number()),
-                              destination_position: z
-                                .union([
-                                  z.array(z.number()).min(3).max(3),
-                                  z.null(),
-                                ])
-                                .optional(),
-                              destination_quaternion: z
-                                .union([
-                                  z.array(z.number()).min(4).max(4),
-                                  z.null(),
-                                ])
-                                .optional(),
+                              destination_position: z.union([
+                                z.array(z.number()).min(3).max(3),
+                                z.null(),
+                              ]),
+                              destination_quaternion: z.union([
+                                z.array(z.number()).min(4).max(4),
+                                z.null(),
+                              ]),
                               effective_motion_limits: z
                                 .union([
                                   z
@@ -11579,80 +11374,74 @@ export const apiSchemas = z.object({
                                   "The effective trajectory caps at admission.",
                                 )
                                 .optional(),
-                              group_id: z
-                                .union([z.string(), z.null()])
-                                .optional(),
+                              group_id: z.union([z.string(), z.null()]),
                               joint_speed: z.number(),
                               kind: z.literal("move"),
-                              path_limited: z
-                                .union([
-                                  z
-                                    .object({ reason: z.string() })
-                                    .describe(
-                                      "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                                    ),
-                                  z.null(),
-                                ])
-                                .optional(),
-                              pose_limited: z
-                                .union([
-                                  z
-                                    .object({
-                                      advice: z
-                                        .string()
-                                        .describe(
-                                          "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                        ),
-                                      orientation_shortfall_radians: z
-                                        .number()
-                                        .gte(0)
-                                        .describe(
-                                          "From the closest pose's orientation to the requested one.",
-                                        ),
-                                      position_shortfall_meters: z
-                                        .number()
-                                        .gte(0)
-                                        .describe(
-                                          "From the closest pose's tool position to the requested one.",
-                                        ),
-                                      reason: z
-                                        .union([
-                                          z
-                                            .literal("at_joint_limit")
-                                            .describe(
-                                              "The best pose it found has a joint at its limit, and no step improves it.",
-                                            ),
-                                          z
-                                            .literal("stalled")
-                                            .describe(
-                                              "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                            ),
-                                          z
-                                            .literal("iteration_limit")
-                                            .describe(
-                                              "It was still improving when it ran out of iterations.",
-                                            ),
-                                          z
-                                            .literal("out_of_reach")
-                                            .describe(
-                                              "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                            ),
-                                        ])
-                                        .describe("Why a solve stopped short."),
-                                      waypoint: z
-                                        .number()
-                                        .int()
-                                        .gte(0)
-                                        .describe(
-                                          "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                        ),
-                                    })
-                                    .describe(
-                                      "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                                    ),
-                                  z.null(),
-                                ])
-                                .optional(),
+                              path_limited: z.union([
+                                z
+                                  .object({ reason: z.string() })
+                                  .describe(
+                                    "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                                  ),
+                                z.null(),
+                              ]),
+                              pose_limited: z.union([
+                                z
+                                  .object({
+                                    advice: z
+                                      .string()
+                                      .describe(
+                                        "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                                      ),
+                                    orientation_shortfall_radians: z
+                                      .number()
+                                      .gte(0)
+                                      .describe(
+                                        "From the closest pose's orientation to the requested one.",
+                                      ),
+                                    position_shortfall_meters: z
+                                      .number()
+                                      .gte(0)
+                                      .describe(
+                                        "From the closest pose's tool position to the requested one.",
+                                      ),
+                                    reason: z
+                                      .union([
+                                        z
+                                          .literal("at_joint_limit")
+                                          .describe(
+                                            "The best pose it found has a joint at its limit, and no step improves it.",
+                                          ),
+                                        z
+                                          .literal("stalled")
+                                          .describe(
+                                            "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                          ),
+                                        z
+                                          .literal("iteration_limit")
+                                          .describe(
+                                            "It was still improving when it ran out of iterations.",
+                                          ),
+                                        z
+                                          .literal("out_of_reach")
+                                          .describe(
+                                            "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                          ),
+                                      ])
+                                      .describe("Why a solve stopped short."),
+                                    waypoint: z
+                                      .number()
+                                      .int()
+                                      .gte(0)
+                                      .describe(
+                                        "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                      ),
+                                  })
+                                  .describe(
+                                    "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                                  ),
+                                z.null(),
+                              ]),
                             })
                             .strict(),
                           z
@@ -11709,8 +11498,7 @@ export const apiSchemas = z.object({
                                 ])
                                 .describe(
                                   "The motion or joint stream that owns this jaw command, if any.",
-                                )
-                                .optional(),
+                                ),
                               target_angle_radians: z.number(),
                             })
                             .strict(),
@@ -11755,9 +11543,7 @@ export const apiSchemas = z.object({
                             ),
                           z
                             .object({
-                              detail: z
-                                .union([z.string(), z.null()])
-                                .optional(),
+                              detail: z.union([z.string(), z.null()]),
                               finished_unix_nano: z.string().regex(/^[0-9]+$/),
                               kind: z.literal("not_started"),
                               outcome: z
@@ -11769,140 +11555,129 @@ export const apiSchemas = z.object({
                             .strict(),
                           z
                             .object({
-                              achieved: z
-                                .union([
-                                  z
-                                    .object({
-                                      joint_error_radians: z
-                                        .union([z.number().gte(0), z.null()])
-                                        .optional(),
-                                      joint_errors_radians: z
-                                        .union([
-                                          z
-                                            .array(z.number())
-                                            .describe(
-                                              "Each joint's absolute distance from the target joints.",
-                                            ),
-                                          z
-                                            .null()
-                                            .describe(
-                                              "Each joint's absolute distance from the target joints.",
-                                            ),
-                                        ])
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        )
-                                        .optional(),
-                                      joints: z.array(z.number()),
-                                      orientation: z
-                                        .union([
-                                          z
-                                            .object({
-                                              approach: z
-                                                .array(z.number())
-                                                .min(3)
-                                                .max(3),
-                                              goal: z
-                                                .union([
-                                                  z
-                                                    .object({
-                                                      approach_error_radians: z
-                                                        .number()
-                                                        .gte(0)
-                                                        .lte(3.141592653589793),
-                                                      jaw_yaw_radians: z
-                                                        .number()
-                                                        .gte(0)
-                                                        .lt(6.283185307179586),
-                                                      jaw_yaw_reference: z
-                                                        .enum([
-                                                          "world_x",
-                                                          "world_y",
-                                                        ])
-                                                        .describe(
-                                                          "The world axis jaw yaw zero is projected from.",
-                                                        ),
-                                                      orientation_error_radians:
-                                                        z
-                                                          .number()
-                                                          .gte(0)
-                                                          .lte(
-                                                            3.141592653589793,
-                                                          ),
-                                                    })
+                              achieved: z.union([
+                                z
+                                  .object({
+                                    joint_error_radians: z.union([
+                                      z.number().gte(0),
+                                      z.null(),
+                                    ]),
+                                    joint_errors_radians: z
+                                      .union([
+                                        z
+                                          .array(z.number())
+                                          .describe(
+                                            "Each joint's absolute distance from the target joints.",
+                                          ),
+                                        z
+                                          .null()
+                                          .describe(
+                                            "Each joint's absolute distance from the target joints.",
+                                          ),
+                                      ])
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                    joints: z.array(z.number()),
+                                    orientation: z
+                                      .union([
+                                        z
+                                          .object({
+                                            approach: z
+                                              .array(z.number())
+                                              .min(3)
+                                              .max(3),
+                                            goal: z.union([
+                                              z
+                                                .object({
+                                                  approach_error_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lte(3.141592653589793),
+                                                  jaw_yaw_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lt(6.283185307179586),
+                                                  jaw_yaw_reference: z
+                                                    .enum([
+                                                      "world_x",
+                                                      "world_y",
+                                                    ])
                                                     .describe(
-                                                      "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                                      "The world axis jaw yaw zero is projected from.",
                                                     ),
-                                                  z.null(),
-                                                ])
-                                                .optional(),
-                                              jaw_yaw_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lt(6.283185307179586),
-                                              jaw_yaw_reference: z
-                                                .enum(["world_x", "world_y"])
+                                                  orientation_error_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lte(3.141592653589793),
+                                                })
                                                 .describe(
-                                                  "The world axis jaw yaw zero is projected from.",
+                                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                                 ),
-                                              radians_from_down: z
-                                                .number()
-                                                .gte(0)
-                                                .lte(3.141592653589793),
-                                            })
-                                            .describe(
-                                              "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                            ),
-                                          z.null(),
-                                        ])
-                                        .describe(
-                                          "The tool orientation in grasp terms, against the target's when there is one.",
-                                        )
-                                        .optional(),
-                                      orientation_error_radians: z
-                                        .union([z.number().gte(0), z.null()])
-                                        .optional(),
-                                      position: z
-                                        .union([
-                                          z
-                                            .array(z.number())
-                                            .min(3)
-                                            .max(3)
-                                            .describe(
-                                              "The tool pose at `joints`; absent when the controller has no tool link.",
-                                            ),
-                                          z
-                                            .null()
-                                            .describe(
-                                              "The tool pose at `joints`; absent when the controller has no tool link.",
-                                            ),
-                                        ])
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        )
-                                        .optional(),
-                                      position_error_meters: z
-                                        .union([z.number().gte(0), z.null()])
-                                        .optional(),
-                                      quaternion: z
-                                        .union([
-                                          z.array(z.number()).min(4).max(4),
-                                          z.null(),
-                                        ])
-                                        .optional(),
-                                      sampled_at: z.number(),
-                                    })
-                                    .describe(
-                                      "Where the arm was, measured, when a command ended.",
-                                    ),
-                                  z.null(),
-                                ])
-                                .optional(),
+                                              z.null(),
+                                            ]),
+                                            jaw_yaw_radians: z
+                                              .number()
+                                              .gte(0)
+                                              .lt(6.283185307179586),
+                                            jaw_yaw_reference: z
+                                              .enum(["world_x", "world_y"])
+                                              .describe(
+                                                "The world axis jaw yaw zero is projected from.",
+                                              ),
+                                            radians_from_down: z
+                                              .number()
+                                              .gte(0)
+                                              .lte(3.141592653589793),
+                                          })
+                                          .describe(
+                                            "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                                          ),
+                                        z.null(),
+                                      ])
+                                      .describe(
+                                        "The tool orientation in grasp terms, against the target's when there is one.",
+                                      ),
+                                    orientation_error_radians: z.union([
+                                      z.number().gte(0),
+                                      z.null(),
+                                    ]),
+                                    position: z
+                                      .union([
+                                        z
+                                          .array(z.number())
+                                          .min(3)
+                                          .max(3)
+                                          .describe(
+                                            "The tool pose at `joints`; absent when the controller has no tool link.",
+                                          ),
+                                        z
+                                          .null()
+                                          .describe(
+                                            "The tool pose at `joints`; absent when the controller has no tool link.",
+                                          ),
+                                      ])
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                    position_error_meters: z.union([
+                                      z.number().gte(0),
+                                      z.null(),
+                                    ]),
+                                    quaternion: z.union([
+                                      z.array(z.number()).min(4).max(4),
+                                      z.null(),
+                                    ]),
+                                    sampled_at: z.number(),
+                                  })
+                                  .describe(
+                                    "Where the arm was, measured, when a command ended.",
+                                  ),
+                                z.null(),
+                              ]),
                               completion: z
                                 .object({
-                                  detail: z
-                                    .union([z.string(), z.null()])
-                                    .optional(),
+                                  detail: z.union([z.string(), z.null()]),
                                   finished_unix_nano: z
                                     .string()
                                     .regex(/^[0-9]+$/),
@@ -11937,8 +11712,7 @@ export const apiSchemas = z.object({
                                     ])
                                     .describe(
                                       "How a gripper command ended, when jaw feedback was available.",
-                                    )
-                                    .optional(),
+                                    ),
                                   outcome: z
                                     .enum([
                                       "completed",
@@ -11962,9 +11736,7 @@ export const apiSchemas = z.object({
                             .strict(),
                           z
                             .object({
-                              detail: z
-                                .union([z.string(), z.null()])
-                                .optional(),
+                              detail: z.union([z.string(), z.null()]),
                               finished_unix_nano: z.string().regex(/^[0-9]+$/),
                               kind: z.literal("outcome_unknown"),
                             })
@@ -11974,25 +11746,23 @@ export const apiSchemas = z.object({
                             ),
                         ])
                         .describe("Evidence of how an accepted command ended."),
-                      trace_context: z
-                        .union([
-                          z
-                            .object({
-                              traceparent: z
-                                .string()
-                                .describe(
-                                  "`00-<trace id>-<parent span id>-<flags>`.",
-                                ),
-                              tracestate: z
-                                .union([z.string(), z.null()])
-                                .default(null),
-                            })
-                            .describe(
-                              "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                            ),
-                          z.null(),
-                        ])
-                        .optional(),
+                      trace_context: z.union([
+                        z
+                          .object({
+                            traceparent: z
+                              .string()
+                              .describe(
+                                "`00-<trace id>-<parent span id>-<flags>`.",
+                              ),
+                            tracestate: z
+                              .union([z.string(), z.null()])
+                              .default(null),
+                          })
+                          .describe(
+                            "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                          ),
+                        z.null(),
+                      ]),
                     })
                     .strict()
                     .describe("One command, from acceptance to its end."),
@@ -12000,197 +11770,187 @@ export const apiSchemas = z.object({
                 .describe(
                   "The commands the arm still remembers, oldest first, as they stand.",
                 ),
-              sample: z
-                .union([
-                  z
-                    .object({
-                      active_command: z
-                        .union([
-                          z
-                            .string()
-                            .describe(
-                              "The command being carried out, when one is.",
-                            ),
-                          z
-                            .null()
-                            .describe(
-                              "The command being carried out, when one is.",
-                            ),
-                        ])
-                        .describe("The command being carried out, when one is.")
-                        .optional(),
-                      active_trip: z
-                        .union([
-                          z
-                            .string()
-                            .describe(
-                              "The protective check currently preventing new motion, if any.",
-                            ),
-                          z
-                            .null()
-                            .describe(
-                              "The protective check currently preventing new motion, if any.",
-                            ),
-                        ])
+              sample: z.union([
+                z
+                  .object({
+                    active_command: z
+                      .union([
+                        z
+                          .string()
+                          .describe(
+                            "The command being carried out, when one is.",
+                          ),
+                        z
+                          .null()
+                          .describe(
+                            "The command being carried out, when one is.",
+                          ),
+                      ])
+                      .describe("The command being carried out, when one is."),
+                    active_trip: z
+                      .union([
+                        z
+                          .string()
+                          .describe(
+                            "The protective check currently preventing new motion, if any.",
+                          ),
+                        z
+                          .null()
+                          .describe(
+                            "The protective check currently preventing new motion, if any.",
+                          ),
+                      ])
+                      .describe(
+                        "The protective check currently preventing new motion, if any.",
+                      )
+                      .default(null),
+                    commanded_positions: z
+                      .union([
+                        z
+                          .array(z.number())
+                          .describe(
+                            "Joint setpoint successfully sent this cycle, if any.",
+                          ),
+                        z
+                          .null()
+                          .describe(
+                            "Joint setpoint successfully sent this cycle, if any.",
+                          ),
+                      ])
+                      .describe(
+                        "Joint setpoint successfully sent this cycle, if any.",
+                      ),
+                    cycle: z.number().int().gte(0),
+                    cycle_seconds: z.number(),
+                    efforts: z
+                      .array(z.number())
+                      .describe(
+                        "Each arm joint's load, in percent of the servo's rated load.",
+                      ),
+                    fault: z
+                      .union([
+                        z
+                          .string()
+                          .describe(
+                            "A fault the hardware reports this cycle, tripped or not.",
+                          ),
+                        z
+                          .null()
+                          .describe(
+                            "A fault the hardware reports this cycle, tripped or not.",
+                          ),
+                      ])
+                      .describe(
+                        "A fault the hardware reports this cycle, tripped or not.",
+                      ),
+                    gripper_angle: z.union([z.number(), z.null()]),
+                    hold_pose: z
+                      .union([
+                        z
+                          .array(z.number())
+                          .describe(
+                            "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
+                          ),
+                        z
+                          .null()
+                          .describe(
+                            "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
+                          ),
+                      ])
+                      .describe(
+                        "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
+                      ),
+                    mode: z
+                      .union([
+                        z
+                          .literal("disabled")
+                          .describe("Torque off; only `enable` is accepted."),
+                        z
+                          .literal("holding")
+                          .describe("Torque on, holding between commands."),
+                        z
+                          .literal("moving")
+                          .describe("Following a motion or a stream."),
+                        z
+                          .literal("faulted")
+                          .describe(
+                            "Powered off after a hard fault; refuses everything until `clear_fault`.",
+                          ),
+                        z
+                          .literal("disconnected")
+                          .describe(
+                            "The bus stopped answering: torque is off as far as the bus allowed, and\nthe port is opened again every second. Refuses everything meanwhile.",
+                          ),
+                        z
+                          .literal("reconnected")
+                          .describe(
+                            "The bus answers again, set up as at startup, with torque off. Nothing\nresumes on its own: as when disabled, only `enable` is accepted.",
+                          ),
+                      ])
+                      .describe("Where the arm stands."),
+                    positions: z.array(z.number()),
+                    recovery_issue: z.union([
+                      z
+                        .object({
+                          detail: z.string(),
+                          motors_without_torque: z.array(
+                            z.number().int().gte(0).lte(255),
+                          ),
+                        })
                         .describe(
-                          "The protective check currently preventing new motion, if any.",
-                        )
-                        .default(null),
-                      commanded_positions: z
-                        .union([
-                          z
-                            .array(z.number())
-                            .describe(
-                              "Joint setpoint successfully sent this cycle, if any.",
-                            ),
-                          z
-                            .null()
-                            .describe(
-                              "Joint setpoint successfully sent this cycle, if any.",
-                            ),
-                        ])
-                        .describe(
-                          "Joint setpoint successfully sent this cycle, if any.",
-                        )
-                        .optional(),
-                      cycle: z.number().int().gte(0),
-                      cycle_seconds: z.number(),
-                      efforts: z
-                        .array(z.number())
-                        .describe(
-                          "Each arm joint's load, in percent of the servo's rated load.",
+                          "Why automatic recovery stopped, including motors found without torque.",
                         ),
-                      fault: z
-                        .union([
-                          z
-                            .string()
-                            .describe(
-                              "A fault the hardware reports this cycle, tripped or not.",
-                            ),
-                          z
-                            .null()
-                            .describe(
-                              "A fault the hardware reports this cycle, tripped or not.",
-                            ),
-                        ])
-                        .describe(
-                          "A fault the hardware reports this cycle, tripped or not.",
-                        )
-                        .optional(),
-                      gripper_angle: z.union([z.number(), z.null()]).optional(),
-                      hold_pose: z
-                        .union([
-                          z
-                            .array(z.number())
-                            .describe(
-                              "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-                            ),
-                          z
-                            .null()
-                            .describe(
-                              "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-                            ),
-                        ])
-                        .describe(
-                          "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-                        )
-                        .optional(),
-                      mode: z
-                        .union([
-                          z
-                            .literal("disabled")
-                            .describe("Torque off; only `enable` is accepted."),
-                          z
-                            .literal("holding")
-                            .describe("Torque on, holding between commands."),
-                          z
-                            .literal("moving")
-                            .describe("Following a motion or a stream."),
-                          z
-                            .literal("faulted")
-                            .describe(
-                              "Powered off after a hard fault; refuses everything until `clear_fault`.",
-                            ),
-                          z
-                            .literal("disconnected")
-                            .describe(
-                              "The bus stopped answering: torque is off as far as the bus allowed, and\nthe port is opened again every second. Refuses everything meanwhile.",
-                            ),
-                          z
-                            .literal("reconnected")
-                            .describe(
-                              "The bus answers again, set up as at startup, with torque off. Nothing\nresumes on its own: as when disabled, only `enable` is accepted.",
-                            ),
-                        ])
-                        .describe("Where the arm stands."),
-                      positions: z.array(z.number()),
-                      recovery_issue: z
-                        .union([
-                          z
-                            .object({
-                              detail: z.string(),
-                              motors_without_torque: z.array(
-                                z.number().int().gte(0).lte(255),
-                              ),
-                            })
-                            .describe(
-                              "Why automatic recovery stopped, including motors found without torque.",
-                            ),
-                          z.null(),
-                        ])
-                        .optional(),
-                      rest_pose: z
-                        .union([
-                          z
-                            .array(z.number())
-                            .describe(
-                              "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-                            ),
-                          z
-                            .null()
-                            .describe(
-                              "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-                            ),
-                        ])
-                        .describe(
-                          "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-                        )
-                        .optional(),
-                      segment: z
-                        .union([
-                          z
-                            .string()
-                            .describe(
-                              "The segment of the active motion being followed.",
-                            ),
-                          z
-                            .null()
-                            .describe(
-                              "The segment of the active motion being followed.",
-                            ),
-                        ])
-                        .describe(
-                          "The segment of the active motion being followed.",
-                        )
-                        .optional(),
-                      temperatures_celsius: z
-                        .array(z.number())
-                        .describe(
-                          "The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows.",
-                        ),
-                      velocities: z.array(z.number()),
-                      voltages_volts: z
-                        .array(z.number())
-                        .describe(
-                          "The supply voltage each driven motor last reported, as the temperatures.",
-                        ),
-                    })
-                    .describe(
-                      "One control cycle's state; a sample, so a slow client may miss some.",
-                    ),
-                  z.null(),
-                ])
-                .optional(),
+                      z.null(),
+                    ]),
+                    rest_pose: z
+                      .union([
+                        z
+                          .array(z.number())
+                          .describe(
+                            "Where the arm rested unpowered when it was enabled; shutdown returns there.",
+                          ),
+                        z
+                          .null()
+                          .describe(
+                            "Where the arm rested unpowered when it was enabled; shutdown returns there.",
+                          ),
+                      ])
+                      .describe(
+                        "Where the arm rested unpowered when it was enabled; shutdown returns there.",
+                      ),
+                    segment: z
+                      .union([
+                        z
+                          .string()
+                          .describe(
+                            "The segment of the active motion being followed.",
+                          ),
+                        z
+                          .null()
+                          .describe(
+                            "The segment of the active motion being followed.",
+                          ),
+                      ])
+                      .describe(
+                        "The segment of the active motion being followed.",
+                      ),
+                    temperatures_celsius: z
+                      .array(z.number())
+                      .describe(
+                        "The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows.",
+                      ),
+                    velocities: z.array(z.number()),
+                    voltages_volts: z
+                      .array(z.number())
+                      .describe(
+                        "The supply voltage each driven motor last reported, as the temperatures.",
+                      ),
+                  })
+                  .describe(
+                    "One control cycle's state; a sample, so a slow client may miss some.",
+                  ),
+                z.null(),
+              ]),
               seq: z
                 .number()
                 .int()
@@ -12218,12 +11978,14 @@ export const apiSchemas = z.object({
               checkpoints: z.array(
                 z
                   .object({
-                    destination_position: z
-                      .union([z.array(z.number()).min(3).max(3), z.null()])
-                      .optional(),
-                    destination_quaternion: z
-                      .union([z.array(z.number()).min(4).max(4), z.null()])
-                      .optional(),
+                    destination_position: z.union([
+                      z.array(z.number()).min(3).max(3),
+                      z.null(),
+                    ]),
+                    destination_quaternion: z.union([
+                      z.array(z.number()).min(4).max(4),
+                      z.null(),
+                    ]),
                     label: z.string(),
                     measured_joints: z.array(z.number()),
                   })
@@ -12236,12 +11998,14 @@ export const apiSchemas = z.object({
                   z
                     .object({
                       destination_joints: z.array(z.number()),
-                      destination_position: z
-                        .union([z.array(z.number()).min(3).max(3), z.null()])
-                        .optional(),
-                      destination_quaternion: z
-                        .union([z.array(z.number()).min(4).max(4), z.null()])
-                        .optional(),
+                      destination_position: z.union([
+                        z.array(z.number()).min(3).max(3),
+                        z.null(),
+                      ]),
+                      destination_quaternion: z.union([
+                        z.array(z.number()).min(4).max(4),
+                        z.null(),
+                      ]),
                       effective_motion_limits: z
                         .union([
                           z
@@ -12255,78 +12019,74 @@ export const apiSchemas = z.object({
                         ])
                         .describe("The effective trajectory caps at admission.")
                         .optional(),
-                      group_id: z.union([z.string(), z.null()]).optional(),
+                      group_id: z.union([z.string(), z.null()]),
                       joint_speed: z.number(),
                       kind: z.literal("move"),
-                      path_limited: z
-                        .union([
-                          z
-                            .object({ reason: z.string() })
-                            .describe(
-                              "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                            ),
-                          z.null(),
-                        ])
-                        .optional(),
-                      pose_limited: z
-                        .union([
-                          z
-                            .object({
-                              advice: z
-                                .string()
-                                .describe(
-                                  "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                ),
-                              orientation_shortfall_radians: z
-                                .number()
-                                .gte(0)
-                                .describe(
-                                  "From the closest pose's orientation to the requested one.",
-                                ),
-                              position_shortfall_meters: z
-                                .number()
-                                .gte(0)
-                                .describe(
-                                  "From the closest pose's tool position to the requested one.",
-                                ),
-                              reason: z
-                                .union([
-                                  z
-                                    .literal("at_joint_limit")
-                                    .describe(
-                                      "The best pose it found has a joint at its limit, and no step improves it.",
-                                    ),
-                                  z
-                                    .literal("stalled")
-                                    .describe(
-                                      "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                    ),
-                                  z
-                                    .literal("iteration_limit")
-                                    .describe(
-                                      "It was still improving when it ran out of iterations.",
-                                    ),
-                                  z
-                                    .literal("out_of_reach")
-                                    .describe(
-                                      "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                    ),
-                                ])
-                                .describe("Why a solve stopped short."),
-                              waypoint: z
-                                .number()
-                                .int()
-                                .gte(0)
-                                .describe(
-                                  "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                ),
-                            })
-                            .describe(
-                              "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                            ),
-                          z.null(),
-                        ])
-                        .optional(),
+                      path_limited: z.union([
+                        z
+                          .object({ reason: z.string() })
+                          .describe(
+                            "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                          ),
+                        z.null(),
+                      ]),
+                      pose_limited: z.union([
+                        z
+                          .object({
+                            advice: z
+                              .string()
+                              .describe(
+                                "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                              ),
+                            orientation_shortfall_radians: z
+                              .number()
+                              .gte(0)
+                              .describe(
+                                "From the closest pose's orientation to the requested one.",
+                              ),
+                            position_shortfall_meters: z
+                              .number()
+                              .gte(0)
+                              .describe(
+                                "From the closest pose's tool position to the requested one.",
+                              ),
+                            reason: z
+                              .union([
+                                z
+                                  .literal("at_joint_limit")
+                                  .describe(
+                                    "The best pose it found has a joint at its limit, and no step improves it.",
+                                  ),
+                                z
+                                  .literal("stalled")
+                                  .describe(
+                                    "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                  ),
+                                z
+                                  .literal("iteration_limit")
+                                  .describe(
+                                    "It was still improving when it ran out of iterations.",
+                                  ),
+                                z
+                                  .literal("out_of_reach")
+                                  .describe(
+                                    "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                  ),
+                              ])
+                              .describe("Why a solve stopped short."),
+                            waypoint: z
+                              .number()
+                              .int()
+                              .gte(0)
+                              .describe(
+                                "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                              ),
+                          })
+                          .describe(
+                            "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                          ),
+                        z.null(),
+                      ]),
                     })
                     .strict(),
                   z
@@ -12383,8 +12143,7 @@ export const apiSchemas = z.object({
                         ])
                         .describe(
                           "The motion or joint stream that owns this jaw command, if any.",
-                        )
-                        .optional(),
+                        ),
                       target_angle_radians: z.number(),
                     })
                     .strict(),
@@ -12428,7 +12187,7 @@ export const apiSchemas = z.object({
                     .describe("Accepted and awaiting a terminal result."),
                   z
                     .object({
-                      detail: z.union([z.string(), z.null()]).optional(),
+                      detail: z.union([z.string(), z.null()]),
                       finished_unix_nano: z.string().regex(/^[0-9]+$/),
                       kind: z.literal("not_started"),
                       outcome: z
@@ -12440,132 +12199,123 @@ export const apiSchemas = z.object({
                     .strict(),
                   z
                     .object({
-                      achieved: z
-                        .union([
-                          z
-                            .object({
-                              joint_error_radians: z
-                                .union([z.number().gte(0), z.null()])
-                                .optional(),
-                              joint_errors_radians: z
-                                .union([
-                                  z
-                                    .array(z.number())
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    ),
-                                  z
-                                    .null()
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    ),
-                                ])
-                                .describe(
-                                  "Each joint's absolute distance from the target joints.",
-                                )
-                                .optional(),
-                              joints: z.array(z.number()),
-                              orientation: z
-                                .union([
-                                  z
-                                    .object({
-                                      approach: z
-                                        .array(z.number())
-                                        .min(3)
-                                        .max(3),
-                                      goal: z
-                                        .union([
-                                          z
-                                            .object({
-                                              approach_error_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lte(3.141592653589793),
-                                              jaw_yaw_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lt(6.283185307179586),
-                                              jaw_yaw_reference: z
-                                                .enum(["world_x", "world_y"])
-                                                .describe(
-                                                  "The world axis jaw yaw zero is projected from.",
-                                                ),
-                                              orientation_error_radians: z
-                                                .number()
-                                                .gte(0)
-                                                .lte(3.141592653589793),
-                                            })
+                      achieved: z.union([
+                        z
+                          .object({
+                            joint_error_radians: z.union([
+                              z.number().gte(0),
+                              z.null(),
+                            ]),
+                            joint_errors_radians: z
+                              .union([
+                                z
+                                  .array(z.number())
+                                  .describe(
+                                    "Each joint's absolute distance from the target joints.",
+                                  ),
+                                z
+                                  .null()
+                                  .describe(
+                                    "Each joint's absolute distance from the target joints.",
+                                  ),
+                              ])
+                              .describe(
+                                "Each joint's absolute distance from the target joints.",
+                              ),
+                            joints: z.array(z.number()),
+                            orientation: z
+                              .union([
+                                z
+                                  .object({
+                                    approach: z.array(z.number()).min(3).max(3),
+                                    goal: z.union([
+                                      z
+                                        .object({
+                                          approach_error_radians: z
+                                            .number()
+                                            .gte(0)
+                                            .lte(3.141592653589793),
+                                          jaw_yaw_radians: z
+                                            .number()
+                                            .gte(0)
+                                            .lt(6.283185307179586),
+                                          jaw_yaw_reference: z
+                                            .enum(["world_x", "world_y"])
                                             .describe(
-                                              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                              "The world axis jaw yaw zero is projected from.",
                                             ),
-                                          z.null(),
-                                        ])
-                                        .optional(),
-                                      jaw_yaw_radians: z
-                                        .number()
-                                        .gte(0)
-                                        .lt(6.283185307179586),
-                                      jaw_yaw_reference: z
-                                        .enum(["world_x", "world_y"])
+                                          orientation_error_radians: z
+                                            .number()
+                                            .gte(0)
+                                            .lte(3.141592653589793),
+                                        })
                                         .describe(
-                                          "The world axis jaw yaw zero is projected from.",
+                                          "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                         ),
-                                      radians_from_down: z
-                                        .number()
-                                        .gte(0)
-                                        .lte(3.141592653589793),
-                                    })
-                                    .describe(
-                                      "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                    ),
-                                  z.null(),
-                                ])
-                                .describe(
-                                  "The tool orientation in grasp terms, against the target's when there is one.",
-                                )
-                                .optional(),
-                              orientation_error_radians: z
-                                .union([z.number().gte(0), z.null()])
-                                .optional(),
-                              position: z
-                                .union([
-                                  z
-                                    .array(z.number())
-                                    .min(3)
-                                    .max(3)
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    ),
-                                  z
-                                    .null()
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    ),
-                                ])
-                                .describe(
-                                  "The tool pose at `joints`; absent when the controller has no tool link.",
-                                )
-                                .optional(),
-                              position_error_meters: z
-                                .union([z.number().gte(0), z.null()])
-                                .optional(),
-                              quaternion: z
-                                .union([
-                                  z.array(z.number()).min(4).max(4),
-                                  z.null(),
-                                ])
-                                .optional(),
-                              sampled_at: z.number(),
-                            })
-                            .describe(
-                              "Where the arm was, measured, when a command ended.",
-                            ),
-                          z.null(),
-                        ])
-                        .optional(),
+                                      z.null(),
+                                    ]),
+                                    jaw_yaw_radians: z
+                                      .number()
+                                      .gte(0)
+                                      .lt(6.283185307179586),
+                                    jaw_yaw_reference: z
+                                      .enum(["world_x", "world_y"])
+                                      .describe(
+                                        "The world axis jaw yaw zero is projected from.",
+                                      ),
+                                    radians_from_down: z
+                                      .number()
+                                      .gte(0)
+                                      .lte(3.141592653589793),
+                                  })
+                                  .describe(
+                                    "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                                  ),
+                                z.null(),
+                              ])
+                              .describe(
+                                "The tool orientation in grasp terms, against the target's when there is one.",
+                              ),
+                            orientation_error_radians: z.union([
+                              z.number().gte(0),
+                              z.null(),
+                            ]),
+                            position: z
+                              .union([
+                                z
+                                  .array(z.number())
+                                  .min(3)
+                                  .max(3)
+                                  .describe(
+                                    "The tool pose at `joints`; absent when the controller has no tool link.",
+                                  ),
+                                z
+                                  .null()
+                                  .describe(
+                                    "The tool pose at `joints`; absent when the controller has no tool link.",
+                                  ),
+                              ])
+                              .describe(
+                                "The tool pose at `joints`; absent when the controller has no tool link.",
+                              ),
+                            position_error_meters: z.union([
+                              z.number().gte(0),
+                              z.null(),
+                            ]),
+                            quaternion: z.union([
+                              z.array(z.number()).min(4).max(4),
+                              z.null(),
+                            ]),
+                            sampled_at: z.number(),
+                          })
+                          .describe(
+                            "Where the arm was, measured, when a command ended.",
+                          ),
+                        z.null(),
+                      ]),
                       completion: z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           gripper: z
                             .union([
@@ -12596,8 +12346,7 @@ export const apiSchemas = z.object({
                             ])
                             .describe(
                               "How a gripper command ended, when jaw feedback was available.",
-                            )
-                            .optional(),
+                            ),
                           outcome: z
                             .enum([
                               "completed",
@@ -12621,7 +12370,7 @@ export const apiSchemas = z.object({
                     .strict(),
                   z
                     .object({
-                      detail: z.union([z.string(), z.null()]).optional(),
+                      detail: z.union([z.string(), z.null()]),
                       finished_unix_nano: z.string().regex(/^[0-9]+$/),
                       kind: z.literal("outcome_unknown"),
                     })
@@ -12631,21 +12380,19 @@ export const apiSchemas = z.object({
                     ),
                 ])
                 .describe("Evidence of how an accepted command ended."),
-              trace_context: z
-                .union([
-                  z
-                    .object({
-                      traceparent: z
-                        .string()
-                        .describe("`00-<trace id>-<parent span id>-<flags>`."),
-                      tracestate: z.union([z.string(), z.null()]).default(null),
-                    })
-                    .describe(
-                      "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                    ),
-                  z.null(),
-                ])
-                .optional(),
+              trace_context: z.union([
+                z
+                  .object({
+                    traceparent: z
+                      .string()
+                      .describe("`00-<trace id>-<parent span id>-<flags>`."),
+                    tracestate: z.union([z.string(), z.null()]).default(null),
+                  })
+                  .describe(
+                    "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                  ),
+                z.null(),
+              ]),
             })
             .strict()
             .describe(
@@ -12658,8 +12405,7 @@ export const apiSchemas = z.object({
                   z.string().describe("Why, after a fault."),
                   z.null().describe("Why, after a fault."),
                 ])
-                .describe("Why, after a fault.")
-                .optional(),
+                .describe("Why, after a fault."),
               kind: z.literal("mode"),
               mode: z
                 .union([
@@ -12733,8 +12479,7 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "Present on log events only; numbers rise by one with no gaps.",
-        )
-        .optional(),
+        ),
     })
     .describe(
       "One line from the controller: a sequenced log event or an unsequenced feedback frame.",
@@ -13241,7 +12986,7 @@ export const apiSchemas = z.object({
     .object({
       from_radians: z.number().gte(0).lte(6.283185307179586),
       reachable: z.boolean(),
-      reason: z.union([z.string(), z.null()]).optional(),
+      reason: z.union([z.string(), z.null()]),
       to_radians: z.number().gte(0).lte(6.283185307179586),
     })
     .describe(
@@ -16066,57 +15811,55 @@ export const apiSchemas = z.object({
       z
         .object({
           kind: z.literal("holder"),
-          status: z
-            .union([
-              z
-                .object({
-                  expires_in_seconds: z
-                    .number()
-                    .describe(
-                      "The lease lapses this long after its grant or last explicit renewal.",
-                    ),
-                  holder: z
-                    .union([
-                      z
-                        .literal("agent")
-                        .describe(
-                          "A model loop, started from the terminal or the agent server.",
-                        ),
-                      z
-                        .literal("manual")
-                        .describe(
-                          "A person driving the arms from the viewer's manual controls.",
-                        ),
-                    ])
-                    .describe("The kind of controller holding the lease."),
-                  label: z.string(),
-                  on_interruption: z
-                    .union([
-                      z
-                        .literal("wait_for_approval")
-                        .describe(
-                          "Keep the lease and wait for an operator's `approve_recovery`.",
-                        ),
-                      z.literal("return_lease").describe("Give the lease up."),
-                    ])
-                    .describe(
-                      "What happens to the lease when an arm is interrupted and needs an\noperator's approval to recover.",
-                    ),
-                  required_cameras: z
-                    .array(
-                      z
-                        .string()
-                        .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
-                        .describe(
-                          "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-                        ),
-                    )
-                    .describe("Cameras the holder cannot work without."),
-                })
-                .describe("The current lease, as everyone may see it."),
-              z.null(),
-            ])
-            .optional(),
+          status: z.union([
+            z
+              .object({
+                expires_in_seconds: z
+                  .number()
+                  .describe(
+                    "The lease lapses this long after its grant or last explicit renewal.",
+                  ),
+                holder: z
+                  .union([
+                    z
+                      .literal("agent")
+                      .describe(
+                        "A model loop, started from the terminal or the agent server.",
+                      ),
+                    z
+                      .literal("manual")
+                      .describe(
+                        "A person driving the arms from the viewer's manual controls.",
+                      ),
+                  ])
+                  .describe("The kind of controller holding the lease."),
+                label: z.string(),
+                on_interruption: z
+                  .union([
+                    z
+                      .literal("wait_for_approval")
+                      .describe(
+                        "Keep the lease and wait for an operator's `approve_recovery`.",
+                      ),
+                    z.literal("return_lease").describe("Give the lease up."),
+                  ])
+                  .describe(
+                    "What happens to the lease when an arm is interrupted and needs an\noperator's approval to recover.",
+                  ),
+                required_cameras: z
+                  .array(
+                    z
+                      .string()
+                      .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
+                      .describe(
+                        "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+                      ),
+                  )
+                  .describe("Cameras the holder cannot work without."),
+              })
+              .describe("The current lease, as everyone may see it."),
+            z.null(),
+          ]),
         })
         .describe("Who holds the lease, if anyone."),
     ])
@@ -16663,507 +16406,450 @@ export const apiSchemas = z.object({
           arms: z.array(
             z
               .object({
-                active_command: z
-                  .union([
-                    z
-                      .object({
-                        accepted_unix_nano: z.string().regex(/^[0-9]+$/),
-                        checkpoints: z.array(
+                active_command: z.union([
+                  z
+                    .object({
+                      accepted_unix_nano: z.string().regex(/^[0-9]+$/),
+                      checkpoints: z.array(
+                        z
+                          .object({
+                            destination_position: z.union([
+                              z.array(z.number()).min(3).max(3),
+                              z.null(),
+                            ]),
+                            destination_quaternion: z.union([
+                              z.array(z.number()).min(4).max(4),
+                              z.null(),
+                            ]),
+                            label: z.string(),
+                            measured_joints: z.array(z.number()),
+                          })
+                          .describe(
+                            "Where the arm stood, as measured, when it settled at the end of a segment.",
+                          ),
+                      ),
+                      command: z
+                        .union([
                           z
                             .object({
-                              destination_position: z
+                              destination_joints: z.array(z.number()),
+                              destination_position: z.union([
+                                z.array(z.number()).min(3).max(3),
+                                z.null(),
+                              ]),
+                              destination_quaternion: z.union([
+                                z.array(z.number()).min(4).max(4),
+                                z.null(),
+                              ]),
+                              effective_motion_limits: z
                                 .union([
-                                  z.array(z.number()).min(3).max(3),
+                                  z
+                                    .object({
+                                      max_joint_acceleration: z.number(),
+                                      max_joint_jerk: z.number(),
+                                      max_joint_speed: z.number(),
+                                    })
+                                    .strict(),
                                   z.null(),
                                 ])
+                                .describe(
+                                  "The effective trajectory caps at admission.",
+                                )
                                 .optional(),
-                              destination_quaternion: z
-                                .union([
-                                  z.array(z.number()).min(4).max(4),
-                                  z.null(),
-                                ])
-                                .optional(),
-                              label: z.string(),
-                              measured_joints: z.array(z.number()),
-                            })
-                            .describe(
-                              "Where the arm stood, as measured, when it settled at the end of a segment.",
-                            ),
-                        ),
-                        command: z
-                          .union([
-                            z
-                              .object({
-                                destination_joints: z.array(z.number()),
-                                destination_position: z
-                                  .union([
-                                    z.array(z.number()).min(3).max(3),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                                destination_quaternion: z
-                                  .union([
-                                    z.array(z.number()).min(4).max(4),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                                effective_motion_limits: z
-                                  .union([
-                                    z
-                                      .object({
-                                        max_joint_acceleration: z.number(),
-                                        max_joint_jerk: z.number(),
-                                        max_joint_speed: z.number(),
-                                      })
-                                      .strict(),
-                                    z.null(),
-                                  ])
+                              group_id: z.union([z.string(), z.null()]),
+                              joint_speed: z.number(),
+                              kind: z.literal("move"),
+                              path_limited: z.union([
+                                z
+                                  .object({ reason: z.string() })
                                   .describe(
-                                    "The effective trajectory caps at admission.",
-                                  )
-                                  .optional(),
-                                group_id: z
-                                  .union([z.string(), z.null()])
-                                  .optional(),
-                                joint_speed: z.number(),
-                                kind: z.literal("move"),
-                                path_limited: z
-                                  .union([
-                                    z
-                                      .object({ reason: z.string() })
-                                      .describe(
-                                        "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                                      ),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                                pose_limited: z
-                                  .union([
-                                    z
-                                      .object({
-                                        advice: z
-                                          .string()
-                                          .describe(
-                                            "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                          ),
-                                        orientation_shortfall_radians: z
-                                          .number()
-                                          .gte(0)
-                                          .describe(
-                                            "From the closest pose's orientation to the requested one.",
-                                          ),
-                                        position_shortfall_meters: z
-                                          .number()
-                                          .gte(0)
-                                          .describe(
-                                            "From the closest pose's tool position to the requested one.",
-                                          ),
-                                        reason: z
-                                          .union([
-                                            z
-                                              .literal("at_joint_limit")
-                                              .describe(
-                                                "The best pose it found has a joint at its limit, and no step improves it.",
-                                              ),
-                                            z
-                                              .literal("stalled")
-                                              .describe(
-                                                "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                              ),
-                                            z
-                                              .literal("iteration_limit")
-                                              .describe(
-                                                "It was still improving when it ran out of iterations.",
-                                              ),
-                                            z
-                                              .literal("out_of_reach")
-                                              .describe(
-                                                "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                              ),
-                                          ])
-                                          .describe(
-                                            "Why a solve stopped short.",
-                                          ),
-                                        waypoint: z
-                                          .number()
-                                          .int()
-                                          .gte(0)
-                                          .describe(
-                                            "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                          ),
-                                      })
-                                      .describe(
-                                        "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                                      ),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                goal_pose: z
-                                  .object({
-                                    position: z.array(z.number()).min(3).max(3),
-                                    quaternion: z
-                                      .array(z.number())
-                                      .min(4)
-                                      .max(4),
-                                  })
-                                  .strict()
-                                  .describe(
-                                    "The target pose or streamed goal in the server world frame.",
+                                    "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
                                   ),
-                                kind: z.literal("policy_reach"),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                goal_joints: z.array(z.number()),
-                                joint_speed: z.number(),
-                                kind: z.literal("joint_stream"),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                goal_pose: z
+                                z.null(),
+                              ]),
+                              pose_limited: z.union([
+                                z
                                   .object({
-                                    position: z.array(z.number()).min(3).max(3),
-                                    quaternion: z
-                                      .array(z.number())
-                                      .min(4)
-                                      .max(4),
-                                  })
-                                  .strict()
-                                  .describe(
-                                    "The target pose or streamed goal in the server world frame.",
-                                  ),
-                                kind: z.literal("pose_stream"),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                joint_speed: z.number(),
-                                kind: z.literal("gripper"),
-                                stream_command_id: z
-                                  .union([
-                                    z
+                                    advice: z
                                       .string()
                                       .describe(
-                                        "The motion or joint stream that owns this jaw command, if any.",
+                                        "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
                                       ),
-                                    z
-                                      .null()
+                                    orientation_shortfall_radians: z
+                                      .number()
+                                      .gte(0)
                                       .describe(
-                                        "The motion or joint stream that owns this jaw command, if any.",
+                                        "From the closest pose's orientation to the requested one.",
                                       ),
-                                  ])
-                                  .describe(
-                                    "The motion or joint stream that owns this jaw command, if any.",
-                                  )
-                                  .optional(),
-                                target_angle_radians: z.number(),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                action: z
-                                  .enum([
-                                    "enable",
-                                    "disable",
-                                    "approve_recovery",
-                                    "clear_fault",
-                                    "stop",
-                                    "shutdown",
-                                  ])
-                                  .describe(
-                                    "State-changing commands with no position target.",
-                                  ),
-                                kind: z.literal("control"),
-                              })
-                              .strict(),
-                          ])
-                          .describe(
-                            "Data specific to the command the controller accepted.",
-                          ),
-                        command_id: z
-                          .string()
-                          .describe(
-                            "Server identifier for one accepted command and its subsequent records.",
-                          ),
-                        label: z
-                          .string()
-                          .describe(
-                            "A readable description, including the originating operation's name.",
-                          ),
-                        phase: z
-                          .union([
-                            z
-                              .object({ kind: z.literal("pending") })
-                              .strict()
-                              .describe(
-                                "Accepted and awaiting a terminal result.",
-                              ),
-                            z
-                              .object({
-                                detail: z
-                                  .union([z.string(), z.null()])
-                                  .optional(),
-                                finished_unix_nano: z
-                                  .string()
-                                  .regex(/^[0-9]+$/),
-                                kind: z.literal("not_started"),
-                                outcome: z
-                                  .enum(["stopped", "failed"])
-                                  .describe(
-                                    "The command was stopped or failed before it started.",
-                                  ),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                achieved: z
-                                  .union([
-                                    z
-                                      .object({
-                                        joint_error_radians: z
-                                          .union([z.number().gte(0), z.null()])
-                                          .optional(),
-                                        joint_errors_radians: z
-                                          .union([
-                                            z
-                                              .array(z.number())
-                                              .describe(
-                                                "Each joint's absolute distance from the target joints.",
-                                              ),
-                                            z
-                                              .null()
-                                              .describe(
-                                                "Each joint's absolute distance from the target joints.",
-                                              ),
-                                          ])
-                                          .describe(
-                                            "Each joint's absolute distance from the target joints.",
-                                          )
-                                          .optional(),
-                                        joints: z.array(z.number()),
-                                        orientation: z
-                                          .union([
-                                            z
-                                              .object({
-                                                approach: z
-                                                  .array(z.number())
-                                                  .min(3)
-                                                  .max(3),
-                                                goal: z
-                                                  .union([
-                                                    z
-                                                      .object({
-                                                        approach_error_radians:
-                                                          z
-                                                            .number()
-                                                            .gte(0)
-                                                            .lte(
-                                                              3.141592653589793,
-                                                            ),
-                                                        jaw_yaw_radians: z
-                                                          .number()
-                                                          .gte(0)
-                                                          .lt(
-                                                            6.283185307179586,
-                                                          ),
-                                                        jaw_yaw_reference: z
-                                                          .enum([
-                                                            "world_x",
-                                                            "world_y",
-                                                          ])
-                                                          .describe(
-                                                            "The world axis jaw yaw zero is projected from.",
-                                                          ),
-                                                        orientation_error_radians:
-                                                          z
-                                                            .number()
-                                                            .gte(0)
-                                                            .lte(
-                                                              3.141592653589793,
-                                                            ),
-                                                      })
-                                                      .describe(
-                                                        "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
-                                                      ),
-                                                    z.null(),
-                                                  ])
-                                                  .optional(),
-                                                jaw_yaw_radians: z
-                                                  .number()
-                                                  .gte(0)
-                                                  .lt(6.283185307179586),
-                                                jaw_yaw_reference: z
-                                                  .enum(["world_x", "world_y"])
-                                                  .describe(
-                                                    "The world axis jaw yaw zero is projected from.",
-                                                  ),
-                                                radians_from_down: z
-                                                  .number()
-                                                  .gte(0)
-                                                  .lte(3.141592653589793),
-                                              })
-                                              .describe(
-                                                "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                              ),
-                                            z.null(),
-                                          ])
-                                          .describe(
-                                            "The tool orientation in grasp terms, against the target's when there is one.",
-                                          )
-                                          .optional(),
-                                        orientation_error_radians: z
-                                          .union([z.number().gte(0), z.null()])
-                                          .optional(),
-                                        position: z
-                                          .union([
-                                            z
-                                              .array(z.number())
-                                              .min(3)
-                                              .max(3)
-                                              .describe(
-                                                "The tool pose at `joints`; absent when the controller has no tool link.",
-                                              ),
-                                            z
-                                              .null()
-                                              .describe(
-                                                "The tool pose at `joints`; absent when the controller has no tool link.",
-                                              ),
-                                          ])
-                                          .describe(
-                                            "The tool pose at `joints`; absent when the controller has no tool link.",
-                                          )
-                                          .optional(),
-                                        position_error_meters: z
-                                          .union([z.number().gte(0), z.null()])
-                                          .optional(),
-                                        quaternion: z
-                                          .union([
-                                            z.array(z.number()).min(4).max(4),
-                                            z.null(),
-                                          ])
-                                          .optional(),
-                                        sampled_at: z.number(),
-                                      })
+                                    position_shortfall_meters: z
+                                      .number()
+                                      .gte(0)
                                       .describe(
-                                        "Where the arm was, measured, when a command ended.",
+                                        "From the closest pose's tool position to the requested one.",
                                       ),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                                completion: z
-                                  .object({
-                                    detail: z
-                                      .union([z.string(), z.null()])
-                                      .optional(),
-                                    finished_unix_nano: z
-                                      .string()
-                                      .regex(/^[0-9]+$/),
-                                    gripper: z
+                                    reason: z
                                       .union([
                                         z
-                                          .union([
-                                            z
-                                              .object({
-                                                kind: z.literal("reached"),
-                                                measured_angle_radians:
-                                                  z.number(),
-                                              })
-                                              .describe(
-                                                "The jaw arrived at the angle it was asked for.",
-                                              ),
-                                            z
-                                              .object({
-                                                kind: z.literal(
-                                                  "stopped_short",
-                                                ),
-                                                measured_angle_radians:
-                                                  z.number(),
-                                                target_angle_radians:
-                                                  z.number(),
-                                              })
-                                              .describe(
-                                                "The jaw stopped short of its target and stayed there: it closed on something,\nwas blocked opening, or its target was clipped to the jaw's range.",
-                                              ),
-                                          ])
+                                          .literal("at_joint_limit")
                                           .describe(
-                                            "How a gripper command ended, in the jaw's own angle. The controller sees where the jaw\nstopped, not what stopped it, so it cannot tell a held object from a blocked jaw.",
+                                            "The best pose it found has a joint at its limit, and no step improves it.",
+                                          ),
+                                        z
+                                          .literal("stalled")
+                                          .describe(
+                                            "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                          ),
+                                        z
+                                          .literal("iteration_limit")
+                                          .describe(
+                                            "It was still improving when it ran out of iterations.",
+                                          ),
+                                        z
+                                          .literal("out_of_reach")
+                                          .describe(
+                                            "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                          ),
+                                      ])
+                                      .describe("Why a solve stopped short."),
+                                    waypoint: z
+                                      .number()
+                                      .int()
+                                      .gte(0)
+                                      .describe(
+                                        "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                      ),
+                                  })
+                                  .describe(
+                                    "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                                  ),
+                                z.null(),
+                              ]),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              goal_pose: z
+                                .object({
+                                  position: z.array(z.number()).min(3).max(3),
+                                  quaternion: z.array(z.number()).min(4).max(4),
+                                })
+                                .strict()
+                                .describe(
+                                  "The target pose or streamed goal in the server world frame.",
+                                ),
+                              kind: z.literal("policy_reach"),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              goal_joints: z.array(z.number()),
+                              joint_speed: z.number(),
+                              kind: z.literal("joint_stream"),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              goal_pose: z
+                                .object({
+                                  position: z.array(z.number()).min(3).max(3),
+                                  quaternion: z.array(z.number()).min(4).max(4),
+                                })
+                                .strict()
+                                .describe(
+                                  "The target pose or streamed goal in the server world frame.",
+                                ),
+                              kind: z.literal("pose_stream"),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              joint_speed: z.number(),
+                              kind: z.literal("gripper"),
+                              stream_command_id: z
+                                .union([
+                                  z
+                                    .string()
+                                    .describe(
+                                      "The motion or joint stream that owns this jaw command, if any.",
+                                    ),
+                                  z
+                                    .null()
+                                    .describe(
+                                      "The motion or joint stream that owns this jaw command, if any.",
+                                    ),
+                                ])
+                                .describe(
+                                  "The motion or joint stream that owns this jaw command, if any.",
+                                ),
+                              target_angle_radians: z.number(),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              action: z
+                                .enum([
+                                  "enable",
+                                  "disable",
+                                  "approve_recovery",
+                                  "clear_fault",
+                                  "stop",
+                                  "shutdown",
+                                ])
+                                .describe(
+                                  "State-changing commands with no position target.",
+                                ),
+                              kind: z.literal("control"),
+                            })
+                            .strict(),
+                        ])
+                        .describe(
+                          "Data specific to the command the controller accepted.",
+                        ),
+                      command_id: z
+                        .string()
+                        .describe(
+                          "Server identifier for one accepted command and its subsequent records.",
+                        ),
+                      label: z
+                        .string()
+                        .describe(
+                          "A readable description, including the originating operation's name.",
+                        ),
+                      phase: z
+                        .union([
+                          z
+                            .object({ kind: z.literal("pending") })
+                            .strict()
+                            .describe(
+                              "Accepted and awaiting a terminal result.",
+                            ),
+                          z
+                            .object({
+                              detail: z.union([z.string(), z.null()]),
+                              finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                              kind: z.literal("not_started"),
+                              outcome: z
+                                .enum(["stopped", "failed"])
+                                .describe(
+                                  "The command was stopped or failed before it started.",
+                                ),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              achieved: z.union([
+                                z
+                                  .object({
+                                    joint_error_radians: z.union([
+                                      z.number().gte(0),
+                                      z.null(),
+                                    ]),
+                                    joint_errors_radians: z
+                                      .union([
+                                        z
+                                          .array(z.number())
+                                          .describe(
+                                            "Each joint's absolute distance from the target joints.",
+                                          ),
+                                        z
+                                          .null()
+                                          .describe(
+                                            "Each joint's absolute distance from the target joints.",
+                                          ),
+                                      ])
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                    joints: z.array(z.number()),
+                                    orientation: z
+                                      .union([
+                                        z
+                                          .object({
+                                            approach: z
+                                              .array(z.number())
+                                              .min(3)
+                                              .max(3),
+                                            goal: z.union([
+                                              z
+                                                .object({
+                                                  approach_error_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lte(3.141592653589793),
+                                                  jaw_yaw_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lt(6.283185307179586),
+                                                  jaw_yaw_reference: z
+                                                    .enum([
+                                                      "world_x",
+                                                      "world_y",
+                                                    ])
+                                                    .describe(
+                                                      "The world axis jaw yaw zero is projected from.",
+                                                    ),
+                                                  orientation_error_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lte(3.141592653589793),
+                                                })
+                                                .describe(
+                                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                                ),
+                                              z.null(),
+                                            ]),
+                                            jaw_yaw_radians: z
+                                              .number()
+                                              .gte(0)
+                                              .lt(6.283185307179586),
+                                            jaw_yaw_reference: z
+                                              .enum(["world_x", "world_y"])
+                                              .describe(
+                                                "The world axis jaw yaw zero is projected from.",
+                                              ),
+                                            radians_from_down: z
+                                              .number()
+                                              .gte(0)
+                                              .lte(3.141592653589793),
+                                          })
+                                          .describe(
+                                            "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
                                           ),
                                         z.null(),
                                       ])
                                       .describe(
-                                        "How a gripper command ended, when jaw feedback was available.",
-                                      )
-                                      .optional(),
-                                    outcome: z
-                                      .enum([
-                                        "completed",
-                                        "stopped",
-                                        "tripped",
-                                        "timed_out",
-                                        "stopped_short",
-                                        "superseded",
-                                        "faulted",
-                                        "failed",
+                                        "The tool orientation in grasp terms, against the target's when there is one.",
+                                      ),
+                                    orientation_error_radians: z.union([
+                                      z.number().gte(0),
+                                      z.null(),
+                                    ]),
+                                    position: z
+                                      .union([
+                                        z
+                                          .array(z.number())
+                                          .min(3)
+                                          .max(3)
+                                          .describe(
+                                            "The tool pose at `joints`; absent when the controller has no tool link.",
+                                          ),
+                                        z
+                                          .null()
+                                          .describe(
+                                            "The tool pose at `joints`; absent when the controller has no tool link.",
+                                          ),
                                       ])
                                       .describe(
-                                        "A command outcome established by the controller.",
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
                                       ),
+                                    position_error_meters: z.union([
+                                      z.number().gte(0),
+                                      z.null(),
+                                    ]),
+                                    quaternion: z.union([
+                                      z.array(z.number()).min(4).max(4),
+                                      z.null(),
+                                    ]),
+                                    sampled_at: z.number(),
                                   })
                                   .describe(
-                                    "The outcome and timestamp for a command with a known end.",
+                                    "Where the arm was, measured, when a command ended.",
                                   ),
-                                kind: z.literal("finished"),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                detail: z
-                                  .union([z.string(), z.null()])
-                                  .optional(),
-                                finished_unix_nano: z
-                                  .string()
-                                  .regex(/^[0-9]+$/),
-                                kind: z.literal("outcome_unknown"),
-                              })
-                              .strict()
+                                z.null(),
+                              ]),
+                              completion: z
+                                .object({
+                                  detail: z.union([z.string(), z.null()]),
+                                  finished_unix_nano: z
+                                    .string()
+                                    .regex(/^[0-9]+$/),
+                                  gripper: z
+                                    .union([
+                                      z
+                                        .union([
+                                          z
+                                            .object({
+                                              kind: z.literal("reached"),
+                                              measured_angle_radians:
+                                                z.number(),
+                                            })
+                                            .describe(
+                                              "The jaw arrived at the angle it was asked for.",
+                                            ),
+                                          z
+                                            .object({
+                                              kind: z.literal("stopped_short"),
+                                              measured_angle_radians:
+                                                z.number(),
+                                              target_angle_radians: z.number(),
+                                            })
+                                            .describe(
+                                              "The jaw stopped short of its target and stayed there: it closed on something,\nwas blocked opening, or its target was clipped to the jaw's range.",
+                                            ),
+                                        ])
+                                        .describe(
+                                          "How a gripper command ended, in the jaw's own angle. The controller sees where the jaw\nstopped, not what stopped it, so it cannot tell a held object from a blocked jaw.",
+                                        ),
+                                      z.null(),
+                                    ])
+                                    .describe(
+                                      "How a gripper command ended, when jaw feedback was available.",
+                                    ),
+                                  outcome: z
+                                    .enum([
+                                      "completed",
+                                      "stopped",
+                                      "tripped",
+                                      "timed_out",
+                                      "stopped_short",
+                                      "superseded",
+                                      "faulted",
+                                      "failed",
+                                    ])
+                                    .describe(
+                                      "A command outcome established by the controller.",
+                                    ),
+                                })
+                                .describe(
+                                  "The outcome and timestamp for a command with a known end.",
+                                ),
+                              kind: z.literal("finished"),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              detail: z.union([z.string(), z.null()]),
+                              finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                              kind: z.literal("outcome_unknown"),
+                            })
+                            .strict()
+                            .describe(
+                              "Control was interrupted and the final arm position could not be confirmed.",
+                            ),
+                        ])
+                        .describe("Evidence of how an accepted command ended."),
+                      trace_context: z.union([
+                        z
+                          .object({
+                            traceparent: z
+                              .string()
                               .describe(
-                                "Control was interrupted and the final arm position could not be confirmed.",
+                                "`00-<trace id>-<parent span id>-<flags>`.",
                               ),
-                          ])
+                            tracestate: z
+                              .union([z.string(), z.null()])
+                              .default(null),
+                          })
                           .describe(
-                            "Evidence of how an accepted command ended.",
+                            "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
                           ),
-                        trace_context: z
-                          .union([
-                            z
-                              .object({
-                                traceparent: z
-                                  .string()
-                                  .describe(
-                                    "`00-<trace id>-<parent span id>-<flags>`.",
-                                  ),
-                                tracestate: z
-                                  .union([z.string(), z.null()])
-                                  .default(null),
-                              })
-                              .describe(
-                                "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                              ),
-                            z.null(),
-                          ])
-                          .optional(),
-                      })
-                      .strict()
-                      .describe("One command, from acceptance to its end."),
-                    z.null(),
-                  ])
-                  .optional(),
+                        z.null(),
+                      ]),
+                    })
+                    .strict()
+                    .describe("One command, from acceptance to its end."),
+                  z.null(),
+                ]),
                 active_trip: z
                   .union([
                     z
@@ -17214,12 +16900,11 @@ export const apiSchemas = z.object({
                   ])
                   .describe(
                     "Joint setpoint sent in the latest sample, if the arm was commanded.",
-                  )
-                  .optional(),
+                  ),
                 controller: z
                   .enum(["ik", "policy"])
                   .describe("Which controller turns commands into motion."),
-                fault: z.union([z.string(), z.null()]).optional(),
+                fault: z.union([z.string(), z.null()]),
                 fixed_joint_origins: z
                   .array(
                     z
@@ -17257,8 +16942,7 @@ export const apiSchemas = z.object({
                   ])
                   .describe(
                     "Measured jaw opening relative to the calibrated endpoints (0 closed, 1 open).\nFeedback beyond either endpoint can fall outside that range.",
-                  )
-                  .optional(),
+                  ),
                 interlocks: z
                   .array(
                     z
@@ -17292,507 +16976,450 @@ export const apiSchemas = z.object({
                   .describe(
                     "Conditions refusing motion on this arm until they clear.",
                   ),
-                last_command: z
-                  .union([
-                    z
-                      .object({
-                        accepted_unix_nano: z.string().regex(/^[0-9]+$/),
-                        checkpoints: z.array(
+                last_command: z.union([
+                  z
+                    .object({
+                      accepted_unix_nano: z.string().regex(/^[0-9]+$/),
+                      checkpoints: z.array(
+                        z
+                          .object({
+                            destination_position: z.union([
+                              z.array(z.number()).min(3).max(3),
+                              z.null(),
+                            ]),
+                            destination_quaternion: z.union([
+                              z.array(z.number()).min(4).max(4),
+                              z.null(),
+                            ]),
+                            label: z.string(),
+                            measured_joints: z.array(z.number()),
+                          })
+                          .describe(
+                            "Where the arm stood, as measured, when it settled at the end of a segment.",
+                          ),
+                      ),
+                      command: z
+                        .union([
                           z
                             .object({
-                              destination_position: z
+                              destination_joints: z.array(z.number()),
+                              destination_position: z.union([
+                                z.array(z.number()).min(3).max(3),
+                                z.null(),
+                              ]),
+                              destination_quaternion: z.union([
+                                z.array(z.number()).min(4).max(4),
+                                z.null(),
+                              ]),
+                              effective_motion_limits: z
                                 .union([
-                                  z.array(z.number()).min(3).max(3),
+                                  z
+                                    .object({
+                                      max_joint_acceleration: z.number(),
+                                      max_joint_jerk: z.number(),
+                                      max_joint_speed: z.number(),
+                                    })
+                                    .strict(),
                                   z.null(),
                                 ])
+                                .describe(
+                                  "The effective trajectory caps at admission.",
+                                )
                                 .optional(),
-                              destination_quaternion: z
-                                .union([
-                                  z.array(z.number()).min(4).max(4),
-                                  z.null(),
-                                ])
-                                .optional(),
-                              label: z.string(),
-                              measured_joints: z.array(z.number()),
-                            })
-                            .describe(
-                              "Where the arm stood, as measured, when it settled at the end of a segment.",
-                            ),
-                        ),
-                        command: z
-                          .union([
-                            z
-                              .object({
-                                destination_joints: z.array(z.number()),
-                                destination_position: z
-                                  .union([
-                                    z.array(z.number()).min(3).max(3),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                                destination_quaternion: z
-                                  .union([
-                                    z.array(z.number()).min(4).max(4),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                                effective_motion_limits: z
-                                  .union([
-                                    z
-                                      .object({
-                                        max_joint_acceleration: z.number(),
-                                        max_joint_jerk: z.number(),
-                                        max_joint_speed: z.number(),
-                                      })
-                                      .strict(),
-                                    z.null(),
-                                  ])
+                              group_id: z.union([z.string(), z.null()]),
+                              joint_speed: z.number(),
+                              kind: z.literal("move"),
+                              path_limited: z.union([
+                                z
+                                  .object({ reason: z.string() })
                                   .describe(
-                                    "The effective trajectory caps at admission.",
-                                  )
-                                  .optional(),
-                                group_id: z
-                                  .union([z.string(), z.null()])
-                                  .optional(),
-                                joint_speed: z.number(),
-                                kind: z.literal("move"),
-                                path_limited: z
-                                  .union([
-                                    z
-                                      .object({ reason: z.string() })
-                                      .describe(
-                                        "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                                      ),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                                pose_limited: z
-                                  .union([
-                                    z
-                                      .object({
-                                        advice: z
-                                          .string()
-                                          .describe(
-                                            "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                          ),
-                                        orientation_shortfall_radians: z
-                                          .number()
-                                          .gte(0)
-                                          .describe(
-                                            "From the closest pose's orientation to the requested one.",
-                                          ),
-                                        position_shortfall_meters: z
-                                          .number()
-                                          .gte(0)
-                                          .describe(
-                                            "From the closest pose's tool position to the requested one.",
-                                          ),
-                                        reason: z
-                                          .union([
-                                            z
-                                              .literal("at_joint_limit")
-                                              .describe(
-                                                "The best pose it found has a joint at its limit, and no step improves it.",
-                                              ),
-                                            z
-                                              .literal("stalled")
-                                              .describe(
-                                                "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                              ),
-                                            z
-                                              .literal("iteration_limit")
-                                              .describe(
-                                                "It was still improving when it ran out of iterations.",
-                                              ),
-                                            z
-                                              .literal("out_of_reach")
-                                              .describe(
-                                                "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                              ),
-                                          ])
-                                          .describe(
-                                            "Why a solve stopped short.",
-                                          ),
-                                        waypoint: z
-                                          .number()
-                                          .int()
-                                          .gte(0)
-                                          .describe(
-                                            "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                          ),
-                                      })
-                                      .describe(
-                                        "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                                      ),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                goal_pose: z
-                                  .object({
-                                    position: z.array(z.number()).min(3).max(3),
-                                    quaternion: z
-                                      .array(z.number())
-                                      .min(4)
-                                      .max(4),
-                                  })
-                                  .strict()
-                                  .describe(
-                                    "The target pose or streamed goal in the server world frame.",
+                                    "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
                                   ),
-                                kind: z.literal("policy_reach"),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                goal_joints: z.array(z.number()),
-                                joint_speed: z.number(),
-                                kind: z.literal("joint_stream"),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                goal_pose: z
+                                z.null(),
+                              ]),
+                              pose_limited: z.union([
+                                z
                                   .object({
-                                    position: z.array(z.number()).min(3).max(3),
-                                    quaternion: z
-                                      .array(z.number())
-                                      .min(4)
-                                      .max(4),
-                                  })
-                                  .strict()
-                                  .describe(
-                                    "The target pose or streamed goal in the server world frame.",
-                                  ),
-                                kind: z.literal("pose_stream"),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                joint_speed: z.number(),
-                                kind: z.literal("gripper"),
-                                stream_command_id: z
-                                  .union([
-                                    z
+                                    advice: z
                                       .string()
                                       .describe(
-                                        "The motion or joint stream that owns this jaw command, if any.",
+                                        "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
                                       ),
-                                    z
-                                      .null()
+                                    orientation_shortfall_radians: z
+                                      .number()
+                                      .gte(0)
                                       .describe(
-                                        "The motion or joint stream that owns this jaw command, if any.",
+                                        "From the closest pose's orientation to the requested one.",
                                       ),
-                                  ])
-                                  .describe(
-                                    "The motion or joint stream that owns this jaw command, if any.",
-                                  )
-                                  .optional(),
-                                target_angle_radians: z.number(),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                action: z
-                                  .enum([
-                                    "enable",
-                                    "disable",
-                                    "approve_recovery",
-                                    "clear_fault",
-                                    "stop",
-                                    "shutdown",
-                                  ])
-                                  .describe(
-                                    "State-changing commands with no position target.",
-                                  ),
-                                kind: z.literal("control"),
-                              })
-                              .strict(),
-                          ])
-                          .describe(
-                            "Data specific to the command the controller accepted.",
-                          ),
-                        command_id: z
-                          .string()
-                          .describe(
-                            "Server identifier for one accepted command and its subsequent records.",
-                          ),
-                        label: z
-                          .string()
-                          .describe(
-                            "A readable description, including the originating operation's name.",
-                          ),
-                        phase: z
-                          .union([
-                            z
-                              .object({ kind: z.literal("pending") })
-                              .strict()
-                              .describe(
-                                "Accepted and awaiting a terminal result.",
-                              ),
-                            z
-                              .object({
-                                detail: z
-                                  .union([z.string(), z.null()])
-                                  .optional(),
-                                finished_unix_nano: z
-                                  .string()
-                                  .regex(/^[0-9]+$/),
-                                kind: z.literal("not_started"),
-                                outcome: z
-                                  .enum(["stopped", "failed"])
-                                  .describe(
-                                    "The command was stopped or failed before it started.",
-                                  ),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                achieved: z
-                                  .union([
-                                    z
-                                      .object({
-                                        joint_error_radians: z
-                                          .union([z.number().gte(0), z.null()])
-                                          .optional(),
-                                        joint_errors_radians: z
-                                          .union([
-                                            z
-                                              .array(z.number())
-                                              .describe(
-                                                "Each joint's absolute distance from the target joints.",
-                                              ),
-                                            z
-                                              .null()
-                                              .describe(
-                                                "Each joint's absolute distance from the target joints.",
-                                              ),
-                                          ])
-                                          .describe(
-                                            "Each joint's absolute distance from the target joints.",
-                                          )
-                                          .optional(),
-                                        joints: z.array(z.number()),
-                                        orientation: z
-                                          .union([
-                                            z
-                                              .object({
-                                                approach: z
-                                                  .array(z.number())
-                                                  .min(3)
-                                                  .max(3),
-                                                goal: z
-                                                  .union([
-                                                    z
-                                                      .object({
-                                                        approach_error_radians:
-                                                          z
-                                                            .number()
-                                                            .gte(0)
-                                                            .lte(
-                                                              3.141592653589793,
-                                                            ),
-                                                        jaw_yaw_radians: z
-                                                          .number()
-                                                          .gte(0)
-                                                          .lt(
-                                                            6.283185307179586,
-                                                          ),
-                                                        jaw_yaw_reference: z
-                                                          .enum([
-                                                            "world_x",
-                                                            "world_y",
-                                                          ])
-                                                          .describe(
-                                                            "The world axis jaw yaw zero is projected from.",
-                                                          ),
-                                                        orientation_error_radians:
-                                                          z
-                                                            .number()
-                                                            .gte(0)
-                                                            .lte(
-                                                              3.141592653589793,
-                                                            ),
-                                                      })
-                                                      .describe(
-                                                        "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
-                                                      ),
-                                                    z.null(),
-                                                  ])
-                                                  .optional(),
-                                                jaw_yaw_radians: z
-                                                  .number()
-                                                  .gte(0)
-                                                  .lt(6.283185307179586),
-                                                jaw_yaw_reference: z
-                                                  .enum(["world_x", "world_y"])
-                                                  .describe(
-                                                    "The world axis jaw yaw zero is projected from.",
-                                                  ),
-                                                radians_from_down: z
-                                                  .number()
-                                                  .gte(0)
-                                                  .lte(3.141592653589793),
-                                              })
-                                              .describe(
-                                                "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                              ),
-                                            z.null(),
-                                          ])
-                                          .describe(
-                                            "The tool orientation in grasp terms, against the target's when there is one.",
-                                          )
-                                          .optional(),
-                                        orientation_error_radians: z
-                                          .union([z.number().gte(0), z.null()])
-                                          .optional(),
-                                        position: z
-                                          .union([
-                                            z
-                                              .array(z.number())
-                                              .min(3)
-                                              .max(3)
-                                              .describe(
-                                                "The tool pose at `joints`; absent when the controller has no tool link.",
-                                              ),
-                                            z
-                                              .null()
-                                              .describe(
-                                                "The tool pose at `joints`; absent when the controller has no tool link.",
-                                              ),
-                                          ])
-                                          .describe(
-                                            "The tool pose at `joints`; absent when the controller has no tool link.",
-                                          )
-                                          .optional(),
-                                        position_error_meters: z
-                                          .union([z.number().gte(0), z.null()])
-                                          .optional(),
-                                        quaternion: z
-                                          .union([
-                                            z.array(z.number()).min(4).max(4),
-                                            z.null(),
-                                          ])
-                                          .optional(),
-                                        sampled_at: z.number(),
-                                      })
+                                    position_shortfall_meters: z
+                                      .number()
+                                      .gte(0)
                                       .describe(
-                                        "Where the arm was, measured, when a command ended.",
+                                        "From the closest pose's tool position to the requested one.",
                                       ),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                                completion: z
-                                  .object({
-                                    detail: z
-                                      .union([z.string(), z.null()])
-                                      .optional(),
-                                    finished_unix_nano: z
-                                      .string()
-                                      .regex(/^[0-9]+$/),
-                                    gripper: z
+                                    reason: z
                                       .union([
                                         z
-                                          .union([
-                                            z
-                                              .object({
-                                                kind: z.literal("reached"),
-                                                measured_angle_radians:
-                                                  z.number(),
-                                              })
-                                              .describe(
-                                                "The jaw arrived at the angle it was asked for.",
-                                              ),
-                                            z
-                                              .object({
-                                                kind: z.literal(
-                                                  "stopped_short",
-                                                ),
-                                                measured_angle_radians:
-                                                  z.number(),
-                                                target_angle_radians:
-                                                  z.number(),
-                                              })
-                                              .describe(
-                                                "The jaw stopped short of its target and stayed there: it closed on something,\nwas blocked opening, or its target was clipped to the jaw's range.",
-                                              ),
-                                          ])
+                                          .literal("at_joint_limit")
                                           .describe(
-                                            "How a gripper command ended, in the jaw's own angle. The controller sees where the jaw\nstopped, not what stopped it, so it cannot tell a held object from a blocked jaw.",
+                                            "The best pose it found has a joint at its limit, and no step improves it.",
+                                          ),
+                                        z
+                                          .literal("stalled")
+                                          .describe(
+                                            "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                          ),
+                                        z
+                                          .literal("iteration_limit")
+                                          .describe(
+                                            "It was still improving when it ran out of iterations.",
+                                          ),
+                                        z
+                                          .literal("out_of_reach")
+                                          .describe(
+                                            "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                          ),
+                                      ])
+                                      .describe("Why a solve stopped short."),
+                                    waypoint: z
+                                      .number()
+                                      .int()
+                                      .gte(0)
+                                      .describe(
+                                        "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                      ),
+                                  })
+                                  .describe(
+                                    "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                                  ),
+                                z.null(),
+                              ]),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              goal_pose: z
+                                .object({
+                                  position: z.array(z.number()).min(3).max(3),
+                                  quaternion: z.array(z.number()).min(4).max(4),
+                                })
+                                .strict()
+                                .describe(
+                                  "The target pose or streamed goal in the server world frame.",
+                                ),
+                              kind: z.literal("policy_reach"),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              goal_joints: z.array(z.number()),
+                              joint_speed: z.number(),
+                              kind: z.literal("joint_stream"),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              goal_pose: z
+                                .object({
+                                  position: z.array(z.number()).min(3).max(3),
+                                  quaternion: z.array(z.number()).min(4).max(4),
+                                })
+                                .strict()
+                                .describe(
+                                  "The target pose or streamed goal in the server world frame.",
+                                ),
+                              kind: z.literal("pose_stream"),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              joint_speed: z.number(),
+                              kind: z.literal("gripper"),
+                              stream_command_id: z
+                                .union([
+                                  z
+                                    .string()
+                                    .describe(
+                                      "The motion or joint stream that owns this jaw command, if any.",
+                                    ),
+                                  z
+                                    .null()
+                                    .describe(
+                                      "The motion or joint stream that owns this jaw command, if any.",
+                                    ),
+                                ])
+                                .describe(
+                                  "The motion or joint stream that owns this jaw command, if any.",
+                                ),
+                              target_angle_radians: z.number(),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              action: z
+                                .enum([
+                                  "enable",
+                                  "disable",
+                                  "approve_recovery",
+                                  "clear_fault",
+                                  "stop",
+                                  "shutdown",
+                                ])
+                                .describe(
+                                  "State-changing commands with no position target.",
+                                ),
+                              kind: z.literal("control"),
+                            })
+                            .strict(),
+                        ])
+                        .describe(
+                          "Data specific to the command the controller accepted.",
+                        ),
+                      command_id: z
+                        .string()
+                        .describe(
+                          "Server identifier for one accepted command and its subsequent records.",
+                        ),
+                      label: z
+                        .string()
+                        .describe(
+                          "A readable description, including the originating operation's name.",
+                        ),
+                      phase: z
+                        .union([
+                          z
+                            .object({ kind: z.literal("pending") })
+                            .strict()
+                            .describe(
+                              "Accepted and awaiting a terminal result.",
+                            ),
+                          z
+                            .object({
+                              detail: z.union([z.string(), z.null()]),
+                              finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                              kind: z.literal("not_started"),
+                              outcome: z
+                                .enum(["stopped", "failed"])
+                                .describe(
+                                  "The command was stopped or failed before it started.",
+                                ),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              achieved: z.union([
+                                z
+                                  .object({
+                                    joint_error_radians: z.union([
+                                      z.number().gte(0),
+                                      z.null(),
+                                    ]),
+                                    joint_errors_radians: z
+                                      .union([
+                                        z
+                                          .array(z.number())
+                                          .describe(
+                                            "Each joint's absolute distance from the target joints.",
+                                          ),
+                                        z
+                                          .null()
+                                          .describe(
+                                            "Each joint's absolute distance from the target joints.",
+                                          ),
+                                      ])
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                    joints: z.array(z.number()),
+                                    orientation: z
+                                      .union([
+                                        z
+                                          .object({
+                                            approach: z
+                                              .array(z.number())
+                                              .min(3)
+                                              .max(3),
+                                            goal: z.union([
+                                              z
+                                                .object({
+                                                  approach_error_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lte(3.141592653589793),
+                                                  jaw_yaw_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lt(6.283185307179586),
+                                                  jaw_yaw_reference: z
+                                                    .enum([
+                                                      "world_x",
+                                                      "world_y",
+                                                    ])
+                                                    .describe(
+                                                      "The world axis jaw yaw zero is projected from.",
+                                                    ),
+                                                  orientation_error_radians: z
+                                                    .number()
+                                                    .gte(0)
+                                                    .lte(3.141592653589793),
+                                                })
+                                                .describe(
+                                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                                ),
+                                              z.null(),
+                                            ]),
+                                            jaw_yaw_radians: z
+                                              .number()
+                                              .gte(0)
+                                              .lt(6.283185307179586),
+                                            jaw_yaw_reference: z
+                                              .enum(["world_x", "world_y"])
+                                              .describe(
+                                                "The world axis jaw yaw zero is projected from.",
+                                              ),
+                                            radians_from_down: z
+                                              .number()
+                                              .gte(0)
+                                              .lte(3.141592653589793),
+                                          })
+                                          .describe(
+                                            "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
                                           ),
                                         z.null(),
                                       ])
                                       .describe(
-                                        "How a gripper command ended, when jaw feedback was available.",
-                                      )
-                                      .optional(),
-                                    outcome: z
-                                      .enum([
-                                        "completed",
-                                        "stopped",
-                                        "tripped",
-                                        "timed_out",
-                                        "stopped_short",
-                                        "superseded",
-                                        "faulted",
-                                        "failed",
+                                        "The tool orientation in grasp terms, against the target's when there is one.",
+                                      ),
+                                    orientation_error_radians: z.union([
+                                      z.number().gte(0),
+                                      z.null(),
+                                    ]),
+                                    position: z
+                                      .union([
+                                        z
+                                          .array(z.number())
+                                          .min(3)
+                                          .max(3)
+                                          .describe(
+                                            "The tool pose at `joints`; absent when the controller has no tool link.",
+                                          ),
+                                        z
+                                          .null()
+                                          .describe(
+                                            "The tool pose at `joints`; absent when the controller has no tool link.",
+                                          ),
                                       ])
                                       .describe(
-                                        "A command outcome established by the controller.",
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
                                       ),
+                                    position_error_meters: z.union([
+                                      z.number().gte(0),
+                                      z.null(),
+                                    ]),
+                                    quaternion: z.union([
+                                      z.array(z.number()).min(4).max(4),
+                                      z.null(),
+                                    ]),
+                                    sampled_at: z.number(),
                                   })
                                   .describe(
-                                    "The outcome and timestamp for a command with a known end.",
+                                    "Where the arm was, measured, when a command ended.",
                                   ),
-                                kind: z.literal("finished"),
-                              })
-                              .strict(),
-                            z
-                              .object({
-                                detail: z
-                                  .union([z.string(), z.null()])
-                                  .optional(),
-                                finished_unix_nano: z
-                                  .string()
-                                  .regex(/^[0-9]+$/),
-                                kind: z.literal("outcome_unknown"),
-                              })
-                              .strict()
+                                z.null(),
+                              ]),
+                              completion: z
+                                .object({
+                                  detail: z.union([z.string(), z.null()]),
+                                  finished_unix_nano: z
+                                    .string()
+                                    .regex(/^[0-9]+$/),
+                                  gripper: z
+                                    .union([
+                                      z
+                                        .union([
+                                          z
+                                            .object({
+                                              kind: z.literal("reached"),
+                                              measured_angle_radians:
+                                                z.number(),
+                                            })
+                                            .describe(
+                                              "The jaw arrived at the angle it was asked for.",
+                                            ),
+                                          z
+                                            .object({
+                                              kind: z.literal("stopped_short"),
+                                              measured_angle_radians:
+                                                z.number(),
+                                              target_angle_radians: z.number(),
+                                            })
+                                            .describe(
+                                              "The jaw stopped short of its target and stayed there: it closed on something,\nwas blocked opening, or its target was clipped to the jaw's range.",
+                                            ),
+                                        ])
+                                        .describe(
+                                          "How a gripper command ended, in the jaw's own angle. The controller sees where the jaw\nstopped, not what stopped it, so it cannot tell a held object from a blocked jaw.",
+                                        ),
+                                      z.null(),
+                                    ])
+                                    .describe(
+                                      "How a gripper command ended, when jaw feedback was available.",
+                                    ),
+                                  outcome: z
+                                    .enum([
+                                      "completed",
+                                      "stopped",
+                                      "tripped",
+                                      "timed_out",
+                                      "stopped_short",
+                                      "superseded",
+                                      "faulted",
+                                      "failed",
+                                    ])
+                                    .describe(
+                                      "A command outcome established by the controller.",
+                                    ),
+                                })
+                                .describe(
+                                  "The outcome and timestamp for a command with a known end.",
+                                ),
+                              kind: z.literal("finished"),
+                            })
+                            .strict(),
+                          z
+                            .object({
+                              detail: z.union([z.string(), z.null()]),
+                              finished_unix_nano: z.string().regex(/^[0-9]+$/),
+                              kind: z.literal("outcome_unknown"),
+                            })
+                            .strict()
+                            .describe(
+                              "Control was interrupted and the final arm position could not be confirmed.",
+                            ),
+                        ])
+                        .describe("Evidence of how an accepted command ended."),
+                      trace_context: z.union([
+                        z
+                          .object({
+                            traceparent: z
+                              .string()
                               .describe(
-                                "Control was interrupted and the final arm position could not be confirmed.",
+                                "`00-<trace id>-<parent span id>-<flags>`.",
                               ),
-                          ])
+                            tracestate: z
+                              .union([z.string(), z.null()])
+                              .default(null),
+                          })
                           .describe(
-                            "Evidence of how an accepted command ended.",
+                            "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
                           ),
-                        trace_context: z
-                          .union([
-                            z
-                              .object({
-                                traceparent: z
-                                  .string()
-                                  .describe(
-                                    "`00-<trace id>-<parent span id>-<flags>`.",
-                                  ),
-                                tracestate: z
-                                  .union([z.string(), z.null()])
-                                  .default(null),
-                              })
-                              .describe(
-                                "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                              ),
-                            z.null(),
-                          ])
-                          .optional(),
-                      })
-                      .strict()
-                      .describe("One command, from acceptance to its end."),
-                    z.null(),
-                  ])
-                  .optional(),
+                        z.null(),
+                      ]),
+                    })
+                    .strict()
+                    .describe("One command, from acceptance to its end."),
+                  z.null(),
+                ]),
                 measured_joint_efforts: z
                   .array(z.number())
                   .describe(
@@ -17832,21 +17459,19 @@ export const apiSchemas = z.object({
                       ),
                   ])
                   .describe("Where the arm stands."),
-                recovery_issue: z
-                  .union([
-                    z
-                      .object({
-                        detail: z.string(),
-                        motors_without_torque: z.array(
-                          z.number().int().gte(0).lte(255),
-                        ),
-                      })
-                      .describe(
-                        "Why automatic recovery stopped, including motors found without torque.",
+                recovery_issue: z.union([
+                  z
+                    .object({
+                      detail: z.string(),
+                      motors_without_torque: z.array(
+                        z.number().int().gte(0).lte(255),
                       ),
-                    z.null(),
-                  ])
-                  .optional(),
+                    })
+                    .describe(
+                      "Why automatic recovery stopped, including motors found without torque.",
+                    ),
+                  z.null(),
+                ]),
                 rest_pose: z
                   .union([
                     z
@@ -17862,8 +17487,7 @@ export const apiSchemas = z.object({
                   ])
                   .describe(
                     "The pose the arm was enabled at; shutdown returns there first.",
-                  )
-                  .optional(),
+                  ),
                 revision: z
                   .number()
                   .int()
@@ -17875,9 +17499,8 @@ export const apiSchemas = z.object({
                   .union([z.string().regex(/^[0-9]+$/), z.null()])
                   .describe(
                     "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
-                  )
-                  .optional(),
-                segment: z.union([z.string(), z.null()]).optional(),
+                  ),
+                segment: z.union([z.string(), z.null()]),
                 tool: z
                   .union([
                     z
@@ -17890,34 +17513,32 @@ export const apiSchemas = z.object({
                         orientation: z
                           .object({
                             approach: z.array(z.number()).min(3).max(3),
-                            goal: z
-                              .union([
-                                z
-                                  .object({
-                                    approach_error_radians: z
-                                      .number()
-                                      .gte(0)
-                                      .lte(3.141592653589793),
-                                    jaw_yaw_radians: z
-                                      .number()
-                                      .gte(0)
-                                      .lt(6.283185307179586),
-                                    jaw_yaw_reference: z
-                                      .enum(["world_x", "world_y"])
-                                      .describe(
-                                        "The world axis jaw yaw zero is projected from.",
-                                      ),
-                                    orientation_error_radians: z
-                                      .number()
-                                      .gte(0)
-                                      .lte(3.141592653589793),
-                                  })
-                                  .describe(
-                                    "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
-                                  ),
-                                z.null(),
-                              ])
-                              .optional(),
+                            goal: z.union([
+                              z
+                                .object({
+                                  approach_error_radians: z
+                                    .number()
+                                    .gte(0)
+                                    .lte(3.141592653589793),
+                                  jaw_yaw_radians: z
+                                    .number()
+                                    .gte(0)
+                                    .lt(6.283185307179586),
+                                  jaw_yaw_reference: z
+                                    .enum(["world_x", "world_y"])
+                                    .describe(
+                                      "The world axis jaw yaw zero is projected from.",
+                                    ),
+                                  orientation_error_radians: z
+                                    .number()
+                                    .gte(0)
+                                    .lte(3.141592653589793),
+                                })
+                                .describe(
+                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                ),
+                              z.null(),
+                            ]),
                             jaw_yaw_radians: z
                               .number()
                               .gte(0)
@@ -17945,8 +17566,7 @@ export const apiSchemas = z.object({
                   ])
                   .describe(
                     "The tool's pose at the measured joints, its orientation in grasp terms,\nand the joint origins a viewer sketches the arm through.",
-                  )
-                  .optional(),
+                  ),
               })
               .describe("One arm as clients see it."),
           ),
@@ -17965,8 +17585,7 @@ export const apiSchemas = z.object({
             ])
             .describe(
               "What a model is told about this robot: layout, frames, reach.",
-            )
-            .optional(),
+            ),
           jaw_closing_axis: z
             .enum(["x", "y"])
             .describe("The tool-frame axis the jaws close along."),
@@ -18021,8 +17640,7 @@ export const apiSchemas = z.object({
                 .describe("The current lease, as everyone may see it."),
               z.null(),
             ])
-            .describe("None while no one holds the lease: anyone may command.")
-            .optional(),
+            .describe("None while no one holds the lease: anyone may command."),
           max_joint_speed: z.number(),
           robot: z
             .union([
@@ -18039,8 +17657,7 @@ export const apiSchemas = z.object({
             ])
             .describe(
               "The profile name, absent for a bare controller configuration.",
-            )
-            .optional(),
+            ),
           surface_guard: z
             .union([
               z
@@ -18051,8 +17668,7 @@ export const apiSchemas = z.object({
                 .strict(),
               z.null(),
             ])
-            .describe("None when the profile turns the table guard off.")
-            .optional(),
+            .describe("None when the profile turns the table guard off."),
         })
         .describe(
           "The whole server, as `GET /state` and the event stream provide it.",
@@ -18209,12 +17825,14 @@ export const apiSchemas = z.object({
                 checkpoints: z.array(
                   z
                     .object({
-                      destination_position: z
-                        .union([z.array(z.number()).min(3).max(3), z.null()])
-                        .optional(),
-                      destination_quaternion: z
-                        .union([z.array(z.number()).min(4).max(4), z.null()])
-                        .optional(),
+                      destination_position: z.union([
+                        z.array(z.number()).min(3).max(3),
+                        z.null(),
+                      ]),
+                      destination_quaternion: z.union([
+                        z.array(z.number()).min(4).max(4),
+                        z.null(),
+                      ]),
                       label: z.string(),
                       measured_joints: z.array(z.number()),
                     })
@@ -18227,12 +17845,14 @@ export const apiSchemas = z.object({
                     z
                       .object({
                         destination_joints: z.array(z.number()),
-                        destination_position: z
-                          .union([z.array(z.number()).min(3).max(3), z.null()])
-                          .optional(),
-                        destination_quaternion: z
-                          .union([z.array(z.number()).min(4).max(4), z.null()])
-                          .optional(),
+                        destination_position: z.union([
+                          z.array(z.number()).min(3).max(3),
+                          z.null(),
+                        ]),
+                        destination_quaternion: z.union([
+                          z.array(z.number()).min(4).max(4),
+                          z.null(),
+                        ]),
                         effective_motion_limits: z
                           .union([
                             z
@@ -18248,78 +17868,74 @@ export const apiSchemas = z.object({
                             "The effective trajectory caps at admission.",
                           )
                           .optional(),
-                        group_id: z.union([z.string(), z.null()]).optional(),
+                        group_id: z.union([z.string(), z.null()]),
                         joint_speed: z.number(),
                         kind: z.literal("move"),
-                        path_limited: z
-                          .union([
-                            z
-                              .object({ reason: z.string() })
-                              .describe(
-                                "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                              ),
-                            z.null(),
-                          ])
-                          .optional(),
-                        pose_limited: z
-                          .union([
-                            z
-                              .object({
-                                advice: z
-                                  .string()
-                                  .describe(
-                                    "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                  ),
-                                orientation_shortfall_radians: z
-                                  .number()
-                                  .gte(0)
-                                  .describe(
-                                    "From the closest pose's orientation to the requested one.",
-                                  ),
-                                position_shortfall_meters: z
-                                  .number()
-                                  .gte(0)
-                                  .describe(
-                                    "From the closest pose's tool position to the requested one.",
-                                  ),
-                                reason: z
-                                  .union([
-                                    z
-                                      .literal("at_joint_limit")
-                                      .describe(
-                                        "The best pose it found has a joint at its limit, and no step improves it.",
-                                      ),
-                                    z
-                                      .literal("stalled")
-                                      .describe(
-                                        "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                      ),
-                                    z
-                                      .literal("iteration_limit")
-                                      .describe(
-                                        "It was still improving when it ran out of iterations.",
-                                      ),
-                                    z
-                                      .literal("out_of_reach")
-                                      .describe(
-                                        "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                      ),
-                                  ])
-                                  .describe("Why a solve stopped short."),
-                                waypoint: z
-                                  .number()
-                                  .int()
-                                  .gte(0)
-                                  .describe(
-                                    "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                  ),
-                              })
-                              .describe(
-                                "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                              ),
-                            z.null(),
-                          ])
-                          .optional(),
+                        path_limited: z.union([
+                          z
+                            .object({ reason: z.string() })
+                            .describe(
+                              "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                            ),
+                          z.null(),
+                        ]),
+                        pose_limited: z.union([
+                          z
+                            .object({
+                              advice: z
+                                .string()
+                                .describe(
+                                  "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                                ),
+                              orientation_shortfall_radians: z
+                                .number()
+                                .gte(0)
+                                .describe(
+                                  "From the closest pose's orientation to the requested one.",
+                                ),
+                              position_shortfall_meters: z
+                                .number()
+                                .gte(0)
+                                .describe(
+                                  "From the closest pose's tool position to the requested one.",
+                                ),
+                              reason: z
+                                .union([
+                                  z
+                                    .literal("at_joint_limit")
+                                    .describe(
+                                      "The best pose it found has a joint at its limit, and no step improves it.",
+                                    ),
+                                  z
+                                    .literal("stalled")
+                                    .describe(
+                                      "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                    ),
+                                  z
+                                    .literal("iteration_limit")
+                                    .describe(
+                                      "It was still improving when it ran out of iterations.",
+                                    ),
+                                  z
+                                    .literal("out_of_reach")
+                                    .describe(
+                                      "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                    ),
+                                ])
+                                .describe("Why a solve stopped short."),
+                              waypoint: z
+                                .number()
+                                .int()
+                                .gte(0)
+                                .describe(
+                                  "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                ),
+                            })
+                            .describe(
+                              "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                            ),
+                          z.null(),
+                        ]),
                       })
                       .strict(),
                     z
@@ -18376,8 +17992,7 @@ export const apiSchemas = z.object({
                           ])
                           .describe(
                             "The motion or joint stream that owns this jaw command, if any.",
-                          )
-                          .optional(),
+                          ),
                         target_angle_radians: z.number(),
                       })
                       .strict(),
@@ -18420,7 +18035,7 @@ export const apiSchemas = z.object({
                       .describe("Accepted and awaiting a terminal result."),
                     z
                       .object({
-                        detail: z.union([z.string(), z.null()]).optional(),
+                        detail: z.union([z.string(), z.null()]),
                         finished_unix_nano: z.string().regex(/^[0-9]+$/),
                         kind: z.literal("not_started"),
                         outcome: z
@@ -18432,132 +18047,126 @@ export const apiSchemas = z.object({
                       .strict(),
                     z
                       .object({
-                        achieved: z
-                          .union([
-                            z
-                              .object({
-                                joint_error_radians: z
-                                  .union([z.number().gte(0), z.null()])
-                                  .optional(),
-                                joint_errors_radians: z
-                                  .union([
-                                    z
-                                      .array(z.number())
-                                      .describe(
-                                        "Each joint's absolute distance from the target joints.",
-                                      ),
-                                    z
-                                      .null()
-                                      .describe(
-                                        "Each joint's absolute distance from the target joints.",
-                                      ),
-                                  ])
-                                  .describe(
-                                    "Each joint's absolute distance from the target joints.",
-                                  )
-                                  .optional(),
-                                joints: z.array(z.number()),
-                                orientation: z
-                                  .union([
-                                    z
-                                      .object({
-                                        approach: z
-                                          .array(z.number())
-                                          .min(3)
-                                          .max(3),
-                                        goal: z
-                                          .union([
-                                            z
-                                              .object({
-                                                approach_error_radians: z
-                                                  .number()
-                                                  .gte(0)
-                                                  .lte(3.141592653589793),
-                                                jaw_yaw_radians: z
-                                                  .number()
-                                                  .gte(0)
-                                                  .lt(6.283185307179586),
-                                                jaw_yaw_reference: z
-                                                  .enum(["world_x", "world_y"])
-                                                  .describe(
-                                                    "The world axis jaw yaw zero is projected from.",
-                                                  ),
-                                                orientation_error_radians: z
-                                                  .number()
-                                                  .gte(0)
-                                                  .lte(3.141592653589793),
-                                              })
+                        achieved: z.union([
+                          z
+                            .object({
+                              joint_error_radians: z.union([
+                                z.number().gte(0),
+                                z.null(),
+                              ]),
+                              joint_errors_radians: z
+                                .union([
+                                  z
+                                    .array(z.number())
+                                    .describe(
+                                      "Each joint's absolute distance from the target joints.",
+                                    ),
+                                  z
+                                    .null()
+                                    .describe(
+                                      "Each joint's absolute distance from the target joints.",
+                                    ),
+                                ])
+                                .describe(
+                                  "Each joint's absolute distance from the target joints.",
+                                ),
+                              joints: z.array(z.number()),
+                              orientation: z
+                                .union([
+                                  z
+                                    .object({
+                                      approach: z
+                                        .array(z.number())
+                                        .min(3)
+                                        .max(3),
+                                      goal: z.union([
+                                        z
+                                          .object({
+                                            approach_error_radians: z
+                                              .number()
+                                              .gte(0)
+                                              .lte(3.141592653589793),
+                                            jaw_yaw_radians: z
+                                              .number()
+                                              .gte(0)
+                                              .lt(6.283185307179586),
+                                            jaw_yaw_reference: z
+                                              .enum(["world_x", "world_y"])
                                               .describe(
-                                                "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                                "The world axis jaw yaw zero is projected from.",
                                               ),
-                                            z.null(),
-                                          ])
-                                          .optional(),
-                                        jaw_yaw_radians: z
-                                          .number()
-                                          .gte(0)
-                                          .lt(6.283185307179586),
-                                        jaw_yaw_reference: z
-                                          .enum(["world_x", "world_y"])
+                                            orientation_error_radians: z
+                                              .number()
+                                              .gte(0)
+                                              .lte(3.141592653589793),
+                                          })
                                           .describe(
-                                            "The world axis jaw yaw zero is projected from.",
+                                            "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                           ),
-                                        radians_from_down: z
-                                          .number()
-                                          .gte(0)
-                                          .lte(3.141592653589793),
-                                      })
-                                      .describe(
-                                        "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                      ),
-                                    z.null(),
-                                  ])
-                                  .describe(
-                                    "The tool orientation in grasp terms, against the target's when there is one.",
-                                  )
-                                  .optional(),
-                                orientation_error_radians: z
-                                  .union([z.number().gte(0), z.null()])
-                                  .optional(),
-                                position: z
-                                  .union([
-                                    z
-                                      .array(z.number())
-                                      .min(3)
-                                      .max(3)
-                                      .describe(
-                                        "The tool pose at `joints`; absent when the controller has no tool link.",
-                                      ),
-                                    z
-                                      .null()
-                                      .describe(
-                                        "The tool pose at `joints`; absent when the controller has no tool link.",
-                                      ),
-                                  ])
-                                  .describe(
-                                    "The tool pose at `joints`; absent when the controller has no tool link.",
-                                  )
-                                  .optional(),
-                                position_error_meters: z
-                                  .union([z.number().gte(0), z.null()])
-                                  .optional(),
-                                quaternion: z
-                                  .union([
-                                    z.array(z.number()).min(4).max(4),
-                                    z.null(),
-                                  ])
-                                  .optional(),
-                                sampled_at: z.number(),
-                              })
-                              .describe(
-                                "Where the arm was, measured, when a command ended.",
-                              ),
-                            z.null(),
-                          ])
-                          .optional(),
+                                        z.null(),
+                                      ]),
+                                      jaw_yaw_radians: z
+                                        .number()
+                                        .gte(0)
+                                        .lt(6.283185307179586),
+                                      jaw_yaw_reference: z
+                                        .enum(["world_x", "world_y"])
+                                        .describe(
+                                          "The world axis jaw yaw zero is projected from.",
+                                        ),
+                                      radians_from_down: z
+                                        .number()
+                                        .gte(0)
+                                        .lte(3.141592653589793),
+                                    })
+                                    .describe(
+                                      "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                                    ),
+                                  z.null(),
+                                ])
+                                .describe(
+                                  "The tool orientation in grasp terms, against the target's when there is one.",
+                                ),
+                              orientation_error_radians: z.union([
+                                z.number().gte(0),
+                                z.null(),
+                              ]),
+                              position: z
+                                .union([
+                                  z
+                                    .array(z.number())
+                                    .min(3)
+                                    .max(3)
+                                    .describe(
+                                      "The tool pose at `joints`; absent when the controller has no tool link.",
+                                    ),
+                                  z
+                                    .null()
+                                    .describe(
+                                      "The tool pose at `joints`; absent when the controller has no tool link.",
+                                    ),
+                                ])
+                                .describe(
+                                  "The tool pose at `joints`; absent when the controller has no tool link.",
+                                ),
+                              position_error_meters: z.union([
+                                z.number().gte(0),
+                                z.null(),
+                              ]),
+                              quaternion: z.union([
+                                z.array(z.number()).min(4).max(4),
+                                z.null(),
+                              ]),
+                              sampled_at: z.number(),
+                            })
+                            .describe(
+                              "Where the arm was, measured, when a command ended.",
+                            ),
+                          z.null(),
+                        ]),
                         completion: z
                           .object({
-                            detail: z.union([z.string(), z.null()]).optional(),
+                            detail: z.union([z.string(), z.null()]),
                             finished_unix_nano: z.string().regex(/^[0-9]+$/),
                             gripper: z
                               .union([
@@ -18588,8 +18197,7 @@ export const apiSchemas = z.object({
                               ])
                               .describe(
                                 "How a gripper command ended, when jaw feedback was available.",
-                              )
-                              .optional(),
+                              ),
                             outcome: z
                               .enum([
                                 "completed",
@@ -18613,7 +18221,7 @@ export const apiSchemas = z.object({
                       .strict(),
                     z
                       .object({
-                        detail: z.union([z.string(), z.null()]).optional(),
+                        detail: z.union([z.string(), z.null()]),
                         finished_unix_nano: z.string().regex(/^[0-9]+$/),
                         kind: z.literal("outcome_unknown"),
                       })
@@ -18623,25 +18231,19 @@ export const apiSchemas = z.object({
                       ),
                   ])
                   .describe("Evidence of how an accepted command ended."),
-                trace_context: z
-                  .union([
-                    z
-                      .object({
-                        traceparent: z
-                          .string()
-                          .describe(
-                            "`00-<trace id>-<parent span id>-<flags>`.",
-                          ),
-                        tracestate: z
-                          .union([z.string(), z.null()])
-                          .default(null),
-                      })
-                      .describe(
-                        "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                      ),
-                    z.null(),
-                  ])
-                  .optional(),
+                trace_context: z.union([
+                  z
+                    .object({
+                      traceparent: z
+                        .string()
+                        .describe("`00-<trace id>-<parent span id>-<flags>`."),
+                      tracestate: z.union([z.string(), z.null()]).default(null),
+                    })
+                    .describe(
+                      "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                    ),
+                  z.null(),
+                ]),
               })
               .strict()
               .describe("One command, from acceptance to its end."),
@@ -18667,12 +18269,14 @@ export const apiSchemas = z.object({
                   checkpoints: z.array(
                     z
                       .object({
-                        destination_position: z
-                          .union([z.array(z.number()).min(3).max(3), z.null()])
-                          .optional(),
-                        destination_quaternion: z
-                          .union([z.array(z.number()).min(4).max(4), z.null()])
-                          .optional(),
+                        destination_position: z.union([
+                          z.array(z.number()).min(3).max(3),
+                          z.null(),
+                        ]),
+                        destination_quaternion: z.union([
+                          z.array(z.number()).min(4).max(4),
+                          z.null(),
+                        ]),
                         label: z.string(),
                         measured_joints: z.array(z.number()),
                       })
@@ -18685,18 +18289,14 @@ export const apiSchemas = z.object({
                       z
                         .object({
                           destination_joints: z.array(z.number()),
-                          destination_position: z
-                            .union([
-                              z.array(z.number()).min(3).max(3),
-                              z.null(),
-                            ])
-                            .optional(),
-                          destination_quaternion: z
-                            .union([
-                              z.array(z.number()).min(4).max(4),
-                              z.null(),
-                            ])
-                            .optional(),
+                          destination_position: z.union([
+                            z.array(z.number()).min(3).max(3),
+                            z.null(),
+                          ]),
+                          destination_quaternion: z.union([
+                            z.array(z.number()).min(4).max(4),
+                            z.null(),
+                          ]),
                           effective_motion_limits: z
                             .union([
                               z
@@ -18712,78 +18312,74 @@ export const apiSchemas = z.object({
                               "The effective trajectory caps at admission.",
                             )
                             .optional(),
-                          group_id: z.union([z.string(), z.null()]).optional(),
+                          group_id: z.union([z.string(), z.null()]),
                           joint_speed: z.number(),
                           kind: z.literal("move"),
-                          path_limited: z
-                            .union([
-                              z
-                                .object({ reason: z.string() })
-                                .describe(
-                                  "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
-                          pose_limited: z
-                            .union([
-                              z
-                                .object({
-                                  advice: z
-                                    .string()
-                                    .describe(
-                                      "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                    ),
-                                  orientation_shortfall_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's orientation to the requested one.",
-                                    ),
-                                  position_shortfall_meters: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's tool position to the requested one.",
-                                    ),
-                                  reason: z
-                                    .union([
-                                      z
-                                        .literal("at_joint_limit")
-                                        .describe(
-                                          "The best pose it found has a joint at its limit, and no step improves it.",
-                                        ),
-                                      z
-                                        .literal("stalled")
-                                        .describe(
-                                          "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                        ),
-                                      z
-                                        .literal("iteration_limit")
-                                        .describe(
-                                          "It was still improving when it ran out of iterations.",
-                                        ),
-                                      z
-                                        .literal("out_of_reach")
-                                        .describe(
-                                          "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                        ),
-                                    ])
-                                    .describe("Why a solve stopped short."),
-                                  waypoint: z
-                                    .number()
-                                    .int()
-                                    .gte(0)
-                                    .describe(
-                                      "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                    ),
-                                })
-                                .describe(
-                                  "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                          path_limited: z.union([
+                            z
+                              .object({ reason: z.string() })
+                              .describe(
+                                "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
+                          pose_limited: z.union([
+                            z
+                              .object({
+                                advice: z
+                                  .string()
+                                  .describe(
+                                    "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                                  ),
+                                orientation_shortfall_radians: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's orientation to the requested one.",
+                                  ),
+                                position_shortfall_meters: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's tool position to the requested one.",
+                                  ),
+                                reason: z
+                                  .union([
+                                    z
+                                      .literal("at_joint_limit")
+                                      .describe(
+                                        "The best pose it found has a joint at its limit, and no step improves it.",
+                                      ),
+                                    z
+                                      .literal("stalled")
+                                      .describe(
+                                        "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                      ),
+                                    z
+                                      .literal("iteration_limit")
+                                      .describe(
+                                        "It was still improving when it ran out of iterations.",
+                                      ),
+                                    z
+                                      .literal("out_of_reach")
+                                      .describe(
+                                        "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                      ),
+                                  ])
+                                  .describe("Why a solve stopped short."),
+                                waypoint: z
+                                  .number()
+                                  .int()
+                                  .gte(0)
+                                  .describe(
+                                    "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                  ),
+                              })
+                              .describe(
+                                "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
                         })
                         .strict(),
                       z
@@ -18840,8 +18436,7 @@ export const apiSchemas = z.object({
                             ])
                             .describe(
                               "The motion or joint stream that owns this jaw command, if any.",
-                            )
-                            .optional(),
+                            ),
                           target_angle_radians: z.number(),
                         })
                         .strict(),
@@ -18884,7 +18479,7 @@ export const apiSchemas = z.object({
                         .describe("Accepted and awaiting a terminal result."),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("not_started"),
                           outcome: z
@@ -18896,137 +18491,126 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          achieved: z
-                            .union([
-                              z
-                                .object({
-                                  joint_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  joint_errors_radians: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    )
-                                    .optional(),
-                                  joints: z.array(z.number()),
-                                  orientation: z
-                                    .union([
-                                      z
-                                        .object({
-                                          approach: z
-                                            .array(z.number())
-                                            .min(3)
-                                            .max(3),
-                                          goal: z
-                                            .union([
-                                              z
-                                                .object({
-                                                  approach_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                  jaw_yaw_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lt(6.283185307179586),
-                                                  jaw_yaw_reference: z
-                                                    .enum([
-                                                      "world_x",
-                                                      "world_y",
-                                                    ])
-                                                    .describe(
-                                                      "The world axis jaw yaw zero is projected from.",
-                                                    ),
-                                                  orientation_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                })
+                          achieved: z.union([
+                            z
+                              .object({
+                                joint_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                joint_errors_radians: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "Each joint's absolute distance from the target joints.",
+                                  ),
+                                joints: z.array(z.number()),
+                                orientation: z
+                                  .union([
+                                    z
+                                      .object({
+                                        approach: z
+                                          .array(z.number())
+                                          .min(3)
+                                          .max(3),
+                                        goal: z.union([
+                                          z
+                                            .object({
+                                              approach_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                              jaw_yaw_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lt(6.283185307179586),
+                                              jaw_yaw_reference: z
+                                                .enum(["world_x", "world_y"])
                                                 .describe(
-                                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                                  "The world axis jaw yaw zero is projected from.",
                                                 ),
-                                              z.null(),
-                                            ])
-                                            .optional(),
-                                          jaw_yaw_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lt(6.283185307179586),
-                                          jaw_yaw_reference: z
-                                            .enum(["world_x", "world_y"])
+                                              orientation_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                            })
                                             .describe(
-                                              "The world axis jaw yaw zero is projected from.",
+                                              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                             ),
-                                          radians_from_down: z
-                                            .number()
-                                            .gte(0)
-                                            .lte(3.141592653589793),
-                                        })
-                                        .describe(
-                                          "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                        ),
-                                      z.null(),
-                                    ])
-                                    .describe(
-                                      "The tool orientation in grasp terms, against the target's when there is one.",
-                                    )
-                                    .optional(),
-                                  orientation_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  position: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .min(3)
-                                        .max(3)
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    )
-                                    .optional(),
-                                  position_error_meters: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  quaternion: z
-                                    .union([
-                                      z.array(z.number()).min(4).max(4),
-                                      z.null(),
-                                    ])
-                                    .optional(),
-                                  sampled_at: z.number(),
-                                })
-                                .describe(
-                                  "Where the arm was, measured, when a command ended.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                                          z.null(),
+                                        ]),
+                                        jaw_yaw_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lt(6.283185307179586),
+                                        jaw_yaw_reference: z
+                                          .enum(["world_x", "world_y"])
+                                          .describe(
+                                            "The world axis jaw yaw zero is projected from.",
+                                          ),
+                                        radians_from_down: z
+                                          .number()
+                                          .gte(0)
+                                          .lte(3.141592653589793),
+                                      })
+                                      .describe(
+                                        "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                                      ),
+                                    z.null(),
+                                  ])
+                                  .describe(
+                                    "The tool orientation in grasp terms, against the target's when there is one.",
+                                  ),
+                                orientation_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                position: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .min(3)
+                                      .max(3)
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "The tool pose at `joints`; absent when the controller has no tool link.",
+                                  ),
+                                position_error_meters: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                quaternion: z.union([
+                                  z.array(z.number()).min(4).max(4),
+                                  z.null(),
+                                ]),
+                                sampled_at: z.number(),
+                              })
+                              .describe(
+                                "Where the arm was, measured, when a command ended.",
+                              ),
+                            z.null(),
+                          ]),
                           completion: z
                             .object({
-                              detail: z
-                                .union([z.string(), z.null()])
-                                .optional(),
+                              detail: z.union([z.string(), z.null()]),
                               finished_unix_nano: z.string().regex(/^[0-9]+$/),
                               gripper: z
                                 .union([
@@ -19057,8 +18641,7 @@ export const apiSchemas = z.object({
                                 ])
                                 .describe(
                                   "How a gripper command ended, when jaw feedback was available.",
-                                )
-                                .optional(),
+                                ),
                               outcome: z
                                 .enum([
                                   "completed",
@@ -19082,7 +18665,7 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("outcome_unknown"),
                         })
@@ -19092,25 +18675,23 @@ export const apiSchemas = z.object({
                         ),
                     ])
                     .describe("Evidence of how an accepted command ended."),
-                  trace_context: z
-                    .union([
-                      z
-                        .object({
-                          traceparent: z
-                            .string()
-                            .describe(
-                              "`00-<trace id>-<parent span id>-<flags>`.",
-                            ),
-                          tracestate: z
-                            .union([z.string(), z.null()])
-                            .default(null),
-                        })
-                        .describe(
-                          "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                  trace_context: z.union([
+                    z
+                      .object({
+                        traceparent: z
+                          .string()
+                          .describe(
+                            "`00-<trace id>-<parent span id>-<flags>`.",
+                          ),
+                        tracestate: z
+                          .union([z.string(), z.null()])
+                          .default(null),
+                      })
+                      .describe(
+                        "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                      ),
+                    z.null(),
+                  ]),
                 })
                 .strict()
                 .describe("One command, from acceptance to its end."),
@@ -19130,12 +18711,14 @@ export const apiSchemas = z.object({
                   checkpoints: z.array(
                     z
                       .object({
-                        destination_position: z
-                          .union([z.array(z.number()).min(3).max(3), z.null()])
-                          .optional(),
-                        destination_quaternion: z
-                          .union([z.array(z.number()).min(4).max(4), z.null()])
-                          .optional(),
+                        destination_position: z.union([
+                          z.array(z.number()).min(3).max(3),
+                          z.null(),
+                        ]),
+                        destination_quaternion: z.union([
+                          z.array(z.number()).min(4).max(4),
+                          z.null(),
+                        ]),
                         label: z.string(),
                         measured_joints: z.array(z.number()),
                       })
@@ -19148,18 +18731,14 @@ export const apiSchemas = z.object({
                       z
                         .object({
                           destination_joints: z.array(z.number()),
-                          destination_position: z
-                            .union([
-                              z.array(z.number()).min(3).max(3),
-                              z.null(),
-                            ])
-                            .optional(),
-                          destination_quaternion: z
-                            .union([
-                              z.array(z.number()).min(4).max(4),
-                              z.null(),
-                            ])
-                            .optional(),
+                          destination_position: z.union([
+                            z.array(z.number()).min(3).max(3),
+                            z.null(),
+                          ]),
+                          destination_quaternion: z.union([
+                            z.array(z.number()).min(4).max(4),
+                            z.null(),
+                          ]),
                           effective_motion_limits: z
                             .union([
                               z
@@ -19175,78 +18754,74 @@ export const apiSchemas = z.object({
                               "The effective trajectory caps at admission.",
                             )
                             .optional(),
-                          group_id: z.union([z.string(), z.null()]).optional(),
+                          group_id: z.union([z.string(), z.null()]),
                           joint_speed: z.number(),
                           kind: z.literal("move"),
-                          path_limited: z
-                            .union([
-                              z
-                                .object({ reason: z.string() })
-                                .describe(
-                                  "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
-                          pose_limited: z
-                            .union([
-                              z
-                                .object({
-                                  advice: z
-                                    .string()
-                                    .describe(
-                                      "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                    ),
-                                  orientation_shortfall_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's orientation to the requested one.",
-                                    ),
-                                  position_shortfall_meters: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's tool position to the requested one.",
-                                    ),
-                                  reason: z
-                                    .union([
-                                      z
-                                        .literal("at_joint_limit")
-                                        .describe(
-                                          "The best pose it found has a joint at its limit, and no step improves it.",
-                                        ),
-                                      z
-                                        .literal("stalled")
-                                        .describe(
-                                          "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                        ),
-                                      z
-                                        .literal("iteration_limit")
-                                        .describe(
-                                          "It was still improving when it ran out of iterations.",
-                                        ),
-                                      z
-                                        .literal("out_of_reach")
-                                        .describe(
-                                          "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                        ),
-                                    ])
-                                    .describe("Why a solve stopped short."),
-                                  waypoint: z
-                                    .number()
-                                    .int()
-                                    .gte(0)
-                                    .describe(
-                                      "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                    ),
-                                })
-                                .describe(
-                                  "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                          path_limited: z.union([
+                            z
+                              .object({ reason: z.string() })
+                              .describe(
+                                "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
+                          pose_limited: z.union([
+                            z
+                              .object({
+                                advice: z
+                                  .string()
+                                  .describe(
+                                    "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                                  ),
+                                orientation_shortfall_radians: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's orientation to the requested one.",
+                                  ),
+                                position_shortfall_meters: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's tool position to the requested one.",
+                                  ),
+                                reason: z
+                                  .union([
+                                    z
+                                      .literal("at_joint_limit")
+                                      .describe(
+                                        "The best pose it found has a joint at its limit, and no step improves it.",
+                                      ),
+                                    z
+                                      .literal("stalled")
+                                      .describe(
+                                        "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                      ),
+                                    z
+                                      .literal("iteration_limit")
+                                      .describe(
+                                        "It was still improving when it ran out of iterations.",
+                                      ),
+                                    z
+                                      .literal("out_of_reach")
+                                      .describe(
+                                        "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                      ),
+                                  ])
+                                  .describe("Why a solve stopped short."),
+                                waypoint: z
+                                  .number()
+                                  .int()
+                                  .gte(0)
+                                  .describe(
+                                    "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                  ),
+                              })
+                              .describe(
+                                "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
                         })
                         .strict(),
                       z
@@ -19303,8 +18878,7 @@ export const apiSchemas = z.object({
                             ])
                             .describe(
                               "The motion or joint stream that owns this jaw command, if any.",
-                            )
-                            .optional(),
+                            ),
                           target_angle_radians: z.number(),
                         })
                         .strict(),
@@ -19347,7 +18921,7 @@ export const apiSchemas = z.object({
                         .describe("Accepted and awaiting a terminal result."),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("not_started"),
                           outcome: z
@@ -19359,137 +18933,126 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          achieved: z
-                            .union([
-                              z
-                                .object({
-                                  joint_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  joint_errors_radians: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    )
-                                    .optional(),
-                                  joints: z.array(z.number()),
-                                  orientation: z
-                                    .union([
-                                      z
-                                        .object({
-                                          approach: z
-                                            .array(z.number())
-                                            .min(3)
-                                            .max(3),
-                                          goal: z
-                                            .union([
-                                              z
-                                                .object({
-                                                  approach_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                  jaw_yaw_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lt(6.283185307179586),
-                                                  jaw_yaw_reference: z
-                                                    .enum([
-                                                      "world_x",
-                                                      "world_y",
-                                                    ])
-                                                    .describe(
-                                                      "The world axis jaw yaw zero is projected from.",
-                                                    ),
-                                                  orientation_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                })
+                          achieved: z.union([
+                            z
+                              .object({
+                                joint_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                joint_errors_radians: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "Each joint's absolute distance from the target joints.",
+                                  ),
+                                joints: z.array(z.number()),
+                                orientation: z
+                                  .union([
+                                    z
+                                      .object({
+                                        approach: z
+                                          .array(z.number())
+                                          .min(3)
+                                          .max(3),
+                                        goal: z.union([
+                                          z
+                                            .object({
+                                              approach_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                              jaw_yaw_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lt(6.283185307179586),
+                                              jaw_yaw_reference: z
+                                                .enum(["world_x", "world_y"])
                                                 .describe(
-                                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                                  "The world axis jaw yaw zero is projected from.",
                                                 ),
-                                              z.null(),
-                                            ])
-                                            .optional(),
-                                          jaw_yaw_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lt(6.283185307179586),
-                                          jaw_yaw_reference: z
-                                            .enum(["world_x", "world_y"])
+                                              orientation_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                            })
                                             .describe(
-                                              "The world axis jaw yaw zero is projected from.",
+                                              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                             ),
-                                          radians_from_down: z
-                                            .number()
-                                            .gte(0)
-                                            .lte(3.141592653589793),
-                                        })
-                                        .describe(
-                                          "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                        ),
-                                      z.null(),
-                                    ])
-                                    .describe(
-                                      "The tool orientation in grasp terms, against the target's when there is one.",
-                                    )
-                                    .optional(),
-                                  orientation_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  position: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .min(3)
-                                        .max(3)
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    )
-                                    .optional(),
-                                  position_error_meters: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  quaternion: z
-                                    .union([
-                                      z.array(z.number()).min(4).max(4),
-                                      z.null(),
-                                    ])
-                                    .optional(),
-                                  sampled_at: z.number(),
-                                })
-                                .describe(
-                                  "Where the arm was, measured, when a command ended.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                                          z.null(),
+                                        ]),
+                                        jaw_yaw_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lt(6.283185307179586),
+                                        jaw_yaw_reference: z
+                                          .enum(["world_x", "world_y"])
+                                          .describe(
+                                            "The world axis jaw yaw zero is projected from.",
+                                          ),
+                                        radians_from_down: z
+                                          .number()
+                                          .gte(0)
+                                          .lte(3.141592653589793),
+                                      })
+                                      .describe(
+                                        "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                                      ),
+                                    z.null(),
+                                  ])
+                                  .describe(
+                                    "The tool orientation in grasp terms, against the target's when there is one.",
+                                  ),
+                                orientation_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                position: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .min(3)
+                                      .max(3)
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "The tool pose at `joints`; absent when the controller has no tool link.",
+                                  ),
+                                position_error_meters: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                quaternion: z.union([
+                                  z.array(z.number()).min(4).max(4),
+                                  z.null(),
+                                ]),
+                                sampled_at: z.number(),
+                              })
+                              .describe(
+                                "Where the arm was, measured, when a command ended.",
+                              ),
+                            z.null(),
+                          ]),
                           completion: z
                             .object({
-                              detail: z
-                                .union([z.string(), z.null()])
-                                .optional(),
+                              detail: z.union([z.string(), z.null()]),
                               finished_unix_nano: z.string().regex(/^[0-9]+$/),
                               gripper: z
                                 .union([
@@ -19520,8 +19083,7 @@ export const apiSchemas = z.object({
                                 ])
                                 .describe(
                                   "How a gripper command ended, when jaw feedback was available.",
-                                )
-                                .optional(),
+                                ),
                               outcome: z
                                 .enum([
                                   "completed",
@@ -19545,7 +19107,7 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("outcome_unknown"),
                         })
@@ -19555,25 +19117,23 @@ export const apiSchemas = z.object({
                         ),
                     ])
                     .describe("Evidence of how an accepted command ended."),
-                  trace_context: z
-                    .union([
-                      z
-                        .object({
-                          traceparent: z
-                            .string()
-                            .describe(
-                              "`00-<trace id>-<parent span id>-<flags>`.",
-                            ),
-                          tracestate: z
-                            .union([z.string(), z.null()])
-                            .default(null),
-                        })
-                        .describe(
-                          "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                  trace_context: z.union([
+                    z
+                      .object({
+                        traceparent: z
+                          .string()
+                          .describe(
+                            "`00-<trace id>-<parent span id>-<flags>`.",
+                          ),
+                        tracestate: z
+                          .union([z.string(), z.null()])
+                          .default(null),
+                      })
+                      .describe(
+                        "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                      ),
+                    z.null(),
+                  ]),
                 })
                 .strict()
                 .describe("One command, from acceptance to its end."),
@@ -19593,12 +19153,14 @@ export const apiSchemas = z.object({
                   checkpoints: z.array(
                     z
                       .object({
-                        destination_position: z
-                          .union([z.array(z.number()).min(3).max(3), z.null()])
-                          .optional(),
-                        destination_quaternion: z
-                          .union([z.array(z.number()).min(4).max(4), z.null()])
-                          .optional(),
+                        destination_position: z.union([
+                          z.array(z.number()).min(3).max(3),
+                          z.null(),
+                        ]),
+                        destination_quaternion: z.union([
+                          z.array(z.number()).min(4).max(4),
+                          z.null(),
+                        ]),
                         label: z.string(),
                         measured_joints: z.array(z.number()),
                       })
@@ -19611,18 +19173,14 @@ export const apiSchemas = z.object({
                       z
                         .object({
                           destination_joints: z.array(z.number()),
-                          destination_position: z
-                            .union([
-                              z.array(z.number()).min(3).max(3),
-                              z.null(),
-                            ])
-                            .optional(),
-                          destination_quaternion: z
-                            .union([
-                              z.array(z.number()).min(4).max(4),
-                              z.null(),
-                            ])
-                            .optional(),
+                          destination_position: z.union([
+                            z.array(z.number()).min(3).max(3),
+                            z.null(),
+                          ]),
+                          destination_quaternion: z.union([
+                            z.array(z.number()).min(4).max(4),
+                            z.null(),
+                          ]),
                           effective_motion_limits: z
                             .union([
                               z
@@ -19638,78 +19196,74 @@ export const apiSchemas = z.object({
                               "The effective trajectory caps at admission.",
                             )
                             .optional(),
-                          group_id: z.union([z.string(), z.null()]).optional(),
+                          group_id: z.union([z.string(), z.null()]),
                           joint_speed: z.number(),
                           kind: z.literal("move"),
-                          path_limited: z
-                            .union([
-                              z
-                                .object({ reason: z.string() })
-                                .describe(
-                                  "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
-                          pose_limited: z
-                            .union([
-                              z
-                                .object({
-                                  advice: z
-                                    .string()
-                                    .describe(
-                                      "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                                    ),
-                                  orientation_shortfall_radians: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's orientation to the requested one.",
-                                    ),
-                                  position_shortfall_meters: z
-                                    .number()
-                                    .gte(0)
-                                    .describe(
-                                      "From the closest pose's tool position to the requested one.",
-                                    ),
-                                  reason: z
-                                    .union([
-                                      z
-                                        .literal("at_joint_limit")
-                                        .describe(
-                                          "The best pose it found has a joint at its limit, and no step improves it.",
-                                        ),
-                                      z
-                                        .literal("stalled")
-                                        .describe(
-                                          "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                                        ),
-                                      z
-                                        .literal("iteration_limit")
-                                        .describe(
-                                          "It was still improving when it ran out of iterations.",
-                                        ),
-                                      z
-                                        .literal("out_of_reach")
-                                        .describe(
-                                          "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                                        ),
-                                    ])
-                                    .describe("Why a solve stopped short."),
-                                  waypoint: z
-                                    .number()
-                                    .int()
-                                    .gte(0)
-                                    .describe(
-                                      "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                                    ),
-                                })
-                                .describe(
-                                  "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                          path_limited: z.union([
+                            z
+                              .object({ reason: z.string() })
+                              .describe(
+                                "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
+                          pose_limited: z.union([
+                            z
+                              .object({
+                                advice: z
+                                  .string()
+                                  .describe(
+                                    "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                                  ),
+                                orientation_shortfall_radians: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's orientation to the requested one.",
+                                  ),
+                                position_shortfall_meters: z
+                                  .number()
+                                  .gte(0)
+                                  .describe(
+                                    "From the closest pose's tool position to the requested one.",
+                                  ),
+                                reason: z
+                                  .union([
+                                    z
+                                      .literal("at_joint_limit")
+                                      .describe(
+                                        "The best pose it found has a joint at its limit, and no step improves it.",
+                                      ),
+                                    z
+                                      .literal("stalled")
+                                      .describe(
+                                        "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                                      ),
+                                    z
+                                      .literal("iteration_limit")
+                                      .describe(
+                                        "It was still improving when it ran out of iterations.",
+                                      ),
+                                    z
+                                      .literal("out_of_reach")
+                                      .describe(
+                                        "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                                      ),
+                                  ])
+                                  .describe("Why a solve stopped short."),
+                                waypoint: z
+                                  .number()
+                                  .int()
+                                  .gte(0)
+                                  .describe(
+                                    "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                                  ),
+                              })
+                              .describe(
+                                "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+                              ),
+                            z.null(),
+                          ]),
                         })
                         .strict(),
                       z
@@ -19766,8 +19320,7 @@ export const apiSchemas = z.object({
                             ])
                             .describe(
                               "The motion or joint stream that owns this jaw command, if any.",
-                            )
-                            .optional(),
+                            ),
                           target_angle_radians: z.number(),
                         })
                         .strict(),
@@ -19810,7 +19363,7 @@ export const apiSchemas = z.object({
                         .describe("Accepted and awaiting a terminal result."),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("not_started"),
                           outcome: z
@@ -19822,137 +19375,126 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          achieved: z
-                            .union([
-                              z
-                                .object({
-                                  joint_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  joint_errors_radians: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "Each joint's absolute distance from the target joints.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "Each joint's absolute distance from the target joints.",
-                                    )
-                                    .optional(),
-                                  joints: z.array(z.number()),
-                                  orientation: z
-                                    .union([
-                                      z
-                                        .object({
-                                          approach: z
-                                            .array(z.number())
-                                            .min(3)
-                                            .max(3),
-                                          goal: z
-                                            .union([
-                                              z
-                                                .object({
-                                                  approach_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                  jaw_yaw_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lt(6.283185307179586),
-                                                  jaw_yaw_reference: z
-                                                    .enum([
-                                                      "world_x",
-                                                      "world_y",
-                                                    ])
-                                                    .describe(
-                                                      "The world axis jaw yaw zero is projected from.",
-                                                    ),
-                                                  orientation_error_radians: z
-                                                    .number()
-                                                    .gte(0)
-                                                    .lte(3.141592653589793),
-                                                })
+                          achieved: z.union([
+                            z
+                              .object({
+                                joint_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                joint_errors_radians: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "Each joint's absolute distance from the target joints.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "Each joint's absolute distance from the target joints.",
+                                  ),
+                                joints: z.array(z.number()),
+                                orientation: z
+                                  .union([
+                                    z
+                                      .object({
+                                        approach: z
+                                          .array(z.number())
+                                          .min(3)
+                                          .max(3),
+                                        goal: z.union([
+                                          z
+                                            .object({
+                                              approach_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                              jaw_yaw_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lt(6.283185307179586),
+                                              jaw_yaw_reference: z
+                                                .enum(["world_x", "world_y"])
                                                 .describe(
-                                                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+                                                  "The world axis jaw yaw zero is projected from.",
                                                 ),
-                                              z.null(),
-                                            ])
-                                            .optional(),
-                                          jaw_yaw_radians: z
-                                            .number()
-                                            .gte(0)
-                                            .lt(6.283185307179586),
-                                          jaw_yaw_reference: z
-                                            .enum(["world_x", "world_y"])
+                                              orientation_error_radians: z
+                                                .number()
+                                                .gte(0)
+                                                .lte(3.141592653589793),
+                                            })
                                             .describe(
-                                              "The world axis jaw yaw zero is projected from.",
+                                              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
                                             ),
-                                          radians_from_down: z
-                                            .number()
-                                            .gte(0)
-                                            .lte(3.141592653589793),
-                                        })
-                                        .describe(
-                                          "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
-                                        ),
-                                      z.null(),
-                                    ])
-                                    .describe(
-                                      "The tool orientation in grasp terms, against the target's when there is one.",
-                                    )
-                                    .optional(),
-                                  orientation_error_radians: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  position: z
-                                    .union([
-                                      z
-                                        .array(z.number())
-                                        .min(3)
-                                        .max(3)
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                      z
-                                        .null()
-                                        .describe(
-                                          "The tool pose at `joints`; absent when the controller has no tool link.",
-                                        ),
-                                    ])
-                                    .describe(
-                                      "The tool pose at `joints`; absent when the controller has no tool link.",
-                                    )
-                                    .optional(),
-                                  position_error_meters: z
-                                    .union([z.number().gte(0), z.null()])
-                                    .optional(),
-                                  quaternion: z
-                                    .union([
-                                      z.array(z.number()).min(4).max(4),
-                                      z.null(),
-                                    ])
-                                    .optional(),
-                                  sampled_at: z.number(),
-                                })
-                                .describe(
-                                  "Where the arm was, measured, when a command ended.",
-                                ),
-                              z.null(),
-                            ])
-                            .optional(),
+                                          z.null(),
+                                        ]),
+                                        jaw_yaw_radians: z
+                                          .number()
+                                          .gte(0)
+                                          .lt(6.283185307179586),
+                                        jaw_yaw_reference: z
+                                          .enum(["world_x", "world_y"])
+                                          .describe(
+                                            "The world axis jaw yaw zero is projected from.",
+                                          ),
+                                        radians_from_down: z
+                                          .number()
+                                          .gte(0)
+                                          .lte(3.141592653589793),
+                                      })
+                                      .describe(
+                                        "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+                                      ),
+                                    z.null(),
+                                  ])
+                                  .describe(
+                                    "The tool orientation in grasp terms, against the target's when there is one.",
+                                  ),
+                                orientation_error_radians: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                position: z
+                                  .union([
+                                    z
+                                      .array(z.number())
+                                      .min(3)
+                                      .max(3)
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                    z
+                                      .null()
+                                      .describe(
+                                        "The tool pose at `joints`; absent when the controller has no tool link.",
+                                      ),
+                                  ])
+                                  .describe(
+                                    "The tool pose at `joints`; absent when the controller has no tool link.",
+                                  ),
+                                position_error_meters: z.union([
+                                  z.number().gte(0),
+                                  z.null(),
+                                ]),
+                                quaternion: z.union([
+                                  z.array(z.number()).min(4).max(4),
+                                  z.null(),
+                                ]),
+                                sampled_at: z.number(),
+                              })
+                              .describe(
+                                "Where the arm was, measured, when a command ended.",
+                              ),
+                            z.null(),
+                          ]),
                           completion: z
                             .object({
-                              detail: z
-                                .union([z.string(), z.null()])
-                                .optional(),
+                              detail: z.union([z.string(), z.null()]),
                               finished_unix_nano: z.string().regex(/^[0-9]+$/),
                               gripper: z
                                 .union([
@@ -19983,8 +19525,7 @@ export const apiSchemas = z.object({
                                 ])
                                 .describe(
                                   "How a gripper command ended, when jaw feedback was available.",
-                                )
-                                .optional(),
+                                ),
                               outcome: z
                                 .enum([
                                   "completed",
@@ -20008,7 +19549,7 @@ export const apiSchemas = z.object({
                         .strict(),
                       z
                         .object({
-                          detail: z.union([z.string(), z.null()]).optional(),
+                          detail: z.union([z.string(), z.null()]),
                           finished_unix_nano: z.string().regex(/^[0-9]+$/),
                           kind: z.literal("outcome_unknown"),
                         })
@@ -20018,25 +19559,23 @@ export const apiSchemas = z.object({
                         ),
                     ])
                     .describe("Evidence of how an accepted command ended."),
-                  trace_context: z
-                    .union([
-                      z
-                        .object({
-                          traceparent: z
-                            .string()
-                            .describe(
-                              "`00-<trace id>-<parent span id>-<flags>`.",
-                            ),
-                          tracestate: z
-                            .union([z.string(), z.null()])
-                            .default(null),
-                        })
-                        .describe(
-                          "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
-                        ),
-                      z.null(),
-                    ])
-                    .optional(),
+                  trace_context: z.union([
+                    z
+                      .object({
+                        traceparent: z
+                          .string()
+                          .describe(
+                            "`00-<trace id>-<parent span id>-<flags>`.",
+                          ),
+                        tracestate: z
+                          .union([z.string(), z.null()])
+                          .default(null),
+                      })
+                      .describe(
+                        "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+                      ),
+                    z.null(),
+                  ]),
                 })
                 .strict()
                 .describe("One command, from acceptance to its end."),
@@ -20070,26 +19609,21 @@ export const apiSchemas = z.object({
   OrientationSummary: z
     .object({
       approach: z.array(z.number()).min(3).max(3),
-      goal: z
-        .union([
-          z
-            .object({
-              approach_error_radians: z.number().gte(0).lte(3.141592653589793),
-              jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
-              jaw_yaw_reference: z
-                .enum(["world_x", "world_y"])
-                .describe("The world axis jaw yaw zero is projected from."),
-              orientation_error_radians: z
-                .number()
-                .gte(0)
-                .lte(3.141592653589793),
-            })
-            .describe(
-              "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
-            ),
-          z.null(),
-        ])
-        .optional(),
+      goal: z.union([
+        z
+          .object({
+            approach_error_radians: z.number().gte(0).lte(3.141592653589793),
+            jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
+            jaw_yaw_reference: z
+              .enum(["world_x", "world_y"])
+              .describe("The world axis jaw yaw zero is projected from."),
+            orientation_error_radians: z.number().gte(0).lte(3.141592653589793),
+          })
+          .describe(
+            "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+          ),
+        z.null(),
+      ]),
       jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
       jaw_yaw_reference: z
         .enum(["world_x", "world_y"])
@@ -20133,29 +19667,27 @@ export const apiSchemas = z.object({
       orientation: z
         .object({
           approach: z.array(z.number()).min(3).max(3),
-          goal: z
-            .union([
-              z
-                .object({
-                  approach_error_radians: z
-                    .number()
-                    .gte(0)
-                    .lte(3.141592653589793),
-                  jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
-                  jaw_yaw_reference: z
-                    .enum(["world_x", "world_y"])
-                    .describe("The world axis jaw yaw zero is projected from."),
-                  orientation_error_radians: z
-                    .number()
-                    .gte(0)
-                    .lte(3.141592653589793),
-                })
-                .describe(
-                  "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
-                ),
-              z.null(),
-            ])
-            .optional(),
+          goal: z.union([
+            z
+              .object({
+                approach_error_radians: z
+                  .number()
+                  .gte(0)
+                  .lte(3.141592653589793),
+                jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
+                jaw_yaw_reference: z
+                  .enum(["world_x", "world_y"])
+                  .describe("The world axis jaw yaw zero is projected from."),
+                orientation_error_radians: z
+                  .number()
+                  .gte(0)
+                  .lte(3.141592653589793),
+              })
+              .describe(
+                "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+              ),
+            z.null(),
+          ]),
           jaw_yaw_radians: z.number().gte(0).lt(6.283185307179586),
           jaw_yaw_reference: z
             .enum(["world_x", "world_y"])
@@ -20420,7 +19952,7 @@ export const apiSchemas = z.object({
                               .gte(0)
                               .lte(6.283185307179586),
                             reachable: z.boolean(),
-                            reason: z.union([z.string(), z.null()]).optional(),
+                            reason: z.union([z.string(), z.null()]),
                             to_radians: z
                               .number()
                               .gte(0)
@@ -20468,8 +20000,7 @@ export const apiSchemas = z.object({
                                   ])
                                   .describe(
                                     "From the requested orientation; none when the solver chose it.",
-                                  )
-                                  .optional(),
+                                  ),
                                 position: z.array(z.number()).min(3).max(3),
                                 position_error_meters: z.number().gte(0),
                                 quaternion: z.array(z.number()).min(4).max(4),
@@ -20490,8 +20021,7 @@ export const apiSchemas = z.object({
                               ])
                               .describe(
                                 "Why the target was not met; none when it was met within tolerance.",
-                              )
-                              .optional(),
+                              ),
                             within_tolerance: z
                               .boolean()
                               .describe(
@@ -20537,8 +20067,7 @@ export const apiSchemas = z.object({
                       ])
                       .describe(
                         "None for a position-only target the solver chose the orientation for.",
-                      )
-                      .optional(),
+                      ),
                   })
                   .describe("The answer to a projection."),
                 status: z.literal("projected"),
@@ -20707,7 +20236,7 @@ export const apiSchemas = z.object({
                     .object({
                       from_radians: z.number().gte(0).lte(6.283185307179586),
                       reachable: z.boolean(),
-                      reason: z.union([z.string(), z.null()]).optional(),
+                      reason: z.union([z.string(), z.null()]),
                       to_radians: z.number().gte(0).lte(6.283185307179586),
                     })
                     .describe(
@@ -20752,8 +20281,7 @@ export const apiSchemas = z.object({
                             ])
                             .describe(
                               "From the requested orientation; none when the solver chose it.",
-                            )
-                            .optional(),
+                            ),
                           position: z.array(z.number()).min(3).max(3),
                           position_error_meters: z.number().gte(0),
                           quaternion: z.array(z.number()).min(4).max(4),
@@ -20774,8 +20302,7 @@ export const apiSchemas = z.object({
                         ])
                         .describe(
                           "Why the target was not met; none when it was met within tolerance.",
-                        )
-                        .optional(),
+                        ),
                       within_tolerance: z
                         .boolean()
                         .describe(
@@ -20819,8 +20346,7 @@ export const apiSchemas = z.object({
                 ])
                 .describe(
                   "None for a position-only target the solver chose the orientation for.",
-                )
-                .optional(),
+                ),
             })
             .describe("The answer to a projection."),
           status: z.literal("projected"),
@@ -20870,7 +20396,7 @@ export const apiSchemas = z.object({
             .object({
               from_radians: z.number().gte(0).lte(6.283185307179586),
               reachable: z.boolean(),
-              reason: z.union([z.string(), z.null()]).optional(),
+              reason: z.union([z.string(), z.null()]),
               to_radians: z.number().gte(0).lte(6.283185307179586),
             })
             .describe(
@@ -20912,8 +20438,7 @@ export const apiSchemas = z.object({
                     ])
                     .describe(
                       "From the requested orientation; none when the solver chose it.",
-                    )
-                    .optional(),
+                    ),
                   position: z.array(z.number()).min(3).max(3),
                   position_error_meters: z.number().gte(0),
                   quaternion: z.array(z.number()).min(4).max(4),
@@ -20934,8 +20459,7 @@ export const apiSchemas = z.object({
                 ])
                 .describe(
                   "Why the target was not met; none when it was met within tolerance.",
-                )
-                .optional(),
+                ),
               within_tolerance: z
                 .boolean()
                 .describe(
@@ -20973,8 +20497,7 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "None for a position-only target the solver chose the orientation for.",
-        )
-        .optional(),
+        ),
     })
     .describe("The answer to a projection."),
   PreviewAnswer: z
@@ -21002,7 +20525,7 @@ export const apiSchemas = z.object({
                   .object({
                     from_radians: z.number().gte(0).lte(6.283185307179586),
                     reachable: z.boolean(),
-                    reason: z.union([z.string(), z.null()]).optional(),
+                    reason: z.union([z.string(), z.null()]),
                     to_radians: z.number().gte(0).lte(6.283185307179586),
                   })
                   .describe(
@@ -21047,8 +20570,7 @@ export const apiSchemas = z.object({
                           ])
                           .describe(
                             "From the requested orientation; none when the solver chose it.",
-                          )
-                          .optional(),
+                          ),
                         position: z.array(z.number()).min(3).max(3),
                         position_error_meters: z.number().gte(0),
                         quaternion: z.array(z.number()).min(4).max(4),
@@ -21069,8 +20591,7 @@ export const apiSchemas = z.object({
                       ])
                       .describe(
                         "Why the target was not met; none when it was met within tolerance.",
-                      )
-                      .optional(),
+                      ),
                     within_tolerance: z
                       .boolean()
                       .describe(
@@ -21114,8 +20635,7 @@ export const apiSchemas = z.object({
               ])
               .describe(
                 "None for a position-only target the solver chose the orientation for.",
-              )
-              .optional(),
+              ),
           })
           .describe("The answer to a projection."),
         status: z.literal("projected"),
@@ -21249,8 +20769,7 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "From the requested orientation; none when the solver chose it.",
-        )
-        .optional(),
+        ),
       position: z.array(z.number()).min(3).max(3),
       position_error_meters: z.number().gte(0),
       quaternion: z.array(z.number()).min(4).max(4),
@@ -21288,8 +20807,7 @@ export const apiSchemas = z.object({
                 ])
                 .describe(
                   "From the requested orientation; none when the solver chose it.",
-                )
-                .optional(),
+                ),
               position: z.array(z.number()).min(3).max(3),
               position_error_meters: z.number().gte(0),
               quaternion: z.array(z.number()).min(4).max(4),
@@ -21310,8 +20828,7 @@ export const apiSchemas = z.object({
             ])
             .describe(
               "Why the target was not met; none when it was met within tolerance.",
-            )
-            .optional(),
+            ),
           within_tolerance: z
             .boolean()
             .describe(
@@ -21334,12 +20851,14 @@ export const apiSchemas = z.object({
       z
         .object({
           destination_joints: z.array(z.number()),
-          destination_position: z
-            .union([z.array(z.number()).min(3).max(3), z.null()])
-            .optional(),
-          destination_quaternion: z
-            .union([z.array(z.number()).min(4).max(4), z.null()])
-            .optional(),
+          destination_position: z.union([
+            z.array(z.number()).min(3).max(3),
+            z.null(),
+          ]),
+          destination_quaternion: z.union([
+            z.array(z.number()).min(4).max(4),
+            z.null(),
+          ]),
           effective_motion_limits: z
             .union([
               z
@@ -21353,78 +20872,74 @@ export const apiSchemas = z.object({
             ])
             .describe("The effective trajectory caps at admission.")
             .optional(),
-          group_id: z.union([z.string(), z.null()]).optional(),
+          group_id: z.union([z.string(), z.null()]),
           joint_speed: z.number(),
           kind: z.literal("move"),
-          path_limited: z
-            .union([
-              z
-                .object({ reason: z.string() })
-                .describe(
-                  "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
-                ),
-              z.null(),
-            ])
-            .optional(),
-          pose_limited: z
-            .union([
-              z
-                .object({
-                  advice: z
-                    .string()
-                    .describe(
-                      "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
-                    ),
-                  orientation_shortfall_radians: z
-                    .number()
-                    .gte(0)
-                    .describe(
-                      "From the closest pose's orientation to the requested one.",
-                    ),
-                  position_shortfall_meters: z
-                    .number()
-                    .gte(0)
-                    .describe(
-                      "From the closest pose's tool position to the requested one.",
-                    ),
-                  reason: z
-                    .union([
-                      z
-                        .literal("at_joint_limit")
-                        .describe(
-                          "The best pose it found has a joint at its limit, and no step improves it.",
-                        ),
-                      z
-                        .literal("stalled")
-                        .describe(
-                          "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
-                        ),
-                      z
-                        .literal("iteration_limit")
-                        .describe(
-                          "It was still improving when it ran out of iterations.",
-                        ),
-                      z
-                        .literal("out_of_reach")
-                        .describe(
-                          "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
-                        ),
-                    ])
-                    .describe("Why a solve stopped short."),
-                  waypoint: z
-                    .number()
-                    .int()
-                    .gte(0)
-                    .describe(
-                      "The waypoint the move stops at, counted from 0; later waypoints are left out.",
-                    ),
-                })
-                .describe(
-                  "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
-                ),
-              z.null(),
-            ])
-            .optional(),
+          path_limited: z.union([
+            z
+              .object({ reason: z.string() })
+              .describe(
+                "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+              ),
+            z.null(),
+          ]),
+          pose_limited: z.union([
+            z
+              .object({
+                advice: z
+                  .string()
+                  .describe(
+                    "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+                  ),
+                orientation_shortfall_radians: z
+                  .number()
+                  .gte(0)
+                  .describe(
+                    "From the closest pose's orientation to the requested one.",
+                  ),
+                position_shortfall_meters: z
+                  .number()
+                  .gte(0)
+                  .describe(
+                    "From the closest pose's tool position to the requested one.",
+                  ),
+                reason: z
+                  .union([
+                    z
+                      .literal("at_joint_limit")
+                      .describe(
+                        "The best pose it found has a joint at its limit, and no step improves it.",
+                      ),
+                    z
+                      .literal("stalled")
+                      .describe(
+                        "No step improves the best pose it found, away from any limit: the target\nis out of reach, or the arm is in a singular pose that cannot move toward it.",
+                      ),
+                    z
+                      .literal("iteration_limit")
+                      .describe(
+                        "It was still improving when it ran out of iterations.",
+                      ),
+                    z
+                      .literal("out_of_reach")
+                      .describe(
+                        "The target is farther from the arm's first joint than the arm's links\nreach; the best pose stretches toward it.",
+                      ),
+                  ])
+                  .describe("Why a solve stopped short."),
+                waypoint: z
+                  .number()
+                  .int()
+                  .gte(0)
+                  .describe(
+                    "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+                  ),
+              })
+              .describe(
+                "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+              ),
+            z.null(),
+          ]),
         })
         .strict(),
       z
@@ -21481,8 +20996,7 @@ export const apiSchemas = z.object({
             ])
             .describe(
               "The motion or joint stream that owns this jaw command, if any.",
-            )
-            .optional(),
+            ),
           target_angle_radians: z.number(),
         })
         .strict(),
@@ -23904,18 +23418,16 @@ export const apiSchemas = z.object({
   RunMemory: z
     .object({
       notes: z.array(z.string()),
-      plan: z
-        .union([
-          z.array(
-            z.object({
-              status: z.enum(["pending", "active", "done", "failed"]),
-              text: z.string(),
-            }),
-          ),
-          z.null(),
-        ])
-        .optional(),
-      task: z.union([z.string(), z.null()]).optional(),
+      plan: z.union([
+        z.array(
+          z.object({
+            status: z.enum(["pending", "active", "done", "failed"]),
+            text: z.string(),
+          }),
+        ),
+        z.null(),
+      ]),
+      task: z.union([z.string(), z.null()]),
     })
     .describe(
       "What the model keeps in mind: its task, its plan and its notes.",
@@ -23969,8 +23481,7 @@ export const apiSchemas = z.object({
           z.string().describe("The command being carried out, when one is."),
           z.null().describe("The command being carried out, when one is."),
         ])
-        .describe("The command being carried out, when one is.")
-        .optional(),
+        .describe("The command being carried out, when one is."),
       active_trip: z
         .union([
           z
@@ -23997,8 +23508,7 @@ export const apiSchemas = z.object({
             .null()
             .describe("Joint setpoint successfully sent this cycle, if any."),
         ])
-        .describe("Joint setpoint successfully sent this cycle, if any.")
-        .optional(),
+        .describe("Joint setpoint successfully sent this cycle, if any."),
       cycle: z.number().int().gte(0),
       cycle_seconds: z.number(),
       efforts: z
@@ -24019,9 +23529,8 @@ export const apiSchemas = z.object({
               "A fault the hardware reports this cycle, tripped or not.",
             ),
         ])
-        .describe("A fault the hardware reports this cycle, tripped or not.")
-        .optional(),
-      gripper_angle: z.union([z.number(), z.null()]).optional(),
+        .describe("A fault the hardware reports this cycle, tripped or not."),
+      gripper_angle: z.union([z.number(), z.null()]),
       hold_pose: z
         .union([
           z
@@ -24037,8 +23546,7 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
-        )
-        .optional(),
+        ),
       mode: z
         .union([
           z
@@ -24064,19 +23572,17 @@ export const apiSchemas = z.object({
         ])
         .describe("Where the arm stands."),
       positions: z.array(z.number()),
-      recovery_issue: z
-        .union([
-          z
-            .object({
-              detail: z.string(),
-              motors_without_torque: z.array(z.number().int().gte(0).lte(255)),
-            })
-            .describe(
-              "Why automatic recovery stopped, including motors found without torque.",
-            ),
-          z.null(),
-        ])
-        .optional(),
+      recovery_issue: z.union([
+        z
+          .object({
+            detail: z.string(),
+            motors_without_torque: z.array(z.number().int().gte(0).lte(255)),
+          })
+          .describe(
+            "Why automatic recovery stopped, including motors found without torque.",
+          ),
+        z.null(),
+      ]),
       rest_pose: z
         .union([
           z
@@ -24092,8 +23598,7 @@ export const apiSchemas = z.object({
         ])
         .describe(
           "Where the arm rested unpowered when it was enabled; shutdown returns there.",
-        )
-        .optional(),
+        ),
       segment: z
         .union([
           z
@@ -24101,8 +23606,7 @@ export const apiSchemas = z.object({
             .describe("The segment of the active motion being followed."),
           z.null().describe("The segment of the active motion being followed."),
         ])
-        .describe("The segment of the active motion being followed.")
-        .optional(),
+        .describe("The segment of the active motion being followed."),
       temperatures_celsius: z
         .array(z.number())
         .describe(

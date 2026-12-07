@@ -106,6 +106,7 @@ def test_a_command_result_reports_how_its_record_or_refusal_ended() -> None:
         checkpoints=[],
         command=RecordedControl(action=ControlAction.enable),
         phase=PendingCommand(),
+        trace_context=None,
     )
     assert CommandResult(unfinished).outcome is ResultOutcome.UNFINISHED
     refused = CommandRefused(
@@ -123,8 +124,12 @@ def test_a_command_result_reports_how_its_record_or_refusal_ended() -> None:
             update={
                 "phase": FinishedCommand(
                     completion=CommandCompletion(
-                        finished_unix_nano="1000000000", outcome=outcome
+                        finished_unix_nano="1000000000",
+                        outcome=outcome,
+                        detail=None,
+                        gripper=None,
                     ),
+                    achieved=None,
                 )
             }
         )
@@ -150,13 +155,25 @@ def test_command_result_reports_plan_limits_independently_of_completion() -> Non
         label="move_to_pose",
         accepted_unix_nano="0",
         checkpoints=[],
-        command=RecordedMove(destination_joints=[0.2], joint_speed=1.0),
+        command=RecordedMove(
+            destination_joints=[0.2],
+            destination_position=None,
+            destination_quaternion=None,
+            joint_speed=1.0,
+            group_id=None,
+            path_limited=None,
+            pose_limited=None,
+        ),
         phase=FinishedCommand(
             completion=CommandCompletion(
                 finished_unix_nano="1000000000",
                 outcome=KnownCommandOutcome.completed,
-            )
+                detail=None,
+                gripper=None,
+            ),
+            achieved=None,
         ),
+        trace_context=None,
     )
     assert not CommandResult(completed).was_limited
     limits = [

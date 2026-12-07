@@ -27,16 +27,43 @@ def test_motion_summary_keeps_failure_and_achieved_pose_without_losing_raw_histo
         command_id="move-1",
         label="move_to_joints",
         accepted_unix_nano="123123456789",
-        checkpoints=[Checkpoint(label="start", measured_joints=[0.123456789])],
-        command=RecordedMove(destination_joints=[0.3], joint_speed=0.5),
+        checkpoints=[
+            Checkpoint(
+                label="start",
+                measured_joints=[0.123456789],
+                destination_position=None,
+                destination_quaternion=None,
+            )
+        ],
+        command=RecordedMove(
+            destination_joints=[0.3],
+            destination_position=None,
+            destination_quaternion=None,
+            joint_speed=0.5,
+            group_id=None,
+            path_limited=None,
+            pose_limited=None,
+        ),
         phase=FinishedCommand(
             completion=CommandCompletion(
                 finished_unix_nano="124123456789",
                 outcome=KnownCommandOutcome.stopped_short,
                 detail="Object contact",
+                gripper=None,
             ),
-            achieved=Achieved(joints=[0.123456789], sampled_at=124.123456789),
+            achieved=Achieved(
+                joints=[0.123456789],
+                sampled_at=124.123456789,
+                joint_error_radians=None,
+                joint_errors_radians=None,
+                orientation=None,
+                orientation_error_radians=None,
+                position=None,
+                position_error_meters=None,
+                quaternion=None,
+            ),
         ),
+        trace_context=None,
     )
     raw_payload = record.model_dump(mode="json")
     original_payload = deepcopy(raw_payload)

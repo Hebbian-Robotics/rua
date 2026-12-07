@@ -1,15 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  type MediaStatus,
-  mediaStatusSchema,
-} from "../../../shared/media-status-schema.js";
+import { type ApiSchemas, apiSchemas } from "hebbian-rua";
 import { serverJson } from "../../api.js";
+
+type MediaStatus = ApiSchemas["MediaStatusReport"];
 
 export function useMediaStatus(): string {
   const query = useQuery<MediaStatus>({
     queryKey: ["media-status"],
     queryFn: async () =>
-      mediaStatusSchema.parse(await serverJson("/api/media/status")),
+      apiSchemas.shape.MediaStatusReport.parse(
+        await serverJson("/api/media/status"),
+      ),
     refetchInterval: 5000,
     refetchIntervalInBackground: true,
     retry: false,
