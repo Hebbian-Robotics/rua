@@ -1,14 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ApiSchemas, apiSchemas } from "hebbian-rua";
 import { CircleIcon } from "lucide-react";
 import { useRef } from "react";
 import { z } from "zod";
 import { Alert } from "@/components/ui/alert.js";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
-import {
-  recordingStatusSchema,
-  type RecordingStatus as ServerRecordingStatus,
-} from "../../../shared/recording-status-schema.js";
 import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 import type { Run } from "../../run-logic.js";
@@ -26,8 +23,10 @@ export function useControlRecording(recordWithControl: boolean) {
     }).data ?? false;
   const status = useQuery({
     queryKey: recordingStatusKey,
-    queryFn: async (): Promise<ServerRecordingStatus> =>
-      recordingStatusSchema.parse(await serverJson("/api/recording/status")),
+    queryFn: async (): Promise<ApiSchemas["RecordingStatus"]> =>
+      apiSchemas.shape.RecordingStatus.parse(
+        await serverJson("/api/recording/status"),
+      ),
     refetchInterval: 3000,
     refetchIntervalInBackground: true,
     retry: false,

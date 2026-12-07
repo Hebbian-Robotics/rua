@@ -89,7 +89,14 @@
         },
         "required": [
           "sampled_at",
-          "joints"
+          "joints",
+          "position",
+          "quaternion",
+          "joint_error_radians",
+          "joint_errors_radians",
+          "position_error_meters",
+          "orientation_error_radians",
+          "orientation"
         ],
         "type": "object"
       },
@@ -690,12 +697,24 @@
         },
         "required": [
           "arm",
+          "base_pose",
           "fixed_joint_origins",
           "mode",
+          "sampled_unix_nano",
           "measured_joints",
           "measured_joint_velocities",
           "measured_joint_efforts",
+          "commanded_joints",
+          "tool",
           "controller",
+          "rest_pose",
+          "segment",
+          "active_command",
+          "last_command",
+          "fault",
+          "active_trip",
+          "recovery_issue",
+          "gripper_opening",
           "interlocks",
           "revision"
         ],
@@ -721,7 +740,8 @@
           }
         },
         "required": [
-          "position_meters"
+          "position_meters",
+          "yaw_radians"
         ],
         "type": "object"
       },
@@ -937,7 +957,9 @@
         },
         "required": [
           "label",
-          "measured_joints"
+          "measured_joints",
+          "destination_position",
+          "destination_quaternion"
         ],
         "type": "object"
       },
@@ -1454,7 +1476,9 @@
         },
         "required": [
           "finished_unix_nano",
-          "outcome"
+          "outcome",
+          "detail",
+          "gripper"
         ],
         "type": "object"
       },
@@ -1514,7 +1538,8 @@
             "required": [
               "kind",
               "finished_unix_nano",
-              "outcome"
+              "outcome",
+              "detail"
             ],
             "title": "CommandNotStarted",
             "type": "object"
@@ -1542,7 +1567,8 @@
             },
             "required": [
               "kind",
-              "completion"
+              "completion",
+              "achieved"
             ],
             "title": "FinishedCommand",
             "type": "object"
@@ -1567,7 +1593,8 @@
             },
             "required": [
               "kind",
-              "finished_unix_nano"
+              "finished_unix_nano",
+              "detail"
             ],
             "title": "CommandOutcomeUnknown",
             "type": "object"
@@ -1647,7 +1674,8 @@
           "accepted_unix_nano",
           "command",
           "phase",
-          "checkpoints"
+          "checkpoints",
+          "trace_context"
         ],
         "type": "object"
       },
@@ -2421,7 +2449,9 @@
             "required": [
               "kind",
               "seq",
+              "sample",
               "mode",
+              "fault",
               "records",
               "log"
             ],
@@ -2509,7 +2539,8 @@
               "accepted_unix_nano",
               "command",
               "phase",
-              "checkpoints"
+              "checkpoints",
+              "trace_context"
             ],
             "title": "Record",
             "type": "object"
@@ -2534,7 +2565,8 @@
             },
             "required": [
               "kind",
-              "mode"
+              "mode",
+              "fault"
             ],
             "title": "Mode",
             "type": "object"
@@ -2923,6 +2955,7 @@
           }
         },
         "required": [
+          "seq",
           "emitted_unix_nano",
           "event"
         ],
@@ -3320,7 +3353,8 @@
         "required": [
           "from_radians",
           "to_radians",
-          "reachable"
+          "reachable",
+          "reason"
         ],
         "type": "object"
       },
@@ -3594,6 +3628,7 @@
           }
         },
         "required": [
+          "continuation",
           "id",
           "compilation_id",
           "arms",
@@ -3952,7 +3987,8 @@
               }
             },
             "required": [
-              "kind"
+              "kind",
+              "status"
             ],
             "title": "LeaseHeld",
             "type": "object"
@@ -4203,6 +4239,7 @@
         "required": [
           "revision",
           "spans",
+          "usage",
           "memory"
         ],
         "type": "object"
@@ -4738,7 +4775,8 @@
           "approach",
           "radians_from_down",
           "jaw_yaw_radians",
-          "jaw_yaw_reference"
+          "jaw_yaw_reference",
+          "goal"
         ],
         "type": "object"
       },
@@ -5077,6 +5115,7 @@
         },
         "required": [
           "outcome",
+          "requested",
           "jaw_yaw_ranges",
           "calculation_milliseconds"
         ],
@@ -5236,7 +5275,8 @@
           "position",
           "quaternion",
           "orientation",
-          "position_error_meters"
+          "position_error_meters",
+          "orientation_error_radians"
         ],
         "type": "object"
       },
@@ -5268,7 +5308,8 @@
             "required": [
               "kind",
               "pose",
-              "within_tolerance"
+              "within_tolerance",
+              "reason"
             ],
             "title": "ProjectedPoseOutcome",
             "type": "object"
@@ -5391,7 +5432,12 @@
             "required": [
               "kind",
               "destination_joints",
-              "joint_speed"
+              "destination_position",
+              "destination_quaternion",
+              "joint_speed",
+              "path_limited",
+              "pose_limited",
+              "group_id"
             ],
             "title": "RecordedMove",
             "type": "object"
@@ -5485,7 +5531,8 @@
             "required": [
               "kind",
               "target_angle_radians",
-              "joint_speed"
+              "joint_speed",
+              "stream_command_id"
             ],
             "title": "RecordedGripper",
             "type": "object"
@@ -6186,10 +6233,14 @@
           }
         },
         "required": [
+          "robot",
+          "description",
           "joint_names",
+          "surface_guard",
           "jaw_closing_axis",
           "max_joint_speed",
-          "arms"
+          "arms",
+          "lease"
         ],
         "type": "object"
       },
@@ -6303,6 +6354,8 @@
           }
         },
         "required": [
+          "task",
+          "plan",
           "notes"
         ],
         "type": "object"
@@ -6501,11 +6554,20 @@
         "required": [
           "cycle",
           "mode",
+          "active_command",
+          "segment",
+          "hold_pose",
+          "rest_pose",
           "positions",
+          "commanded_positions",
           "velocities",
           "efforts",
           "temperatures_celsius",
           "voltages_volts",
+          "gripper_angle",
+          "fault",
+          "active_trip",
+          "recovery_issue",
           "cycle_seconds"
         ],
         "type": "object"
@@ -6550,6 +6612,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "job_run_id"
             ],
             "title": "JobAccepted",
@@ -6617,6 +6680,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "answer"
             ],
             "title": "LeaseReply",
@@ -6641,6 +6705,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "answer"
             ],
             "title": "CommandAnswerMessage",
@@ -6665,6 +6730,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "answer"
             ],
             "title": "PreviewAnswerMessage",
@@ -6725,7 +6791,8 @@
               }
             },
             "required": [
-              "kind"
+              "kind",
+              "job_run"
             ],
             "title": "JobRunState",
             "type": "object"
@@ -6849,6 +6916,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "detail"
             ],
             "title": "Refused",

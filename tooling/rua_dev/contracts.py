@@ -18,12 +18,6 @@ INPUT_UNITS_PATH = Path("schemas/robot-tool-input-units.json")
 SIM_MODELS_PATH = Path("hebbian_rua/simulator/contract.py")
 PYTHON_MODELS_PATH = Path("hebbian_rua/client/contract/server_api.py")
 TYPESCRIPT_MODELS_PATH = Path("typescript-client/src/generated/api-schemas.ts")
-VIEWER_MEDIA_STATUS_PATH = Path(
-    "examples/typescript/viewer/shared/media-status-schema.ts"
-)
-VIEWER_RECORDING_STATUS_PATH = Path(
-    "examples/typescript/viewer/shared/recording-status-schema.ts"
-)
 SCHEMA_PATHS = (
     SIM_SCHEMA_PATH,
     OPENAPI_PATH,
@@ -39,8 +33,6 @@ SDK_PATHS = {
     SdkTarget.RUST: (commands.RUST_PATH, routes.RUST_PATH),
     SdkTarget.TYPESCRIPT: (
         TYPESCRIPT_MODELS_PATH,
-        VIEWER_MEDIA_STATUS_PATH,
-        VIEWER_RECORDING_STATUS_PATH,
         catalog.TYPESCRIPT_PATH,
         commands.TYPESCRIPT_PATH,
         routes.TYPESCRIPT_PATH,
@@ -221,25 +213,30 @@ def generate_python_models() -> None:
 
 
 def generate_typescript_models() -> None:
-    from rua_dev.typescript_schemas import generate_typescript_schema
-
-    generate_typescript_schema(
-        OPENAPI_PATH, TYPESCRIPT_MODELS_PATH, "apiSchemas", "ApiSchemas"
-    )
-    generate_typescript_schema(
-        OPENAPI_PATH,
-        VIEWER_MEDIA_STATUS_PATH,
-        "mediaStatusSchema",
-        "MediaStatus",
-        component="MediaStatusReport",
-    )
-    generate_typescript_schema(
-        OPENAPI_PATH,
-        VIEWER_RECORDING_STATUS_PATH,
-        "recordingStatusSchema",
-        "RecordingStatus",
-        component="RecordingStatus",
-    )
+    inlined_schema = subprocess.run(
+        ["node", "scripts/inline-schema-refs.ts", str(OPENAPI_PATH)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    generated_schema = subprocess.run(
+        [
+            "pnpm",
+            "exec",
+            "json-schema-to-zod",
+            "-n",
+            "apiSchemas",
+            "-t",
+            "ApiSchemas",
+            "--noImport",
+        ],
+        input=inlined_schema,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    TYPESCRIPT_MODELS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    TYPESCRIPT_MODELS_PATH.write_text('import * as z from "zod";\n' + generated_schema)
     subprocess.run(
         [
             "pnpm",
