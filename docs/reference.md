@@ -93,6 +93,9 @@ tracks. It reports whether video is published, the room is waiting for cameras,
 or the join failed. With LiveKit off, local server and camera checks still
 run. A failed check returns a nonzero exit status.
 
+A JPEG snapshot may include `X-Captured-At-Unix-Ns`, the frame's capture time
+as Unix nanoseconds. The hosted gateway forwards this header when present.
+
 ### HTTP and event access
 
 Use the [OpenAPI contract](../schemas/openapi.json) for routes and payloads.
@@ -108,7 +111,9 @@ The [server route table](../server-schema/src/lib.rs) owns those descriptions.
   the job run to confirm the controller wrote the braking hold. Cancellation
   and the watchdog still produce stopped runs.
 - Resume the event stream with the last event ID. If its history is unavailable,
-  the server begins that stream with a fresh state snapshot.
+  the server begins that stream with a fresh state snapshot. Streams use
+  keepalives while idle. Hosted streams can close when their authorization
+  expires. Reconnect with a current credential and the last received event ID.
   [Event replay](../server-core/src/server_api/events.rs).
 - Revoke control with `POST /leases/revoke`. Include the server instance ID
   and reuse the request ID on retry. A successful response confirms that the
@@ -197,7 +202,9 @@ The SDKs wait for jobs through
 `GET /job-runs/{server_instance_id}/{id}/completion`. The adjacent
 `GET /job-runs/{server_instance_id}/{id}` and
 `POST /job-runs/{server_instance_id}/{id}/cancel` routes inspect and cancel a run.
-These routes return HTTP 409 if the accepting server instance has changed.
+Both route parameters are UUIDs. These routes return HTTP 409 if the accepting
+server instance has changed. Use lowercase letters, digits, and hyphens when
+choosing new hosted arm IDs. Put human-readable names in arm metadata.
 The completion route returns the terminal
 record, `null` if the job is still running after twenty seconds, or
 HTTP 404 if the execution is unknown or has been evicted. A caller can

@@ -683,7 +683,7 @@ fn path_parameters(path: &str) -> Vec<Value> {
         .map(|name| {
             let schema = if path == "/cameras/{name}" {
                 json!({"type": "string", "pattern": hebbian_contracts::SnapshotName::PATTERN})
-            } else if name == "server_instance_id" {
+            } else if path.starts_with("/job-runs/{server_instance_id}/") {
                 json!({"type": "string", "format": "uuid"})
             } else {
                 json!({"type":"string"})

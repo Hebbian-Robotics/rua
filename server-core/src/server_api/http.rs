@@ -407,15 +407,20 @@ async fn read_latest_job_run(State(server_state): State<Arc<ServerHttpState>>) -
 
 #[derive(Deserialize)]
 struct JobRunPath {
-    server_instance_id: Option<String>,
+    server_instance_id: Option<uuid::Uuid>,
     id: String,
 }
 
 impl JobRunPath {
     fn resolve(self, state: &ServerHttpState) -> Result<String, (StatusCode, String)> {
         if let Some(instance) = self.server_instance_id {
-            state.require_server_instance(&instance)?;
-            return Ok(self.id);
+            state.require_server_instance(&instance.to_string())?;
+            return OperationId::parse(&self.id)
+                .map(OperationId::canonical_string)
+                .ok_or((
+                    StatusCode::BAD_REQUEST,
+                    "Expected a UUID v4 job ID".to_owned(),
+                ));
         }
         state.job_run_id(self.id)
     }
