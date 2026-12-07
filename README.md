@@ -163,6 +163,19 @@ show assigned arms. Use an arm ID from the list to connect with
 An explicit account access token in `HEBBIAN_RUA_BEARER_TOKEN` can also be
 used with an API origin supplied to `rua arms list`.
 
+Workspace administrators can manage arm-scoped keys from the same account
+session. Use the workspace ID returned by `rua arms list` and the assigned
+arm ID.
+
+```sh
+rua auth keys list --workspace WORKSPACE_ID
+rua auth keys create --workspace WORKSPACE_ID --arm ARM_ID --label "Automation"
+rua auth keys revoke --workspace WORKSPACE_ID KEY_ID
+```
+
+Creation prints the token once. The default scope is read. Pass
+`--scope control` for scripts that need to send robot commands.
+
 ## Python package
 
 The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) includes
