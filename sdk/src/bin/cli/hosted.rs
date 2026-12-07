@@ -1,8 +1,14 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use hebbian_rua::Error;
 use hebbian_rua::hosted::list_assigned_arms;
+use reqwest::{Method, redirect::Policy};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+use uuid::Uuid;
 
 use crate::hosted_session;
 use crate::output::{Failure, json_value, print_compactable};
@@ -66,6 +72,111 @@ enum AuthCommand {
     },
     /// Remove this computer's saved RUA Cloud session.
     Logout,
+    /// Manage scoped API keys for an arm in your workspace.
+    Keys {
+        #[command(subcommand)]
+        command: KeyCommand,
+    },
+}
+
+#[derive(Args)]
+struct KeyWorkspace {
+    /// The workspace ID returned by the hosted API.
+    #[arg(long)]
+    workspace: Uuid,
+    /// Override the saved hosted API origin.
+    #[arg(long, env = "RUA_API_URL")]
+    api_url: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+enum KeyScope {
+    Read,
+    Control,
+}
+
+#[derive(Subcommand)]
+enum KeyCommand {
+    /// List metadata for a workspace's keys.
+    List(KeyWorkspace),
+    /// Create a key and print its token once.
+    Create {
+        #[command(flatten)]
+        target: KeyWorkspace,
+        /// The assigned arm ID.
+        #[arg(long)]
+        arm: String,
+        /// A name that identifies the key in workspace management.
+        #[arg(long)]
+        label: String,
+        /// The key's access level.
+        #[arg(long, value_enum, default_value = "read")]
+        scope: KeyScope,
+    },
+    /// Revoke a key by its ID.
+    Revoke {
+        #[command(flatten)]
+        target: KeyWorkspace,
+        key_id: Uuid,
+    },
+}
+
+async fn manage_keys(command: KeyCommand) -> Result<Value, Failure> {
+    let (target, method, key_id, body) = match command {
+        KeyCommand::List(target) => (target, Method::GET, None, None),
+        KeyCommand::Create {
+            target,
+            arm,
+            label,
+            scope,
+        } => (
+            target,
+            Method::POST,
+            None,
+            Some(json!({"arm_id": arm, "label": label, "scope": scope})),
+        ),
+        KeyCommand::Revoke { target, key_id } => (target, Method::POST, Some(key_id), None),
+    };
+    let (mut origin, bearer) = hosted_session::resolve_account(target.api_url.as_deref()).await?;
+    {
+        let mut path = origin
+            .path_segments_mut()
+            .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?;
+        path.pop_if_empty().extend([
+            "v1",
+            "workspaces",
+            &target.workspace.to_string(),
+            "api-keys",
+        ]);
+        if let Some(key) = key_id {
+            path.extend([&key.to_string(), "revoke"]);
+        }
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(Policy::none())
+        .build()
+        .map_err(Error::from)?;
+    let mut request = client.request(method, origin).bearer_auth(bearer);
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await.map_err(Error::from)?;
+    let status = response.status();
+    let body: Value = response.json().await.map_err(Error::from)?;
+    if status.is_success() {
+        return Ok(body);
+    }
+    Err(Error::Http {
+        status: status.as_u16(),
+        body: body
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or("RUA API key request failed")
+            .to_owned(),
+    }
+    .into())
 }
 
 pub(super) async fn run_auth(arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
@@ -84,6 +195,7 @@ pub(super) async fn run_auth(arguments: impl IntoIterator<Item = OsString>) -> E
                 let api_origin = hosted_session::login(&api_url, &auth_url, client_id).await?;
                 serde_json::json!({ "api_url": api_origin.as_str(), "signed_in": true })
             }
+            AuthCommand::Keys { command } => manage_keys(command).await?,
             AuthCommand::Logout => {
                 hosted_session::logout()?;
                 serde_json::json!({ "signed_in": false })
