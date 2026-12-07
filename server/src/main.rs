@@ -34,7 +34,7 @@ fn main() -> anyhow::Result<()> {
         Command::Arms { arguments } => companion::run_client("rua arms", &arguments),
         Command::So101 { arguments } => companion::run_so101(&arguments),
         Command::Serve { arguments, web } => serve::serve(*arguments, web.settings()),
-        Command::Controller(arguments) => controller_connection::run_controller(arguments),
+        Command::Controller(arguments) => run::run_controller(arguments),
         Command::PairingCode { file } => {
             println!(
                 "{}",

@@ -24,9 +24,13 @@ use hebbian_rua_server::controller_supervisor;
 use hebbian_rua_server::run_telemetry::{self, LiveRunStore};
 use hebbian_rua_server::web::{self, WebSettings};
 use signal_hook::consts::{SIGINT, SIGTERM};
+use uuid::Uuid;
 
+use crate::commands::ControllerArguments;
 use crate::controller_backend::{ControllerPlant, backend_for};
-use crate::controller_connection::ControllerTarget;
+use crate::controller_connection::{
+    ControllerTarget, claim_saved_connection, default_connection_file,
+};
 use crate::controller_setup::load_config;
 use crate::timing::print_timing;
 
@@ -476,7 +480,54 @@ pub(crate) fn run_supervised(
     Ok(())
 }
 
-pub(crate) fn supervise_enrolled(
+pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<()> {
+    let ControllerArguments {
+        arms,
+        server_endpoint,
+        pair,
+        connection_file,
+        server_pid,
+        instance,
+        socket_directory,
+        plant_lag_seconds,
+        hardware,
+        managed_child,
+    } = arguments;
+    let connection_file = if pair || server_endpoint.is_none() {
+        Some(connection_file.map_or_else(default_connection_file, Ok)?)
+    } else {
+        connection_file
+    };
+    if let Some(path) = connection_file
+        .as_deref()
+        .filter(|_| !managed_child && (pair || server_endpoint.is_none()))
+    {
+        ensure!(
+            arms.is_empty() && server_pid.is_none() && instance.is_none(),
+            "A saved connection uses the server's arm assignment"
+        );
+        let _connection_lock = claim_saved_connection(path, pair, server_endpoint)?;
+        return supervise_enrolled(
+            path,
+            socket_directory.as_deref(),
+            plant_lag_seconds,
+            hardware,
+        );
+    }
+    let target = ControllerTarget::load(server_endpoint, instance, connection_file)?;
+    let result = run_configured(
+        &arms,
+        &target,
+        server_pid,
+        socket_directory,
+        plant_lag_seconds,
+        hardware,
+        managed_child,
+    );
+    retry_connection(result, managed_child)
+}
+
+fn supervise_enrolled(
     connection_file: &Path,
     socket_directory: Option<&Path>,
     plant_lag_seconds: f64,
@@ -516,7 +567,7 @@ fn is_retryable_startup_failure(error: &anyhow::Error) -> bool {
         })
 }
 
-pub(crate) fn retry_connection(result: anyhow::Result<()>, managed: bool) -> anyhow::Result<()> {
+fn retry_connection(result: anyhow::Result<()>, managed: bool) -> anyhow::Result<()> {
     if let Err(error) = &result
         && managed
         && is_retryable_startup_failure(error)
@@ -531,6 +582,7 @@ fn run_connected(
     setups: &mut [ControllerArm],
     links: &[Link],
     target: &ControllerTarget,
+    configuration_id: Option<Uuid>,
     managed: bool,
     shutdown_requested: &Arc<AtomicBool>,
 ) -> anyhow::Result<Vec<(String, Report)>> {
@@ -549,7 +601,7 @@ fn run_connected(
         &target.credential,
         instance,
         arms.keys().cloned().collect(),
-        target.configuration_id,
+        configuration_id,
     ))?;
     let stop_socket = socket.duplicate()?;
     let shutting_down = Arc::new(AtomicBool::new(false));
@@ -582,9 +634,9 @@ fn run_connected(
     Ok(reports)
 }
 
-pub(crate) fn run_configured(
+fn run_configured(
     arm_arguments: &[(String, PathBuf)],
-    mut target: ControllerTarget,
+    target: &ControllerTarget,
     server_pid: Option<u32>,
     socket_directory: Option<PathBuf>,
     plant_lag_seconds: f64,
@@ -613,7 +665,7 @@ pub(crate) fn run_configured(
     } else {
         None
     };
-    target.configuration_id = downloaded.as_ref().map(|bundle| bundle.id);
+    let configuration_id = downloaded.as_ref().map(|bundle| bundle.id);
     let arms = load_arms(
         downloaded
             .as_ref()
@@ -662,7 +714,14 @@ pub(crate) fn run_configured(
             .iter()
             .map(|setup| (setup.name.as_str(), setup.plant().pacing())),
     )?;
-    let reports = run_connected(&mut setups, &links, &target, managed, &shutdown_requested)?;
+    let reports = run_connected(
+        &mut setups,
+        &links,
+        target,
+        configuration_id,
+        managed,
+        &shutdown_requested,
+    )?;
     for ((setup, link), (name, report)) in setups.into_iter().zip(links).zip(&reports) {
         print_timing(name, report, setup.plant().bus_timing());
         link.close();

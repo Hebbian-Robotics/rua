@@ -155,6 +155,25 @@ impl TryFrom<ControllerConfigInput> for ControllerConfig {
 }
 
 impl ControllerConfig {
+    pub(crate) fn policy_lead_law(&self) -> crate::policy::TargetLeadLaw {
+        let mut load_limited_radians = vec![f64::INFINITY; self.joint_count];
+        if let Some(slopes) = &self.reported_load_percent_per_radian_of_lead {
+            for ((limit, effort_limit), slope) in load_limited_radians
+                .iter_mut()
+                .zip(&self.joint_effort_limits)
+                .zip(slopes)
+            {
+                *limit = effort_limit / slope;
+            }
+        }
+        crate::policy::TargetLeadLaw {
+            static_radians: self.tracking_static_margin_radians,
+            following_seconds: self.tracking_following_lag_seconds,
+            max_joint_speed: self.max_joint_speed,
+            load_limited_radians,
+        }
+    }
+
     #[must_use]
     pub fn arm_trace_directory(&self, arm: &str, arm_count: usize) -> std::path::PathBuf {
         let directory = std::path::PathBuf::from(&self.trace_directory);
@@ -285,7 +304,12 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
         }
     }
     if let Some(policy) = &input.policy {
-        crate::policy::definition(policy.kind).validate_arm(input)?;
+        crate::policy::definition(policy.kind).validate_arm(&crate::policy::ArmLayout {
+            joint_count: input.joint_count,
+            frequency_hertz: input.frequency_hertz,
+            driven_joints: &input.driven_joints,
+            has_base_pose: input.base_pose.is_some(),
+        })?;
     }
     validate_policy_settings(input)?;
     let plant_sources = [

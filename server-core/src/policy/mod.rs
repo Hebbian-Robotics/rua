@@ -2,13 +2,13 @@ mod lead_law;
 mod reach;
 mod runtime;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
 use hebbian_contracts::{PolicyConfig, PolicyKind};
 use nalgebra::Isometry3;
 
-use crate::config::{ControllerConfig, ControllerConfigInput};
 use crate::plant::Feedback;
 use crate::robot::Robot;
 
@@ -36,18 +36,19 @@ pub(crate) struct ProfileLayout<'a> {
     pub(crate) has_base_poses: bool,
 }
 
+pub(crate) struct ArmLayout<'a> {
+    pub(crate) joint_count: usize,
+    pub(crate) frequency_hertz: f64,
+    pub(crate) driven_joints: &'a [String],
+    pub(crate) has_base_pose: bool,
+}
+
 pub(crate) trait PolicyDefinition: Sync {
     fn control_frequency_hertz(&self) -> f64;
 
     fn validate_profile(&self, layout: &ProfileLayout<'_>) -> anyhow::Result<()>;
 
-    fn validate_arm(&self, input: &ControllerConfigInput) -> anyhow::Result<()>;
-
-    fn load(
-        &self,
-        config: &ControllerConfig,
-        settings: &PolicyConfig,
-    ) -> anyhow::Result<Box<dyn LearnedPolicy>>;
+    fn validate_arm(&self, layout: &ArmLayout<'_>) -> anyhow::Result<()>;
 }
 
 pub(crate) fn definition(kind: PolicyKind) -> &'static dyn PolicyDefinition {
@@ -57,17 +58,20 @@ pub(crate) fn definition(kind: PolicyKind) -> &'static dyn PolicyDefinition {
 }
 
 pub(crate) fn build_runtime(
-    config: &ControllerConfig,
+    settings: &PolicyConfig,
+    urdf: &Path,
+    lead_law: &TargetLeadLaw,
     robot: Option<&Arc<Robot>>,
-) -> anyhow::Result<Option<PolicyRuntime>> {
-    let Some(settings) = &config.policy else {
-        return Ok(None);
-    };
+) -> anyhow::Result<PolicyRuntime> {
     let robot = robot.context("A policy needs the robot model")?;
-    let policy = definition(settings.kind).load(config, settings)?;
-    Ok(Some(PolicyRuntime::new(
+    let policy = match settings.kind {
+        PolicyKind::So101PoseV1 => {
+            crate::so101::policy::load(Path::new(&settings.onnx), urdf, lead_law)?
+        }
+    };
+    Ok(PolicyRuntime::new(
         policy,
         Arc::clone(robot),
         settings.tool_link.clone(),
-    )))
+    ))
 }

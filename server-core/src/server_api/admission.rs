@@ -1,9 +1,15 @@
 use std::sync::Arc;
 
-use hebbian_contracts::{JobRun, ServerMessage};
-use tokio::sync::{mpsc, oneshot};
+use hebbian_contracts::{JobRun, LeaseCameraReport, OperationStatus, ServerMessage};
+use tokio::sync::{mpsc, oneshot, watch};
 
-use super::{events::EventJournal, executions::ExecutionRegistry, submissions::Operations};
+use crate::{control_link::LinkHandle, lease::CameraReportRefusal};
+
+use super::{
+    events::EventJournal,
+    executions::ExecutionRegistry,
+    submissions::{OperationId, Operations, TerminalMotion},
+};
 
 pub(super) struct AdmissionState {
     pub executions: ExecutionRegistry,
@@ -45,6 +51,71 @@ impl AdmissionOwner {
             }
         });
         Self { decisions }
+    }
+
+    pub async fn latest_job_run(&self) -> Result<Option<JobRun>, AdmissionClosed> {
+        self.decide(|state| {
+            state
+                .executions
+                .current()
+                .map(|receiver| receiver.borrow().clone())
+        })
+        .await
+    }
+
+    pub async fn find_job_run(&self, id: String) -> Result<Option<JobRun>, AdmissionClosed> {
+        self.decide(move |state| state.executions.lookup(&id)).await
+    }
+
+    pub async fn subscribe_job_completion(
+        &self,
+        id: Option<OperationId>,
+    ) -> Result<Option<watch::Receiver<JobRun>>, AdmissionClosed> {
+        self.decide(move |state| id.and_then(|id| state.operations.job_completion(id)))
+            .await
+    }
+
+    pub async fn operation_status(
+        &self,
+        id: OperationId,
+    ) -> Result<Option<OperationStatus>, AdmissionClosed> {
+        self.decide(move |state| state.operations.status(id)).await
+    }
+
+    // INVARIANT: The caller starts its completion timeout after admission has accepted the read.
+    pub async fn operation_completion(
+        &self,
+        id: OperationId,
+    ) -> Result<impl Future<Output = Option<TerminalMotion>> + use<>, AdmissionClosed> {
+        let operations = self.decide(|state| state.operations.clone()).await?;
+        Ok(async move { operations.wait_for_completion(id).await })
+    }
+
+    pub async fn cancel_job_run(&self, id: String) -> Result<bool, AdmissionClosed> {
+        self.decide(move |state| state.executions.cancel(&id)).await
+    }
+
+    pub async fn report_lease_camera(
+        &self,
+        link: LinkHandle,
+        report: LeaseCameraReport,
+    ) -> Result<Result<(), CameraReportRefusal>, AdmissionClosed> {
+        self.decide(move |_| {
+            link.report_camera(
+                &report.lease_token,
+                report.camera.as_str(),
+                report.available,
+            )
+        })
+        .await
+    }
+
+    pub async fn renew_lease(
+        &self,
+        link: LinkHandle,
+        lease_token: String,
+    ) -> Result<bool, AdmissionClosed> {
+        self.decide(move |_| link.retain_lease(&lease_token)).await
     }
 
     // CONSTRAINT: A decision may enqueue controller work, but must return

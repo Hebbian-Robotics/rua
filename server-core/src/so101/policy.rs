@@ -3,14 +3,12 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use anyhow::{Context, ensure};
-use hebbian_contracts::PolicyConfig;
 use nalgebra::Isometry3;
 use ort::session::Session;
 use ort::value::Tensor;
 
-use crate::config::{ControllerConfig, ControllerConfigInput};
 use crate::plant::Feedback;
-use crate::policy::{LearnedPolicy, PolicyDefinition, ProfileLayout, TargetLeadLaw};
+use crate::policy::{ArmLayout, LearnedPolicy, PolicyDefinition, ProfileLayout, TargetLeadLaw};
 
 pub const JOINT_COUNT: usize = super::SO101_JOINT_NAMES.len();
 const FRAME_SIZE: usize = 3 * JOINT_COUNT;
@@ -462,9 +460,9 @@ impl PolicyDefinition for So101PoseV1 {
         Ok(())
     }
 
-    fn validate_arm(&self, input: &ControllerConfigInput) -> anyhow::Result<()> {
-        let joint_count = input.joint_count;
-        let frequency_hertz = input.frequency_hertz;
+    fn validate_arm(&self, layout: &ArmLayout<'_>) -> anyhow::Result<()> {
+        let joint_count = layout.joint_count;
+        let frequency_hertz = layout.frequency_hertz;
         ensure!(
             joint_count == JOINT_COUNT,
             "Policy so101_pose_v1 drives {JOINT_COUNT} joints, but the arm has {joint_count}"
@@ -473,7 +471,7 @@ impl PolicyDefinition for So101PoseV1 {
             (frequency_hertz - CONTROL_FREQUENCY_HERTZ).abs() < 1e-9,
             "Policy so101_pose_v1 requires a {CONTROL_FREQUENCY_HERTZ} Hz control rate, but the arm runs at {frequency_hertz} Hz"
         );
-        let joint_names = input.driven_joints.get(..JOINT_COUNT).unwrap_or_default();
+        let joint_names = layout.driven_joints.get(..JOINT_COUNT).unwrap_or_default();
         let expected_names = super::SO101_JOINT_NAMES;
         let matching_joint_order = joint_names
             .first()
@@ -486,21 +484,21 @@ impl PolicyDefinition for So101PoseV1 {
                         .all(|(name, expected)| name.strip_prefix(prefix) == Some(expected))
             });
         ensure!(
-            matching_joint_order && input.base_pose.is_none(),
+            matching_joint_order && !layout.has_base_pose,
             "Policy so101_pose_v1 requires the SO-101 joint order and an untransformed base"
         );
         Ok(())
     }
+}
 
-    fn load(
-        &self,
-        config: &ControllerConfig,
-        settings: &PolicyConfig,
-    ) -> anyhow::Result<Box<dyn LearnedPolicy>> {
-        let policy = Policy::load(Path::new(&settings.onnx), Path::new(&config.urdf))?;
-        policy.require_lead_law(&TargetLeadLaw::of(config))?;
-        Ok(Box::new(policy))
-    }
+pub(crate) fn load(
+    model: &Path,
+    urdf: &Path,
+    lead_law: &TargetLeadLaw,
+) -> anyhow::Result<Box<dyn LearnedPolicy>> {
+    let policy = Policy::load(model, urdf)?;
+    policy.require_lead_law(lead_law)?;
+    Ok(Box::new(policy))
 }
 
 #[cfg(test)]
