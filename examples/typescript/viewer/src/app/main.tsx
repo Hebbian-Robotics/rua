@@ -54,9 +54,7 @@ function FullViewer() {
       beforeAgentStart={recording.startWithControl}
       onManualControlStarted={recording.startWithControl}
       renderAdditionalControls={(run) => (
-        <div className="border-t border-border p-4">
-          <RecordingControls recording={recording} run={run} />
-        </div>
+        <RecordingControls recording={recording} run={run} />
       )}
     />
   );
