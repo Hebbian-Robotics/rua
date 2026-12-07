@@ -730,3 +730,128 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
     server.abort();
     Ok(())
 }
+
+fn write_expired_hosted_session(
+    installation: &std::path::Path,
+    origin: &str,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let directory = installation.join("rua-config").join("rua");
+    std::fs::create_dir_all(&directory)?;
+    let session_path = directory.join("cloud-session.json");
+    let session_file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&session_path)?;
+    serde_json::to_writer(
+        session_file,
+        &serde_json::json!({
+            "api_origin": origin,
+            "auth_origin": origin,
+            "client_id": uuid::Uuid::new_v4(),
+            "access_token": "expired-test-access",
+            "refresh_token": "test-refresh",
+            "expires_at": 0,
+        }),
+    )?;
+    Ok(session_path)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands() -> TestResult {
+    use axum::extract::Form;
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::IntoResponse;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let install = tempfile::tempdir()?;
+    let rua = install.path().join("rua");
+    std::fs::copy(env!("CARGO_BIN_EXE_hebbian-rua-server"), &rua)?;
+    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let origin = format!("http://{address}/");
+    let session_path = write_expired_hosted_session(install.path(), &origin)?;
+    let used_refresh = Arc::new(AtomicBool::new(false));
+    let refresh = Arc::clone(&used_refresh);
+    let routes = axum::Router::new()
+        .route(
+            "/auth/v1/oauth/token",
+            axum::routing::post(
+                move |Form(fields): Form<std::collections::HashMap<String, String>>| async move {
+                    if fields.get("grant_type").map(String::as_str) != Some("refresh_token")
+                        || fields.get("refresh_token").map(String::as_str) != Some("test-refresh")
+                        || refresh.swap(true, Ordering::AcqRel)
+                    {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    axum::Json(serde_json::json!({
+                        "access_token": "current-test-access",
+                        "refresh_token": "rotated-test-refresh",
+                        "expires_in": 3600,
+                    }))
+                    .into_response()
+                },
+            ),
+        )
+        .route(
+            "/v1/arms",
+            axum::routing::get(|headers: HeaderMap| async move {
+                if headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    == Some("Bearer current-test-access")
+                {
+                    axum::Json(serde_json::json!({
+                        "arms": [{"id":"arm","name":"Test arm","workspace_id":"5cff7626-815b-41f8-9720-bc8045913d13"}]
+                    }))
+                    .into_response()
+                } else {
+                    StatusCode::UNAUTHORIZED.into_response()
+                }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+
+    let run = |arguments: &[&str]| {
+        let mut command = tokio::process::Command::new(&rua);
+        command
+            .args(arguments)
+            .env("XDG_CONFIG_HOME", install.path().join("rua-config"))
+            .env_remove("HEBBIAN_RUA_BEARER_TOKEN")
+            .env_remove("RUA_API_URL")
+            .kill_on_drop(true);
+        async move {
+            Run {
+                output: tokio::time::timeout(Duration::from_secs(15), command.output())
+                    .await
+                    .expect("the hosted command finishes")
+                    .expect("the installed binary runs"),
+            }
+        }
+    };
+    let wrong_origin = format!("http://localhost:{}/", address.port());
+    assert_eq!(
+        run(&["arms", "list", "--api-url", &wrong_origin])
+            .await
+            .code(),
+        Some(3)
+    );
+    assert!(!used_refresh.load(Ordering::Acquire));
+    let (first, second) = tokio::join!(run(&["arms", "list"]), run(&["arms", "list"]));
+    for result in [first, second] {
+        assert_eq!(result.code(), Some(0), "{:?}", result.output);
+        assert_eq!(result.stdout_json()[0]["id"], "arm");
+    }
+    assert!(used_refresh.load(Ordering::Acquire));
+    assert_eq!(run(&["auth", "logout"]).await.code(), Some(0));
+    assert!(!session_path.exists());
+    assert_eq!(run(&["arms", "list"]).await.code(), Some(3));
+    server.abort();
+    Ok(())
+}

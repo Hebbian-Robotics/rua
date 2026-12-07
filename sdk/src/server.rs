@@ -215,6 +215,25 @@ impl RuaClient {
         Ok((server, run_updates))
     }
 
+    /// Connect with a credential provider called before authenticated requests and event reconnects.
+    ///
+    /// # Errors
+    /// The options are invalid or the server handshake could not complete.
+    pub async fn connect_with_token_provider<F, Fut>(
+        options: ConnectOptions,
+        provider: F,
+    ) -> Result<(Self, broadcast::Receiver<RunUpdate>)>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String>> + Send + 'static,
+    {
+        let url = Self::server_url(&options)?;
+        let (server, updates) =
+            Self::open_authenticated(options, ServerAuthentication::refreshing(url, provider))?;
+        server.wait_until_connected().await?;
+        Ok((server, updates))
+    }
+
     /// Start the event reader on the current Tokio runtime. Call
     /// `wait_until_connected` to await the first handshake.
     ///
@@ -232,6 +251,11 @@ impl RuaClient {
         options: ConnectOptions,
         bearer_token: Option<&str>,
     ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
+        let authentication = ServerAuthentication::new(&Self::server_url(&options)?, bearer_token)?;
+        Self::open_authenticated(options, authentication)
+    }
+
+    fn server_url(options: &ConnectOptions) -> Result<reqwest::Url> {
         let url = reqwest::Url::parse(&options.server)
             .map_err(|error| Error::Connection(error.to_string()))?;
         if !matches!(url.scheme(), "http" | "https") {
@@ -239,6 +263,13 @@ impl RuaClient {
                 "expected an http:// or https:// URL".into(),
             ));
         }
+        Ok(url)
+    }
+
+    fn open_authenticated(
+        options: ConnectOptions,
+        authentication: ServerAuthentication,
+    ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
         let mut server = options.server;
         server.truncate(server.trim_end_matches('/').len());
         let media_server = if options.media_server.is_empty() {
@@ -246,7 +277,6 @@ impl RuaClient {
         } else {
             options.media_server.trim_end_matches('/').to_owned()
         };
-        let authentication = ServerAuthentication::new(&url, bearer_token)?;
         let http = authentication
             .configure(reqwest::Client::builder().timeout(REPLY_TIMEOUT))
             .build()?;
