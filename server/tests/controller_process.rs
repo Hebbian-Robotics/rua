@@ -6,6 +6,9 @@
     reason = "This integration-test target may abort on failed setup or unexpected outcomes."
 )]
 
+#[path = "controller_process/tls.rs"]
+mod tls;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -622,7 +625,12 @@ fn launch_server(
     directory: &Path,
     server_config: &Path,
 ) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
-    let server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
+    Ok(server_command(root, directory, server_config).spawn()?)
+}
+
+fn server_command(root: &Path, directory: &Path, server_config: &Path) -> tokio::process::Command {
+    let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
+    server
         .current_dir(root)
         .args(["serve", "--profile-directory"])
         .arg(root.join("profiles"))
@@ -644,9 +652,8 @@ fn launch_server(
             "1",
         ])
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    Ok(server)
+        .kill_on_drop(true);
+    server
 }
 
 async fn run_grouped_test_simulator(
