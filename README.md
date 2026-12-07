@@ -155,7 +155,7 @@ For hosted access, run `rua auth login` with the hosted API origin, the
 Supabase project origin, and the registered public OAuth client ID. Supply
 these with `--api-url`, `--auth-url`, and `--client-id`, or set
 `RUA_API_URL`, `RUA_AUTH_URL`, and `RUA_OAUTH_CLIENT_ID`. Open the browser
-and approve the CLI sign-in. `rua arms list` uses your saved session to
+and approve the CLI sign-in. For the browser client, see [Connect to RUA Cloud](examples/typescript/viewer/README.md#connect-to-rua-cloud). `rua arms list` uses your saved session to
 show assigned arms. Use an arm ID from the list to connect with
 `rua client --server "$RUA_API_URL/v1/arms/ARM_ID" state`.
 `rua auth logout` removes the saved session from this computer.

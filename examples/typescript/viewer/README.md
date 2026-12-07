@@ -47,6 +47,31 @@ operation and [the agent example](../agent/README.md) for model setup. Open
 
 [Options when LiveKit Cloud is unavailable](../../../docs/cameras.md#when-livekit-cloud-is-unavailable)
 
+## Connect to RUA Cloud
+
+Accept your workspace invite and have an administrator assign your arm. Use a
+RUA CLI build with `rua auth token`, and download `rua-cloud.json` from your RUA
+Cloud dashboard origin. The file contains public connection settings for that
+environment. Use the file provided by the operator you trust.
+
+From a prepared source checkout, run:
+
+```sh
+pnpm build
+pnpm start:viewer --cloud-config /path/to/rua-cloud.json --sign-in
+```
+
+Approve sign-in in the browser, then pick an assigned arm when prompted. A
+single assignment is selected automatically. Open the local viewer URL printed
+by the launcher. On subsequent launches, omit `--sign-in` to reuse the saved
+account session. Use `--arm ARM_ID` to select an assignment non-interactively,
+or set `RUA_CLOUD_CONFIG` to reuse the configuration file path.
+
+The local viewer uses your account for arm control and requests camera access
+from the hosted server. Add a model provider key in Viewer Settings to run an
+agent. The viewer listens on loopback in this mode. The local server setup
+continues to use the default command above.
+
 ## Model API keys
 
 Choose a provider in Agent Run. Follow **Set key** to save its API key in

@@ -70,6 +70,12 @@ enum AuthCommand {
         #[arg(long, env = "RUA_OAUTH_CLIENT_ID")]
         client_id: uuid::Uuid,
     },
+    /// Print a short-lived access token for a local client to consume.
+    Token {
+        /// Only return a token for this hosted RUA API origin.
+        #[arg(long, env = "RUA_API_URL")]
+        api_url: String,
+    },
     /// Remove this computer's saved RUA Cloud session.
     Logout,
     /// Manage scoped API keys for an arm in your workspace.
@@ -194,6 +200,10 @@ pub(super) async fn run_auth(arguments: impl IntoIterator<Item = OsString>) -> E
             } => {
                 let api_origin = hosted_session::login(&api_url, &auth_url, client_id).await?;
                 serde_json::json!({ "api_url": api_origin.as_str(), "signed_in": true })
+            }
+            AuthCommand::Token { api_url } => {
+                let (_, bearer) = hosted_session::resolve_account(Some(&api_url)).await?;
+                serde_json::json!({ "access_token": bearer })
             }
             AuthCommand::Keys { command } => manage_keys(command).await?,
             AuthCommand::Logout => {

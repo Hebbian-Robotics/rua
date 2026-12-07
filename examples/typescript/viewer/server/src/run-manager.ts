@@ -1,3 +1,4 @@
+import type { BearerToken } from "hebbian-rua";
 import { type ActorRefFrom, createActor } from "xstate";
 import {
   type AgentOutcome,
@@ -29,6 +30,7 @@ export class RunSettingsError extends Error {}
 
 export interface RunManagerOptions {
   serverUrl: string;
+  bearerToken?: BearerToken;
 
   environment: NodeJS.ProcessEnv;
 
@@ -219,6 +221,9 @@ export class RunManager {
           onInterruption: "wait_for_approval",
           record: false,
           serverUrl: this.options.serverUrl,
+          ...(this.options.bearerToken === undefined
+            ? {}
+            : { bearerToken: this.options.bearerToken }),
           apiKey,
         },
         {

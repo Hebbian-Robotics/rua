@@ -38,7 +38,11 @@ import {
   type ServerLifecycleEvent,
   transitionServerLifecycle,
 } from "./server-lifecycle.js";
-import { createServerTransport, serverRouteUrl } from "./server-request.js";
+import {
+  type BearerToken,
+  createServerTransport,
+  serverRouteUrl,
+} from "./server-request.js";
 import {
   type ClientMessage,
   type CommandAnswer,
@@ -110,7 +114,7 @@ export interface RuaClientOptions {
    */
   readonly runAfter?: number;
   /** Send this token as a bearer credential to the configured RUA server origin. */
-  readonly bearerToken?: string;
+  readonly bearerToken?: BearerToken;
 }
 
 /** How a command is sent and what is waited for. */

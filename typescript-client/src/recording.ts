@@ -1,9 +1,9 @@
 import { createServerEffectApi } from "./generated/http-routes.js";
-import { createServerTransport } from "./server-request.js";
+import { type BearerToken, createServerTransport } from "./server-request.js";
 
 export function createRecordingClient(
   serverUrl: string,
-  options: { bearerToken?: string } = {},
+  options: { bearerToken?: BearerToken } = {},
 ) {
   const { run: runServerEffect } = createServerTransport(
     serverUrl,
