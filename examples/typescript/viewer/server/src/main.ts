@@ -162,13 +162,14 @@ async function forwardServerRequest(
   });
 }
 
+let viewerAuthority = "";
 const localApp = new Hono();
 if (cloud) {
   localApp.use("*", async (context, next) => {
     const authority = context.req.header("host");
     const origin = context.req.header("origin");
     if (
-      authority !== `${host}:${port}` ||
+      authority !== viewerAuthority ||
       (origin !== undefined && origin !== `http://${authority}`) ||
       context.req.header("sec-fetch-site") === "cross-site"
     ) {
@@ -185,10 +186,10 @@ if (cloud) {
 localApp.route("/", app);
 const server = serve(
   { fetch: localApp.fetch, hostname: host, port },
-  (address) =>
-    console.log(
-      `Viewer on http://${host}:${address.port}, server ${serverUrl}`,
-    ),
+  (address) => {
+    viewerAuthority = `${host}:${address.port}`;
+    console.log(`Viewer on http://${viewerAuthority}, server ${serverUrl}`);
+  },
 );
 
 let shuttingDown = false;

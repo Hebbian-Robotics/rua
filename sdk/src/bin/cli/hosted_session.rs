@@ -176,10 +176,10 @@ pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, St
         })?;
         return Ok((origin, token));
     }
-    let (origin, bearer) = saved_bearer(requested_origin.as_ref())
+    let session = saved_bearer(requested_origin.as_ref())
         .await?
         .ok_or_else(|| Error::Connection("Run rua auth login to use this hosted RUA API".into()))?;
-    Ok((origin, bearer))
+    Ok((session.origin, session.access_token))
 }
 
 pub(super) async fn signed_in_arm_origin(server_url: &str) -> Result<Option<Url>> {
@@ -197,17 +197,41 @@ pub(super) async fn signed_in_arm_origin(server_url: &str) -> Result<Option<Url>
         return Ok(None);
     }
     url.set_path("/");
-    Ok(saved_bearer(Some(&url)).await?.map(|(origin, _)| origin))
+    Ok(saved_bearer(Some(&url))
+        .await?
+        .map(|session| session.origin))
 }
 
 const REFRESH_WINDOW_SECONDS: u64 = 60;
 
-type SavedBearer = Option<(Url, String)>;
+struct SavedBearer {
+    origin: Url,
+    access_token: String,
+    expires_at: u64,
+}
+
+impl From<Session> for SavedBearer {
+    fn from(session: Session) -> Self {
+        Self {
+            origin: session.api_origin.0,
+            access_token: session.access_token,
+            expires_at: session.expires_at,
+        }
+    }
+}
+
+pub(super) async fn account_token(api_origin: &str) -> Result<(String, u64)> {
+    let origin = parse_origin(api_origin)?;
+    let session = saved_bearer(Some(&origin))
+        .await?
+        .ok_or_else(sign_in_required)?;
+    Ok((session.access_token, session.expires_at))
+}
 
 pub(super) struct ArmSession {
     origin: Url,
     directory: PathBuf,
-    refresh: Mutex<Option<JoinHandle<Result<SavedBearer>>>>,
+    refresh: Mutex<Option<JoinHandle<Result<Option<SavedBearer>>>>>,
 }
 
 impl ArmSession {
@@ -247,7 +271,7 @@ impl ArmSession {
         refresh.take();
         result
             .map_err(|error| Error::Connection(format!("RUA sign-in refresh: {error}")))??
-            .map(|(_, token)| token)
+            .map(|session| session.access_token)
             .ok_or_else(sign_in_required)
     }
 
@@ -262,7 +286,7 @@ fn sign_in_required() -> Error {
     Error::Connection("Run rua auth login to use this hosted RUA API".into())
 }
 
-async fn saved_bearer(required_origin: Option<&Url>) -> Result<SavedBearer> {
+async fn saved_bearer(required_origin: Option<&Url>) -> Result<Option<SavedBearer>> {
     let directory = session_directory()?;
     let Some(session) = SessionStore::read(&directory.join("cloud-session.json"))? else {
         return Ok(None);
@@ -271,7 +295,7 @@ async fn saved_bearer(required_origin: Option<&Url>) -> Result<SavedBearer> {
         return Ok(None);
     }
     if session.expires_at > now()?.saturating_add(REFRESH_WINDOW_SECONDS) {
-        return Ok(Some((session.api_origin.0, session.access_token)));
+        return Ok(Some(session.into()));
     }
     tokio::spawn(refresh_saved_bearer(directory, required_origin.cloned()))
         .await
@@ -281,7 +305,7 @@ async fn saved_bearer(required_origin: Option<&Url>) -> Result<SavedBearer> {
 async fn refresh_saved_bearer(
     directory: PathBuf,
     required_origin: Option<Url>,
-) -> Result<SavedBearer> {
+) -> Result<Option<SavedBearer>> {
     let store = tokio::task::spawn_blocking(move || SessionStore::lock(&directory))
         .await
         .map_err(|error| Error::Connection(format!("RUA sign-in storage: {error}")))??;
@@ -304,7 +328,7 @@ async fn refresh_saved_bearer(
         session.update(tokens)?;
         store.write(&session)?;
     }
-    Ok(Some((session.api_origin.0, session.access_token)))
+    Ok(Some(session.into()))
 }
 
 #[cfg(test)]

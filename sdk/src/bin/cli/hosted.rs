@@ -202,8 +202,8 @@ pub(super) async fn run_auth(arguments: impl IntoIterator<Item = OsString>) -> E
                 serde_json::json!({ "api_url": api_origin.as_str(), "signed_in": true })
             }
             AuthCommand::Token { api_url } => {
-                let (_, bearer) = hosted_session::resolve_account(Some(&api_url)).await?;
-                serde_json::json!({ "access_token": bearer })
+                let (bearer, expires_at) = hosted_session::account_token(&api_url).await?;
+                serde_json::json!({ "access_token": bearer, "expires_at": expires_at })
             }
             AuthCommand::Keys { command } => manage_keys(command).await?,
             AuthCommand::Logout => {
