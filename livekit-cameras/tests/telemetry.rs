@@ -2,7 +2,7 @@ use hebbian_rua_core::{
     config::ControllerConfig,
     control_link::Link,
     lease::{LEASE, Lease},
-    server_api::HttpServer,
+    server_api::{HttpListener, HttpScope, HttpServer},
 };
 use hebbian_rua_server::run_telemetry::LiveRunStore;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -109,14 +109,26 @@ async fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomple
     ))?;
     let (link, _endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE)))?;
     link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
-    let server = start_server("127.0.0.1:0".into()).await?;
-    server.attach_arms(BTreeMap::from([("left".into(), link.handle())]));
+    let handle = link.handle();
+    let (server, ()) = tokio::task::spawn_blocking(move || {
+        HttpListener::start("127.0.0.1:0", |runtime, _| {
+            let scope = HttpScope::new(
+                runtime,
+                vec![],
+                Arc::new(LiveRunStore::default()),
+                Arc::default(),
+            );
+            scope.attach_arms(BTreeMap::from([("left".into(), handle)]));
+            Ok((axum::Router::new().nest("/groups/left", scope.routes()), ()))
+        })
+    })
+    .await??;
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-media"))
         .args(["record", "--room", "test", "--directory"])
         .arg(directory.path().join("recording"))
         .args([
             "--server-url",
-            &format!("http://{}", server.local_address()),
+            &format!("http://{}/groups/left", server.local_address()),
         ])
         .env("LIVEKIT_URL", "ws://127.0.0.1:1")
         .env("LIVEKIT_API_KEY", "test-key")

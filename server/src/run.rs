@@ -318,60 +318,90 @@ impl Drop for ControllerGroups {
     }
 }
 
-pub(crate) fn run_supervised(
-    groups: Vec<ControllerGroup>,
-    http_address: &str,
-    (web, capabilities): (WebSettings, web::MediaCapabilities),
-    media: &crate::media::MediaPlan,
-) -> anyhow::Result<()> {
-    ensure!(
-        !groups.is_empty(),
-        "At least one controller group is required"
-    );
-    hebbian_rua_core::profile::validate_arm_names(
-        groups
+pub(crate) struct ApiDeployment {
+    pub group_scope: Option<String>,
+    pub groups: Vec<ControllerGroup>,
+    pub web: WebSettings,
+    pub media: crate::media::MediaPlan,
+}
+
+struct RunningApi {
+    prefix: Option<String>,
+    trace_directories: Vec<PathBuf>,
+    controllers: ControllerGroups,
+    web: WebSettings,
+    media: crate::media::MediaPlan,
+}
+
+impl RunningApi {
+    fn start(deployment: ApiDeployment, shutdown: &Arc<AtomicBool>) -> anyhow::Result<Self> {
+        let trace_directories = deployment
+            .groups
             .iter()
-            .flat_map(|group| group.arms.iter().map(|arm| arm.name.as_str())),
-    )?;
-    let shutdown_requested = shutdown_flag()?;
-    let group_directories: Vec<_> = groups
-        .iter()
-        .flat_map(|group| {
-            server_api::controller_trace_directories(
-                group
-                    .arms
-                    .iter()
-                    .map(|arm| (arm.name.as_str(), &arm.config)),
-            )
+            .flat_map(|group| {
+                server_api::controller_trace_directories(
+                    group
+                        .arms
+                        .iter()
+                        .map(|arm| (arm.name.as_str(), &arm.config)),
+                )
+            })
+            .collect::<Vec<_>>();
+        Ok(Self {
+            prefix: deployment.group_scope.map(|name| format!("/groups/{name}")),
+            trace_directories: server_api::trace_directories(
+                trace_directories.iter().map(PathBuf::as_path),
+            ),
+            controllers: start_controller_groups(deployment.groups, shutdown)?,
+            web: deployment.web,
+            media: deployment.media,
         })
-        .collect();
-    let directories = server_api::trace_directories(group_directories.iter().map(PathBuf::as_path));
-    let mut controllers = start_controller_groups(groups, &shutdown_requested)?;
-    let media_status = web.media_status.clone();
-    let remote_cameras = capabilities.remote_cameras();
-    let history_path = web.recordings_directory.join("history.sqlite3");
-    let (server, mounted) = HttpListener::start(http_address, |runtime, bound| {
+    }
+
+    fn url(&self, bound: std::net::SocketAddr) -> String {
+        format!(
+            "{}{}",
+            web::local_http_url(bound),
+            self.prefix.as_deref().unwrap_or("")
+        )
+    }
+
+    fn mount(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        address: std::net::SocketAddr,
+        capabilities: web::MediaCapabilities,
+    ) -> anyhow::Result<(axum::Router, web::Mounted)> {
         let live_run = Arc::new(LiveRunStore::default());
         let scope = HttpScope::new(
             runtime,
-            directories,
+            self.trace_directories.clone(),
             live_run.clone(),
-            Arc::clone(&shutdown_requested),
+            Arc::clone(&self.controllers.shutdown),
         );
-        let availability: Vec<_> = controllers
+        let availability: Vec<_> = self
+            .controllers
             .supervisors
             .values()
             .map(controller_supervisor::ControllerSupervisor::availability_reader)
             .collect();
-        let (routes, mounted) = web::mount(runtime, bound, web, capabilities, move || {
-            availability.iter().all(|available| available())
-        });
-        for supervisor in controllers.supervisors.values() {
+        let (routes, mounted) = web::mount_at_url(
+            runtime,
+            self.url(address),
+            self.web.clone(),
+            capabilities,
+            move || availability.iter().all(|available| available()),
+        );
+        let recording = mounted.recording.clone();
+        scope.attach_job_history(
+            &self.web.recordings_directory.join("history.sqlite3"),
+            move || recording.active_recording(),
+        )?;
+        for supervisor in self.controllers.supervisors.values() {
             supervisor.attach_recording(mounted.recording.clone());
         }
-        let recording = mounted.recording.clone();
-        scope.attach_job_history(&history_path, move || recording.active_recording())?;
-        let handles = controllers
+        let handles = self
+            .controllers
             .links
             .iter()
             .map(|(name, link)| (name.clone(), link.handle()))
@@ -384,27 +414,63 @@ pub(crate) fn run_supervised(
             .merge(routes)
             .merge(run_telemetry::routes(live_run))
             .merge(controller_supervisor::group_router(
-                controllers.supervisors.clone(),
+                self.controllers.supervisors.clone(),
             ));
         Ok((routes, mounted))
+    }
+}
+
+pub(crate) fn run_supervised(
+    deployments: Vec<ApiDeployment>,
+    http_address: &str,
+    capabilities: &web::MediaCapabilities,
+) -> anyhow::Result<()> {
+    let shutdown_requested = shutdown_flag()?;
+    let mut apis = deployments
+        .into_iter()
+        .map(|deployment| RunningApi::start(deployment, &shutdown_requested))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let (server, mounted) = HttpListener::start(http_address, |runtime, bound| {
+        let mut listener_routes = axum::Router::new();
+        let mut mounted_apis = Vec::new();
+        for api in &apis {
+            let (routes, mounted) = api.mount(runtime, bound, capabilities.clone())?;
+            listener_routes = match &api.prefix {
+                Some(prefix) => listener_routes.nest(prefix, routes),
+                None => listener_routes.merge(routes),
+            };
+            mounted_apis.push(mounted);
+        }
+        Ok((listener_routes, mounted_apis))
     })?;
     let runtime = server.runtime_handle();
-    let media = crate::media::MediaSupervisor::start(
-        &runtime,
-        media,
-        &web::local_http_url(server.local_address()),
-        &media_status,
-        remote_cameras,
-    );
+    let media = apis
+        .iter()
+        .map(|api| {
+            crate::media::MediaSupervisor::start(
+                &runtime,
+                &api.media,
+                &api.url(server.local_address()),
+                &api.web.media_status,
+                capabilities.remote_cameras(),
+            )
+        })
+        .collect::<Vec<_>>();
     // CONSTRAINT: Launchers read the bound address from this startup announcement.
     eprintln!("HTTP on http://{}", server.local_address());
     while !shutdown_requested.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    controllers.join();
+    for api in &mut apis {
+        api.controllers.join();
+    }
     runtime.block_on(async {
-        mounted.recording.shutdown().await;
-        media.shutdown().await;
+        for mounted in mounted {
+            mounted.recording.shutdown().await;
+        }
+        for media in media {
+            media.shutdown().await;
+        }
     });
     server.close();
     Ok(())

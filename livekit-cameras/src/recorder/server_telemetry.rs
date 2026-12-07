@@ -42,7 +42,8 @@ pub(super) async fn subscribe(
         "http" | "https" => {}
         _ => return Err(RecorderError::InvalidData("unsupported server URL".into())),
     }
-    base.set_path("/events");
+    let events_path = format!("{}/events", base.path().trim_end_matches('/'));
+    base.set_path(&events_path);
     base.set_query(None);
     let client = reqwest::Client::builder()
         .read_timeout(Duration::from_secs(30))

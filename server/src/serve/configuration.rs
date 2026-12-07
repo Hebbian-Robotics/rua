@@ -16,7 +16,9 @@ use server_access::new_room_name;
 use crate::commands::ServeArguments;
 use crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS;
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
-use crate::run::{ConfiguredArm, ControllerDeployment, ControllerGroup, run_supervised};
+use crate::run::{
+    ApiDeployment, ConfiguredArm, ControllerDeployment, ControllerGroup, run_supervised,
+};
 use crate::so101::SelectionArguments;
 
 use super::{
@@ -29,6 +31,17 @@ use super::{
 struct ServerConfiguration {
     arms: BTreeMap<String, ArmConfiguration>,
     controllers: BTreeMap<String, GroupConfiguration>,
+    api_groups: Option<BTreeMap<String, GroupMediaConfiguration>>,
+    #[serde(default)]
+    cameras: BTreeMap<String, String>,
+    #[serde(default)]
+    usb_cameras: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupMediaConfiguration {
+    media_address: SocketAddr,
     #[serde(default)]
     cameras: BTreeMap<String, String>,
     #[serde(default)]
@@ -147,6 +160,7 @@ impl ServerConfiguration {
                     deployment: DeploymentConfiguration::Hardware,
                 },
             )]),
+            api_groups: None,
             cameras: profile.cameras.clone(),
             usb_cameras: profile.usb_cameras.clone(),
         }
@@ -207,6 +221,53 @@ impl ServerConfiguration {
                 "Controller {controller} must have its own pairing code file"
             );
             *path = location;
+        }
+        Ok(())
+    }
+
+    fn validate_api_groups(
+        &self,
+        arguments: &ServeArguments,
+        web: &WebSettings,
+    ) -> anyhow::Result<()> {
+        let Some(api_groups) = &self.api_groups else {
+            return Ok(());
+        };
+        ensure!(
+            api_groups.keys().eq(self.controllers.keys()),
+            "API groups must match the configured controller groups"
+        );
+        ensure!(
+            self.cameras.is_empty()
+                && self.usb_cameras.is_empty()
+                && arguments.cameras.is_empty()
+                && web.room.is_none(),
+            "Configure cameras per API group and let the server assign an independent LiveKit room"
+        );
+        let mut ports = BTreeSet::new();
+        let mut remote_credentials = BTreeSet::new();
+        for (name, media) in api_groups {
+            ensure!(
+                self.controllers[name].arms.len() == 1,
+                "API group {name} must have exactly one arm"
+            );
+            ensure!(
+                media.media_address.ip().is_loopback()
+                    && media.media_address.port() != 0
+                    && ports.insert(media.media_address.port()),
+                "API group {name} needs a unique loopback media port"
+            );
+            if let DeploymentConfiguration::Remote { credential_env, .. } =
+                &self.controllers[name].deployment
+            {
+                let credential = std::env::var(credential_env).with_context(|| {
+                    format!("Read controller credential environment variable {credential_env}")
+                })?;
+                ensure!(
+                    remote_credentials.insert(uuid::Uuid::parse_str(&credential)?),
+                    "Controller group {name} must use a distinct credential"
+                );
+            }
         }
         Ok(())
     }
@@ -324,6 +385,21 @@ impl ArmProfiles<'_> {
     }
 }
 
+enum TraceStorage<'a> {
+    Standard { arm_count: usize },
+    Isolated(&'a Path),
+}
+
+impl TraceStorage<'_> {
+    fn directory(&self, name: &str, trace_root: &Path) -> PathBuf {
+        match self {
+            Self::Isolated(directory) => directory.to_path_buf(),
+            Self::Standard { arm_count: 1 } => trace_root.join(name),
+            Self::Standard { .. } => trace_root.to_path_buf(),
+        }
+    }
+}
+
 fn configured_arm(
     name: &str,
     arm: &ArmConfiguration,
@@ -331,7 +407,7 @@ fn configured_arm(
     arguments: &ServeArguments,
     profiles: &ArmProfiles<'_>,
     work_directory: &Path,
-    arm_count: usize,
+    trace_storage: &TraceStorage<'_>,
 ) -> anyhow::Result<ConfiguredArm> {
     let registry_calibration = work_directory.join("registered-calibration");
     let local_calibration = profile::lerobot_calibration_root();
@@ -425,13 +501,10 @@ fn configured_arm(
         .trace_directory
         .as_deref()
         .unwrap_or_else(|| Path::new(&input.trace_directory));
-    input.trace_directory = if arm_count == 1 {
-        trace_root.join(name)
-    } else {
-        trace_root.to_path_buf()
-    }
-    .to_string_lossy()
-    .into_owned();
+    input.trace_directory = trace_storage
+        .directory(name, trace_root)
+        .to_string_lossy()
+        .into_owned();
     write_arm_config(name, work_directory, input, uses_local_hardware)
 }
 
@@ -466,6 +539,81 @@ fn load_server_configuration(
     Ok((configuration, config_directory, discovered))
 }
 
+fn isolated_directory(root: &Path, group: &str) -> anyhow::Result<PathBuf> {
+    std::fs::create_dir_all(root)?;
+    let path = root.canonicalize()?.join(group);
+    match std::fs::create_dir(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error).with_context(|| format!("Create {}", path.display())),
+    }
+    ensure!(
+        path.symlink_metadata()?.file_type().is_dir(),
+        "API group storage must be a directory: {}",
+        path.display()
+    );
+    Ok(path)
+}
+
+fn prepare_simulator(directory: &Path, groups: &[ControllerGroup]) -> anyhow::Result<bool> {
+    let simulator_arms: Vec<_> = groups
+        .iter()
+        .filter(|group| {
+            matches!(
+                group.deployment,
+                ControllerDeployment::Local(PlantSelection::Simulator { .. })
+            )
+        })
+        .flat_map(|group| group.arms.iter())
+        .collect();
+    if !simulator_arms.is_empty() {
+        publish_simulator_arms(directory, simulator_arms.iter().copied())?;
+    }
+    Ok(!simulator_arms.is_empty())
+}
+
+fn group_api_deployments(
+    groups: Vec<ControllerGroup>,
+    mut api_groups: BTreeMap<String, GroupMediaConfiguration>,
+    web: &WebSettings,
+) -> anyhow::Result<Vec<ApiDeployment>> {
+    let recordings_root = web
+        .recordings_directory
+        .join("api-groups")
+        .join("recordings");
+    groups
+        .into_iter()
+        .map(|group| {
+            let name = group.name.clone();
+            let media_config = api_groups
+                .remove(&name)
+                .context("Missing validated API group")?;
+            let room = new_room_name();
+            let group_web = WebSettings {
+                room: Some(room.clone()),
+                media_address: Some(media_config.media_address),
+                recordings_directory: isolated_directory(&recordings_root, &name)?,
+                media_status: hebbian_rua_server::media_status::MediaStatus::default(),
+                ..web.clone()
+            };
+            let media = MediaPlan {
+                executable: web.media_executable.clone(),
+                address: media_config.media_address,
+                room,
+                cameras: media_config.cameras,
+                usb_cameras: media_config.usb_cameras,
+                simulator_camera_socket: None,
+            };
+            Ok(ApiDeployment {
+                group_scope: Some(name),
+                groups: vec![group],
+                web: group_web,
+                media,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
     let capabilities = MediaCapabilities::resolve(&web)?;
     web.media_address = Some(arguments.media_address);
@@ -475,6 +623,7 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         .map_or_else(profile::default_profile_directory, Ok)?;
     let (configuration, config_directory, discovered) =
         load_server_configuration(&mut arguments, &profile_directory)?;
+    configuration.validate_api_groups(&arguments, &web)?;
     let profiles = ArmProfiles {
         config_directory: &config_directory,
         profile_directory: &profile_directory,
@@ -483,9 +632,22 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
     let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
     let directory = work_directory.path();
     clear_simulator_arms(directory)?;
+    let default_trace_root = web.recordings_directory.join("api-groups").join("traces");
+    let isolated_trace_root = configuration.api_groups.as_ref().map(|_| {
+        arguments
+            .trace_directory
+            .as_deref()
+            .unwrap_or(&default_trace_root)
+    });
     let mut groups = Vec::new();
     for (name, group) in configuration.controllers {
+        let isolated_trace_directory = isolated_trace_root
+            .map(|root| isolated_directory(root, &name))
+            .transpose()?;
         let arm_count = group.arms.len();
+        let trace_storage = isolated_trace_directory
+            .as_deref()
+            .map_or(TraceStorage::Standard { arm_count }, TraceStorage::Isolated);
         let mut arms = Vec::with_capacity(arm_count);
         for arm_name in group.arms {
             let arm = configuration
@@ -500,7 +662,7 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
                     &arguments,
                     &profiles,
                     directory,
-                    arm_count,
+                    &trace_storage,
                 )
                 .with_context(|| format!("Controller {name}, arm {arm_name}"))?,
             );
@@ -521,18 +683,10 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
             deployment: group.deployment.build(&config_directory, directory)?,
         });
     }
-    let simulator_arms: Vec<_> = groups
-        .iter()
-        .filter(|group| {
-            matches!(
-                group.deployment,
-                ControllerDeployment::Local(PlantSelection::Simulator { .. })
-            )
-        })
-        .flat_map(|group| group.arms.iter())
-        .collect();
-    if !simulator_arms.is_empty() {
-        publish_simulator_arms(directory, simulator_arms.iter().copied())?;
+    let has_simulator = prepare_simulator(directory, &groups)?;
+    if let Some(api_groups) = configuration.api_groups {
+        let deployments = group_api_deployments(groups, api_groups, &web)?;
+        return run_supervised(deployments, &arguments.http_address, &capabilities);
     }
     let room = web.room.get_or_insert_with(new_room_name).clone();
     let mut cameras = configuration.cameras;
@@ -544,10 +698,18 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         room,
         cameras,
         usb_cameras,
-        simulator_camera_socket: (!simulator_arms.is_empty())
-            .then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),
+        simulator_camera_socket: has_simulator.then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),
     };
-    run_supervised(groups, &arguments.http_address, (web, capabilities), &media)
+    run_supervised(
+        vec![ApiDeployment {
+            group_scope: None,
+            groups,
+            web,
+            media,
+        }],
+        &arguments.http_address,
+        &capabilities,
+    )
 }
 
 #[cfg(test)]
