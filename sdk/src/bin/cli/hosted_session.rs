@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use crate::oauth::{self, Grant, TokenResponse};
+use crate::oauth::{self, SessionTokens};
 
 #[derive(Serialize, Deserialize)]
 struct Session {
@@ -41,7 +41,7 @@ impl From<HostedOrigin> for String {
 }
 
 impl Session {
-    fn update(&mut self, tokens: TokenResponse) -> Result<()> {
+    fn update(&mut self, tokens: SessionTokens) -> Result<()> {
         self.access_token = tokens.access_token;
         self.refresh_token = tokens.refresh_token;
         self.expires_at = now()?.saturating_add(tokens.expires_in);
@@ -295,12 +295,10 @@ async fn refresh_saved_bearer(
         return Ok(None);
     }
     if session.expires_at <= now()?.saturating_add(REFRESH_WINDOW_SECONDS) {
-        let tokens = oauth::exchange_tokens(
+        let tokens = oauth::refresh(
             &session.auth_origin.0,
-            Grant::RefreshToken {
-                client_id: session.client_id,
-                refresh_token: &session.refresh_token,
-            },
+            session.client_id,
+            &session.refresh_token,
         )
         .await?;
         session.update(tokens)?;
@@ -350,6 +348,7 @@ mod tests {
                 Json(serde_json::json!({
                     "access_token": "updated",
                     "refresh_token": "rotated",
+                    "token_type": "bearer",
                     "expires_in": 3600
                 }))
             }),

@@ -793,6 +793,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
                     axum::Json(serde_json::json!({
                         "access_token": "current-test-access",
                         "refresh_token": "rotated-test-refresh",
+                        "token_type": "bearer",
                         "expires_in": 3600,
                     }))
                     .into_response()
