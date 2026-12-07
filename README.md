@@ -132,6 +132,50 @@ observations and execution.
 
 See [architecture](docs/architecture.md) for component boundaries.
 
+## Install the RUA CLI
+
+The standalone release includes the server, controller, camera companion,
+SO-101 setup tools, and robot models. It runs without Python, Node.js, or Rust
+on Ubuntu 24.04 or compatible Linux (amd64 and ARM64) and macOS on Apple Silicon.
+Install a release that provides standalone archives:
+
+```sh
+curl -fsSLo rua-install.sh https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh
+sh rua-install.sh
+rua --help
+```
+
+Run `rua serve` to start a local RUA server, `rua controller` to attach a
+controller, `rua client --help` for robot commands, and `rua so101 --help`
+for hardware setup. Rerun the installer to update the standalone CLI.
+Set `RUA_VERSION` to pin a release tag. The installer verifies the release
+archive and puts the command in `~/.local/bin` by default.
+
+For hosted access, run `rua auth login` with the hosted API origin, the
+Supabase project origin, and the registered public OAuth client ID. Supply
+these with `--api-url`, `--auth-url`, and `--client-id`, or set
+`RUA_API_URL`, `RUA_AUTH_URL`, and `RUA_OAUTH_CLIENT_ID`. Open the browser
+and approve the CLI sign-in. `rua arms list` uses your saved session to
+show assigned arms. Use an arm ID from the list to connect with
+`rua client --server "$RUA_API_URL/v1/arms/ARM_ID" state`.
+`rua auth logout` removes the saved session from this computer.
+
+An explicit account access token in `HEBBIAN_RUA_BEARER_TOKEN` can also be
+used with an API origin supplied to `rua arms list`.
+
+Workspace administrators can manage arm-scoped keys from the same account
+session. Use the workspace ID returned by `rua arms list` and the assigned
+arm ID.
+
+```sh
+rua auth keys list --workspace WORKSPACE_ID
+rua auth keys create --workspace WORKSPACE_ID --arm ARM_ID --label "Automation"
+rua auth keys revoke --workspace WORKSPACE_ID KEY_ID
+```
+
+Creation prints the token once. The default scope is read. Pass
+`--scope control` for scripts that need to send robot commands.
+
 ## Python package
 
 The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) includes
@@ -143,8 +187,8 @@ Prebuilt wheels support Linux x86-64
 [WSL2](docs/windows-wsl.md). The Python package requires CPython 3.12 or later.
 Add RUA to your agent project with `uv add hebbian-rua`, or choose an extra
 such as `uv add 'hebbian-rua[openai]'`.
-For a standalone install, run `uv tool install hebbian-rua`. Use `rua update`
-to upgrade that install through uv. In a uv project, run
+For a CLI install managed by uv, run `uv tool install hebbian-rua`. Use
+`rua update` to upgrade that install. In a uv project, run
 `uv lock --upgrade-package hebbian-rua` and `uv sync` to update the dependency.
 Run `uv run rua serve --help` for server options. The [hardware profile guide](docs/hardware.md)
 shows how to configure a robot setup with an existing calibration.

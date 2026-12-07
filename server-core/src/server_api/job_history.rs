@@ -76,7 +76,7 @@ impl JobHistory {
              CREATE INDEX IF NOT EXISTS agent_events_by_task ON agent_events(task_id, sequence);",
         )?;
         let migration = connection.unchecked_transaction()?;
-        migration.execute_batch(include_str!("history_search.sql"))?;
+        migration.execute_batch(include_str!("../../../hebbian_rua/history_search.sql"))?;
         migration.commit()?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -296,11 +296,17 @@ impl JobHistory {
                 .collect::<Result<Vec<JobRecordingReference>>>()?;
             let run = latest_event::<JobRun>(connection, &id, "run_state")?
                 .map(|run| resolve_interrupted_run(run, &server_instance_id, &current_instance));
+            let rejection = resolve_interrupted_submission(
+                latest_event(connection, &id, "rejected")?,
+                run.is_some(),
+                &server_instance_id,
+                &current_instance,
+            );
             Ok(Some(ExecutionTrace {
                 submitted_unix_nano: UnixNanos(submitted_unix_nano.parse()?),
                 submission: latest_event(connection, &id, "submitted")?,
                 compilation: latest_event(connection, &id, "compiled")?,
-                rejection: latest_event(connection, &id, "rejected")?,
+                rejection,
                 recordings,
                 run,
                 run_id: id,
@@ -380,6 +386,19 @@ fn resolve_interrupted_run(
     run
 }
 
+fn resolve_interrupted_submission(
+    rejection: Option<String>,
+    has_checkpoint: bool,
+    recorded_instance: &str,
+    current_instance: &str,
+) -> Option<String> {
+    // INVARIANT: The runtime persists its first checkpoint before dispatching any job step.
+    rejection.or_else(|| {
+        (!has_checkpoint && recorded_instance != current_instance)
+            .then(|| "The server restarted before the first job step was dispatched".into())
+    })
+}
+
 fn resolve_interrupted_phase(
     phase: JobRunPhase,
     recorded_instance: &str,
@@ -445,6 +464,12 @@ fn search_jobs(
         let time: String = row.get(6)?;
         let recorded_instance: String = row.get(7)?;
         let phase = phase.as_deref().map(serde_json::from_str).transpose()?;
+        let rejection = resolve_interrupted_submission(
+            row.get(5)?,
+            phase.is_some(),
+            &recorded_instance,
+            current_instance,
+        );
         matches.push(HistoryJobMatch {
             run_id: row.get(0)?,
             task_id: row.get(1)?,
@@ -453,7 +478,7 @@ fn search_jobs(
             phase: phase.map(|phase| {
                 resolve_interrupted_phase(phase, &recorded_instance, current_instance)
             }),
-            rejection: row.get(5)?,
+            rejection,
             submitted_unix_nano: UnixNanos(time.parse()?),
         });
     }
@@ -462,24 +487,20 @@ fn search_jobs(
 
 #[cfg(test)]
 mod tests {
-    use super::{JobHistory, OperationId};
+    use super::{JobEvent, JobHistory, OperationId};
     use hebbian_contracts::{
         ExecutionFailure, HistoryQuery, JobRun, JobRunPhase, JobSubmissionRecord,
         RecordedJobRequest,
     };
 
-    #[tokio::test]
-    async fn search_and_trace_agree_when_a_server_restarts_mid_run() -> anyhow::Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("history.sqlite3");
+    async fn reserve_job(history: &JobHistory, instance: &str) -> anyhow::Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let operation_id = OperationId::parse(&id).expect("generated UUID");
-        let history = JobHistory::open(&path, || None)?;
         assert!(
             history
                 .reserve(
                     operation_id,
-                    "original".to_owned(),
+                    instance.to_owned(),
                     JobSubmissionRecord {
                         purpose: None,
                         request: RecordedJobRequest::Compiled {
@@ -494,6 +515,15 @@ mod tests {
                 )
                 .await?
         );
+        Ok(id)
+    }
+
+    #[tokio::test]
+    async fn search_and_trace_agree_when_a_server_restarts_mid_run() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite3");
+        let history = JobHistory::open(&path, || None)?;
+        let id = reserve_job(&history, "original").await?;
         history
             .append_run(JobRun {
                 id: id.clone(),
@@ -534,6 +564,66 @@ mod tests {
             }
         ));
         assert_eq!(job.phase.as_ref(), Some(&run.phase));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_reports_a_restart_before_the_first_checkpoint() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite3");
+        let history = JobHistory::open(&path, || None)?;
+        let interrupted_id = reserve_job(&history, "original").await?;
+        let failures = HistoryQuery {
+            failures_only: true,
+            ..HistoryQuery::default()
+        };
+        let trace = history
+            .execution_trace(interrupted_id.clone(), "original".to_owned())
+            .await?
+            .expect("saved submission");
+        assert!(trace.rejection.is_none());
+        assert!(
+            history
+                .search(failures.clone(), "original".to_owned())
+                .await?
+                .jobs
+                .is_empty()
+        );
+        let rejected_id = reserve_job(&history, "original").await?;
+        history
+            .append(
+                rejected_id.clone(),
+                JobEvent::Rejected("Saved rejection".into()),
+            )
+            .await?;
+        drop(history);
+
+        let history = JobHistory::open(&path, || None)?;
+        reserve_job(&history, "replacement").await?;
+        let jobs = history
+            .search(failures, "replacement".to_owned())
+            .await?
+            .jobs;
+        assert_eq!(jobs.len(), 2);
+        let interrupted = jobs
+            .iter()
+            .find(|job| job.run_id == interrupted_id)
+            .expect("interrupted submission in failure search");
+        let rejected = jobs
+            .iter()
+            .find(|job| job.run_id == rejected_id)
+            .expect("explicit rejection in failure search");
+        assert_eq!(rejected.rejection.as_deref(), Some("Saved rejection"));
+        let trace = history
+            .execution_trace(interrupted_id, "replacement".to_owned())
+            .await?
+            .expect("saved submission");
+        assert!(trace.run.is_none());
+        assert_eq!(interrupted.rejection, trace.rejection);
+        assert_eq!(
+            trace.rejection.as_deref(),
+            Some("The server restarted before the first job step was dispatched")
+        );
         Ok(())
     }
 }

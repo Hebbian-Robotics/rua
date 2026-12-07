@@ -14,11 +14,11 @@ use hebbian_contracts::{
 
 use crate::arm::{Rejection, rejection};
 
-const FIRST_SAMPLE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const FEEDBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-fn latest_sample(link: &LinkHandle) -> Result<Sample, Rejection> {
-    link.wait_for_sample(FIRST_SAMPLE_WAIT)
-        .ok_or_else(|| rejection(RejectionReason::ArmBusy, "No feedback from the arm yet"))
+fn fresh_sample(link: &LinkHandle) -> Result<Sample, Rejection> {
+    link.wait_for_fresh_sample(FEEDBACK_WAIT)
+        .ok_or_else(|| rejection(RejectionReason::ArmBusy, "No fresh feedback from the arm"))
 }
 
 #[derive(Clone, Copy)]
@@ -228,7 +228,7 @@ fn prepare_movement(
         link.config(),
         link.planner(),
         uses_policy,
-        &latest_sample(link)?,
+        &fresh_sample(link)?,
     )
 }
 
@@ -410,7 +410,7 @@ fn prepare_waypoint_crossings(
         .check_continuous_path(
             plan,
             link.config(),
-            latest_sample(link)?.gripper_angle,
+            fresh_sample(link)?.gripper_angle,
             initial_jaw_goal,
         )
         .map_err(|error| match error.downcast::<StopRequiredWaypoints>() {
@@ -596,7 +596,7 @@ pub(crate) fn plan_group_move<'a>(
             ));
         }
         let prefixed = |Rejection { reason, detail }| rejection(reason, format!("{arm}: {detail}"));
-        let sample = latest_sample(link).map_err(prefixed)?;
+        let sample = fresh_sample(link).map_err(prefixed)?;
         let planner = planner_or_refuse(link.planner()).map_err(prefixed)?;
         let holding = HoldingFeedback::try_from(&sample).map_err(prefixed)?;
         let motion = plan_trajectory(
@@ -661,7 +661,7 @@ pub fn answer_preview(
             trajectory,
         ))
     };
-    let sample = latest_sample(link)?;
+    let sample = fresh_sample(link)?;
     let mut projection = link.project(
         pose.position,
         pose.orientation,

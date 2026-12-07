@@ -45,9 +45,87 @@ The local deployment modes are `hardware`, `simulator`, and `stand_in`.
 For a separately launched controller, use `remote` with `address`,
 `tls_certificate`, `tls_key`, and `credential_env`. Give each remote group
 its own listen address and random UUID credential. Set `credential_env` to
-the name of the server environment variable holding that credential. Launch
-the controller with the assigned arm names and their generated JSON files.
-Set the controller's `RUA_CONTROLLER_CREDENTIAL` to the same credential.
+the name of the server environment variable holding that credential.
+
+### Serving independent arms from one process
+
+When each arm has its own controller group, add an `api_groups` object to
+the server configuration. Include every controller group and give each
+one a distinct loopback media address.
+
+```json
+"api_groups": {
+  "left_controller": { "media_address": "127.0.0.1:8871" },
+  "right_controller": { "media_address": "127.0.0.1:8872" }
+}
+```
+
+Point the gateway to the server's private HTTP origin. Each arm's API is
+mounted below `/groups/<controller-group>` and has its own instance ID,
+lease, jobs, event stream, history, recordings, and LiveKit room. Configure
+any server-side cameras in the corresponding group's `cameras` and
+`usb_cameras` maps. The simulator camera socket is available in the
+unscoped deployment. Protect the HTTP origin so participant requests go
+through the authenticated gateway.
+
+### Enrolling a remote SO-101
+
+On the server, make the existing [SO-101 arm registry](so101-manual-control.md#automatically-select-a-registered-so-101) available. Set an
+arm's `so101_serial` to the adapter serial shown by `rua so101-discover`.
+RUA loads `arms/<serial>/setup.toml` and `calibration.json` from that
+checkout and uses the same serial for USB matching on the controller. Set
+`so101_config_directory` on the arm if the checkout is outside the default
+registry path. An explicit profile can also use the remote deployment's
+`usb_serials` map when its model and calibration are already configured.
+
+Set `pairing_code_file` in the group's remote deployment to a file in a
+private directory accessible to the operator issuing codes. Create the
+directory before starting the server and use a separate file for each group.
+Resolve relative paths from the server JSON directory. Issue a code on the
+server using the same user that runs RUA. Each code expires after 15 minutes and issuing a new code
+replaces any unused code for that group.
+
+```sh
+rua pairing-code --file /path/to/private/left-controller.pairing
+```
+
+A hosted gateway can issue the same code for a group with a single arm.
+Set `pairing_issuer_credential_env` in the remote deployment to the name
+of an environment variable containing a separate random version 4 UUID.
+The gateway uses this secret as the bearer credential for
+`POST /controllers/{group}/pairing-code` on the private server origin.
+Give only the gateway access to this credential and endpoint.
+
+On the computer connected to the arm over USB, enter the code when prompted.
+
+```sh
+rua controller --pair --server-endpoint https://controller.example.com:8793
+```
+
+After enrollment, run `rua controller` to use the saved connection.
+Use `--connection-file PATH` on both invocations if the computer runs
+multiple controller groups. Each enrolled process waits for its assigned
+adapter, retries bus communication failures while the arm starts, and
+reconnects after a transient connection failure. Configuration errors and
+failed motor safety checks require operator intervention. A reconnect
+uses a new controller session and fresh disabled feedback. Enable motion
+again when the arm is ready. Interrupted commands are never replayed.
+
+To launch automatically at login, run the installed `rua` executable with
+the single argument `controller` in a macOS LaunchAgent or a Linux systemd
+user service. Use the same user and connection file as enrollment and
+disable service-manager restart policies. RUA owns reconnect and waits
+for the previous guard to release. For systemd, set `KillMode=process`
+and `SendSIGKILL=no` so the service manager signals the RUA supervisor
+and leaves the independent arm guard to finish.
+
+Controllers can also authenticate using `RUA_CONTROLLER_CREDENTIAL` and
+`rua controller --server-endpoint URL`. Keep the model meshes under the
+URDF directory. The transfer supports self-contained ONNX policy files and
+is limited to 32 MiB per group.
+
+For manual setup and other hardware backends, pass the assigned arm names and
+local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.
 
 Set `cameras` and `usb_cameras` at the top level to configure named camera
 sources. An arm entry can set `policy_onnx` to a local ONNX file. For a simulated
@@ -70,14 +148,31 @@ post `{"supported": true}` to `/controllers/{group}/reconnect`.
 
 ## Adding an arm backend
 
-Implement [`Plant`](../server-core/src/plant.rs) and register the adapter in
-[`controller_backend.rs`](../server/src/controller_backend.rs). The entry
-owns backend-specific validation, constructs the plant, and sets its tracking
-policy. Configuration checks and hardware startup use the same validator, and
-startup validates every arm before opening a device. Supply the guard entry point for a powered
-plant. A powered plant must confirm torque is off before startup and wire its
-guard into the plant lifecycle. For an observation-only plant, keep torque off
-during initialization and reject enable and motion writes.
+Register the backend in [`controller_backend.rs`](../server/src/controller_backend.rs).
+The registry owns backend-specific validation, and startup validates each arm
+before opening a device.
+
+- For feedback only, implement [`ObservationSource`](../server-core/src/plant.rs)
+  and register an `ObservationOnly` backend. Open the device using read-only
+  operations. The controller wraps the source and refuses enable and actuator
+  commands. The adapter supplies feedback and has no actuator command methods.
+- For powered operation, implement `Plant`, choose a tracking policy, and
+  provide an independent guard. The plant must confirm torque is off before
+  startup and wire its guard into the plant lifecycle.
+
+The [fixed feedback adapter](../server/src/controller_backend/fixed_feedback.rs)
+is a runnable example that uses no hardware. Its deployment mode is
+`hardware` because that mode selects a registered backend. Run it from a
+prepared source checkout.
+
+```sh
+uv run cargo run --locked -p hebbian-rua-server -- serve \
+  --config examples/observation_only/server.json --local-only-no-remote-cameras
+```
+
+Inspect `GET /state` for the configured joint values under
+`arms[].measured_joints`. An enable request for this arm fails with an
+observation-only error.
 
 Use an explicit robot profile with the URDF, driven joint names in feedback
 order, and motion and effort limits. A profile can select a backend for each

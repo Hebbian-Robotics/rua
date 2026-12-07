@@ -1,0 +1,7 @@
+extends = "so101-sim-only-no-real-arm"
+name = "fixed-feedback-example"
+driver = "backend"
+
+[backends.arm]
+name = "fixed_feedback"
+settings = { positions_radians = [0.1, -0.4, 0.5, 0.0, 0.0], gripper_radians = 0.0 }

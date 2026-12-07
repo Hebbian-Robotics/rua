@@ -2216,6 +2216,19 @@
         ],
         "type": "string"
       },
+      "ControllerPairingCode": {
+        "description": "A one-time code for enrolling a controller.",
+        "properties": {
+          "code": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
       "ControllerStatus": {
         "oneOf": [
           {
@@ -7469,6 +7482,54 @@
           }
         },
         "summary": "The availability and guard reports for one controller group.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/controllers/{group}/pairing-code": {
+      "post": {
+        "operationId": "issue_controller_pairing_code",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControllerPairingCode"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Issue a one-time pairing code with the configured group's bearer credential. A new code replaces the pending code and expires after 15 minutes.",
         "x-sdk": false,
         "x-server": "server"
       }

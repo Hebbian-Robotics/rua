@@ -67,6 +67,10 @@ cover the wrist lens and confirm that the `wrist` feed darkens.
 
 ### Registered arm camera selectors
 
+`wrist` is the camera name expected by examples that use a gripper view.
+Assign that name to the camera physically mounted on the arm, then verify
+it in the preview.
+
 The arm registry can supply shared selectors in `camera-defaults.toml`, keyed
 by model variant. Each `arms/<USB-controller-serial>/cameras.toml` can override
 an individual camera without changing calibration. For example:

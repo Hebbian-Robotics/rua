@@ -47,7 +47,8 @@ separate from participant API keys. Use a TLS certificate the arm computer trust
         "address": "0.0.0.0:8793",
         "credential_env": "RUA_CONTROLLER_CREDENTIAL",
         "tls_certificate": "fullchain.pem",
-        "tls_key": "private-key.pem"
+        "tls_key": "private-key.pem",
+        "usb_serials": { "arm": "ARM_A" }
       }
     }
   }
@@ -58,16 +59,16 @@ separate from participant API keys. Use a TLS certificate the arm computer trust
 hebbian-rua-server serve --config /path/to/server.json --work-directory /path/to/work
 ```
 
-Copy each assigned arm's generated JSON file and its referenced robot model
-assets to the controller host. Preserve the model's directory layout and set
-`urdf` and, when present, `policy.onnx` in the copied JSON to the controller
-host's paths. Verify the serial device points to the attached adapter. Start
-the controller with the same arm names as in the server configuration.
+Replace `ARM_A` with the USB servo adapter's serial. On the arm computer,
+set the group credential and start the controller.
 
 ```sh
-hebbian-rua-server controller --server-endpoint https://controller.example.com:8793 \
-  --hardware --arm arm=/path/to/arm.json
+hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
 ```
+
+The controller downloads its configuration and model assets, then matches the
+USB adapter by serial. See [controller configuration](controller.md#configuring-the-server)
+for manual setup and supported model files.
 
 The controller initiates the connection, so it needs outbound TCP access to the
 TLS listener. The public HTTP API and team routing still use their existing
@@ -157,6 +158,8 @@ A retry targeting a different server instance returns a conflict.
 
 Use `GET /job-runs/{id}/trace` to inspect the execution trace. It includes the
 original submission, compilation, outcome, operator, and recording references.
+After a restart, history reports a saved submission with no execution
+checkpoint or recorded rejection as interrupted before its first step.
 To label a human demonstration, submit a job under a manual lease with
 `demonstration_label`. The label and recording references are saved with the run.
 
@@ -209,6 +212,9 @@ Preview checks one or more independent Cartesian targets against the current
 arm configuration. Results stay in input order. See the [tool catalog](../schemas/robot-tools.json)
 for model-facing inputs and the [planner](../server-core/src/planning/mod.rs) for
 IK and path checks.
+
+Before planning, the server waits briefly for current arm feedback. It refuses
+the preview or motion request if recent feedback is unavailable.
 
 With no orientation supplied, preview lets IK choose one. A move preserves the
 current orientation. To compare a specific pose, supply the same explicit

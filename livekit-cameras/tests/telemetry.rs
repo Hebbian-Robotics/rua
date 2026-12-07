@@ -2,9 +2,11 @@ use hebbian_rua_core::{
     config::ControllerConfig,
     control_link::Link,
     lease::{LEASE, Lease},
-    server_api::HttpServer,
+    server_api::{HttpListener, HttpScope, HttpServer},
 };
 use hebbian_rua_server::run_telemetry::LiveRunStore;
+use hebbian_rua_server::web::{self, CameraForwarding, MediaCapabilities, WebSettings};
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use std::{fs, process::Command};
@@ -18,10 +20,22 @@ async fn wait_for_recorded_message(
     topic: &str,
     message_matches: impl Fn(u64, &serde_json::Value) -> bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    wait_for_archive_message(recording, topic, message_matches, || {
+        Ok(process.try_wait()?.is_none())
+    })
+    .await
+}
+
+async fn wait_for_archive_message(
+    recording: &std::path::Path,
+    topic: &str,
+    message_matches: impl Fn(u64, &serde_json::Value) -> bool,
+    mut recording_is_active: impl FnMut() -> std::io::Result<bool>,
+) -> Result<(), Box<dyn std::error::Error>> {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             assert!(
-                process.try_wait()?.is_none(),
+                recording_is_active()?,
                 "recording process exited before {topic}"
             );
             let archive_path = recording.join("recording.mcap");
@@ -100,8 +114,66 @@ async fn recorder_marks_controller_loss_even_if_telemetry_was_not_received()
     Ok(())
 }
 
-#[tokio::test]
-async fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
+fn start_scoped_recording_server(
+    directory: &std::path::Path,
+    handle: hebbian_rua_core::control_link::LinkHandle,
+) -> Result<(HttpListener, web::Mounted), Box<dyn std::error::Error>> {
+    let executable = directory.join("start-recorder");
+    symlink(
+        env!("CARGO_BIN_EXE_hebbian-rua-media"),
+        directory.join("media"),
+    )?;
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+export LIVEKIT_URL=ws://127.0.0.1:1 LIVEKIT_API_KEY=test-key LIVEKIT_API_SECRET=test-secret
+exec "$(dirname "$0")/media" "$@"
+"#,
+    )?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    let settings = WebSettings {
+        media_executable: executable,
+        recordings_directory: directory.join("recordings"),
+        local_cameras_only: false,
+        enable_recording: true,
+        camera_forwarding: CameraForwarding::DirectOnly,
+        media_address: None,
+        room: Some("scoped-test".into()),
+        phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
+        media_status: hebbian_rua_server::media_status::MediaStatus::default(),
+    };
+    let capabilities = MediaCapabilities::LiveKit {
+        credentials: server_access::Credentials::from_values([
+            Some("ws://127.0.0.1:1".into()),
+            Some("test-key".into()),
+            Some("test-secret".into()),
+        ])?,
+        recording: true,
+    };
+    Ok(HttpListener::start("127.0.0.1:0", |runtime, bound| {
+        let scope = HttpScope::new(
+            runtime,
+            vec![],
+            Arc::new(LiveRunStore::default()),
+            Arc::default(),
+        );
+        scope.attach_arms(BTreeMap::from([("left".into(), handle)]));
+        let (web_routes, mounted) = web::mount_at_url(
+            runtime,
+            format!("http://{bound}/groups/left"),
+            settings,
+            capabilities,
+            || true,
+        );
+        Ok((
+            axum::Router::new().nest("/groups/left", scope.routes().merge(web_routes)),
+            mounted,
+        ))
+    })?)
+}
+
+#[test]
+fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let config = ControllerConfig::parse(include_str!(
@@ -109,88 +181,97 @@ async fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomple
     ))?;
     let (link, _endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE)))?;
     link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
-    let server = start_server("127.0.0.1:0".into()).await?;
-    server.attach_arms(BTreeMap::from([("left".into(), link.handle())]));
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-media"))
-        .args(["record", "--room", "test", "--directory"])
-        .arg(directory.path().join("recording"))
-        .args([
-            "--server-url",
-            &format!("http://{}", server.local_address()),
-        ])
-        .env("LIVEKIT_URL", "ws://127.0.0.1:1")
-        .env("LIVEKIT_API_KEY", "test-key")
-        .env("LIVEKIT_API_SECRET", "test-secret")
-        .kill_on_drop(true)
-        .spawn()?;
-    let recording = directory.path().join("recording");
-    wait_for_recorded_message(&mut child, &recording, "/server/controller", |_, event| {
-        event["state"] == "available"
-    })
-    .await?;
-    link.controller_unavailable("Controller exited".into());
-    wait_for_recorded_message(&mut child, &recording, "/server/controller", |_, event| {
-        event["state"] == "unavailable"
-    })
-    .await?;
-    assert!(
-        child.try_wait()?.is_none(),
-        "recording continues after controller loss"
-    );
-    // WHY: Distinguish the new recovery event from the initial available event.
-    let recovered_after = hebbian_contracts::unix_nanoseconds();
-    link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
-    wait_for_recorded_message(
-        &mut child,
-        &recording,
-        "/server/controller",
-        |timestamp, event| event["state"] == "available" && timestamp >= recovered_after,
-    )
-    .await?;
-    let status = Command::new("kill")
-        .args(["-TERM", &child.id().ok_or("recorder exited")?.to_string()])
-        .status()?;
-    assert!(status.success());
-    let exit = tokio::time::timeout(Duration::from_secs(10), child.wait()).await??;
-    assert_eq!(
-        exit.code(),
-        Some(i32::from(
-            hebbian_contracts::RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE
-        ))
-    );
-    let data = fs::read(directory.path().join("recording/recording.mcap"))?;
-    assert!(mcap::Summary::read(&data)?.is_some());
-    let messages = mcap::MessageStream::new(&data)?.collect::<Result<Vec<_>, _>>()?;
-    let controller_events = messages
-        .iter()
-        .filter(|message| message.channel.topic == "/server/controller")
-        .map(|message| serde_json::from_slice::<serde_json::Value>(&message.data))
-        .collect::<Result<Vec<_>, _>>()?;
-    assert!(
-        controller_events
+    let (server, mounted) = start_scoped_recording_server(directory.path(), link.handle())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let outcome = runtime.block_on(async {
+        let client = reqwest::Client::new();
+        let recording_url = format!("http://{}/groups/left/recording", server.local_address());
+        let name: String = client
+            .post(format!("{recording_url}/start"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let recording = directory.path().join("recordings").join(&name);
+        let active = || Ok(mounted.recording.is_active());
+        wait_for_archive_message(
+            &recording,
+            "/server/controller",
+            |_, event| event["state"] == "available",
+            active,
+        )
+        .await?;
+        link.controller_unavailable("Controller exited".into());
+        wait_for_archive_message(
+            &recording,
+            "/server/controller",
+            |_, event| event["state"] == "unavailable",
+            active,
+        )
+        .await?;
+        assert!(
+            mounted.recording.is_active(),
+            "recording continues after controller loss"
+        );
+        // WHY: Distinguish the new recovery event from the initial available event.
+        let recovered_after = hebbian_contracts::unix_nanoseconds();
+        link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
+        wait_for_archive_message(
+            &recording,
+            "/server/controller",
+            |timestamp, event| event["state"] == "available" && timestamp >= recovered_after,
+            active,
+        )
+        .await?;
+        client
+            .post(format!("{recording_url}/stop"))
+            .send()
+            .await?
+            .error_for_status()?;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            mounted.recording.wait_until_inactive(),
+        )
+        .await?;
+        let status: hebbian_contracts::RecordingStatus = client
+            .get(format!("{recording_url}/status"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert!(
+            matches!(status, hebbian_contracts::RecordingStatus::Finished {
+        name: finished_name,
+        warning: Some(hebbian_contracts::RecordingWarning::ControllerInterrupted),
+    } if finished_name == name)
+        );
+        let data = fs::read(recording.join("recording.mcap"))?;
+        assert!(mcap::Summary::read(&data)?.is_some());
+        let messages = mcap::MessageStream::new(&data)?.collect::<Result<Vec<_>, _>>()?;
+        let recording_status = messages
             .iter()
-            .any(|event| event["state"] == "unavailable")
-    );
-    assert!(
-        controller_events
-            .iter()
-            .any(|event| event["state"] == "available")
-    );
-    let recording_status = messages
-        .iter()
-        .find(|message| message.channel.topic == "/recording/status")
-        .ok_or("recording status missing")?;
-    let recording_status: serde_json::Value = serde_json::from_slice(&recording_status.data)?;
-    assert_eq!(recording_status["status"], "incomplete");
-    assert!(
-        recording_status["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("controller")
-    );
-    tokio::task::spawn_blocking(move || server.close()).await?;
+            .find(|message| message.channel.topic == "/recording/status")
+            .ok_or("recording status missing")?;
+        let recording_status: serde_json::Value = serde_json::from_slice(&recording_status.data)?;
+        assert_eq!(recording_status["status"], "incomplete");
+        assert!(
+            recording_status["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("controller")
+        );
+        Ok(())
+    });
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(Duration::from_secs(10), mounted.recording.shutdown()).await;
+    });
+    server.close();
     link.close();
-    Ok(())
+    outcome
 }
 
 #[tokio::test]

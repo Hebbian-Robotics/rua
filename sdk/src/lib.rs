@@ -11,6 +11,7 @@
 mod authentication;
 mod connection;
 mod error;
+pub mod hosted;
 mod job_images;
 mod response_format;
 mod robot_tools;

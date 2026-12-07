@@ -123,6 +123,53 @@ impl SelectionArguments {
 }
 
 impl SelectionArguments {
+    pub(crate) fn registered_remote_profile(
+        &self,
+        profile_directory: &Path,
+        calibration_root: &Path,
+        policy_onnx: Option<&Path>,
+    ) -> anyhow::Result<RobotProfile> {
+        let serial = ControllerSerial::parse(
+            self.so101_serial
+                .as_deref()
+                .context("Missing SO-101 serial")?,
+        )?;
+        let directory = self.directory()?.join("arms").join(serial.as_str());
+        let registered = discovery::RegisteredController {
+            controller: discovery::UsbController {
+                serial,
+                // WHY: The remote controller resolves the assigned serial to its local port.
+                port: "remote".to_owned(),
+            },
+            directory,
+        };
+        let fragments: &[&str] = if policy_onnx.is_some() {
+            &["so101-policy-settings"]
+        } else {
+            &[]
+        };
+        let mut profile = registered.load_profile_with_fragments(profile_directory, fragments)?;
+        if let Some(onnx) = policy_onnx {
+            Self::apply_policy_onnx(&mut profile, onnx)?;
+        }
+        let settings = profile
+            .feetech()
+            .context("Registered SO-101 profile has no Feetech settings")?;
+        let installation = install_calibration(
+            &registered.directory.join("calibration.json"),
+            settings,
+            &profile.arms[0],
+            calibration_root,
+        )?;
+        if let CalibrationInstallation::Conflict(path) = installation {
+            bail!(
+                "Staged calibration {} differs from the registered arm",
+                path.display()
+            );
+        }
+        Ok(profile)
+    }
+
     // WHY: A stand-in or simulated arm stops where the registered arm `--so101-serial` names
     // does, not at the URDF's generic limits. Its calibration goes under `calibration_root`,
     // never the operator's LeRobot calibration directory.
@@ -262,6 +309,32 @@ mod tests {
             .parent()
             .unwrap()
             .join("profiles")
+    }
+
+    #[test]
+    fn a_remote_arm_uses_the_registered_model_and_staged_calibration() -> anyhow::Result<()> {
+        let registry = Registry::with_arm("remote", "soft-gripper-camera");
+        let calibration = tempfile::tempdir()?;
+        let profile = registry.selection().registered_remote_profile(
+            &profiles(),
+            calibration.path(),
+            None,
+        )?;
+        assert_eq!(profile.feetech().unwrap().ports["arm"], "remote");
+        let installed = registry.selection().registered_remote_profile(
+            &profiles(),
+            calibration.path(),
+            None,
+        )?;
+        assert_eq!(installed.urdf, profile.urdf);
+        std::fs::write(registry.0.join("arms/ARM_A/calibration.json"), "{}")?;
+        assert!(
+            registry
+                .selection()
+                .registered_remote_profile(&profiles(), calibration.path(), None,)
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

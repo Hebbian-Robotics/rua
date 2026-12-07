@@ -640,3 +640,260 @@ async fn a_timed_job_runs_from_a_model_unit_file() -> TestResult {
     std::fs::remove_file(file)?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin() -> TestResult {
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::{IntoResponse, Redirect};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let install = tempfile::tempdir()?;
+    let rua = install.path().join("rua");
+    std::fs::copy(env!("CARGO_BIN_EXE_hebbian-rua-server"), &rua)?;
+    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let redirect_followed = Arc::new(AtomicBool::new(false));
+    let redirected = Arc::clone(&redirect_followed);
+    let expected = serde_json::json!([{
+        "id": "left",
+        "name": "Left SO-101",
+        "workspace_id": "5cff7626-815b-41f8-9720-bc8045913d13",
+    }]);
+    let reply = expected.clone();
+    let router = axum::Router::new()
+        .route(
+            "/v1/arms",
+            axum::routing::get(move |headers: HeaderMap| async move {
+                match headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                {
+                    Some("Bearer account-test-token") => {
+                        axum::Json(serde_json::json!({ "arms": reply })).into_response()
+                    }
+                    Some("Bearer account-redirect-test") => {
+                        Redirect::temporary("/destination").into_response()
+                    }
+                    _ => StatusCode::UNAUTHORIZED.into_response(),
+                }
+            }),
+        )
+        .route(
+            "/destination",
+            axum::routing::get(move || async move {
+                redirected.store(true, Ordering::Release);
+                axum::Json(serde_json::json!({ "arms": [] }))
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let run = |api: &str, bearer: &str| {
+        let mut command = tokio::process::Command::new(&rua);
+        command
+            .args(["arms", "list", "--api-url", api])
+            .env("HEBBIAN_RUA_BEARER_TOKEN", bearer)
+            .current_dir(install.path())
+            .kill_on_drop(true);
+        async move {
+            Run {
+                output: tokio::time::timeout(Duration::from_secs(15), command.output())
+                    .await
+                    .expect("the hosted command finishes")
+                    .expect("the installed binary runs"),
+            }
+        }
+    };
+
+    let listed = run(&origin, "account-test-token").await;
+    assert_eq!(listed.code(), Some(0), "{:?}", listed.output);
+    assert_eq!(listed.stdout_json(), expected);
+
+    let refused = run(&origin, "invalid-account").await;
+    assert_eq!(refused.code(), Some(1));
+    assert_eq!(refused.stderr_json()["error"]["status"], 401);
+
+    let cleartext = run("http://example.invalid", "account-test-token").await;
+    assert_eq!(cleartext.code(), Some(3));
+    assert!(
+        cleartext.stderr_json()["error"]["detail"]
+            .as_str()
+            .expect("configuration error detail")
+            .contains("HTTPS or loopback")
+    );
+
+    let redirected = run(&origin, "account-redirect-test").await;
+    assert_eq!(redirected.code(), Some(3));
+    assert!(!redirect_followed.load(Ordering::Acquire));
+    server.abort();
+    Ok(())
+}
+
+fn write_expired_hosted_session(
+    installation: &std::path::Path,
+    origin: &str,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let directory = installation.join("rua-config").join("rua");
+    std::fs::create_dir_all(&directory)?;
+    let session_path = directory.join("cloud-session.json");
+    let session_file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&session_path)?;
+    serde_json::to_writer(
+        session_file,
+        &serde_json::json!({
+            "api_origin": origin,
+            "auth_origin": origin,
+            "client_id": uuid::Uuid::new_v4(),
+            "access_token": "expired-test-access",
+            "refresh_token": "test-refresh",
+            "expires_at": 0,
+        }),
+    )?;
+    Ok(session_path)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands() -> TestResult {
+    use axum::extract::Form;
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::IntoResponse;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let install = tempfile::tempdir()?;
+    let rua = install.path().join("rua");
+    std::fs::copy(env!("CARGO_BIN_EXE_hebbian-rua-server"), &rua)?;
+    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let origin = format!("http://{address}/");
+    let session_path = write_expired_hosted_session(install.path(), &origin)?;
+    let used_refresh = Arc::new(AtomicBool::new(false));
+    let refresh = Arc::clone(&used_refresh);
+    let routes = axum::Router::new()
+        .route(
+            "/auth/v1/oauth/token",
+            axum::routing::post(
+                move |Form(fields): Form<std::collections::HashMap<String, String>>| async move {
+                    if fields.get("grant_type").map(String::as_str) != Some("refresh_token")
+                        || fields.get("refresh_token").map(String::as_str) != Some("test-refresh")
+                        || refresh.swap(true, Ordering::AcqRel)
+                    {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    axum::Json(serde_json::json!({
+                        "access_token": "current-test-access",
+                        "refresh_token": "rotated-test-refresh",
+                        "expires_in": 3600,
+                    }))
+                    .into_response()
+                },
+            ),
+        )
+        .route(
+            "/v1/arms",
+            axum::routing::get(|headers: HeaderMap| async move {
+                if headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    == Some("Bearer current-test-access")
+                {
+                    axum::Json(serde_json::json!({
+                        "arms": [{"id":"arm","name":"Test arm","workspace_id":"5cff7626-815b-41f8-9720-bc8045913d13"}]
+                    }))
+                    .into_response()
+                } else {
+                    StatusCode::UNAUTHORIZED.into_response()
+                }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+
+    let run = |arguments: &[&str]| {
+        let mut command = tokio::process::Command::new(&rua);
+        command
+            .args(arguments)
+            .env("XDG_CONFIG_HOME", install.path().join("rua-config"))
+            .env_remove("HEBBIAN_RUA_BEARER_TOKEN")
+            .env_remove("RUA_API_URL")
+            .kill_on_drop(true);
+        async move {
+            Run {
+                output: tokio::time::timeout(Duration::from_secs(15), command.output())
+                    .await
+                    .expect("the hosted command finishes")
+                    .expect("the installed binary runs"),
+            }
+        }
+    };
+    let wrong_origin = format!("http://localhost:{}/", address.port());
+    assert_eq!(
+        run(&["arms", "list", "--api-url", &wrong_origin])
+            .await
+            .code(),
+        Some(3)
+    );
+    assert!(!used_refresh.load(Ordering::Acquire));
+    let (first, second) = tokio::join!(run(&["arms", "list"]), run(&["arms", "list"]));
+    for result in [first, second] {
+        assert_eq!(result.code(), Some(0), "{:?}", result.output);
+        assert_eq!(result.stdout_json()[0]["id"], "arm");
+    }
+    assert!(used_refresh.load(Ordering::Acquire));
+    assert_eq!(run(&["auth", "logout"]).await.code(), Some(0));
+    assert!(!session_path.exists());
+    assert_eq!(run(&["arms", "list"]).await.code(), Some(3));
+    server.abort();
+    Ok(())
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_key_cli_retains_non_json_http_failure_status() -> TestResult {
+    let install = tempfile::tempdir()?;
+    let rua = install.path().join("rua");
+    std::fs::copy(env!("CARGO_BIN_EXE_hebbian-rua-server"), &rua)?;
+    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let router = axum::Router::new().route(
+        "/v1/workspaces/{workspace}/api-keys",
+        axum::routing::get(|| async {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                axum::response::Html("<html>Service unavailable</html>"),
+            )
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let workspace = uuid::Uuid::new_v4().to_string();
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::process::Command::new(rua)
+            .args([
+                "auth",
+                "keys",
+                "list",
+                "--api-url",
+                &origin,
+                "--workspace",
+                &workspace,
+            ])
+            .env("HEBBIAN_RUA_BEARER_TOKEN", "account-test-token")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    let result = Run { output };
+    assert_eq!(result.code(), Some(1), "{:?}", result.output);
+    assert_eq!(result.stderr_json()["error"]["status"], 502);
+    server.abort();
+    Ok(())
+}

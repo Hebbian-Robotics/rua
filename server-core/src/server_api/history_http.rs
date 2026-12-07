@@ -72,6 +72,8 @@ async fn stream_history_changes(State(server): State<HistoryHttpState>) -> Respo
         .into_response()
 }
 
+const SEARCH_TEXT_LIMIT_BYTES: usize = 512;
+
 async fn search_history(
     State(server): State<HistoryHttpState>,
     Json(query): Json<HistoryQuery>,
@@ -80,11 +82,17 @@ async fn search_history(
         .task_id
         .as_deref()
         .is_some_and(|id| !valid_identifier(id))
-        || query.text.as_ref().is_some_and(|text| text.len() > 512)
+    {
+        return (StatusCode::BAD_REQUEST, "Invalid task identifier").into_response();
+    }
+    if query
+        .text
+        .as_ref()
+        .is_some_and(|text| text.len() > SEARCH_TEXT_LIMIT_BYTES)
     {
         return (
             StatusCode::BAD_REQUEST,
-            "Invalid task identifier or history search text",
+            "History search text is longer than 512 bytes (UTF-8)",
         )
             .into_response();
     }
@@ -150,5 +158,56 @@ async fn read_task_events(
             tracing::error!(%error, "Cannot read agent history");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+    use hebbian_contracts::HistoryQuery;
+
+    use super::*;
+
+    fn state() -> HistoryHttpState {
+        HistoryHttpState {
+            job_history: Arc::new(OnceLock::new()),
+            instance_id: String::new(),
+        }
+    }
+
+    async fn search(text: String) -> (StatusCode, String) {
+        let query = HistoryQuery {
+            text: Some(text),
+            ..HistoryQuery::default()
+        };
+        let response = search_history(State(state()), Json(query)).await;
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn search_text_of_512_ascii_bytes_passes_the_length_check() {
+        let (status, _) = search("a".repeat(512)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn search_text_of_512_multibyte_bytes_passes_the_length_check() {
+        let han = '\u{68c0}';
+        let text = format!("{}aa", han.to_string().repeat(170));
+        assert_eq!(text.len(), 512);
+        let (status, _) = search(text).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn search_text_of_513_bytes_is_refused_with_the_byte_limit() {
+        let han = '\u{68c0}';
+        let text = han.to_string().repeat(171);
+        assert_eq!(text.len(), 513);
+        let (status, body) = search(text).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, "History search text is longer than 512 bytes (UTF-8)");
     }
 }

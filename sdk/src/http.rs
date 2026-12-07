@@ -42,10 +42,11 @@ impl RuaClient {
         segments: &[&str],
         body: Option<&(impl Serialize + ?Sized)>,
     ) -> Result<Response> {
-        let request =
-            self.shared
-                .authentication
-                .request(&self.http, method, endpoint(base, segments)?);
+        let request = self
+            .shared
+            .authentication
+            .request(&self.http, method, endpoint(base, segments)?)
+            .await?;
         let request = match body {
             Some(body) => request.json(body),
             None => request,

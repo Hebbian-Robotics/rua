@@ -1,7 +1,9 @@
 mod camera_proxy;
 #[doc(hidden)]
 pub mod child_process_group;
+pub mod controller_bootstrap;
 pub mod controller_grpc;
+pub mod controller_pairing;
 pub mod controller_process;
 pub mod controller_supervisor;
 pub mod lease_routes;

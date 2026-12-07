@@ -4,6 +4,8 @@ package rua.controller.v1;
 
 service ControllerLink {
   rpc Attach(stream ControllerFrame) returns (stream ServerFrame);
+  rpc GetConfiguration(ConfigurationRequest) returns (ControllerConfiguration);
+  rpc RedeemPairingCode(PairingRequest) returns (PairingResponse);
 }
 
 // The authenticated stream carries one controller instance.
@@ -26,6 +28,7 @@ message ServerFrame {
 message Hello {
   bytes instance_id = 1;
   repeated string arms = 2;
+  bytes configuration_id = 3;
 }
 
 message Ready {}
@@ -46,4 +49,31 @@ message Feedback {
   string arm = 1;
   bytes payload = 2;
   optional double rest_gripper_angle = 3;
+}
+
+message ConfigurationRequest {}
+
+message ControllerConfiguration {
+  repeated AssignedArm arms = 1;
+  bytes configuration_id = 2;
+}
+
+message AssignedArm {
+  string name = 1;
+  bytes config_json = 2;
+  optional string usb_serial = 3;
+  repeated ModelAsset assets = 4;
+}
+
+message ModelAsset {
+  string path = 1;
+  bytes content = 2;
+}
+
+message PairingRequest {
+  string code = 1;
+}
+
+message PairingResponse {
+  string credential = 1;
 }

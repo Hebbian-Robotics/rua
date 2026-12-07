@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvError, Sender};
 
 use hebbian_contracts::{ArmRecord, CommandRecord, RejectionReason};
 
@@ -238,13 +238,7 @@ impl ServerSession {
             )
             | (PendingServerAnswerKind::CancelCommand(_), ControllerAnswer::CancelledCommand)
             | (_, ControllerAnswer::Refused { .. }) => {}
-            _ => {
-                waiter.answer.answer(ControllerAnswer::Refused {
-                    reason: RejectionReason::Malformed,
-                    detail: "Controller returned the wrong number of command records".into(),
-                });
-                return false;
-            }
+            _ => return false,
         }
         waiter.answer.answer(answer);
         true
@@ -258,15 +252,8 @@ impl ServerSession {
 
     pub fn disconnect(&mut self) {
         self.suspend();
-        if let Some(active) = self.active.take() {
-            for pending in active.pending.into_values() {
-                pending.answer.answer(ControllerAnswer::Refused {
-                    reason: RejectionReason::NotEnabled,
-                    detail: "The controller connection was lost; the command outcome is unknown"
-                        .into(),
-                });
-            }
-        }
+        // INVARIANT: Dropping in-flight reply senders leaves admission unknown.
+        self.active = None;
     }
 }
 
@@ -409,25 +396,18 @@ enum PendingLoopAnswerKind {
 }
 
 impl PendingLoopAnswer {
-    #[must_use]
-    pub fn wait(self) -> ControllerAnswer {
+    pub fn wait(self) -> Result<ControllerAnswer, RecvError> {
         fn convert<T>(
-            result: Result<Result<T, Rejection>, std::sync::mpsc::RecvError>,
+            result: Result<Result<T, Rejection>, RecvError>,
             accepted: impl FnOnce(T) -> ControllerAnswer,
-        ) -> ControllerAnswer {
-            match result {
-                Ok(Ok(value)) => accepted(value),
-                Ok(Err(rejection)) => ControllerAnswer::Refused {
+        ) -> Result<ControllerAnswer, RecvError> {
+            Ok(match result? {
+                Ok(value) => accepted(value),
+                Err(rejection) => ControllerAnswer::Refused {
                     reason: rejection.reason,
                     detail: rejection.detail,
                 },
-                Err(_) => ControllerAnswer::Refused {
-                    reason: RejectionReason::NotEnabled,
-                    detail:
-                        "The control loop stopped before answering; the command outcome is unknown"
-                            .into(),
-                },
-            }
+            })
         }
         match self.0 {
             PendingLoopAnswerKind::Readiness(receiver) => {
@@ -471,7 +451,7 @@ mod tests {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
         let mut core = ArmCore::new(crate::arm::Limits::from(&config), |_| {});
         apply_single_request(loop_inbox.next().unwrap(), &mut core);
-        server_answer.answer(loop_answer.wait());
+        server_answer.answer(loop_answer.wait().unwrap());
         assert_eq!(waiting.recv().unwrap().unwrap().label, "enable");
     }
 
@@ -565,7 +545,7 @@ mod tests {
         };
         let unsent = handle.submit_unawaited(Command::Disable, None).unwrap();
         session.disconnect();
-        assert!(sent.recv().unwrap().unwrap_err().detail.contains("unknown"));
+        assert!(sent.recv().is_err());
         assert!(
             unsent
                 .recv()
@@ -594,6 +574,26 @@ mod tests {
         ));
         assert!(next.try_recv().is_err());
         session.disconnect();
-        assert!(next.recv().unwrap().unwrap_err().detail.contains("unknown"));
+        assert!(next.recv().is_err());
+    }
+
+    #[test]
+    fn an_invalid_answer_does_not_record_a_refusal_for_an_in_flight_command() {
+        let (handle, inbox) = arm_channel();
+        let mut session =
+            ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
+        let instance = ControllerInstanceId([1; 16]);
+        session.activate(instance).unwrap();
+        let waiting = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let ControllerMessage::Request { request_id, .. } = session.next_message().unwrap() else {
+            panic!("expected a request");
+        };
+        assert!(!session.answer(
+            instance,
+            request_id,
+            ControllerAnswer::ControlHandoffReadiness(true),
+            |_, _| panic!("an invalid answer has no records"),
+        ));
+        assert!(waiting.recv().is_err());
     }
 }

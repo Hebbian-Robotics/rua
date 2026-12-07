@@ -2,6 +2,7 @@
     clippy::default_trait_access,
     clippy::doc_markdown,
     clippy::excessive_nesting,
+    clippy::too_many_lines,
     reason = "Tonic generates this module from the controller Protobuf schema."
 )]
 pub mod wire {
@@ -302,12 +303,16 @@ pub enum ControllerAssignment {
     Provisioned,
 }
 
+use crate::controller_bootstrap::{CONFIGURATION_LIMIT, PublishedConfiguration};
+
 pub struct ControllerIngress {
     credential: String,
     assignment: ControllerAssignment,
     arms: std::collections::BTreeSet<String>,
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
     attachment: Arc<Semaphore>,
+    configuration: Option<Arc<PublishedConfiguration>>,
+    pairing_code_file: Option<std::path::PathBuf>,
 }
 
 impl ControllerIngress {
@@ -325,9 +330,31 @@ impl ControllerIngress {
                 arms,
                 accepted: sender,
                 attachment: Arc::new(Semaphore::new(1)),
+                configuration: None,
+                pairing_code_file: None,
             },
             accepted,
         )
+    }
+    pub(crate) fn with_configuration(mut self, configuration: PublishedConfiguration) -> Self {
+        self.configuration = Some(Arc::new(configuration));
+        self
+    }
+
+    pub(crate) fn with_pairing_code_file(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.pairing_code_file = path;
+        self
+    }
+
+    fn authenticate(&self, metadata: &tonic::metadata::MetadataMap) -> Result<(), Status> {
+        let bearer = metadata
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        if bearer != Some(self.credential.as_str()) {
+            return Err(Status::unauthenticated("Invalid controller credential"));
+        }
+        Ok(())
     }
 }
 
@@ -335,18 +362,55 @@ impl ControllerIngress {
 impl ControllerLink for ControllerIngress {
     type AttachStream = ReceiverStream<Result<ServerFrame, Status>>;
 
+    async fn redeem_pairing_code(
+        &self,
+        request: Request<wire::PairingRequest>,
+    ) -> Result<Response<wire::PairingResponse>, Status> {
+        let path = self.pairing_code_file.clone().ok_or_else(|| {
+            Status::failed_precondition("Pairing is not configured for this controller group")
+        })?;
+        let code = uuid::Uuid::parse_str(&request.into_inner().code)
+            .map_err(|_| Status::unauthenticated("Invalid, expired, or used pairing code"))?;
+        let redeemed = tokio::task::spawn_blocking(move || crate::controller_pairing::redeem_code(&path, code))
+            .await
+            .map_err(|_| Status::internal("Pairing service stopped"))?
+            .map_err(|error| {
+                tracing::warn!(error = %format_args!("{error:#}"), "Cannot read controller pairing configuration");
+                Status::internal("Pairing service is unavailable")
+            })?;
+        if !redeemed {
+            return Err(Status::unauthenticated(
+                "Invalid, expired, or used pairing code",
+            ));
+        }
+        Ok(Response::new(wire::PairingResponse {
+            credential: self.credential.clone(),
+        }))
+    }
+
+    async fn get_configuration(
+        &self,
+        request: Request<wire::ConfigurationRequest>,
+    ) -> Result<Response<wire::ControllerConfiguration>, Status> {
+        self.authenticate(request.metadata())?;
+        let configuration = self.configuration.clone().ok_or_else(|| {
+            Status::failed_precondition("This listener does not provision controllers")
+        })?;
+        tokio::task::spawn_blocking(move || configuration.read())
+            .await
+            .map_err(|_| Status::internal("Controller configuration task stopped"))?
+            .map(Response::new)
+            .map_err(|error| {
+                tracing::warn!(error = %format_args!("{error:#}"), "Could not prepare controller configuration");
+                Status::failed_precondition("Assigned controller configuration is unavailable; check server logs")
+            })
+    }
+
     async fn attach(
         &self,
         request: Request<Streaming<ControllerFrame>>,
     ) -> Result<Response<Self::AttachStream>, Status> {
-        let bearer = request
-            .metadata()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "));
-        if bearer != Some(self.credential.as_str()) {
-            return Err(Status::unauthenticated("Invalid controller credential"));
-        }
+        self.authenticate(request.metadata())?;
         let mut incoming = request.into_inner();
         let hello = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming.message())
             .await
@@ -365,6 +429,15 @@ impl ControllerLink for ControllerIngress {
             ControllerAssignment::LocalLaunch(expected) => instance != expected,
             ControllerAssignment::Provisioned => false,
         };
+        if !hello.configuration_id.is_empty()
+            && !self.configuration.as_ref().is_some_and(|configuration| {
+                hello.configuration_id.as_slice() == configuration.id.as_bytes()
+            })
+        {
+            return Err(Status::aborted(
+                "Controller configuration changed; fetch the assigned configuration again",
+            ));
+        }
         if wrong_instance || !hello.arms.iter().eq(self.arms.iter()) {
             return Err(Status::permission_denied(
                 "Controller identity or arm assignment mismatch",
@@ -402,11 +475,52 @@ impl ControllerLink for ControllerIngress {
     }
 }
 
+fn authenticated_request<T>(message: T, credential: &str) -> anyhow::Result<Request<T>> {
+    let mut request = Request::new(message);
+    let mut authorization: tonic::metadata::MetadataValue<_> =
+        format!("Bearer {credential}").parse()?;
+    authorization.set_sensitive(true);
+    request
+        .metadata_mut()
+        .insert("authorization", authorization);
+    Ok(request)
+}
+
+pub async fn redeem_controller_pairing_code(
+    endpoint: tonic::transport::Endpoint,
+    code: uuid::Uuid,
+) -> anyhow::Result<uuid::Uuid> {
+    let mut client =
+        ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT)).await?;
+    let request = wire::PairingRequest {
+        code: code.to_string(),
+    };
+    let response =
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, client.redeem_pairing_code(request)).await??;
+    Ok(uuid::Uuid::parse_str(&response.into_inner().credential)?)
+}
+
+pub async fn fetch_controller_configuration(
+    endpoint: tonic::transport::Endpoint,
+    credential: &str,
+) -> anyhow::Result<wire::ControllerConfiguration> {
+    let mut client = ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT))
+        .await?
+        .max_decoding_message_size(CONFIGURATION_LIMIT);
+    let request = authenticated_request(wire::ConfigurationRequest {}, credential)?;
+    Ok(
+        tokio::time::timeout(Duration::from_secs(30), client.get_configuration(request))
+            .await??
+            .into_inner(),
+    )
+}
+
 pub async fn connect_controller(
     endpoint: tonic::transport::Endpoint,
     credential: &str,
     instance: ControllerInstanceId,
     arms: Vec<String>,
+    configuration_id: Option<uuid::Uuid>,
 ) -> anyhow::Result<GrpcConnection<ServerFrame, ControllerFrame>> {
     let endpoint = endpoint
         .connect_timeout(HANDSHAKE_TIMEOUT)
@@ -419,16 +533,12 @@ pub async fn connect_controller(
             message: Some(controller_frame::Message::Hello(wire::Hello {
                 instance_id: instance.0.to_vec(),
                 arms,
+                configuration_id: configuration_id
+                    .map_or_else(Vec::new, |id| id.as_bytes().to_vec()),
             })),
         })
         .await?;
-    let mut request = Request::new(ReceiverStream::new(frames));
-    let mut authorization: tonic::metadata::MetadataValue<_> =
-        format!("Bearer {credential}").parse()?;
-    authorization.set_sensitive(true);
-    request
-        .metadata_mut()
-        .insert("authorization", authorization);
+    let request = authenticated_request(ReceiverStream::new(frames), credential)?;
     let incoming = tokio::time::timeout(HANDSHAKE_TIMEOUT, client.attach(request))
         .await??
         .into_inner();
@@ -442,22 +552,75 @@ mod tests {
     use tonic::transport::{Endpoint, Server};
     use wire::controller_link_server::ControllerLinkServer;
 
+    fn test_configuration(
+        arm: &str,
+        directory: &std::path::Path,
+    ) -> anyhow::Result<PublishedConfiguration> {
+        use hebbian_rua_core::profile::{
+            JointLimitSource, controller_config_input, load_robot_profile,
+        };
+        let profiles = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../profiles");
+        let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
+        let config = controller_config_input(&profile, arm, JointLimitSource::Urdf, directory)?;
+        let config_path = directory.join("arm.json");
+        std::fs::write(&config_path, serde_json::to_vec(&config)?)?;
+        Ok(PublishedConfiguration {
+            arms: vec![(arm.to_owned(), config_path)],
+            usb_serials: std::collections::BTreeMap::new(),
+            id: uuid::Uuid::new_v4(),
+        })
+    }
+
+    async fn assert_assigned_configuration(
+        endpoint: &Endpoint,
+        credential: &str,
+        arm: &str,
+        configuration_id: uuid::Uuid,
+    ) -> anyhow::Result<()> {
+        let refusal = fetch_controller_configuration(endpoint.clone(), "other credential").await;
+        assert_eq!(
+            refusal
+                .err()
+                .and_then(|error| error.downcast::<Status>().ok())
+                .map(|status| status.code()),
+            Some(tonic::Code::Unauthenticated),
+        );
+        let assigned = fetch_controller_configuration(endpoint.clone(), credential).await?;
+        assert_eq!(assigned.configuration_id, configuration_id.as_bytes());
+        assert_eq!(assigned.arms.len(), 1);
+        assert_eq!(assigned.arms[0].name, arm);
+        let packaged: hebbian_rua_core::config::ControllerConfigInput =
+            serde_json::from_slice(&assigned.arms[0].config_json)?;
+        assert_eq!(packaged.urdf, "model.urdf");
+        assert!(assigned.arms[0].assets.iter().any(|asset| {
+            std::path::Path::new(&asset.path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
+        }));
+        Ok(())
+    }
+
     #[tokio::test]
-    async fn a_station_only_accepts_its_assigned_controller() -> anyhow::Result<()> {
+    async fn a_listener_only_accepts_its_assigned_controller() -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
         let arm = String::from("arm");
         let credential = uuid::Uuid::new_v4().to_string();
+        let temporary = tempfile::tempdir()?;
+        let configuration = test_configuration(&arm, temporary.path())?;
+        let configuration_id = configuration.id;
         let (ingress, accepted) = ControllerIngress::new(
             credential.clone(),
             ControllerAssignment::Provisioned,
             [arm.clone()].into(),
         );
+        let ingress = ingress.with_configuration(configuration);
         let listener_task = tokio::spawn(
             Server::builder()
                 .add_service(ControllerLinkServer::new(ingress))
                 .serve_with_incoming(TcpListenerStream::new(listener)),
         );
+        assert_assigned_configuration(&endpoint, &credential, &arm, configuration_id).await?;
         let instance = ControllerInstanceId([1; 16]);
         let cases = [
             (
@@ -473,7 +636,7 @@ mod tests {
         ];
         for (credential, arm, expected) in cases {
             let refused =
-                connect_controller(endpoint.clone(), credential, instance, vec![arm]).await;
+                connect_controller(endpoint.clone(), credential, instance, vec![arm], None).await;
             assert_eq!(
                 refused
                     .err()
@@ -486,8 +649,29 @@ mod tests {
                 Err(std::sync::mpsc::TryRecvError::Empty)
             ));
         }
-        let controller =
-            connect_controller(endpoint.clone(), &credential, instance, vec![arm.clone()]).await?;
+        let stale = connect_controller(
+            endpoint.clone(),
+            &credential,
+            instance,
+            vec![arm.clone()],
+            Some(uuid::Uuid::new_v4()),
+        )
+        .await;
+        assert_eq!(
+            stale
+                .err()
+                .and_then(|error| error.downcast::<Status>().ok())
+                .map(|status| status.code()),
+            Some(tonic::Code::Aborted),
+        );
+        let controller = connect_controller(
+            endpoint.clone(),
+            &credential,
+            instance,
+            vec![arm.clone()],
+            Some(configuration_id),
+        )
+        .await?;
         let session = accepted.try_recv()?;
         assert_eq!(session.instance(), instance);
 
@@ -497,6 +681,7 @@ mod tests {
             &credential,
             replacement,
             vec![arm.clone()],
+            None,
         )
         .await;
         assert_eq!(
@@ -510,7 +695,7 @@ mod tests {
         drop(session);
         drop(controller);
         let _replacement =
-            connect_controller(endpoint, &credential, replacement, vec![arm]).await?;
+            connect_controller(endpoint, &credential, replacement, vec![arm], None).await?;
         assert_eq!(accepted.try_recv()?.instance(), replacement);
         listener_task.abort();
         Ok(())

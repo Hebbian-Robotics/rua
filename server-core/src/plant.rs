@@ -195,6 +195,54 @@ pub trait Plant {
     }
 }
 
+/// Feedback source for a backend that never writes actuator commands.
+pub trait ObservationSource {
+    fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()>;
+}
+
+pub struct ObservationOnlyPlant {
+    source: Box<dyn ObservationSource>,
+}
+
+impl ObservationOnlyPlant {
+    #[must_use]
+    pub fn new(source: Box<dyn ObservationSource>) -> Self {
+        Self { source }
+    }
+}
+
+impl Plant for ObservationOnlyPlant {
+    fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
+        self.source.read_feedback_into(feedback)
+    }
+
+    fn command(
+        &mut self,
+        _permit: &PlantWritePermit,
+        _positions: &[f64],
+        _seconds: f64,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("This arm is observation-only")
+    }
+
+    fn command_gripper(&mut self, _permit: &PlantWritePermit, _angle: f64) -> anyhow::Result<()> {
+        anyhow::bail!("This arm is observation-only")
+    }
+
+    fn preflight(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn enable(&mut self, _permit: &PlantWritePermit) -> anyhow::Result<()> {
+        anyhow::bail!("This arm is observation-only")
+    }
+
+    // ROBOT-SAFETY: The controller has no actuator write path for an observation source.
+    fn release(&mut self, _permit: &PlantWritePermit) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
 impl<P: Plant + ?Sized> Plant for Box<P> {
     fn observe_recovery(&mut self) -> anyhow::Result<RecoveryObservation> {
         (**self).observe_recovery()

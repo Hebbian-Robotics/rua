@@ -250,6 +250,9 @@ A stopped result carries `phase.failure` with a source step and a typed `stage`:
 and known admission refusals preserve the server rejection reason.
 `admission_unknown` means the controller may have acted without returning its
 receipts. Continuation treats that step as attempted and will not repeat it.
+After a controller disconnects, the server refuses steps still queued for
+transmission and reports steps handed to the connection without a valid reply
+as `admission_unknown`.
 Structural compilation rejection remains separate in compilation diagnostics.
 
 The inspection object is also the portable compilation export. Save its JSON

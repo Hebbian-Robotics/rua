@@ -12,7 +12,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 
 use hebbian_rua_core::server_api::DiscardTelemetry;
-use hebbian_rua_core::server_api::HttpServer;
+use hebbian_rua_core::server_api::{HttpListener, HttpScope, HttpServer};
 
 fn get(address: SocketAddr, path: &str) -> (u16, Vec<u8>) {
     let mut stream = TcpStream::connect(address).unwrap();
@@ -142,6 +142,57 @@ fn same_named_traces_have_distinct_download_ids_across_restarts() {
         assert_eq!(get(address, unknown).0, 404, "{unknown}");
     }
     restarted.close();
+}
+
+#[test]
+fn scopes_on_the_same_listener_have_independent_instances_and_traces() {
+    let directory = tempfile::tempdir().unwrap();
+    let left_directory = directory.path().join("left");
+    let right_directory = directory.path().join("right");
+    for directory in [&left_directory, &right_directory] {
+        std::fs::create_dir(directory).unwrap();
+        std::fs::write(directory.join("controller-trace.jsonl"), "{\"cycle\":1}\n").unwrap();
+    }
+    let (listener, ()) = HttpListener::start("127.0.0.1:0", |runtime, _| {
+        let scope = |trace_directory| {
+            HttpScope::new(
+                runtime,
+                vec![trace_directory],
+                Arc::new(DiscardTelemetry),
+                Arc::default(),
+            )
+            .routes()
+        };
+        Ok((
+            axum::Router::new()
+                .nest("/left", scope(left_directory))
+                .nest("/right", scope(right_directory)),
+            (),
+        ))
+    })
+    .unwrap();
+    let address = listener.local_address();
+    let (left_status, left_instance) = get(address, "/left/instance");
+    let (right_status, right_instance) = get(address, "/right/instance");
+    assert_eq!((left_status, right_status), (200, 200));
+    assert_ne!(left_instance, right_instance);
+    assert_eq!(get(address, "/instance").0, 404);
+
+    let (status, body) = get(address, "/left/traces");
+    assert_eq!(status, 200);
+    let left_traces: Vec<hebbian_contracts::TraceFile> = serde_json::from_slice(&body).unwrap();
+    let [left_trace] = left_traces.as_slice() else {
+        panic!("expected exactly one trace for the left scope");
+    };
+    assert_eq!(
+        get(address, &format!("/left/traces/{}", left_trace.id)).0,
+        200
+    );
+    assert_eq!(
+        get(address, &format!("/right/traces/{}", left_trace.id)).0,
+        404
+    );
+    listener.close();
 }
 
 #[test]

@@ -437,7 +437,6 @@ impl RecordingManager {
             };
             url.set_scheme(scheme)
                 .map_err(|()| "invalid server URL".to_owned())?;
-            url.set_path("/");
             url.set_query(None);
             url.set_fragment(None);
             Ok(url)

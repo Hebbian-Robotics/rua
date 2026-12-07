@@ -27,6 +27,7 @@ pub(crate) fn find_media(explicit: Option<PathBuf>) -> PathBuf {
         return path;
     }
     let beside = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
         .ok()
         .and_then(|executable| executable.parent().map(|directory| directory.join(PROGRAM)))
         .filter(|path| path.is_file());

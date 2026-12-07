@@ -1,5 +1,7 @@
 mod commands;
+mod companion;
 mod controller_backend;
+mod controller_connection;
 mod controller_setup;
 mod media;
 mod run;
@@ -27,24 +29,19 @@ fn main() -> anyhow::Result<()> {
         .with_ansi(false)
         .init();
     match Arguments::parse().command {
+        Command::Client { arguments } => companion::run_client("rua client", &arguments),
+        Command::Auth { arguments } => companion::run_client("rua auth", &arguments),
+        Command::Arms { arguments } => companion::run_client("rua arms", &arguments),
+        Command::So101 { arguments } => companion::run_so101(&arguments),
         Command::Serve { arguments, web } => serve::serve(*arguments, web.settings()),
-        Command::Controller {
-            arms,
-            server_endpoint,
-            server_pid,
-            instance,
-            socket_directory,
-            plant_lag_seconds,
-            hardware,
-        } => run::run_configured(
-            &run::load_arms(&arms)?,
-            &server_endpoint,
-            server_pid,
-            instance,
-            socket_directory,
-            plant_lag_seconds,
-            hardware,
-        ),
+        Command::Controller(arguments) => controller_connection::run_controller(arguments),
+        Command::PairingCode { file } => {
+            println!(
+                "{}",
+                hebbian_rua_server::controller_pairing::issue_code(&file)?
+            );
+            Ok(())
+        }
         Command::So101Discover {
             so101_config_directory,
         } => so101::print_discovered(so101_config_directory.as_deref()),

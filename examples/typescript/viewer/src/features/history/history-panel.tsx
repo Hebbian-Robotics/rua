@@ -12,6 +12,10 @@ import {
   HistoryJob,
   TimelineJob,
 } from "./history-entries.js";
+import {
+  HISTORY_SEARCH_TEXT_LIMIT_BYTES,
+  isHistorySearchTextTooLong,
+} from "./history-search-limit.js";
 import "./history.css";
 
 type HistoryQuery = Partial<ApiSchemas["HistoryQuery"]>;
@@ -74,6 +78,7 @@ export function HistoryPanel() {
 function HistoryBrowser({ open }: { open: boolean }) {
   const [filters, setFilters] = useState<HistoryQuery>({});
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [searchTextError, setSearchTextError] = useState<string>();
   const matches = useQuery({
     queryKey: ["history", "search", filters],
     queryFn: ({ signal }) => searchHistory(filters, signal),
@@ -113,8 +118,16 @@ function HistoryBrowser({ open }: { open: boolean }) {
           event.preventDefault();
           const fields = new FormData(event.currentTarget);
           const operator = fields.get("operator");
+          const text = String(fields.get("text") ?? "").trim() || undefined;
+          if (text !== undefined && isHistorySearchTextTooLong(text)) {
+            setSearchTextError(
+              `History search text is longer than ${HISTORY_SEARCH_TEXT_LIMIT_BYTES} bytes (UTF-8)`,
+            );
+            return;
+          }
+          setSearchTextError(undefined);
           setFilters({
-            text: String(fields.get("text") ?? "").trim() || undefined,
+            text,
             model: String(fields.get("model") ?? "").trim() || undefined,
             operator:
               operator === "agent" || operator === "manual"
@@ -128,6 +141,7 @@ function HistoryBrowser({ open }: { open: boolean }) {
         <div>
           <label htmlFor="history-text">Search text</label>
           <input id="history-text" name="text" type="search" maxLength={512} />
+          {searchTextError && <p role="alert">{searchTextError}</p>}
         </div>
         <div>
           <label htmlFor="history-model">Model</label>

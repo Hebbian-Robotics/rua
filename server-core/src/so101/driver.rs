@@ -178,7 +178,24 @@ pub fn open_hardware_plant(
     config: &ControllerConfig,
     config_path: &Path,
 ) -> anyhow::Result<HardwarePlant> {
-    let servos = open_servos(config)?;
+    let servos = open_servos(config).map_err(|error| {
+        let unavailable_port = error
+            .downcast_ref::<serialport::Error>()
+            .is_some_and(|error| {
+                matches!(
+                    error.kind(),
+                    serialport::ErrorKind::Io(
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::TimedOut
+                    )
+                )
+            });
+        if unavailable_port || guard::serial_bus_may_be_busy(&error) {
+            let message = error.to_string();
+            error.context(CommunicationFailure(message))
+        } else {
+            error
+        }
+    })?;
     let guard_config_path = config.guard.as_ref().map(|_| config_path);
     Ok(GuardedPlant::new(servos, guard_config_path))
 }
@@ -342,6 +359,39 @@ mod tests {
             (confirmation.temperature_celsius, confirmation.voltage_volts),
             (70.0, 10.0)
         );
+    }
+
+    #[test]
+    fn a_disappearing_startup_port_is_a_communication_failure() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut config = feetech_config_json();
+        config["feetech"]["port"] = serde_json::json!(directory.path().join("missing-tty"));
+        let config = ControllerConfig::parse(&config.to_string())?;
+        let failure = open_hardware_plant(&config, Path::new("unused-config.json"))
+            .err()
+            .context("Opening a missing serial port should fail")?;
+        assert!(failure.is::<CommunicationFailure>(), "{failure:#}");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_startup_bus_that_opens_but_has_no_motor_replies_can_retry() -> anyhow::Result<()> {
+        use serialport::SerialPort;
+
+        let (_silent_motor_bus, adapter) = serialport::TTYPort::pair()?;
+        let path = adapter.name().context("Missing pseudo-terminal path")?;
+        drop(adapter);
+        let mut config = feetech_config_json();
+        config["feetech"]["port"] = serde_json::json!(path);
+        let config = ControllerConfig::parse(&config.to_string())?;
+        let mut hardware = open_hardware_plant(&config, Path::new("unused-config.json"))?;
+        let failure = hardware
+            .preflight()
+            .err()
+            .context("Expected a motor timeout")?;
+        assert!(failure.is::<CommunicationFailure>(), "{failure:#}");
+        Ok(())
     }
 
     #[test]

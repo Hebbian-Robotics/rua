@@ -19,6 +19,13 @@ use crate::{
     Waypoint,
 };
 
+/// A one-time code for enrolling a controller.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ControllerPairingCode {
+    #[schemars(extend("format" = "uuid"))]
+    pub code: String,
+}
+
 /// A command for one arm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

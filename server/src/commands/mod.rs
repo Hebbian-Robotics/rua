@@ -2,6 +2,7 @@
 mod serve;
 pub(crate) use serve::ServeArguments;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -9,7 +10,11 @@ use clap::{Parser, Subcommand};
 use crate::so101::SelectionArguments;
 
 #[derive(Parser)]
-#[command(about = "Run an SO-101 server for robot-use clients", version)]
+#[command(
+    name = "rua",
+    about = "Set up, run, and operate a robot with RUA",
+    version
+)]
 pub(crate) struct Arguments {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -17,9 +22,31 @@ pub(crate) struct Arguments {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Serve the server for a robot profile: build each arm's config, drive its
-    /// servos, an external simulator or the no-physics stand-in, and serve the HTTP API,
-    /// recordings and lease routes.
+    /// Send commands to a running RUA server.
+    #[command(disable_help_flag = true)]
+    Client {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
+    /// Sign in to RUA Cloud.
+    #[command(disable_help_flag = true)]
+    Auth {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
+    /// List arms assigned to a hosted workspace.
+    #[command(disable_help_flag = true)]
+    Arms {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
+    /// Configure and calibrate an SO-101.
+    #[command(disable_help_flag = true)]
+    So101 {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
+    /// Run the RUA server and start its local controllers.
     Serve {
         #[command(flatten)]
         arguments: Box<serve::ServeArguments>,
@@ -27,22 +54,12 @@ pub(crate) enum Command {
         web: WebArguments,
     },
     /// Run the motor controller and attach it to a RUA server.
-    Controller {
-        #[arg(long = "arm", required = true, value_parser = parse_arm)]
-        arms: Vec<(String, PathBuf)>,
+    Controller(ControllerArguments),
+    /// Issue a one-time code for a remote controller group.
+    PairingCode {
+        /// The `pairing_code_file` configured for the controller group.
         #[arg(long)]
-        server_endpoint: String,
-        #[arg(long)]
-        server_pid: Option<u32>,
-        #[arg(long)]
-        instance: Option<uuid::Uuid>,
-        #[arg(long)]
-        socket_directory: Option<PathBuf>,
-        #[arg(long, default_value_t = crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS)]
-        plant_lag_seconds: f64,
-        #[arg(long)]
-        /// Open each configured hardware backend instead of the no-physics stand-in.
-        hardware: bool,
+        file: PathBuf,
     },
     /// List USB adapter serials and their SO-101 config registry matches.
     /// Reads USB metadata only; never opens serial devices or changes torque.
@@ -97,6 +114,7 @@ pub(crate) enum Command {
         trace: PathBuf,
     },
     /// Internal watchdog for an enabled arm. The controller sends heartbeats on stdin.
+    #[command(hide = true)]
     Guard {
         #[arg(long)]
         config: PathBuf,
@@ -104,6 +122,7 @@ pub(crate) enum Command {
         controller_pid: u32,
     },
     /// Write the server's `OpenAPI` document to stdout, or the simulator socket schema.
+    #[command(hide = true)]
     Schema {
         #[arg(long, conflicts_with = "openapi")]
         sim_plant: bool,
@@ -208,4 +227,32 @@ fn parse_arm(text: &str) -> Result<(String, PathBuf), String> {
         }
         _ => Err("expected NAME=CONFIG.json".to_owned()),
     }
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ControllerArguments {
+    /// Use a local arm configuration. With no arm arguments, fetch the assigned configuration over HTTPS.
+    #[arg(long = "arm", value_parser = parse_arm)]
+    pub(crate) arms: Vec<(String, PathBuf)>,
+    #[arg(long)]
+    pub(crate) server_endpoint: Option<String>,
+    /// Redeem a one-time pairing code and remember this controller group.
+    #[arg(long, requires = "server_endpoint", conflicts_with_all = ["arms", "server_pid", "instance"])]
+    pub(crate) pair: bool,
+    /// Read or save the controller connection at this path.
+    #[arg(long)]
+    pub(crate) connection_file: Option<PathBuf>,
+    #[arg(long, hide = true, requires = "connection_file", conflicts_with_all = ["arms", "pair", "server_endpoint", "server_pid", "instance"])]
+    pub(crate) managed_child: bool,
+    #[arg(long)]
+    pub(crate) server_pid: Option<u32>,
+    #[arg(long)]
+    pub(crate) instance: Option<uuid::Uuid>,
+    #[arg(long)]
+    pub(crate) socket_directory: Option<PathBuf>,
+    #[arg(long, default_value_t = crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS)]
+    pub(crate) plant_lag_seconds: f64,
+    #[arg(long)]
+    /// Open each configured hardware backend instead of the no-physics stand-in.
+    pub(crate) hardware: bool,
 }

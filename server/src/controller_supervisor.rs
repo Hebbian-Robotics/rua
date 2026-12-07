@@ -21,6 +21,7 @@ use hebbian_rua_core::lease::Lease;
 
 use hebbian_contracts::{ControllerStatus, ReconnectRequest};
 
+use crate::controller_pairing::PairingIssuer;
 use crate::controller_process::{ControllerLaunch, ControllerProcess, PlantSelection};
 use crate::recording::RecordingManager;
 
@@ -159,6 +160,7 @@ impl ControllerPhase {
 #[derive(Clone)]
 pub struct ControllerSupervisor {
     group: Option<Arc<str>>,
+    pairing_issuer: Option<PairingIssuer>,
     phase: Arc<Mutex<ControllerPhase>>,
     wake_worker: mpsc::Sender<()>,
     recording: Arc<Mutex<Option<RecordingManager>>>,
@@ -170,6 +172,7 @@ impl ControllerSupervisor {
         let (wake_worker, _receiver) = mpsc::channel();
         Self {
             group: None,
+            pairing_issuer: None,
             phase: Arc::new(Mutex::new(ControllerPhase::Unmanaged)),
             wake_worker,
             recording: Arc::new(Mutex::new(None)),
@@ -256,6 +259,7 @@ pub fn start(
     let (wake_worker, wakeups) = mpsc::channel();
     let supervisor = ControllerSupervisor {
         group: Some(group),
+        pairing_issuer: None,
         phase: Arc::new(Mutex::new(ControllerPhase::Starting)),
         wake_worker,
         recording: Arc::new(Mutex::new(None)),
@@ -283,11 +287,15 @@ pub struct RemoteControllerListener {
     pub address: std::net::SocketAddr,
     pub credential: uuid::Uuid,
     pub identity: tonic::transport::Identity,
+    pub usb_serials: BTreeMap<String, String>,
+    pub pairing_code_file: Option<std::path::PathBuf>,
+    pub pairing_issuer: Option<PairingIssuer>,
 }
 
 pub fn start_remote(
     group: Arc<str>,
     configuration: RemoteControllerListener,
+    arms: Vec<(String, std::path::PathBuf)>,
     mut session: ServerSession,
     links: BTreeMap<String, Arc<Link>>,
     lease: Arc<Lease>,
@@ -314,11 +322,19 @@ pub fn start_remote(
         ControllerAssignment::Provisioned,
         links.keys().cloned().collect(),
     );
+    let ingress = ingress
+        .with_pairing_code_file(configuration.pairing_code_file)
+        .with_configuration(crate::controller_bootstrap::PublishedConfiguration {
+            arms,
+            usb_serials: configuration.usb_serials,
+            id: uuid::Uuid::new_v4(),
+        });
     let mut server =
         Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
     let (wake_worker, _) = mpsc::channel();
     let supervisor = ControllerSupervisor {
         group: Some(group),
+        pairing_issuer: configuration.pairing_issuer,
         phase: Arc::new(Mutex::new(ControllerPhase::AwaitingRemote {
             reason: "Waiting for the assigned controller".into(),
         })),
@@ -333,7 +349,11 @@ pub fn start_remote(
     let thread = thread::spawn(move || {
         let listener = runtime.spawn(async move {
             if let Err(error) = server
-                .add_service(ControllerLinkServer::new(ingress))
+                .add_service(
+                    ControllerLinkServer::new(ingress).max_encoding_message_size(
+                        crate::controller_bootstrap::CONFIGURATION_LIMIT,
+                    ),
+                )
                 .serve_with_incoming(TcpListenerStream::new(listener))
                 .await
             {
@@ -568,6 +588,18 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         refusal(StatusCode::NOT_FOUND, "Unknown controller group")
     }
 
+    async fn issue_group_pairing_code(
+        State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
+        Path(group): Path<String>,
+        headers: axum::http::HeaderMap,
+    ) -> Result<axum::response::Response, crate::lease_routes::Refusal> {
+        let issuer = supervisors
+            .get(&group)
+            .and_then(|supervisor| supervisor.pairing_issuer.as_ref())
+            .ok_or_else(unknown_controller_group)?;
+        issuer.issue(&headers).await
+    }
+
     async fn reconnect_group(
         State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
         Path(group): Path<String>,
@@ -592,12 +624,110 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         .route("/controllers", get(statuses))
         .route("/controllers/{group}", get(group_status))
         .route("/controllers/{group}/reconnect", post(reconnect_group))
+        .route(
+            "/controllers/{group}/pairing-code",
+            post(issue_group_pairing_code),
+        )
         .with_state(supervisors)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairing_codes_require_the_assigned_group_issuer_and_redeem_once() -> anyhow::Result<()> {
+        use hebbian_rua_core::server_api::{DiscardTelemetry, HttpServer};
+        use reqwest::StatusCode;
+
+        let directory = tempfile::tempdir()?;
+        let left_code_file = directory.path().join("left.pairing");
+        let right_code_file = directory.path().join("right.pairing");
+        let left_credential = uuid::Uuid::new_v4();
+        let right_credential = uuid::Uuid::new_v4();
+        let supervisor = |path, credential| {
+            let mut supervisor = ControllerSupervisor::unmanaged();
+            supervisor.pairing_issuer = Some(PairingIssuer::new(path, credential));
+            supervisor
+        };
+        let groups = BTreeMap::from([
+            (
+                "left".to_owned(),
+                supervisor(left_code_file.clone(), left_credential),
+            ),
+            (
+                "right".to_owned(),
+                supervisor(right_code_file.clone(), right_credential),
+            ),
+            ("local".to_owned(), ControllerSupervisor::unmanaged()),
+        ]);
+        let server = HttpServer::start(
+            "127.0.0.1:0",
+            vec![],
+            Arc::new(DiscardTelemetry),
+            Arc::default(),
+            |_, _| Ok(group_router(groups)),
+        )?;
+        let address = server.local_address();
+        let code = server.runtime_handle().block_on(async {
+            let client = reqwest::Client::new();
+            let request =
+                |group| client.post(format!("http://{address}/controllers/{group}/pairing-code"));
+            assert_eq!(
+                request("left").send().await?.status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                request("left")
+                    .bearer_auth(uuid::Uuid::new_v4())
+                    .send()
+                    .await?
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                request("left")
+                    .bearer_auth(right_credential)
+                    .send()
+                    .await?
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                request("local")
+                    .bearer_auth(left_credential)
+                    .send()
+                    .await?
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            assert!(!left_code_file.exists());
+            let response = request("left")
+                .bearer_auth(left_credential)
+                .send()
+                .await?
+                .error_for_status()?;
+            assert_eq!(response.headers()["Cache-Control"], "no-store");
+            Ok::<_, reqwest::Error>(
+                response
+                    .json::<hebbian_contracts::ControllerPairingCode>()
+                    .await?
+                    .code,
+            )
+        })?;
+        let code = uuid::Uuid::parse_str(&code)?;
+        assert!(!right_code_file.exists());
+        assert!(crate::controller_pairing::redeem_code(
+            &left_code_file,
+            code
+        )?);
+        assert!(!crate::controller_pairing::redeem_code(
+            &left_code_file,
+            code
+        )?);
+        server.close();
+        Ok(())
+    }
 
     #[test]
     fn reconnect_requires_both_an_operator_request_and_guard_release() {

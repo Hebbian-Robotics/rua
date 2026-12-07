@@ -317,7 +317,7 @@ pub fn serve_server_connection(
                     }) {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
-                            "Controller answered an unknown request",
+                            "Controller returned an unexpected reply",
                         ));
                     }
                 }
@@ -579,14 +579,18 @@ pub fn serve_controller(
         let socket = socket.duplicate()?;
         let stopped = Arc::clone(&stopped);
         thread::spawn(move || {
-            let answer = answer.map_or_else(
-                |refused| refused,
-                crate::controller_bridge::PendingLoopAnswer::wait,
-            );
-            if outbound
-                .send(ControllerMessage::Answer { request_id, answer })
-                .is_err()
+            let sent = match answer
+                .map_or_else(Ok, crate::controller_bridge::PendingLoopAnswer::wait)
             {
+                Ok(answer) => outbound
+                    .send(ControllerMessage::Answer { request_id, answer })
+                    .is_ok(),
+                Err(error) => {
+                    tracing::error!(%error, "The control loop dropped a request without answering");
+                    false
+                }
+            };
+            if !sent {
                 close_connection(&socket, &stopped);
             }
             inflight.fetch_sub(1, Ordering::AcqRel);
@@ -717,6 +721,65 @@ mod tests {
         Arc::try_unwrap(link).ok().unwrap().close();
     }
 
+    #[test]
+    fn a_lost_loop_reply_closes_the_connection_without_sending_a_refusal() {
+        let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
+        let (link, endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+        let link = Arc::new(link);
+        let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
+        let (server_socket, controller_socket) = UnixStream::pair().unwrap();
+        server_socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let instance = ControllerInstanceId([8; 16]);
+        let service = thread::spawn(move || {
+            serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
+        });
+        let publishing = Arc::new(AtomicBool::new(false));
+        let publisher = publish_disabled_feedback(Arc::clone(&link), Arc::clone(&publishing));
+        let mut server = ControllerTransport::new(server_socket, instance);
+        assert!(matches!(
+            server.receive().unwrap(),
+            ControllerMessage::Ready
+        ));
+        publishing.store(true, Ordering::Release);
+        publisher.join().unwrap();
+
+        server
+            .send(ControllerMessage::Request {
+                request_id: ControllerRequestId(0),
+                arm: "arm".into(),
+                request: ControllerRequest::Submit {
+                    command: Command::Enable,
+                    trace_context: None,
+                },
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(request) = endpoint.inbox.next() {
+                drop(request);
+                break;
+            }
+            assert!(Instant::now() < deadline, "the request reached the loop");
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        let received = loop {
+            match server.receive() {
+                Ok(ControllerMessage::Event(_)) => {}
+                outcome => break outcome,
+            }
+        };
+        drop(server);
+        assert!(service.join().unwrap().is_err());
+        assert!(
+            received.as_ref().is_err_and(controller_connection_closed),
+            "{received:?}"
+        );
+        Arc::try_unwrap(link).ok().unwrap().close();
+    }
+
     fn assert_saved_jaw_feedback_reaches_server(controller_link: &Link, server_link: &Link) {
         let mut holding_sample = hebbian_contracts::Sample::blank();
         holding_sample.mode = hebbian_contracts::ArmMode::Holding;
@@ -730,7 +793,7 @@ mod tests {
         let feedback_deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let sample = server_handle
-                .wait_for_sample(Duration::from_millis(10))
+                .wait_for_fresh_sample(Duration::from_millis(10))
                 .unwrap();
             if sample.mode == hebbian_contracts::ArmMode::Holding {
                 assert_eq!(sample.rest_gripper_angle, Some(0.4));
@@ -820,7 +883,7 @@ mod tests {
         publisher.join().unwrap();
         let mut core = ArmCore::new(crate::arm::Limits::from(&config), |_| {});
         apply_single_request(admitted, &mut core);
-        let ControllerAnswer::Submitted(record) = pending.wait() else {
+        let ControllerAnswer::Submitted(record) = pending.wait().unwrap() else {
             panic!("command was not accepted")
         };
         let command_id = record.command_id.clone();

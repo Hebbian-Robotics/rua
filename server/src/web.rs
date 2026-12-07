@@ -55,6 +55,7 @@ pub struct WebSettings {
     pub media_status: crate::media_status::MediaStatus,
 }
 
+#[derive(Clone)]
 pub enum MediaCapabilities {
     LocalOnly,
     LiveKit {
@@ -155,15 +156,15 @@ pub struct Mounted {
 }
 
 impl Mounted {
-    pub fn attach_job_cameras(&self, server: &hebbian_rua_core::server_api::HttpServer) {
+    pub fn attach_job_cameras(&self, scope: &hebbian_rua_core::server_api::HttpScope) {
         if let Some(proxy) = &self.camera_proxy {
             let inventory_proxy = Arc::clone(proxy);
-            server.attach_camera_inventory(Arc::new(move || {
+            scope.attach_camera_inventory(Arc::new(move || {
                 let proxy = Arc::clone(&inventory_proxy);
                 Box::pin(async move { proxy.inventory().await })
             }));
             let proxy = Arc::clone(proxy);
-            server.attach_job_cameras(Arc::new(move |name, maximum_bytes| {
+            scope.attach_job_cameras(Arc::new(move |name, maximum_bytes| {
                 let proxy = Arc::clone(&proxy);
                 Box::pin(async move {
                     proxy
@@ -214,6 +215,22 @@ pub fn mount(
     capabilities: MediaCapabilities,
     controller_available: impl Fn() -> bool + Send + Sync + 'static,
 ) -> (Router, Mounted) {
+    mount_at_url(
+        runtime,
+        local_http_url(address),
+        settings,
+        capabilities,
+        controller_available,
+    )
+}
+
+pub fn mount_at_url(
+    runtime: &tokio::runtime::Handle,
+    server_url: String,
+    settings: WebSettings,
+    capabilities: MediaCapabilities,
+    controller_available: impl Fn() -> bool + Send + Sync + 'static,
+) -> (Router, Mounted) {
     let room = settings.room.unwrap_or_else(new_room_name);
     let recording_library =
         recordings::RecordingLibrary::new(settings.recordings_directory.clone());
@@ -230,7 +247,6 @@ pub fn mount(
         _ => None,
     };
     let recording_enabled = recording.is_some();
-    let server_url = local_http_url(address);
     let media_connect_address = settings.media_address.map(connectable_local_address);
     // WHY: The manager spawns its recording announcer, so it needs the server's runtime.
     let _runtime = runtime.enter();
