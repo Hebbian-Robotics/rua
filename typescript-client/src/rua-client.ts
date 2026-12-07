@@ -1393,7 +1393,10 @@ export function createRuaClient(
           ),
         cancel: () =>
           runServerEffect(
-            api.cancelInstanceJobRun(server_instance_id, executionId),
+            ignoreHttpStatus(
+              api.cancelInstanceJobRun(server_instance_id, executionId),
+              404,
+            ),
             requestSignal(),
           ),
       } satisfies JobRunHandle;

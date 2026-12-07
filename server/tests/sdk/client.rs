@@ -848,6 +848,18 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     Ok(())
 }
 
+async fn completed_instance_job(
+    client: &RuaClient,
+    instance_id: &str,
+    job_id: &str,
+) -> Result<hebbian_rua::contracts::JobRun, Box<dyn std::error::Error>> {
+    Ok(
+        within(client.wait_instance_job_run_completion(instance_id, job_id))
+            .await??
+            .ok_or("compiled execution did not finish")?,
+    )
+}
+
 async fn assert_job_cancel_rejects_stale_instance(client: &RuaClient, job_run_id: &str) {
     let stale_instance = uuid::Uuid::new_v4().to_string();
     assert!(matches!(
@@ -918,9 +930,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     assert_eq!(first_id, submission.request_id);
     assert_eq!(first_id, retry_id);
     let completed =
-        within(client.wait_instance_job_run_completion(&submission.server_instance_id, &first_id))
-            .await??
-            .ok_or("compiled execution did not finish")?;
+        completed_instance_job(&client, &submission.server_instance_id, &first_id).await?;
     assert_job_cancel_rejects_stale_instance(&client, &first_id).await;
     assert_eq!(completed.phase, JobRunPhase::Completed);
     assert_eq!(completed.steps.len(), 1);
@@ -928,7 +938,9 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
 
     let retried_id: String = submit().await?.error_for_status()?.json().await?;
     assert_eq!(retried_id, first_id);
-    let after_retry = client.inspect_run(&retried_id).await?;
+    let after_retry = client
+        .inspect_instance_run(&submission.server_instance_id, &retried_id)
+        .await?;
     assert_eq!(after_retry.steps[0][0].record.command_id, command_id);
 
     let reused_for_command = transport
