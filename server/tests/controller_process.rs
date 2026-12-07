@@ -379,7 +379,7 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
                 "multi-controller test",
             ))
             .await?;
-        verify_grouped_server_job(&client, &lease).await?;
+        verify_grouped_server_job(&client, &lease, &http, &address).await?;
         let state = client.get_state().await?;
         let right = state
             .arms
@@ -464,6 +464,8 @@ async fn verify_preview_refuses_disconnected_arm(
 async fn verify_grouped_server_job(
     client: &hebbian_rua::RuaClient,
     lease: &hebbian_rua::LeaseGuard,
+    http: &reqwest::Client,
+    address: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use hebbian_contracts::{ArmCommand, Job, JobRunPhase, JobStep};
 
@@ -510,6 +512,48 @@ async fn verify_grouped_server_job(
             .map(|arm| (arm.arm, arm.revision))
             .collect(),
     };
+    let mut invalid_job = job.clone();
+    let right_action = invalid_job.steps[1].arms["right"].clone();
+    invalid_job.steps[1]
+        .arms
+        .insert("left".into(), right_action);
+    let diagnostics = compile_job_diagnostics(http, address, &invalid_job).await?;
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].step, Some(1));
+    assert_eq!(diagnostics[0].arm.as_deref(), Some("right"));
+    assert!(
+        diagnostics[0]
+            .detail
+            .contains("must use arms on one controller")
+    );
+
+    let error = lease
+        .run_job(invalid_job, "Reject a cross-controller step".into())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("must use arms on one controller")
+    );
+
+    let mut oversized_job = job.clone();
+    oversized_job
+        .steps
+        .resize(1025, oversized_job.steps[0].clone());
+    let right_action = job.steps[1].arms["right"].clone();
+    oversized_job.steps[1024]
+        .arms
+        .insert("right".into(), right_action);
+    let diagnostics = compile_job_diagnostics(http, address, &oversized_job).await?;
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].step, None);
+    assert_eq!(diagnostics[0].arm, None);
+    assert_eq!(
+        diagnostics[0].detail,
+        "A job may contain at most 1024 steps"
+    );
+
     let run = lease
         .run_job(
             job,
@@ -525,6 +569,27 @@ async fn verify_grouped_server_job(
     assert_eq!(run.steps[1][0].arm, "right");
     client.disable("left").await?;
     Ok(())
+}
+
+async fn compile_job_diagnostics(
+    http: &reqwest::Client,
+    address: &str,
+    job: &hebbian_contracts::Job,
+) -> Result<Vec<hebbian_contracts::CompilationDiagnostic>, Box<dyn std::error::Error>> {
+    use hebbian_contracts::CompilationOutcome;
+
+    let outcome = http
+        .post(format!("{address}/jobs/compile"))
+        .json(job)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<CompilationOutcome>()
+        .await?;
+    let CompilationOutcome::Rejected { diagnostics } = outcome else {
+        return Err("the compiler accepted an invalid job".into());
+    };
+    Ok(diagnostics)
 }
 
 fn launch_grouped_server(

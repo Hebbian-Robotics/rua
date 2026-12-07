@@ -29,6 +29,17 @@ pub(crate) fn requested_joints(action: &CompiledArmCommand) -> Option<&[f64]> {
     }
 }
 
+pub(crate) fn validate_job_step_limit(request: &Job) -> Result<(), CompilationDiagnostic> {
+    if request.steps.len() > 1024 {
+        return Err(CompilationDiagnostic {
+            step: None,
+            arm: None,
+            detail: "A job may contain at most 1024 steps".into(),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(crate) struct RobotUseCompiler {
     operations: BTreeMap<SourceLocation, CachedOperation>,
@@ -63,13 +74,7 @@ fn compile_program(
     targets: &BTreeMap<String, CompilationTarget>,
     compilation_cache: &mut RobotUseCompiler,
 ) -> Result<CompiledJobPlan, CompilationDiagnostic> {
-    if request.steps.len() > 1024 {
-        return Err(CompilationDiagnostic {
-            step: None,
-            arm: None,
-            detail: "A job may contain at most 1024 steps".into(),
-        });
-    }
+    validate_job_step_limit(request)?;
     if request.steps.is_empty() {
         return Err(CompilationDiagnostic {
             step: None,
