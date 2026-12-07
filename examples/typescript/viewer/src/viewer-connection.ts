@@ -189,10 +189,17 @@ export interface ViewerLease
     options: ManualMotionOptions,
   ): ReturnType<Lease["sendCommand"]>;
 }
-async function acquireLease(label: string): Promise<ViewerLease> {
+async function acquireLease(
+  label: string,
+  mode: "acquire" | "take" = "acquire",
+): Promise<ViewerLease> {
   const acquiringSession = sessionId;
   const { leaseId, leaseSeconds } = manualGrant.parse(
-    await leaseRequest({ kind: "acquire", label }),
+    await leaseRequest({
+      kind: "acquire",
+      label,
+      ...(mode === "take" ? { take: true } : {}),
+    }),
   );
   if (sessionId !== acquiringSession || lastLostLeaseId === leaseId)
     throw new Error("Manual lease ended during acquisition");

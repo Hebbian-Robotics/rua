@@ -192,7 +192,9 @@ export function manualSessions(serverUrl: string) {
         );
       case "acquire": {
         try {
-          const lease = await connection.acquireLease(request.label);
+          const lease = await (request.take
+            ? connection.takeLease(request.label)
+            : connection.acquireLease(request.label));
           if (!sessions.has(sessionId) || !lease.isHeld()) {
             if (lease.isHeld()) await lease.return();
             return context.json(

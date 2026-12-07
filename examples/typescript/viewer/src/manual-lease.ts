@@ -18,7 +18,7 @@ export interface ManualLease {
   readonly demonstrationLabel: string;
   holdsLease(): boolean;
 
-  acquire(): Promise<AcquireOutcome>;
+  acquire(mode?: "acquire" | "take"): Promise<AcquireOutcome>;
 
   returnLease(): Promise<void>;
   setDemonstrationLabel(label: string): void;
@@ -63,10 +63,10 @@ export function createManualLease(
   return {
     label,
     holdsLease: () => held,
-    async acquire(): Promise<AcquireOutcome> {
+    async acquire(mode): Promise<AcquireOutcome> {
       try {
         await returningLease;
-        const lease = await connection.acquireLease(label);
+        const lease = await connection.acquireLease(label, mode);
         current = lease;
         setHeld(true);
         return { kind: "granted", leaseSeconds: lease.leaseSeconds };
