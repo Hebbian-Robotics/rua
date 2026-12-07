@@ -68,6 +68,7 @@ export function ArmControl({
   runActive,
   manualSelected,
   onManualControlStarted,
+  onControlTaken,
   onStopFollowing,
   onPowerTransition,
   stopRehomeRef,
@@ -80,6 +81,7 @@ export function ArmControl({
   runActive: boolean;
   manualSelected: boolean;
   onManualControlStarted?: () => Promise<void>;
+  onControlTaken: () => void;
   onStopFollowing: () => void;
   onPowerTransition: (changing: boolean) => void;
   stopRehomeRef: React.RefObject<(() => void) | null>;
@@ -243,15 +245,19 @@ export function ArmControl({
   async function startManualControl(mode: "acquire" | "take"): Promise<void> {
     if (
       busy ||
-      runActive ||
-      (mode === "take" ? leaseView.kind !== "elsewhere" : !canReconnectManual)
+      (mode === "take"
+        ? leaseView.kind !== "elsewhere"
+        : !canReconnectManual || runActive)
     )
       return;
     setPending(true);
     setMessage("");
     try {
       await acquireManualLease(mode);
-      if (mode === "take") setMessage("You now hold manual control.");
+      if (mode === "take") {
+        onControlTaken();
+        setMessage("You now hold manual control.");
+      }
       if (onManualControlStarted) await onManualControlStarted();
     } catch (error: unknown) {
       setMessage(
@@ -366,7 +372,7 @@ export function ArmControl({
                   type="button"
                   variant="outline"
                   className="w-fit"
-                  disabled={busy || runActive}
+                  disabled={busy}
                 >
                   Take control
                 </Button>
@@ -374,7 +380,7 @@ export function ArmControl({
               title="Take manual control?"
               description="This will interrupt the current controller and stop any active arm motion before handing control to you."
               actionLabel="Take control"
-              actionDisabled={busy || runActive}
+              actionDisabled={busy}
               onConfirm={() => void startManualControl("take")}
             />
           </>
