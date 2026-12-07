@@ -14,7 +14,7 @@ use super::compiled_jobs::{
     COMPILATION_SCHEMA_VERSION, CompilationRetention, JobCompilation, RetainedJobArtifact,
 };
 use super::executions::ExecutionRefusal;
-use super::http_state::{SHUTTING_DOWN, ServerHttpState};
+use super::http_state::ServerHttpState;
 use super::job_history::JobEvent;
 use super::submissions::{
     JobReservation, JobSubmissionError, JobSubmissionRequest, OperationId, SubmissionCompletion,
@@ -302,7 +302,7 @@ async fn execute_submission(
     request: JobSubmissionRequest,
     cancellation: tokio::sync::watch::Sender<bool>,
 ) -> Result<String, JobSubmissionError> {
-    check_admission(&server_state)?;
+    server_state.check_job_admission()?;
     let links = server_links(&server_state)?.clone();
     let await_first_admission = matches!(&request,
         JobSubmissionRequest::Source(source) if source.await_first_admission
@@ -319,57 +319,28 @@ async fn execute_submission(
             .await
             .map_err(|error| history_unavailable(&error))?;
     }
-    let owner = server_state.admission.clone();
-    let (id, first_admission) = server_state
-        .admission
-        .clone()
-        .decide(move |state| {
-            check_admission(&server_state)?;
-            if *cancellation.borrow() {
-                return Err(JobSubmissionError::Cancelled);
-            }
-            let id = operation_id.canonical_string();
-            let super::runtime::StartedJob {
-                progress,
-                first_admission,
-            } = super::runtime::run_compiled_job(
-                owner,
-                &mut state.executions,
-                &links,
-                super::runtime::JobStart {
-                    id: id.clone(),
-                    token: prepared.lease_token,
-                    cancellation,
-                    artifact: prepared.artifact,
-                    expected_revisions: prepared.expected_revisions,
-                    continuation: prepared.continuation,
-                    await_first_admission,
-                    history,
-                    trace_context,
-                },
-            )
-            .map_err(JobSubmissionError::ExecutionRefused)?;
-            state.operations.track_job(operation_id, &progress);
-            let updates = progress.subscribe();
-            let record = updates.borrow().clone();
-            state.publish_execution(record);
-            if !prepared.capture_cameras.is_empty() {
-                server_state.job_images.start(
-                    id.clone(),
-                    updates,
-                    prepared.capture_cameras,
-                    server_state.job_cameras.get().cloned(),
-                );
-            }
-            Ok::<_, JobSubmissionError>((id, first_admission))
-        })
-        .await
-        .map_err(|_| JobSubmissionError::Unavailable("Server admission is unavailable"))??;
+    let first_admission = server_state
+        .admit_job(
+            links,
+            super::runtime::JobStart {
+                operation_id,
+                token: prepared.lease_token,
+                cancellation,
+                artifact: prepared.artifact,
+                expected_revisions: prepared.expected_revisions,
+                continuation: prepared.continuation,
+                await_first_admission,
+                history,
+                trace_context,
+            },
+            prepared.capture_cameras,
+        )
+        .await?;
     if let Some(first_admission) = first_admission {
         // INVARIANT: The worker drops the notification after publishing a terminal failure.
         let _ = first_admission.await;
     }
-    Ok(id)
+    Ok(operation_id.canonical_string())
 }
 
 struct PreparedJob {
@@ -394,7 +365,7 @@ async fn prepare_submission(
         JobSubmissionRequest::Continue(request) => {
             let prior = server_state
                 .admission
-                .decide(move |state| state.executions.lookup(&request.prior_job_run_id))
+                .find_job_run(request.prior_job_run_id)
                 .await
                 .map_err(|_| JobSubmissionError::Unavailable("Server admission is unavailable"))?
                 .ok_or(JobSubmissionError::ExecutionRefused(
@@ -445,11 +416,4 @@ async fn prepare_submission(
     })
     .await
     .map_err(|error| JobSubmissionError::Internal(error.to_string()))?
-}
-
-fn check_admission(server_state: &ServerHttpState) -> Result<(), JobSubmissionError> {
-    if server_state.is_shutting_down() {
-        return Err(JobSubmissionError::Unavailable(SHUTTING_DOWN));
-    }
-    Ok(())
 }

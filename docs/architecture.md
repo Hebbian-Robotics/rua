@@ -44,8 +44,9 @@ The [server command service](../server-core/src/server_api/command_service.rs)
 coordinates command preparation, submission, cancellation, and stream updates.
 The [admission task](../server-core/src/server_api/admission.rs) serializes
 reservations, controller handoff, and outcome publication. HTTP handlers use
-named admission operations to query runs and report lease updates. Preparation
-and controller waits run outside that task.
+named admission operations to start and query runs and report lease updates.
+Job start checks cancellation, registers the run, and publishes its initial
+state in one decision. Preparation and controller waits run outside that task.
 Commands and jobs use one operation registry, so retries reuse the
 original reservation. Command results come from controller records, and
 job results come from runtime progress.
