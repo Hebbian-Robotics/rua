@@ -3,7 +3,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Path, State},
-    http::{Method, Request, StatusCode, header},
+    http::{HeaderValue, Method, Request, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -99,27 +99,32 @@ async fn file(
 ) -> Result<Response, Error> {
     let archive = library.archive.clone();
     let archived_name = path.strip_suffix("/recording.mcap").map(str::to_owned);
-    match tokio::task::spawn_blocking(move || library.recording_file(&path)).await? {
-        Ok(path) => serve(path, request).await,
-        Err(Error::NotFound) => match (archive, archived_name) {
-            (Some(archive), Some(name)) => serve_archive(&archive, &name, request).await,
-            _ => Err(Error::NotFound),
-        },
-        Err(error) => Err(error),
+    let head = request.method() == Method::HEAD;
+    let range = request.headers().get(header::RANGE).cloned();
+    let local = match tokio::task::spawn_blocking(move || library.recording_file(&path)).await? {
+        Ok(path) => serve(path, request).await?,
+        Err(Error::NotFound) => Error::NotFound.into_response(),
+        Err(error) => return Err(error),
+    };
+    match (local.status(), archive, archived_name) {
+        (StatusCode::NOT_FOUND, Some(archive), Some(name)) => {
+            serve_archive(&archive, &name, head, range.as_ref()).await
+        }
+        _ => Ok(local),
     }
 }
 
 async fn serve_archive(
     archive: &RecordingArchive,
     name: &str,
-    request: Request<Body>,
+    head: bool,
+    range: Option<&HeaderValue>,
 ) -> Result<Response, Error> {
-    let head = request.method() == Method::HEAD;
     let mut options = GetOptions {
         head,
         ..GetOptions::default()
     };
-    if !head && let Some(raw_range) = request.headers().get(header::RANGE) {
+    if !head && let Some(raw_range) = range {
         let metadata = archive
             .get(
                 name,
