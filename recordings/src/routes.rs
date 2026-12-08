@@ -1,4 +1,4 @@
-use crate::{Error, RecordingArchive, RecordingLibrary};
+use crate::{Error, RecordingArchive, RecordingLibrary, archive::ARCHIVE_READ_TIMEOUT};
 use axum::{
     Json, Router,
     body::Body,
@@ -7,6 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use futures_util::{StreamExt, stream};
 use object_store::{GetOptions, GetRange};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -22,7 +23,9 @@ impl IntoResponse for Error {
         let status = match self {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::RecordingInProgress | Self::ArchivedRecording => StatusCode::CONFLICT,
-            Self::Archive(_) | Self::ArchiveTimedOut => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Archive(_) | Self::ArchiveTimedOut | Self::ArchiveReadTimedOut => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let detail = if matches!(self, Self::Archive(_)) {
@@ -37,20 +40,17 @@ async fn list(State(library): State<RecordingLibrary>) -> Result<impl IntoRespon
     let archive = library.archive.clone();
     let mut listed = tokio::task::spawn_blocking(move || library.recordings()).await??;
     if let Some(archive) = archive {
-        let remote =
-            match tokio::time::timeout(std::time::Duration::from_secs(3), archive.recordings())
-                .await
-            {
-                Ok(Ok(recordings)) => recordings,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "Cannot list archived recordings");
-                    return Ok(Json(listed));
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "Listing archived recordings timed out");
-                    return Ok(Json(listed));
-                }
-            };
+        let remote = match tokio::time::timeout(ARCHIVE_READ_TIMEOUT, archive.recordings()).await {
+            Ok(Ok(recordings)) => recordings,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "Cannot list archived recordings");
+                return Ok(Json(listed));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Listing archived recordings timed out");
+                return Ok(Json(listed));
+            }
+        };
         let mut by_name: std::collections::BTreeMap<_, _> = listed
             .recordings
             .into_iter()
@@ -72,24 +72,26 @@ async fn delete(
     if library.active_recording().as_deref() == Some(name.as_str()) {
         return Err(Error::RecordingInProgress);
     }
-    if let Some(archive) = &library.archive {
-        match archive
+    let archive = library.archive.clone();
+    let archive_name = name.clone();
+    match tokio::task::spawn_blocking(move || library.delete_recording(&name)).await? {
+        Ok(()) => return Ok(StatusCode::NO_CONTENT),
+        Err(Error::NotFound) => {}
+        Err(error) => return Err(error),
+    }
+    if let Some(archive) = archive {
+        archive
             .get(
-                &name,
+                &archive_name,
                 GetOptions {
                     head: true,
                     ..GetOptions::default()
                 },
             )
-            .await
-        {
-            Ok(_) => return Err(Error::ArchivedRecording),
-            Err(Error::NotFound) => {}
-            Err(error) => return Err(error),
-        }
+            .await?;
+        return Err(Error::ArchivedRecording);
     }
-    tokio::task::spawn_blocking(move || library.delete_recording(&name)).await??;
-    Ok(StatusCode::NO_CONTENT)
+    Err(Error::NotFound)
 }
 async fn file(
     State(library): State<RecordingLibrary>,
@@ -178,7 +180,14 @@ async fn serve_archive(
     let body = if head {
         Body::empty()
     } else {
-        Body::from_stream(result.into_stream())
+        Body::from_stream(stream::unfold(Some(result.into_stream()), |input| async {
+            let mut input = input?;
+            match tokio::time::timeout(ARCHIVE_READ_TIMEOUT, input.next()).await {
+                Ok(Some(chunk)) => Some((chunk.map_err(Error::Archive), Some(input))),
+                Ok(None) => None,
+                Err(_) => Some((Err(Error::ArchiveReadTimedOut), None)),
+            }
+        }))
     };
     response
         .body(body)

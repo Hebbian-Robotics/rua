@@ -23,6 +23,8 @@ pub struct RecordingArchive {
     prefix: ObjectPath,
 }
 
+pub(crate) const ARCHIVE_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
 impl RecordingArchive {
     pub fn azure(account: &str, container: &str, namespace: &str) -> Result<Self, Error> {
         let is_storage_name = |value: &str| {
@@ -122,9 +124,10 @@ impl RecordingArchive {
     }
 
     pub async fn get(&self, name: &str, options: GetOptions) -> Result<GetResult, Error> {
-        self.store
-            .get_opts(&self.key(name)?, options)
+        let key = self.key(name)?;
+        tokio::time::timeout(ARCHIVE_READ_TIMEOUT, self.store.get_opts(&key, options))
             .await
+            .map_err(|_| Error::ArchiveReadTimedOut)?
             .map_err(map_store_error)
     }
 }

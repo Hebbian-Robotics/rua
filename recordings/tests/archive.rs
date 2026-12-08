@@ -103,9 +103,11 @@ async fn an_unresponsive_archive_leaves_local_recordings_listed()
     let local_recording = spool.path().join("local");
     std::fs::create_dir(&local_recording)?;
     std::fs::write(local_recording.join("recording.mcap"), b"local data")?;
+    let recording_routes = router(RecordingLibrary::new(spool.path()).with_archive(Some(archive)));
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(6),
-        router(RecordingLibrary::new(spool.path()).with_archive(Some(archive)))
+        recording_routes
+            .clone()
             .oneshot(Request::builder().uri("/recordings").body(Body::empty())?),
     )
     .await??;
@@ -113,5 +115,24 @@ async fn an_unresponsive_archive_leaves_local_recordings_listed()
     let listing: serde_json::Value =
         serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
     assert_eq!(listing["recordings"][0]["name"], "local");
+    let deletion = recording_routes
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/recordings/local")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(deletion.status(), StatusCode::NO_CONTENT);
+    assert!(!local_recording.exists());
+    let missing = recording_routes
+        .oneshot(
+            Request::builder()
+                .uri("/recordings/missing/recording.mcap")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(missing.status(), StatusCode::SERVICE_UNAVAILABLE);
     Ok(())
 }

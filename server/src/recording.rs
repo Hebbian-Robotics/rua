@@ -42,6 +42,7 @@ pub struct RecordingManager {
     controller_available: Arc<dyn Fn() -> bool + Send + Sync>,
     shutting_down: Arc<AtomicBool>,
     ended: watch::Sender<()>,
+    archive_uploads: watch::Sender<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -201,6 +202,7 @@ impl RecordingManager {
             controller_available: Arc::new(controller_available),
             shutting_down: Arc::new(AtomicBool::new(false)),
             ended: watch::Sender::new(()),
+            archive_uploads: watch::Sender::new(0),
         }
     }
 
@@ -339,52 +341,76 @@ impl RecordingManager {
                     },
                 )
                 .await;
-            manager.announce(false);
-            let terminal = {
-                let state = manager
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let controller_interrupted = !(manager.controller_available)()
-                    || state
-                        .active_session()
-                        .is_some_and(|session| session.controller_interrupted);
-                finalized_recording(recording_name.clone(), controller_interrupted, finalized)
-            };
-            let terminal = manager.archive_recording(recording_name, terminal).await;
-            *manager
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = terminal;
-            manager.ended.send_replace(());
+            manager.finish_capture(recording_name, finalized).await;
         });
         Ok(name)
     }
 
-    async fn archive_recording(&self, name: String, terminal: RecordingState) -> RecordingState {
+    async fn finish_capture(
+        &self,
+        recording_name: String,
+        finalized: std::io::Result<ProcessExit>,
+    ) {
+        self.announce(false);
+        let upload = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let controller_interrupted = !(self.controller_available)()
+                || state
+                    .active_session()
+                    .is_some_and(|session| session.controller_interrupted);
+            let terminal =
+                finalized_recording(recording_name.clone(), controller_interrupted, finalized);
+            let upload = matches!(terminal, RecordingState::Finished { .. })
+                && self
+                    .recording
+                    .as_ref()
+                    .is_some_and(|config| config.archive.is_some());
+            if upload {
+                self.archive_uploads.send_modify(|pending| *pending += 1);
+            }
+            *state = terminal;
+            upload
+        };
+        self.ended.send_replace(());
+        if upload {
+            if let Err(error) = self.archive_recording(&recording_name).await {
+                tracing::warn!(%error, "Recording archive upload failed");
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if matches!(&*state, RecordingState::Finished { name, .. } if name == &recording_name)
+                {
+                    *state = RecordingState::Failed {
+                        name: recording_name,
+                        detail:
+                            "Recording upload failed. The local file is available for recovery."
+                                .into(),
+                    };
+                }
+            }
+            self.archive_uploads.send_modify(|pending| *pending -= 1);
+        }
+    }
+
+    async fn archive_recording(&self, name: &str) -> Result<(), recordings::Error> {
         let Some((configuration, archive)) = self.recording.as_ref().and_then(|configuration| {
             configuration
                 .archive
                 .as_ref()
                 .map(|archive| (configuration, archive))
         }) else {
-            return terminal;
+            return Ok(());
         };
-        if !matches!(terminal, RecordingState::Finished { .. }) {
-            return terminal;
-        }
-        let path = configuration.directory.join(&name).join("recording.mcap");
-        if let Err(error) = archive.upload(&name, &path).await {
-            tracing::warn!(%error, "Recording archive upload failed");
-            return RecordingState::Failed {
-                name,
-                detail: "Recording upload failed. The local file is available for recovery.".into(),
-            };
-        }
+        let path = configuration.directory.join(name).join("recording.mcap");
+        archive.upload(name, &path).await?;
         if let Err(error) = tokio::fs::remove_file(path).await {
             tracing::warn!(%error, "Cannot remove uploaded recording from local disk");
         }
-        terminal
+        Ok(())
     }
 
     fn announce(&self, enabled: bool) {
@@ -425,6 +451,11 @@ impl RecordingManager {
         self.shutting_down.store(true, Ordering::Release);
         self.stop_recording();
         self.wait_until_inactive().await;
+        let _ = self
+            .archive_uploads
+            .subscribe()
+            .wait_for(|pending| *pending == 0)
+            .await;
         let revision = self.announcements.borrow().revision;
         let mut announced = self.announced.clone();
         if announced

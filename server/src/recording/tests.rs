@@ -109,22 +109,13 @@ async fn archive_finalization_removes_only_successfully_uploaded_recordings()
         "http://127.0.0.1:1".into(),
         || true,
     );
-    let finished = |name: &str| RecordingState::Finished {
-        name: name.into(),
-        warning: None,
-    };
     let complete = directory.path().join("complete");
     std::fs::create_dir(&complete)?;
     let complete = complete.join("recording.mcap");
     let mut writer = mcap::Writer::new(std::fs::File::create(&complete)?)?;
     writer.finish()?;
     drop(writer);
-    assert!(matches!(
-        manager
-            .archive_recording("complete".into(), finished("complete"))
-            .await,
-        RecordingState::Finished { .. }
-    ));
+    manager.archive_recording("complete").await?;
     assert!(!complete.exists());
     assert_eq!(archive.recordings().await?[0].name, "complete");
 
@@ -132,12 +123,7 @@ async fn archive_finalization_removes_only_successfully_uploaded_recordings()
     std::fs::create_dir(&incomplete)?;
     let incomplete = incomplete.join("recording.mcap");
     std::fs::write(&incomplete, b"unfinished recording")?;
-    assert!(matches!(
-        manager
-            .archive_recording("incomplete".into(), finished("incomplete"))
-            .await,
-        RecordingState::Failed { .. }
-    ));
+    assert!(manager.archive_recording("incomplete").await.is_err());
     assert_eq!(std::fs::read(incomplete)?, b"unfinished recording");
     assert_eq!(archive.recordings().await?.len(), 1);
     Ok(())

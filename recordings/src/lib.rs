@@ -20,6 +20,8 @@ pub enum Error {
     IncompleteArchive,
     #[error("Uploading the recording archive timed out")]
     ArchiveTimedOut,
+    #[error("Reading the recording archive timed out")]
+    ArchiveReadTimedOut,
     #[error(transparent)]
     Archive(#[from] object_store::Error),
     #[error(transparent)]
