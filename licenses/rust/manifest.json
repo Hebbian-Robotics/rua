@@ -243,10 +243,10 @@
   },
   {
     "name": "livekit-region",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "8066415f8faa09a0ec0a6643e6cfdaa825167c65",
-    "directory": "sources/livekit-8066415f8faa",
+    "commit": "2a6809013a85f75f3bc3e8767213059e7634f59e",
+    "directory": "sources/livekit-2a6809013a85",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -465,10 +465,10 @@
   },
   {
     "name": "rsruckig",
-    "version": "3.3.0",
+    "version": "3.3.1",
     "repository": "https://github.com/petrikosk/rsruckig",
-    "commit": "172b53b83a55d8f51f66780096ab6a5cb439b81b",
-    "directory": "sources/rsruckig-172b53b83a55",
+    "commit": "ad1487fa0542ea24dabf3919134eabab45791cca",
+    "directory": "sources/rsruckig-ad1487fa0542",
     "files": [
       "LICENSE.txt"
     ]
@@ -516,10 +516,10 @@
   },
   {
     "name": "webrtc-sys-build",
-    "version": "0.3.21",
+    "version": "0.3.22",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "ead3a6936e7e526c6853255e2a731ba7648dd63d",
-    "directory": "sources/livekit-ead3a6936e7e",
+    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
+    "directory": "sources/livekit-505e01afc625",
     "files": [
       "LICENSE",
       "NOTICE"
