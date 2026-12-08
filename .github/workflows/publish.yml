@@ -160,16 +160,20 @@ jobs:
           echo 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y pkg-config mold libudev-dev libglib2.0-dev clang-21 libclang-21-dev ffmpeg protobuf-compiler
-      - name: Build and publish the server image
+      - name: Build and smoke test the server image
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           image="ghcr.io/hebbian-robotics/rua-server:${RELEASE_TAG}"
           deploy/container/build-image.sh "$image"
           docker run --rm "$image" --help
+          printf 'SERVER_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+      - name: Publish the server image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$image"
+          docker push "$SERVER_IMAGE"
 
   installed-wheel:
     name: installed-wheel (${{ matrix.os }})
