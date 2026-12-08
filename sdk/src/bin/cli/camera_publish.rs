@@ -46,7 +46,7 @@ async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
         {
             return Err(Error::Connection("invalid hosted arm ID".into()));
         }
-        let (mut origin, bearer) = hosted_session::resolve_account(None).await?;
+        let (mut origin, bearer) = hosted_session::resolve_saved_account(None).await?;
         origin
             .path_segments_mut()
             .map_err(|()| Error::Connection("invalid hosted API URL".into()))?
