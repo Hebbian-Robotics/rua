@@ -41,6 +41,13 @@ pub(crate) fn run_so101(arguments: &[OsString]) -> anyhow::Result<()> {
     exec(&executable, "rua so101", arguments)
 }
 
+pub(crate) fn run_camera_publisher(arguments: &[OsString]) -> anyhow::Result<()> {
+    let arguments: Vec<_> = std::iter::once(OsString::from("livekit"))
+        .chain(arguments.iter().cloned())
+        .collect();
+    exec(&crate::media::find_media(None), "rua camera", &arguments)
+}
+
 fn exec(executable: &Path, name: &str, arguments: &[OsString]) -> anyhow::Result<()> {
     Err(Command::new(executable).arg0(name).args(arguments).exec())
         .with_context(|| format!("Cannot start {}", executable.display()))

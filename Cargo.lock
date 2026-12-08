@@ -394,7 +394,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "camera-media"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=3513121df834b040a398275a3c5bbdbb1870d118#3513121df834b040a398275a3c5bbdbb1870d118"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=12f40bcbcd184fc9be3c359ddbce45f0d8488182#12f40bcbcd184fc9be3c359ddbce45f0d8488182"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -404,7 +404,7 @@ dependencies = [
 [[package]]
 name = "cameras"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=3513121df834b040a398275a3c5bbdbb1870d118#3513121df834b040a398275a3c5bbdbb1870d118"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=12f40bcbcd184fc9be3c359ddbce45f0d8488182#12f40bcbcd184fc9be3c359ddbce45f0d8488182"
 dependencies = [
  "camera-media",
  "clap",
@@ -2374,7 +2374,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-frames"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=3513121df834b040a398275a3c5bbdbb1870d118#3513121df834b040a398275a3c5bbdbb1870d118"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=12f40bcbcd184fc9be3c359ddbce45f0d8488182#12f40bcbcd184fc9be3c359ddbce45f0d8488182"
 dependencies = [
  "camera-media",
  "livekit",
@@ -2387,7 +2387,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-invite"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=3513121df834b040a398275a3c5bbdbb1870d118#3513121df834b040a398275a3c5bbdbb1870d118"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=12f40bcbcd184fc9be3c359ddbce45f0d8488182#12f40bcbcd184fc9be3c359ddbce45f0d8488182"
 dependencies = [
  "base64 0.23.1",
  "qrcode",
@@ -2398,7 +2398,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-publisher"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=3513121df834b040a398275a3c5bbdbb1870d118#3513121df834b040a398275a3c5bbdbb1870d118"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=12f40bcbcd184fc9be3c359ddbce45f0d8488182#12f40bcbcd184fc9be3c359ddbce45f0d8488182"
 dependencies = [
  "camera-media",
  "cameras",
@@ -2414,7 +2414,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-recorder"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=3513121df834b040a398275a3c5bbdbb1870d118#3513121df834b040a398275a3c5bbdbb1870d118"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=12f40bcbcd184fc9be3c359ddbce45f0d8488182#12f40bcbcd184fc9be3c359ddbce45f0d8488182"
 dependencies = [
  "camera-media",
  "chrono",

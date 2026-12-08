@@ -18,6 +18,11 @@ struct MediaArguments {
 enum MediaCommand {
     /// List local video capture devices.
     CameraDevices,
+    #[command(disable_help_flag = true)]
+    Livekit {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
     #[command(hide = true)]
     ProbeLivekit,
     Record(livekit_cameras::recorder::Arguments),
@@ -29,7 +34,7 @@ use error::PublisherError;
 use hebbian_contracts::{RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingWarning};
 use livekit_camera_publisher::capture;
 use server_access::Credentials;
-use std::{io, process::ExitCode, sync::Arc};
+use std::{ffi::OsString, io, process::ExitCode, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
@@ -136,12 +141,17 @@ fn run_with_runtime() -> Result<ExitCode, PublisherError> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run())
+        .block_on(run(MediaArguments::parse().command))
 }
 
-async fn run() -> Result<ExitCode, PublisherError> {
-    match MediaArguments::parse().command {
+async fn run(command: MediaCommand) -> Result<ExitCode, PublisherError> {
+    match command {
         MediaCommand::CameraDevices => list_camera_devices()?,
+        MediaCommand::Livekit { arguments } => {
+            let publisher_arguments =
+                std::iter::once(OsString::from("rua camera livekit")).chain(arguments);
+            livekit_camera_publisher::cli::run_from(publisher_arguments).await?;
+        }
         MediaCommand::ProbeLivekit => probe_livekit().await?,
         MediaCommand::Serve(arguments) => serve(arguments).await?,
         MediaCommand::Record(arguments) => {
