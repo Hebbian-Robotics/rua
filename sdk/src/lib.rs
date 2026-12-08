@@ -11,6 +11,7 @@
 mod authentication;
 mod connection;
 mod error;
+mod history_tool;
 pub mod hosted;
 mod job_images;
 mod response_format;
@@ -26,6 +27,7 @@ pub use hebbian_contracts::{
 
 pub use connection::RunUpdate;
 pub use error::{Error, Result};
+pub use history_tool::{HistoryTool, HistoryToolDefinition};
 pub use job_images::{JobImage, JobImageBoundary, JobImageHistory};
 pub use response_format::{
     ConciseOptions, concise_output, concise_response, concise_response_with, model_response,
