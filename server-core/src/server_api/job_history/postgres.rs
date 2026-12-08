@@ -36,6 +36,10 @@ type JobSearchRow = (
 
 impl PostgresHistory {
     pub(super) fn open(database_url: &str, group: Arc<str>) -> Result<Self> {
+        // INVARIANT: The Postgres driver gets its TLS backend from sqlx-core.
+        // Detect a build without it before creating the lazy pool.
+        sqlx_core::net::tls::error_if_unavailable()
+            .context("Postgres history requires a TLS-enabled driver")?;
         let options = database_url
             .parse::<PgConnectOptions>()
             .map_err(|_| anyhow::anyhow!("Invalid Postgres history connection settings"))?
