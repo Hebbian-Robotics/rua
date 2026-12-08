@@ -1,0 +1,18 @@
+[package]
+name = "hebbian-rua-esp32"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+esp-idf-hal = "0.48.0"
+hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "043ac67eb99bcf50bef677ad8cf2d376b729ccdc" }
+
+[build-dependencies]
+embuild = { version = "0.33.7", features = ["espidf"] }
+
+[profile.release]
+opt-level = "s"
