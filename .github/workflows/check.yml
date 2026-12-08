@@ -66,13 +66,7 @@ jobs:
           cargo install lychee --version 0.24.2 --locked
           printf '%s\n' "${CARGO_INSTALL_ROOT}/bin" >> "$GITHUB_PATH"
       - name: Check documentation links and anchors
-        run: >-
-          lychee --offline --include-fragments --extensions md
-          README.md CONTRIBUTING.md THIRD_PARTY_NOTICES.md docs examples cli/README.md
-          hebbian_rua/client/README.md livekit-cameras/README.md recordings/README.md
-          robot-geometry/README.md sdk/README.md server-core/README.md server-access/README.md
-          tooling/source-doc-lint/README.md typescript-client/README.md
-          CODE_OF_CONDUCT.md SECURITY.md
+        run: pnpm lint:doc-links
 
   comments:
     needs: changes

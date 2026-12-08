@@ -144,14 +144,28 @@ impl JobStep {
     }
 }
 
+/// Maximum number of steps accepted when compiling a job.
+pub const MAX_JOB_STEPS: usize = 1024;
+
 /// An ordered set of steps to execute under the caller's lease.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Job {
+    #[schemars(schema_with = "job_steps_schema")]
     pub steps: Vec<JobStep>,
     /// Revisions fence every participating arm throughout the job.
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
+}
+
+fn job_steps_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = Vec::<JobStep>::json_schema(generator);
+    // WHY: Let the compiler return a structured diagnostic for oversized jobs.
+    schema.insert(
+        "description".into(),
+        format!("The compiler accepts at most {MAX_JOB_STEPS} steps.").into(),
+    );
+    schema
 }
 
 pub type CompiledStep = BTreeMap<String, CompiledOperation>;

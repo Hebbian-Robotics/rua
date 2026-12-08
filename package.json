@@ -14,6 +14,7 @@
     "typecheck": "tsrs --noEmit --fast",
     "lint": "biome check --error-on-warnings .",
     "lint:docs": "markdownlint-cli2 '**/*.md'",
+    "lint:doc-links": "git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments",
     "format": "biome check --write .",
     "knip": "knip",
     "validate": "uv run rua-dev validate",

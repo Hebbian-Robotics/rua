@@ -99,10 +99,9 @@ def asset_path(directory: Path, filename: str) -> Path:
     path = directory
     for part in PurePosixPath(filename).parts:
         path = path / part
-        # CONSTRAINT: Nested symlinks must not redirect generated assets outside
-        # their intended directory.
+        # CONSTRAINT: A staged asset must stay within its intended directory.
         if path.is_symlink():
-            raise ValueError(f"Generated asset path must not contain a symlink: {path}")
+            raise ValueError(f"Robot asset path must not contain a symlink: {path}")
     return path
 
 

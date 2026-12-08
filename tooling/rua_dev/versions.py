@@ -2,6 +2,46 @@ import json
 import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import Version
+
+
+def check_example_pins(repository: Path) -> None:
+    versions: dict[str, Version] = {}
+    for example in ("python", "mujoco_sim"):
+        manifest = repository / "examples" / example / "pyproject.toml"
+        if not manifest.is_file():
+            continue
+        dependencies = tomllib.loads(manifest.read_text())["project"]["dependencies"]
+        rua_dependencies = [
+            requirement
+            for requirement in map(Requirement, dependencies)
+            if canonicalize_name(requirement.name) == "hebbian-rua"
+        ]
+        if len(rua_dependencies) != 1:
+            raise ValueError(f"{manifest}: expected one hebbian-rua requirement")
+        requirement = rua_dependencies[0]
+        specifiers = list(requirement.specifier)
+        if (
+            requirement.marker is not None
+            or len(specifiers) != 1
+            or specifiers[0].operator != "=="
+            or specifiers[0].version.endswith(".*")
+        ):
+            raise ValueError(f"{manifest}: pin hebbian-rua to one exact release")
+        versions[example] = Version(specifiers[0].version)
+    distinct_versions = set(versions.values())
+    if len(distinct_versions) > 1:
+        details = ", ".join(
+            f"{example}={version}" for example, version in versions.items()
+        )
+        raise ValueError(
+            f"Python examples must pin the same hebbian-rua release ({details})"
+        )
+    if distinct_versions:
+        print(f"Python examples pin hebbian-rua {next(iter(distinct_versions))}")
+
 
 def check_release_versions(repository: Path, *, tag: str | None = None) -> None:
     manifests = {

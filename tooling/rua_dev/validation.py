@@ -6,6 +6,7 @@ from pathlib import Path
 from rua_dev.models import ValidationLane
 from rua_dev.native_build import build_server
 from rua_dev.robot_assets import prepare_robot_assets
+from rua_dev.versions import check_example_pins
 
 
 def check_python_static() -> None:
@@ -133,6 +134,7 @@ def validate(lane: ValidationLane) -> None:
         prepare_robot_assets(Path.cwd())
     if lane in {ValidationLane.PYTHON, ValidationLane.FAST, ValidationLane.FULL}:
         check_python_static()
+        check_example_pins(Path.cwd())
     if lane in {ValidationLane.VIEWER, ValidationLane.FAST, ValidationLane.FULL}:
         subprocess.run(["pnpm", "check"], check=True)
         subprocess.run(["pnpm", "test:viewer"], check=True)

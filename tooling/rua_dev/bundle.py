@@ -8,6 +8,9 @@ from zipfile import ZipFile, ZipInfo
 from packaging.utils import parse_wheel_filename
 from wheel.wheelfile import WheelFile
 
+from rua_dev.packaging import robot_model_manifests, tracked_robot_assets
+from rua_dev.robot_assets import RobotAssetSource, asset_path
+
 
 @dataclass(frozen=True)
 class NativeComponentWheels:
@@ -58,25 +61,13 @@ def assemble_bundle(
     version = project["version"]
     native_platforms = bundle_platforms(sdk_wheel, native_wheels, version)
     platform_tag = ".".join(sorted(native_platforms))
-    robot_directory = repository / "robots"
-    robot_assets = {
-        path.relative_to(repository).as_posix()
-        for pattern in (
-            "README.md",
-            "*/README.md",
-            "*/profiles/*.toml",
-            "*/assets.toml",
-            "*/cli.toml",
-            "*/assets/**/*",
-        )
-        for path in robot_directory.glob(pattern)
-        if path.is_file()
-    }
-    for manifest in robot_directory.glob("*/assets.toml"):
-        asset_pin = tomllib.loads(manifest.read_text())
-        model = manifest.parent.relative_to(repository)
+    tracked_assets = tracked_robot_assets(repository)
+    robot_assets = {asset.as_posix() for asset in tracked_assets}
+    for manifest in robot_model_manifests(tracked_assets):
+        asset_pin = RobotAssetSource.load(asset_path(repository, manifest.as_posix()))
         robot_assets.update(
-            (model / "model" / filename).as_posix() for filename in asset_pin["files"]
+            (manifest.parent / "model" / filename).as_posix()
+            for filename in asset_pin.files
         )
     output.mkdir(parents=True, exist_ok=True)
     # WHY: Keep staging on the output filesystem so publication is one atomic rename.

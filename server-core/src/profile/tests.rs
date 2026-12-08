@@ -121,28 +121,35 @@ fn write_calibration(root: &Path, calibration_id: &str) {
 }
 
 #[test]
-fn bundled_profiles_offer_only_hardware_and_simulator_presets() {
+fn bundled_profiles_resolve_by_name_and_so101_offers_only_hardware_and_simulator_presets() {
     let directory = bundled_profiles();
-    let mut runnable = Vec::new();
-    for entry in std::fs::read_dir(directory.join("so101/profiles")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_file()
-            && path
-                .extension()
-                .is_some_and(|extension| extension == "toml")
-        {
+    let mut runnable_so101_profiles = Vec::new();
+    for model in std::fs::read_dir(&directory).unwrap() {
+        let model = model.unwrap();
+        let profile_directory = model.path().join("profiles");
+        if !profile_directory.is_dir() {
+            continue;
+        }
+        for profile in std::fs::read_dir(profile_directory).unwrap() {
+            let path = profile.unwrap().path();
+            if !path.is_file() || path.extension().is_none_or(|extension| extension != "toml") {
+                continue;
+            }
             let name = path.file_stem().unwrap().to_str().unwrap();
-            let tables = profile_tables(&directory, name, 0).unwrap();
+            let tables = profile_tables(&directory, name, 0)
+                .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
             if tables.contains_key("name") {
                 load_robot_profile(&directory, name)
-                    .unwrap_or_else(|error| panic!("{name}: {error:#}"));
-                runnable.push(name.to_owned());
+                    .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
+                if model.file_name() == "so101" {
+                    runnable_so101_profiles.push(name.to_owned());
+                }
             }
         }
     }
-    runnable.sort();
+    runnable_so101_profiles.sort();
     assert_eq!(
-        runnable,
+        runnable_so101_profiles,
         ["so101", "so101-sim-only-no-real-arm"],
         "Put scenario combinations in their owning example or local configuration"
     );

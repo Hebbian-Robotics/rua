@@ -978,7 +978,9 @@ export const jobSchema = z
       .optional()
       .default({})
       .describe("Revisions fence every participating arm throughout the job."),
-    steps: z.array(jobStepSchema),
+    steps: z
+      .array(jobStepSchema)
+      .describe("The compiler accepts at most 1024 steps."),
   })
   .describe("An ordered set of steps to execute under the caller's lease.");
 

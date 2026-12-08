@@ -8,7 +8,7 @@ pub(crate) use hebbian_contracts::{CompilationTarget, CompiledJobPlan, CompiledS
 use sha2::{Digest, Sha256};
 
 use hebbian_contracts::{
-    ArmCommand, GripperOpening, Job, JobMoveGoal, JobStep, JobWaypoint, JointSpeed,
+    ArmCommand, GripperOpening, Job, JobMoveGoal, JobStep, JobWaypoint, JointSpeed, MAX_JOB_STEPS,
 };
 
 use crate::motion_values::is_valid_trajectory_limit;
@@ -30,11 +30,11 @@ pub(crate) fn requested_joints(action: &CompiledArmCommand) -> Option<&[f64]> {
 }
 
 pub(crate) fn validate_job_step_limit(request: &Job) -> Result<(), CompilationDiagnostic> {
-    if request.steps.len() > 1024 {
+    if request.steps.len() > MAX_JOB_STEPS {
         return Err(CompilationDiagnostic {
             step: None,
             arm: None,
-            detail: "A job may contain at most 1024 steps".into(),
+            detail: format!("A job may contain at most {MAX_JOB_STEPS} steps"),
         });
     }
     Ok(())
