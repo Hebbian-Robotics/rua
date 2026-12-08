@@ -80,6 +80,9 @@ pub(crate) enum Command {
         /// Camera whose latest frame must be available.
         #[arg(long)]
         camera: Option<String>,
+        /// Fail unless the server's `LiveKit` room has a published video track.
+        #[arg(long)]
+        require_livekit_video: bool,
     },
     /// List local video capture devices and their selectors for serve --camera.
     CameraDevices {

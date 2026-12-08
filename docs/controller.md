@@ -88,6 +88,14 @@ checkout and uses the same serial for USB matching on the controller. Set
 registry path. An explicit profile can also use the remote deployment's
 `usb_serials` map when its model and calibration are already configured.
 
+For an explicit Feetech profile, set `calibration_directory` on the arm to
+select its LeRobot calibration root. Paths are resolved from the server
+configuration directory. Place the file at
+`robots/so_follower/<calibration-id>.json` inside that root, where the ID comes
+from the profile’s `calibration_ids`. The server validates the file while
+building the configuration and includes the resulting limits in the controller
+bundle. Restart with the arm disabled to apply a new calibration.
+
 Set `pairing_code_file` in the group's remote deployment to a file in a
 private directory accessible to the operator issuing codes. Create the
 directory before starting the server and use a separate file for each group.
@@ -136,6 +144,11 @@ is limited to 32 MiB per group.
 
 For manual setup and other hardware backends, pass the assigned arm names and
 local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.
+The controller and server derive the configuration ID from the assigned
+configuration and assets. Both must use the same configuration to attach.
+For a remote listener with an assigned USB serial, let the controller fetch
+its configuration so the serial assignment is included. Restart the server
+and controller to apply a configuration change.
 
 Set `cameras` and `usb_cameras` at the top level to configure named camera
 sources. An arm entry can set `policy_onnx` to a local ONNX file. For a simulated
@@ -158,7 +171,7 @@ post `{"supported": true}` to `/controllers/{group}/reconnect`.
 
 ## Adding an arm backend
 
-Start with the [robot integration layout](../CONTRIBUTING.md#robot-integrations).
+Start with the [robot integration layout](../robots/README.md#adding-a-model).
 Register the backend in [`controller_backend.rs`](../server/src/controller_backend.rs).
 The registry owns backend-specific validation, and startup validates each arm
 before opening a device.

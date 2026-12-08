@@ -41,16 +41,12 @@ and run a compiled artifact and the [controller guide](controller.md) for how
 commands reach the motor loop.
 
 The [server command service](../server-core/src/server_api/command_service.rs)
-coordinates command preparation, submission, cancellation, and stream updates.
-The [admission task](../server-core/src/server_api/admission.rs) serializes
-reservations, controller handoff, and outcome publication. HTTP handlers use
-named admission operations to start and query runs and report lease updates.
-Job start checks cancellation, registers the run, and publishes its initial
-state in one decision. Preparation and controller waits run outside that task.
-Commands and jobs use one operation registry, so retries reuse the
-original reservation. Command results come from controller records, and
-job results come from runtime progress.
-The SDKs wait on the server's retained outcomes.
+owns the command lifecycle. The
+[admission task](../server-core/src/server_api/admission.rs) serializes
+reservations, controller handoff, and outcome publication. It shares an operation
+registry across commands and jobs so retries reuse the original reservation.
+Preparation and controller waits run outside the admission task to keep it
+available for cancellation and state changes.
 
 The [history routes](../server-core/src/server_api/history_http.rs) use the
 durable history store and server instance ID to ingest agent events, search
@@ -119,11 +115,9 @@ path. The [simulator contract](simulators.md) describes how to attach an engine.
 
 The [Python SDK](../hebbian_rua/client/README.md) uses [PyO3 bindings](../python-bindings/src/lib.rs) to the [Rust client](../sdk/README.md). Both share server transport, leases, command execution and telemetry. The [TypeScript SDK](../typescript-client/README.md) uses the same contracts and runs on browsers and Node.js, with Promises and `AbortSignal` at the public boundary.
 
-The TypeScript [server lifecycle](../typescript-client/src/server-lifecycle.ts)
-decides connection and lease transitions. The [connection adapter](../typescript-client/src/rua-client.ts)
-runs the reader and renewal in Effect scopes and publishes the resulting state.
-Rust uses [connection and lease variants](../sdk/src/connection.rs) and ties lease
-cleanup to its [acquisition and lease guards](../sdk/src/server.rs).
+The SDKs own connection and lease cleanup. See the TypeScript
+[server lifecycle](../typescript-client/src/server-lifecycle.ts) and Rust
+[lease guards](../sdk/src/server.rs) for their implementations.
 
 Provider adapters handle model-specific messages. See the
 [Python adapters](../hebbian_rua/client/llm/) and
