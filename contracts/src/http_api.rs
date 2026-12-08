@@ -135,6 +135,12 @@ pub struct HistoryMatches {
     pub truncated: bool,
 }
 
+/// `POST /media/camera-publish-token`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CameraPublishRequest {
+    pub name: crate::CameraName,
+}
+
 /// `POST /media/phone-invites`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PhoneInviteRequest {

@@ -16,9 +16,9 @@ use axum::{Json, Router};
 
 use crate::lease_routes::{Refusal, ServedArms, refusal};
 use crate::recording::{RecordingConfiguration, RecordingManager};
-use hebbian_contracts::{PhoneInvite, PhoneInviteRequest};
+use hebbian_contracts::{CameraPublishRequest, PhoneInvite, PhoneInviteRequest};
 use hebbian_rua_core::control_link::LinkHandle;
-use server_access::{Credentials, WatcherRole, new_room_name};
+use server_access::{CameraLifetime, Credentials, WatcherRole, new_room_name};
 
 pub const DEFAULT_PHONE_PAGE_URL: &str = "https://hebbian-robotics.github.io/livekit-cameras/";
 
@@ -108,6 +108,31 @@ fn credentials(access: &Access) -> Result<&Credentials, Refusal> {
 async fn create_token(State(access): State<Arc<Access>>) -> Result<Response, Refusal> {
     let granted = credentials(&access)?
         .watcher_access(&access.room, WatcherRole::Viewer)
+        .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok((
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(granted),
+    )
+        .into_response())
+}
+
+async fn create_camera_publish_token(
+    State(access): State<Arc<Access>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(request): Json<CameraPublishRequest>,
+) -> Result<Response, Refusal> {
+    if !peer.ip().to_canonical().is_loopback() {
+        return Err(refusal(
+            StatusCode::FORBIDDEN,
+            "Request camera publishing access from the server itself or through its hosted gateway",
+        ));
+    }
+    let granted = credentials(&access)?
+        .camera_access(
+            &access.room,
+            request.name.as_str(),
+            CameraLifetime::Publisher,
+        )
         .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
@@ -269,6 +294,10 @@ pub fn mount_at_url(
         )
         .route("/media/access-token", get(create_token))
         .route("/media/phone-invites", post(create_phone_invite))
+        .route(
+            "/media/camera-publish-token",
+            post(create_camera_publish_token),
+        )
         .with_state(access)
         .route(
             "/media/status",
@@ -297,4 +326,66 @@ pub fn mount_at_url(
             media_connect_address,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn loopback_camera_publisher_receives_non_cacheable_access() -> anyhow::Result<()> {
+        let livekit_url = "wss://camera.example";
+        let access = Arc::new(Access {
+            cameras: MediaCapabilities::LiveKit {
+                credentials: Credentials::from_values([
+                    Some(livekit_url.to_owned()),
+                    Some("test-api-key".to_owned()),
+                    Some("test-api-secret".to_owned()),
+                ])?,
+                recording: false,
+            },
+            room: "test-room".to_owned(),
+            phone_page_url: String::new(),
+        });
+        let response = create_camera_publish_token(
+            State(access),
+            ConnectInfo("127.0.0.1:1234".parse()?),
+            Json(CameraPublishRequest {
+                name: hebbian_contracts::CameraName::try_from("wrist")?,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(response.into_body(), 8192).await?;
+        let access: hebbian_contracts::RoomAccess = serde_json::from_slice(&body)?;
+        assert_eq!(access.server_url, livekit_url);
+        assert!(!access.token.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn camera_publish_credentials_require_loopback_and_livekit() -> anyhow::Result<()> {
+        let access = Arc::new(Access {
+            cameras: MediaCapabilities::LocalOnly,
+            room: "test-room".to_owned(),
+            phone_page_url: String::new(),
+        });
+        for (peer, expected_status) in [
+            ("192.0.2.1:1234", StatusCode::FORBIDDEN),
+            ("127.0.0.1:1234", StatusCode::CONFLICT),
+        ] {
+            let result = create_camera_publish_token(
+                State(Arc::clone(&access)),
+                ConnectInfo(peer.parse()?),
+                Json(CameraPublishRequest {
+                    name: hebbian_contracts::CameraName::try_from("wrist")?,
+                }),
+            )
+            .await;
+            assert_eq!(result.into_response().status(), expected_status);
+        }
+        Ok(())
+    }
 }

@@ -42,6 +42,9 @@ fn main() -> anyhow::Result<()> {
         Command::Auth { arguments } => companion::run_client("rua auth", &arguments),
         Command::Arms { arguments } => companion::run_client("rua arms", &arguments),
         Command::Camera(commands::CameraCommand::Devices) => media::list_camera_devices(None),
+        Command::Camera(commands::CameraCommand::Publish { arguments }) => {
+            companion::run_camera_publish(&arguments)
+        }
         Command::Camera(commands::CameraCommand::Livekit { arguments }) => {
             companion::run_camera_publisher(&arguments)
         }

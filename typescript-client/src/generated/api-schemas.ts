@@ -921,6 +921,22 @@ export type CameraPublicationSchemaType = z.infer<
 >;
 
 /**
+ * `POST /media/camera-publish-token`.
+ */
+export const cameraPublishRequestSchema = z
+  .object({
+    name: z
+      .string()
+      .regex(/^[a-z0-9_]{1,40}$/)
+      .describe("A camera participant and recording-path name."),
+  })
+  .describe("`POST /media/camera-publish-token`.");
+
+export type CameraPublishRequestSchemaType = z.infer<
+  typeof cameraPublishRequestSchema
+>;
+
+/**
  * The current lifecycle of a configured camera.
  */
 export const cameraStatusSchema = z

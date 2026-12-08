@@ -261,6 +261,12 @@ pub(crate) struct ControllerArguments {
 pub(crate) enum CameraCommand {
     /// List local camera devices and their identifiers.
     Devices,
+    /// Publish a local camera to a RUA arm with scoped credentials.
+    #[command(disable_help_flag = true)]
+    Publish {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
     /// Publish a local camera with the `LiveKit` Cameras CLI.
     #[command(disable_help_flag = true)]
     Livekit {

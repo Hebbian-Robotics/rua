@@ -94,7 +94,17 @@ rua camera devices
 rua camera livekit --help
 ```
 
-Set `LIVEKIT_URL` and `LIVEKIT_TOKEN` to the LiveKit server URL and a publishing token
+To publish to a hosted arm, sign in with `rua auth login`, then find its ID with
+`rua arms list`. Use the device identifier from `rua camera devices`:
+
+```sh
+rua camera publish --arm ARM_ID --name wrist --device DEVICE
+```
+
+For a RUA server with LiveKit configured on the same computer, omit `--arm`.
+Use `--server http://127.0.0.1:PORT` if it listens on a different port.
+
+For a room outside RUA, use the bundled LiveKit command directly. Set `LIVEKIT_URL` and `LIVEKIT_TOKEN` to the LiveKit server URL and a publishing token
 issued for that room. Then run `rua camera livekit --name wrist --device DEVICE`
 with the identifier returned by `rua camera devices`. Keep the publishing token
 private and prefer the environment variable over passing it on the command line.

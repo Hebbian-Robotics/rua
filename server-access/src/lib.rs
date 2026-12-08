@@ -108,12 +108,14 @@ impl CameraConfiguration {
 #[derive(Debug, Clone, Copy)]
 pub enum CameraLifetime {
     PhoneInvite,
+    Publisher,
     Server,
 }
 impl CameraLifetime {
     fn duration(self) -> Duration {
         match self {
             Self::PhoneInvite => Duration::from_hours(1),
+            Self::Publisher => Duration::from_mins(10),
             Self::Server => Duration::from_hours(12),
         }
     }
