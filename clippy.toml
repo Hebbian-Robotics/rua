@@ -9,6 +9,7 @@ excessive-nesting-threshold = 7
 disallowed-types = [
     { path = "hebbian_so101::driver::Servos", reason = "Raw hardware handles belong in hardware adapters, controller setup and maintenance tools." },
     { path = "hebbian_so101::driver::FeetechBus", reason = "Serial buses belong in hardware adapters and maintenance tools." },
+    { path = "hebbian_so101::driver::SerialBus", reason = "Serial buses belong in hardware adapters and maintenance tools." },
 ]
 
 disallowed-methods = [
