@@ -56,6 +56,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "@kubb/adapter-oas": "5.31.0",
+    "@kubb/plugin-ts": "5.7.4",
     "@kubb/plugin-zod": "5.13.7",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.6",

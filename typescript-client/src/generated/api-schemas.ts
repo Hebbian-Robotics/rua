@@ -1907,7 +1907,7 @@ export type FrameSchemaType = z.infer<typeof frameSchema>;
 /**
  * Controller to client.
  */
-export const eventSchema: z.ZodType = z
+export const eventSchema: z.ZodType<import("./api-wire-types.js").Event> = z
   .discriminatedUnion("kind", [
     sampleSchema.extend({
       kind: z.enum(["state"]),

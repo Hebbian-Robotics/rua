@@ -19,6 +19,7 @@ INPUT_UNITS_PATH = Path("schemas/robot-tool-input-units.json")
 SIM_MODELS_PATH = Path("hebbian_rua/simulator/contract.py")
 PYTHON_MODELS_PATH = Path("hebbian_rua/client/contract/server_api.py")
 TYPESCRIPT_MODELS_PATH = Path("typescript-client/src/generated/api-schemas.ts")
+TYPESCRIPT_WIRE_TYPES_PATH = Path("typescript-client/src/generated/api-wire-types.ts")
 SCHEMA_PATHS = (
     SIM_SCHEMA_PATH,
     OPENAPI_PATH,
@@ -34,6 +35,7 @@ SDK_PATHS = {
     SdkTarget.RUST: (commands.RUST_PATH, routes.RUST_PATH),
     SdkTarget.TYPESCRIPT: (
         TYPESCRIPT_MODELS_PATH,
+        TYPESCRIPT_WIRE_TYPES_PATH,
         catalog.TYPESCRIPT_PATH,
         commands.TYPESCRIPT_PATH,
         routes.TYPESCRIPT_PATH,
@@ -218,6 +220,18 @@ def generate_typescript_models() -> None:
         ["pnpm", "exec", "kubb", "generate", "--no-lockfile"],
         env={**os.environ, "KUBB_DISABLE_TELEMETRY": "1"},
         check=True,
+    )
+    # CONSTRAINT: Kubb gives recursive unions a bare ZodType. Bind Event to the
+    # recursive type generated from the same OpenAPI component by its TS plugin.
+    validators = TYPESCRIPT_MODELS_PATH.read_text()
+    untyped_event = "export const eventSchema: z.ZodType ="
+    if validators.count(untyped_event) != 1:
+        raise RuntimeError("Expected one untyped recursive event schema from Kubb")
+    TYPESCRIPT_MODELS_PATH.write_text(
+        validators.replace(
+            untyped_event,
+            'export const eventSchema: z.ZodType<import("./api-wire-types.js").Event> =',
+        )
     )
     subprocess.run(
         [

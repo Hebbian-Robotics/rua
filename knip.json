@@ -16,7 +16,10 @@
         "tests/*.test.ts",
         "tests/simulated-{robot-tools,command-recovery}.ts"
       ],
-      "ignoreIssues": { "src/generated/api-schemas.ts": ["exports"] },
+      "ignoreIssues": {
+        "src/generated/api-schemas.ts": ["exports"],
+        "src/generated/api-wire-types.ts": ["types"]
+      },
       "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "examples/typescript/agent": {
