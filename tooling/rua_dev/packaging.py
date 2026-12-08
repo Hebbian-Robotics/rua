@@ -22,7 +22,7 @@ def maturin_build_command(requirement: str) -> list[str]:
 
 def tracked_assets(repository: Path) -> list[Path]:
     result = subprocess.run(
-        ["git", "ls-files", "-z", "--", "profiles", "robots"],
+        ["git", "ls-files", "-z", "--", "robots", ":(exclude,glob)robots/*/local/**"],
         cwd=repository,
         capture_output=True,
         check=True,
@@ -48,25 +48,8 @@ def host_target() -> str:
 def stage_server_assets(
     repository_directory: Path, staging_directory: Path, target: str
 ) -> None:
-    robot_assets = prepare_robot_assets(repository_directory)
     asset_directory = staging_directory / "data/share/hebbian-rua"
-    for directory in ("profiles", "robots"):
-        (asset_directory / directory).mkdir(parents=True, exist_ok=True)
-    for asset in tracked_assets(repository_directory):
-        if asset.is_relative_to("profiles/local") or asset.suffix in {
-            ".onnx",
-            ".pt",
-            ".pth",
-            ".safetensors",
-        }:
-            continue
-        destination = asset_directory / asset
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(repository_directory / asset, destination)
-    for source in robot_assets:
-        destination = asset_directory / source.relative_to(repository_directory)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+    stage_robot_assets(repository_directory, asset_directory)
     for filename in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(repository_directory / filename, asset_directory / filename)
     collect_rust_licenses(
@@ -81,6 +64,26 @@ def stage_server_assets(
         asset_directory / "licenses/rust",
         target,
     )
+
+
+def stage_robot_assets(repository_directory: Path, asset_directory: Path) -> None:
+    robot_assets = prepare_robot_assets(repository_directory)
+    (asset_directory / "robots").mkdir(parents=True, exist_ok=True)
+    for asset in tracked_assets(repository_directory):
+        if asset.suffix in {
+            ".onnx",
+            ".pt",
+            ".pth",
+            ".safetensors",
+        }:
+            continue
+        destination = asset_directory / asset
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repository_directory / asset, destination)
+    for source in robot_assets:
+        destination = asset_directory / source.relative_to(repository_directory)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
 
 
 def stage_container_notices(

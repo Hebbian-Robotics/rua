@@ -1,0 +1,17 @@
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.json
+!vite.config.ts
+!examples/
+!examples/typescript/
+!examples/typescript/agent/
+!examples/typescript/agent/**
+!examples/typescript/viewer/
+!examples/typescript/viewer/**
+!typescript-client/
+!typescript-client/**
+**/.env*
+**/dist
+**/node_modules

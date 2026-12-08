@@ -4,7 +4,7 @@ A release ties the Python distribution and both SDKs to one version and one
 source commit. The Python wheels include the server, media companion,
 `hebbian-rua` CLI and the pinned SO-101 setup CLI. Linux ARM64 builds the setup
 CLI from its pinned source revision using Node.js, pnpm and Cargo. Update the
-version, revision and archive checksums in [the CLI manifest](../robots/so101-cli.toml)
+version, revision and archive checksums in [the CLI manifest](../robots/so101/cli.toml)
 when adopting a new SO-101 release.
 
 | Registry | Package | Purpose |

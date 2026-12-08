@@ -11,7 +11,7 @@ from rua_dev.robot_assets import download_archive
 
 
 def stage_so101_cli(repository: Path, destination: Path) -> None:
-    manifest = tomllib.loads((repository / "robots/so101-cli.toml").read_text())
+    manifest = tomllib.loads((repository / "robots/so101/cli.toml").read_text())
     platform_names = {
         ("Linux", "x86_64"): "so101-linux-x64.tar.gz",
         ("Darwin", "arm64"): "so101-macos-arm64.tar.gz",

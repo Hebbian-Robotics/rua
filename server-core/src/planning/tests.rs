@@ -183,7 +183,7 @@ fn bundled_so101() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("robots/so101/robot.urdf")
+        .join("robots/so101/model/robot.urdf")
 }
 
 fn so101_planner(settings: &Value) -> Planner {

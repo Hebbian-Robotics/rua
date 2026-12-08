@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-ASSET_PIN_PATH = REPOSITORY_ROOT / "robots/so101-assets.toml"
-ASSET_DIRECTORY = REPOSITORY_ROOT / "robots/so101"
+ASSET_PIN_PATH = REPOSITORY_ROOT / "robots/so101/assets.toml"
+ASSET_DIRECTORY = REPOSITORY_ROOT / "robots/so101/model"
 
 MODEL_CACHE_DIRECTORY = REPOSITORY_ROOT / ".cache/so101-mujoco-model"
 

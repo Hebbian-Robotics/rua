@@ -141,8 +141,8 @@ pub(crate) enum Command {
         selection: SelectionArguments,
         #[arg(long)]
         arm: String,
-        /// Defaults to `$HEBBIAN_PROFILE_DIRECTORY`, else installed or checkout
-        /// profiles above the server binary or the working directory.
+        /// Defaults to `$HEBBIAN_PROFILE_DIRECTORY`, else the installed or checkout
+        /// robot catalog above the server binary or the working directory.
         #[arg(long)]
         profile_directory: Option<PathBuf>,
         /// Use the URDF's joint limits, as in simulation.

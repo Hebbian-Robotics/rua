@@ -75,8 +75,21 @@ def test_unavailable_push_base_preserves_all_validation(checkout: Path) -> None:
 
     checks = classify_push(checkout, "0" * 40, after)
 
-    assert checks
-    assert all(selected == "true" for selected in checks.values())
+    assert checks == dict.fromkeys(
+        (
+            "documentation",
+            "comments",
+            "python",
+            "typescript",
+            "rust",
+            "rust_sdk",
+            "server",
+            "viewer",
+            "contracts",
+            "wheel",
+        ),
+        "true",
+    )
 
 
 def test_sdk_source_changes_use_the_narrow_rust_check(checkout: Path) -> None:

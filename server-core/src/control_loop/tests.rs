@@ -139,7 +139,7 @@ fn a_record_reports_the_tool_in_the_world_frame_targets_are_planned_in() {
     let urdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("robots/so101/robot.urdf");
+        .join("robots/so101/model/robot.urdf");
     let mut text: serde_json::Value = serde_json::from_str(crate::config::TEST_CONFIG).unwrap();
     text["urdf"] = serde_json::json!(urdf);
     text["driven_joints"] = serde_json::json!([
@@ -289,9 +289,9 @@ fn combined_motion_config() -> ControllerConfig {
         .parent()
         .unwrap();
     let mut profile =
-        crate::profile::load_robot_profile(&root.join("profiles"), "so101-sim-only-no-real-arm")
+        crate::profile::load_robot_profile(&root.join("robots"), "so101-sim-only-no-real-arm")
             .unwrap();
-    profile.urdf = root.join("robots/so101/robot.urdf");
+    profile.urdf = root.join("robots/so101/model/robot.urdf");
     let mut config = crate::profile::controller_config_input(
         &profile,
         "arm",

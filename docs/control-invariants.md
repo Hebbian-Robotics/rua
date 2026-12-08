@@ -48,7 +48,7 @@ physical setup, especially on a raised mount. The
 [surface guard](../server-core/src/surface_guard.rs) checks the lowest modeled
 geometry, including the gripper and camera assembly. It blocks further
 descent below the configured boundary and allows upward recovery. See the
-[SO-101 profile](../profiles/so101-common.toml) for an example configuration.
+[SO-101 profile](../robots/so101/profiles/so101-common.toml) for an example configuration.
 
 ## Failure responses
 

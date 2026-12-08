@@ -30,7 +30,7 @@ extend the bundled `so101-policy-settings` fragment already include it.
 Regenerate any saved controller JSON from the updated profile so its
 `policy.kind` is populated.
 
-Use the [policy settings profile](../profiles/so101-policy-settings.toml) as a
+Use the [policy settings profile](../robots/so101/profiles/so101-policy-settings.toml) as a
 starting point and check the policy's behavior on your setup before powered
 operation.
 

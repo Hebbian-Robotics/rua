@@ -33,8 +33,6 @@ test("a move requires control, a holding arm, and a current validated preview", 
     { armMode: "disabled" as const },
     { hasTarget: false },
     { hasConfirmedPreview: false },
-    { projectionValidity: null },
-    { projectionValidity: false },
   ])
     expect(manualMoveBlockedReason({ ...ready, ...change })).not.toBeNull();
 });

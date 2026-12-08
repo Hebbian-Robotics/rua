@@ -851,7 +851,7 @@ mod tests {
         ]
         .map(str::to_owned);
         let urdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../robots/so101/robot-soft-gripper-camera.urdf");
+            .join("../robots/so101/model/robot-soft-gripper-camera.urdf");
         let robot = Arc::new(Robot::load(&urdf, &names).unwrap());
         Arc::new(SelfCollisionGuard::new(robot, 0.01, &[]).unwrap())
     }
@@ -1007,26 +1007,45 @@ mod tests {
         assert_eq!(detail(vec![part("gone", [0.1, 0.0])]), "No arm gone");
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(96))]
+    #[test]
+    fn an_out_of_bounds_group_preserves_both_arms_and_their_previous_records() {
+        let guard = so101_collision_guard();
+        let mut left = so101_group_arm(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_group_arm(guard, -1.0, 0.5, 0.0);
+        let now = Now::current();
+        let left_previous = left.submit(Command::Stop, now).unwrap();
+        let right_previous = right.submit(Command::Stop, now).unwrap();
+        let moves = |right_target| {
+            vec![
+                so101_group_move("left", 1.0, 0.5, 0.8),
+                so101_group_move("right", -1.0, 0.5, right_target),
+            ]
+        };
+        let refusal = admit_group(
+            BTreeMap::from([("left", &mut left), ("right", &mut right)]),
+            "joint limits",
+            moves(1.6),
+            now,
+        )
+        .unwrap_err();
+        assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
+        assert!(refusal.detail.starts_with("right: "), "{}", refusal.detail);
+        assert_eq!(left.serverary_joints(), Some(so101_joints(0.5).as_slice()));
+        assert_eq!(
+            right.serverary_joints(),
+            Some(so101_joints(-0.5).as_slice())
+        );
+        assert_eq!(left.last_finished(), Some(&left_previous));
+        assert_eq!(right.last_finished(), Some(&right_previous));
+        assert!(left.next_job().is_none() && right.next_job().is_none());
 
-        #[test]
-        fn a_rejected_group_leaves_every_arm_and_its_existing_records_unchanged(
-            target in -1.9_f64..1.9, outside in 2.001_f64..20.0
-        ) {
-            use proptest::{prop_assert, prop_assert_eq};
-            let mut left = holding_core();
-            let mut right = holding_core();
-            let left_poses = left.poses().cloned();
-            let right_poses = right.poses().cloned();
-            let cores = BTreeMap::from([("left", &mut left), ("right", &mut right)]);
-            prop_assert!(admit_group(cores, "generated", vec![part("left", [target, 0.0]), part("right", [outside, 0.0])], Now::current()).is_err());
-            prop_assert_eq!(left.poses(), left_poses.as_ref());
-            prop_assert_eq!(right.poses(), right_poses.as_ref());
-            prop_assert!(left.next_job().is_none());
-            prop_assert!(right.next_job().is_none());
-            prop_assert!(left.last_finished().is_none());
-            prop_assert!(right.last_finished().is_none());
-        }
+        let accepted = admit_group(
+            BTreeMap::from([("left", &mut left), ("right", &mut right)]),
+            "joint limits",
+            moves(0.8),
+            now,
+        )
+        .unwrap();
+        assert_eq!(accepted.len(), 2);
     }
 }

@@ -107,33 +107,53 @@ def test_recovery_rejects_capture_for_arm_missing_from_live_state() -> None:
 def test_waiting_for_observation_times_out_and_detects_lease_takeover(
     server_binary: Path,
 ) -> None:
-    with running_server(server_binary) as server:
+    async def exercise() -> None:
+        capture_requested = asyncio.Event()
 
-        async def exercise() -> None:
-            selection = ObservationRequest(
-                arms=[ARM], required_cameras=["unavailable_test_camera"]
-            )
-            async with (
-                RuaClient(server.server) as client,
-                RuaClient(server.server) as replacement,
-                client.holding_lease(
-                    "observation wait", required_cameras=["unavailable_test_camera"]
-                ) as lease,
-                asyncio.timeout(10),
-            ):
-                timed_out = await lease.wait_for_observation(selection, ARM, 100)
-                assert timed_out.root.status == "observation_wait_timed_out"
-                async with asyncio.TaskGroup() as tasks:
+        async def stalled_camera(
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
+            try:
+                request = await reader.readuntil(b"\r\n\r\n")
+                if request.startswith(b"GET /cameras/waiting "):
+                    capture_requested.set()
+                    await reader.read()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        camera = await asyncio.start_server(stalled_camera, "127.0.0.1", 0)
+        async with camera:
+            port = camera.sockets[0].getsockname()[1]
+            with running_server(
+                server_binary, enabled=False, media_address=f"127.0.0.1:{port}"
+            ) as server:
+                async with (
+                    RuaClient(server.server) as client,
+                    RuaClient(server.server) as replacement,
+                    client.holding_lease("observation wait") as lease,
+                ):
+                    assert (await client.arm(ARM).enable()).completed
+                    missing_camera = ObservationRequest(
+                        arms=[ARM], required_cameras=["missing"]
+                    )
+                    timed_out = await lease.wait_for_observation(
+                        missing_camera, ARM, 100
+                    )
+                    assert timed_out.root.status == "observation_wait_timed_out"
 
                     async def wait_until_lease_lost() -> None:
+                        waiting_camera = ObservationRequest(
+                            arms=[ARM], required_cameras=["waiting"]
+                        )
                         with pytest.raises(LeaseLost):
-                            await lease.wait_for_observation(selection, ARM, 5000)
+                            await lease.wait_for_observation(waiting_camera, ARM, 5000)
 
-                    tasks.create_task(wait_until_lease_lost())
-                    await client.wait_for_state(
-                        lambda state: bool(state.arms[0].interlocks)
-                    )
-                    async with replacement.holding_lease("replacement", take=True):
-                        pass
+                    async with asyncio.TaskGroup() as tasks:
+                        pending_observation = tasks.create_task(wait_until_lease_lost())
+                        await capture_requested.wait()
+                        assert not pending_observation.done()
+                        async with replacement.holding_lease("replacement", take=True):
+                            await pending_observation
 
-        asyncio.run(exercise())
+    asyncio.run(asyncio.wait_for(exercise(), timeout=10))

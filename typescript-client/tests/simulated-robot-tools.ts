@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRobotTools, createRuaClient } from "hebbian-rua";
+import {
+  commandRecordSchema,
+  createRobotTools,
+  createRuaClient,
+} from "hebbian-rua";
 
 const examples = JSON.parse(
   readFileSync(
@@ -148,7 +152,9 @@ try {
     },
   ]);
   assert.equal(gripper?.isError, false);
-  assert.ok(gripper?.data && typeof gripper.data === "object");
+  const gripperRecord = commandRecordSchema.parse(gripper?.data);
+  assert.equal(gripperRecord.command.kind, "gripper");
+  assert.equal(gripperRecord.phase.kind, "finished");
   assert.equal(
     (gripper.modelData as { joint_speed_degrees_per_second: number })
       .joint_speed_degrees_per_second,

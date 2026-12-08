@@ -38,11 +38,11 @@ enum Reply {
     NoContent,
 }
 
-pub struct Route {
-    pub operation: &'static str,
-    pub method: &'static str,
-    pub path: &'static str,
-    pub direct_media: bool,
+struct Route {
+    operation: &'static str,
+    method: &'static str,
+    path: &'static str,
+    direct_media: bool,
     summary: &'static str,
     request: Option<SchemaOf>,
     reply: Reply,
@@ -79,7 +79,7 @@ const fn with_lease_refusals(mut route: Route) -> Route {
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn routes() -> Vec<Route> {
+fn routes() -> Vec<Route> {
     let table = [
         route(
             "stop_leased_arm_http",

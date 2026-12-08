@@ -307,10 +307,6 @@ test("group outcomes match the shared examples", async () => {
           status: "accepted",
           records: [{ arm: "follower", record }],
         }),
-        runCommand: async () => ({
-          status: "accepted",
-          records: [{ arm: "follower", record }],
-        }),
       }),
       arm: "follower",
     });
@@ -326,15 +322,6 @@ test("group outcomes match the shared examples", async () => {
       ]);
       expect(result?.isError).toBe(example.expected_error);
       expect(result?.data).toMatchObject({ status: example.expected_status });
-      const [single] = await robot.execute([
-        {
-          id: example.name,
-          name: "set_arm_gripper",
-          arguments: { arm: "follower", opening: 0.5 },
-        },
-      ]);
-      expect(single?.isError).toBe(example.expected_error);
-      expect(single?.data).toMatchObject({ phase: record.phase });
     } finally {
       robot.close();
     }

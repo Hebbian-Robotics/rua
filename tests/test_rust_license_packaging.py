@@ -46,4 +46,7 @@ def test_dependency_license_files_are_required_and_preserved(
         destination / "dependency-1.0.0/LICENSE"
     ).read_text() == "Dependency license\n"
     inventory = json.loads((destination / "manifest.json").read_text())
-    assert all(entry["files"] for entry in inventory)
+    [dependency_entry] = [entry for entry in inventory if entry["name"] == "dependency"]
+    assert dependency_entry["version"] == "1.0.0"
+    assert dependency_entry["directory"] == "dependency-1.0.0"
+    assert dependency_entry["files"] == ["LICENSE"]
