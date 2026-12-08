@@ -1,5 +1,11 @@
 # Build a RUA container image
 
+The release workflow publishes a Linux x86-64 server image tagged with the
+RUA release version. Pull the image using the registry path
+`ghcr.io/hebbian-robotics/rua-server:<release-tag>`. For the first release, set
+the GHCR package visibility to public to enable anonymous pulls. You can
+also build locally.
+
 Build on Ubuntu 24.04 on the architecture where the image will run. Install
 Docker with BuildKit, [uv and Rust](../../docs/install-from-source.md#prepare-the-checkout),
 and the Linux build dependencies from the
