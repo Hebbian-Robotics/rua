@@ -362,6 +362,15 @@ impl PostgresHistory {
     }
 }
 
+pub(super) async fn with_deadline<T>(
+    operation: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    // WHY: Pool checkout timeouts do not bound queries or transaction commits.
+    tokio::time::timeout(Duration::from_secs(6), operation)
+        .await
+        .context("Postgres history operation timed out")?
+}
+
 fn job_match(row: JobSearchRow, current_instance: &str) -> Result<HistoryJobMatch> {
     let (run_id, task_id, operator, demonstration_label, phase, rejection, time, instance) = row;
     let instance = instance.to_string();

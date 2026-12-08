@@ -137,9 +137,12 @@ impl JobHistory {
         submission: JobSubmissionRecord,
     ) -> Result<bool> {
         if let HistoryStorage::Postgres(history) = &self.storage {
-            let inserted = history
-                .reserve(&id.canonical_string(), &server_instance_id, submission)
-                .await?;
+            let inserted = postgres::with_deadline(history.reserve(
+                &id.canonical_string(),
+                &server_instance_id,
+                submission,
+            ))
+            .await?;
             if inserted {
                 self.changes.send_replace(());
             }
@@ -175,7 +178,7 @@ impl JobHistory {
 
     pub(super) async fn append(&self, id: String, event: JobEvent) -> Result<()> {
         if let HistoryStorage::Postgres(history) = &self.storage {
-            history.append(&id, event).await?;
+            postgres::with_deadline(history.append(&id, event)).await?;
             self.changes.send_replace(());
             return Ok(());
         }
@@ -193,7 +196,7 @@ impl JobHistory {
         event: AgentHistoryEvent,
     ) -> Result<AgentEventReceipt> {
         if let HistoryStorage::Postgres(history) = &self.storage {
-            let receipt = history.append_agent_event(event).await?;
+            let receipt = postgres::with_deadline(history.append_agent_event(event)).await?;
             if matches!(receipt, AgentEventReceipt::Recorded) {
                 self.changes.send_replace(());
             }
@@ -237,7 +240,7 @@ impl JobHistory {
     ) -> Result<AgentHistoryPage> {
         const PAGE_SIZE: u16 = 100;
         if let HistoryStorage::Postgres(history) = &self.storage {
-            return history.task_events(&task_id, after).await;
+            return postgres::with_deadline(history.task_events(&task_id, after)).await;
         }
         self.access(move |connection| {
             let mut query = connection.prepare(
@@ -271,7 +274,7 @@ impl JobHistory {
     ) -> Result<HistoryMatches> {
         const LIMIT: u16 = 100;
         if let HistoryStorage::Postgres(history) = &self.storage {
-            return history.search(query, &current_instance).await;
+            return postgres::with_deadline(history.search(query, &current_instance)).await;
         }
         self.access(move |connection| {
             let text = query.text.as_deref().and_then(search_terms);
@@ -309,7 +312,7 @@ impl JobHistory {
             captured_unix_nano: UnixNanos::now(),
         });
         if let HistoryStorage::Postgres(history) = &self.storage {
-            history.append_run(run, recording).await?;
+            postgres::with_deadline(history.append_run(run, recording)).await?;
             self.changes.send_replace(());
             return Ok(());
         }
@@ -333,7 +336,7 @@ impl JobHistory {
         current_instance: String,
     ) -> Result<Option<ExecutionTrace>> {
         if let HistoryStorage::Postgres(history) = &self.storage {
-            return history.execution_trace(id, &current_instance).await;
+            return postgres::with_deadline(history.execution_trace(id, &current_instance)).await;
         }
         self.access(move |connection| {
             let metadata: Option<(String, String)> = connection
@@ -383,7 +386,7 @@ impl JobHistory {
         current_instance: String,
     ) -> Result<Option<JobRun>> {
         if let HistoryStorage::Postgres(history) = &self.storage {
-            return history.inspect_run(&id, &current_instance).await;
+            return postgres::with_deadline(history.inspect_run(&id, &current_instance)).await;
         }
         self.access(move |connection| {
             let saved: Option<(String, String)> = connection
@@ -653,6 +656,47 @@ mod tests {
                 .await?
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    async fn a_blocked_postgres_checkpoint_returns_an_error_without_advancing() -> anyhow::Result<()>
+    {
+        let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
+        let instance = uuid::Uuid::new_v4().to_string();
+        let group: std::sync::Arc<str> = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
+        let history = JobHistory::open_postgres(&url, group.clone(), || None)?;
+        let id = reserve_job(&history, &instance).await?;
+        let lock_pool = sqlx_postgres::PgPool::connect(&url).await?;
+        let mut locked = lock_pool.begin().await?;
+        sqlx_core::query::query(
+            "SELECT run_id FROM rua_history.job_submissions
+             WHERE api_group = $1 AND run_id = $2 FOR UPDATE",
+        )
+        .bind(group.as_ref())
+        .bind(&id)
+        .execute(&mut *locked)
+        .await?;
+        let error = history
+            .append_run(JobRun {
+                id: id.clone(),
+                compilation_id: "compiled".into(),
+                arms: vec!["arm".into()],
+                phase: JobRunPhase::Running { step: 1 },
+                continuation: None,
+                requested_steps: Vec::new(),
+                steps: Vec::new(),
+            })
+            .await
+            .expect_err("a blocked database must fail the history write");
+        assert!(
+            error
+                .to_string()
+                .contains("Postgres history operation timed out")
+        );
+        locked.rollback().await?;
+        assert!(history.inspect_run(id, instance).await?.is_none());
         Ok(())
     }
 
