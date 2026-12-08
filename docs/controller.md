@@ -307,8 +307,8 @@ operating hardware.
 ## The cycle trace
 
 The [trace writer](../server-core/src/trace.rs) defines the JSONL fields, queue
-capacity and drop accounting. A trace appears in the listing after its writer
-closes successfully. If the controller exits before closing the trace, the
+capacity and drop accounting. The writer publishes a trace segment after 6,000 records or when it closes
+successfully. If the controller exits before closing the trace, the
 hidden partial file remains in its trace directory for recovery. From the
 checkout root, use the CLI to list traces and download gzip-compressed files:
 
