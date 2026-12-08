@@ -47,6 +47,39 @@ operation and [the agent example](../agent/README.md) for model setup. Open
 
 [Options when LiveKit Cloud is unavailable](../../../docs/cameras.md#when-livekit-cloud-is-unavailable)
 
+## Run with Docker
+
+The image runs the example viewer and its agent backend. Run the RUA server
+and controller separately. The native commands above remain the development
+workflow with hot reload.
+
+From the checkout root:
+
+```sh
+docker build -f deploy/container/viewer.Dockerfile -t rua-viewer:local .
+docker network create rua-viewer-local
+docker run --rm --init --network rua-viewer-local \
+  --publish 127.0.0.1:8793:8793 \
+  --env AGENT_HOST=0.0.0.0 \
+  --env HEBBIAN_RUA_SERVER_URL=https://your-rua-server.example/ \
+  rua-viewer:local
+```
+
+Open <http://127.0.0.1:8793/viewer/>. For a server on the same host, use
+`host.docker.internal` on Docker Desktop. The server must listen on an address
+reachable by the container. The viewer defaults to loopback. With port
+publishing, the explicit `AGENT_HOST` override makes it reachable through
+Docker, and the `127.0.0.1:` prefix keeps the published port local to your
+computer. Containers on the same bridge can also reach the viewer and control
+the arm. Use the dedicated network above and keep untrusted containers off it.
+
+On Linux, use `--network host` in place of `--network rua-viewer-local`.
+Omit both `--publish` and the `AGENT_HOST` override so the viewer listens
+on host loopback. This also reaches a loopback-only server on the same host.
+Use the same build command after editing the example to test your changes.
+The release workflow publishes Linux x86-64 builds to
+`ghcr.io/hebbian-robotics/rua-viewer:<release-tag>`.
+
 ## Connect to an authenticated server
 
 Set `HEBBIAN_RUA_SERVER_URL` to the server base URL. For bearer authentication,
@@ -57,6 +90,23 @@ standard output. The viewer checks the command periodically and can keep using
 an unexpired credential while a refresh is in progress. Credentials stay in the
 viewer backend and are sent only to the configured server origin. The viewer
 listens on `127.0.0.1` in this mode.
+
+For an authenticated container on Linux, use host networking and mount the
+credential command into the container. Open the same local viewer URL.
+
+```sh
+docker run --rm --init --network host \
+  --env HEBBIAN_RUA_SERVER_URL=https://your-rua-server.example/ \
+  --env 'HEBBIAN_RUA_BEARER_COMMAND=["/run/rua-credentials"]' \
+  --mount type=bind,source="$PWD/rua-credentials",target=/run/rua-credentials,readonly \
+  rua-viewer:local
+```
+
+The command must be executable by the container's `node` user, and its
+interpreter and any dependencies must be available inside the image.
+Credential-command mode requires host networking in Docker because the
+viewer listens on the container's loopback interface. For Docker Desktop,
+use the native viewer for this credential-command setup.
 
 ## Model API keys
 
