@@ -1,5 +1,5 @@
 use super::super::TrajectoryTracking;
-use super::{Activity, GroupWriteAttempt, Loop, MotionCompletion, MotionEffects, MotionOutput};
+use super::{Activity, Loop, MotionCompletion, MotionEffects, MotionOutput};
 use crate::arm::{AdmittedPlan, GroupMembership};
 use crate::corner_path::{MIN_TRACKING_SPEED_FRACTION, MotionEnd, MotionSupervisor};
 use crate::limits::{Trip, max_joint_deviation};
@@ -135,7 +135,6 @@ pub(super) struct MotionProgress {
 }
 
 pub(in crate::control_loop) struct GroupReference {
-    pub(in crate::control_loop) attempt: GroupWriteAttempt,
     pub(in crate::control_loop) reference: Reference,
     pub(in crate::control_loop) checkpoints: Vec<Checkpoint>,
     pub(in crate::control_loop) segment: Option<&'static str>,
@@ -377,10 +376,7 @@ impl Loop<'_> {
                 final_pose: share.final_pose.clone(),
             },
         );
-        Ok(MotionOutput::Group {
-            effects,
-            attempt: share.attempt,
-        })
+        Ok(MotionOutput::Group(effects))
     }
 }
 

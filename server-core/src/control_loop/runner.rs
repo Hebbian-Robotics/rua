@@ -2,8 +2,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::activity::{
-    Activity, GroupReference, GroupWriteAttempt, Loop, MotionEffects, MotionOutput, MotionPlan,
-    PolicyRequest, PolicySession, ShutdownReturn, initialize_loop, policy_failure,
+    Activity, GroupReference, Loop, MotionEffects, MotionOutput, MotionPlan, PolicyRequest,
+    PolicySession, ShutdownReturn, initialize_loop, policy_failure,
 };
 use super::cycle::{CycleOutputs, GripperEffect};
 use super::recovery::{RecoveryHold, assess_recovery_hold, recovery_positions};
@@ -794,20 +794,13 @@ impl<P: Plant> Runner<'_, P> {
             };
         }
         let write_time = self.started.elapsed().as_secs_f64();
-        let repeated_group_setpoint = matches!(
-            motion,
-            MotionOutput::Group {
-                attempt: GroupWriteAttempt::Retry,
-                ..
-            }
-        );
         let group_write = match motion {
             MotionOutput::None => None,
             MotionOutput::Arm(effects) => {
                 self.state.commit_motion_effects(effects, now);
                 None
             }
-            MotionOutput::Group { effects, .. } => Some(GroupWrite {
+            MotionOutput::Group(effects) => Some(GroupWrite {
                 effects,
                 now,
                 interval,
@@ -835,7 +828,7 @@ impl<P: Plant> Runner<'_, P> {
         record.write_time = write_time;
         self.trace.record(record);
         self.failed_cycles = 0;
-        self.accept_joint_setpoint(interval, repeated_group_setpoint);
+        self.accept_joint_setpoint(interval);
         if group_write.is_none() {
             self.publish(feedback, interval, true);
         }
@@ -864,7 +857,7 @@ impl<P: Plant> Runner<'_, P> {
         self.state.adopt_policy_step(feedback, &joint_targets)
     }
 
-    fn accept_joint_setpoint(&mut self, interval: f64, repeated_group_setpoint: bool) {
+    fn accept_joint_setpoint(&mut self, interval: f64) {
         let leaving_policy =
             self.state.policy_command_issued && !self.state.pending_policy_command_issued;
         // INVARIANT: What was sent is what the next cycle's checks compare against; the
@@ -885,11 +878,6 @@ impl<P: Plant> Runner<'_, P> {
                 .zip(&self.state.next_command)
                 .zip(&self.state.previous_command)
             {
-                // WHY: A repeated setpoint can still be ahead of the moving joint.
-                // Keep its tracking allowance until the group can advance again.
-                if repeated_group_setpoint && next.to_bits() == previous.to_bits() {
-                    continue;
-                }
                 *velocity = if interval > 0.0 {
                     (next - previous) / interval
                 } else {

@@ -3,14 +3,14 @@ use hebbian_contracts::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedArmAction {
     arm: String,
     #[serde(flatten)]
     action: PreparedAction,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum PreparedAction {
     Move {
@@ -141,7 +141,7 @@ impl PreparedArmAction {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PreparedMovement {
     Trajectory {
         label: String,
@@ -157,7 +157,7 @@ pub enum PreparedMovement {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedGripper {
     pub angle: JawAngle,
     pub joint_speed: Option<JointSpeed>,

@@ -24,7 +24,9 @@ use crate::arm::{ArmCore, Now};
 use crate::config::ControllerConfig;
 use crate::controller_endpoint::ControllerEndpoint;
 use crate::cycle::CycleTimer;
-use crate::handoff::{ArmRequest, MAXIMUM_REQUESTS_PER_CYCLE};
+use crate::handoff::{
+    ArmRequest, GroupClearanceWorker, MAXIMUM_REQUESTS_PER_CYCLE, SingleArmRequest,
+};
 use crate::plant::{Pacing, Plant};
 use crate::trace::TraceSummary;
 use hebbian_contracts::Command;
@@ -269,6 +271,21 @@ pub fn run_arms<P: Plant>(
         .collect()
 }
 
+fn admission_cores<'a, P: Plant>(
+    runners: &'a mut [Runner<'_, P>],
+) -> BTreeMap<&'a str, &'a mut ArmCore> {
+    runners
+        .iter_mut()
+        .map(|runner| {
+            let core = runner.state.arm();
+            if let Some(collision) = &mut core.group_collision {
+                collision.gripper_angle = runner.feedback.gripper_angle;
+            }
+            (runner.name.as_str(), core)
+        })
+        .collect()
+}
+
 // CONSTRAINT: Apply what the arms' readers have asked since the last cycle, answering each.
 // Missing requests wait for the next cycle. The batch yields at its time budget
 // or 64 requests per arm, whichever comes first. Round-robin admission
@@ -278,42 +295,42 @@ fn serve_requests<P: Plant>(
     runners: &mut [Runner<'_, P>],
     budget: Duration,
     next_request_arm: &mut usize,
+    clearance: &mut GroupClearanceWorker,
 ) {
     let began = Instant::now();
     let mut consecutive_empty_inboxes = 0;
-    for _ in 0..MAXIMUM_REQUESTS_PER_CYCLE {
+    'requests: for _ in 0..MAXIMUM_REQUESTS_PER_CYCLE {
         for _ in 0..runners.len() {
             let index = *next_request_arm;
             *next_request_arm = (index + 1) % runners.len();
             let Some(request) = runners[index].inbox.next() else {
                 consecutive_empty_inboxes += 1;
                 if consecutive_empty_inboxes == runners.len() {
-                    return;
+                    break 'requests;
                 }
                 continue;
             };
             consecutive_empty_inboxes = 0;
             match request {
-                ArmRequest::Single(request) => request.apply(runners[index].state.arm()),
+                ArmRequest::Single(SingleArmRequest::ControlHandoffReadiness { reply })
+                    if clearance.pending_for(&runners[index].name) =>
+                {
+                    let _ = reply.send(Ok(false));
+                }
+                ArmRequest::Single(request) => {
+                    clearance.invalidate(Some(&runners[index].name));
+                    request.apply(runners[index].state.arm());
+                }
                 ArmRequest::Group(request) => {
-                    let cores: BTreeMap<&str, &mut ArmCore> = runners
-                        .iter_mut()
-                        .map(|runner| {
-                            let core = runner.state.arm();
-                            if let Some(collision) = &mut core.group_collision {
-                                collision.gripper_angle = runner.feedback.gripper_angle;
-                            }
-                            (runner.name.as_str(), core)
-                        })
-                        .collect();
-                    request.apply(cores);
+                    clearance.apply(request, admission_cores(runners));
                 }
             }
             if began.elapsed() >= budget {
-                return;
+                break 'requests;
             }
         }
     }
+    clearance.finish(|| admission_cores(runners));
 }
 
 fn shutdown_every_arm<P: Plant>(runners: &mut [Runner<'_, P>]) {
@@ -347,6 +364,7 @@ fn run_runners<P: Plant>(
     let mut timer = CycleTimer::start(nominal_cycle, deadline);
     let mut groups: Vec<ActiveGroup> = Vec::new();
     let mut next_request_arm = 0;
+    let mut clearance = GroupClearanceWorker::new();
     let mut ended = vec![false; runners.len()];
     // WHY: Kept across cycles so a cycle allocates nothing for them.
     let mut begun: Vec<Option<PendingCycle>> = Vec::with_capacity(runners.len());
@@ -364,14 +382,20 @@ fn run_runners<P: Plant>(
         && signal_deadline.is_none_or(|limit| Instant::now() < limit)
         && ended.contains(&false)
     {
-        let requests_began = Instant::now();
-        // WHY: Reserve the bulk of the cycle for feedback, safety checks and writes.
-        serve_requests(&mut runners, nominal_cycle / 10, &mut next_request_arm);
-        let requests_seconds = requests_began.elapsed().as_secs_f64();
         if signal_deadline.is_none() && shutdown_requested.load(Ordering::Relaxed) {
             signal_deadline = Some(Instant::now() + SHUTDOWN_TIMEOUT);
+            clearance.invalidate(None);
             shutdown_every_arm(&mut runners);
         }
+        let requests_began = Instant::now();
+        // WHY: Reserve the bulk of the cycle for feedback, safety checks and writes.
+        serve_requests(
+            &mut runners,
+            nominal_cycle / 10,
+            &mut next_request_arm,
+            &mut clearance,
+        );
+        let requests_seconds = requests_began.elapsed().as_secs_f64();
         let timer_wait_began = Instant::now();
         let (cycle, deadline_missed) = if pacing.is_set_by_replies() {
             if pacing == Pacing::RepliesAtClockSpeed {

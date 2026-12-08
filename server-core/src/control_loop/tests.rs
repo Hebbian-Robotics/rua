@@ -356,14 +356,30 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
         .submit_unawaited(Command::Enable, None)
         .unwrap();
     let mut next_request_arm = 0;
-    super::serve_requests(&mut runners, Duration::ZERO, &mut next_request_arm);
+    let mut clearance = super::GroupClearanceWorker::new();
+    super::serve_requests(
+        &mut runners,
+        Duration::ZERO,
+        &mut next_request_arm,
+        &mut clearance,
+    );
     assert!(left_first.try_recv().unwrap().is_ok());
     assert!(left_second.try_recv().is_err());
     assert!(right_first.try_recv().is_err());
-    super::serve_requests(&mut runners, Duration::ZERO, &mut next_request_arm);
+    super::serve_requests(
+        &mut runners,
+        Duration::ZERO,
+        &mut next_request_arm,
+        &mut clearance,
+    );
     assert!(right_first.try_recv().unwrap().is_ok());
     assert!(left_second.try_recv().is_err());
-    super::serve_requests(&mut runners, Duration::from_secs(1), &mut next_request_arm);
+    super::serve_requests(
+        &mut runners,
+        Duration::from_secs(1),
+        &mut next_request_arm,
+        &mut clearance,
+    );
     assert_eq!(
         left_second.try_recv().unwrap().unwrap_err().reason,
         hebbian_contracts::RejectionReason::ArmBusy
@@ -432,16 +448,6 @@ fn grouped_arms_share_progress_and_complete_on_the_same_step() {
             .iter()
             .flat_map(|share| share.reference.positions.iter().copied())
             .collect();
-        if first_intermediate_step {
-            let retry = group.step(&measured, 0.01).unwrap();
-            assert!(
-                retry
-                    .iter()
-                    .flat_map(|share| &share.reference.positions)
-                    .eq(&measured),
-                "an unconfirmed step must repeat its setpoint"
-            );
-        }
         group.confirm_step();
     }
     panic!("the grouped motion did not complete in 10 simulated seconds");
