@@ -88,6 +88,14 @@ checkout and uses the same serial for USB matching on the controller. Set
 registry path. An explicit profile can also use the remote deployment's
 `usb_serials` map when its model and calibration are already configured.
 
+For an explicit Feetech profile, set `calibration_directory` on the arm to
+select its LeRobot calibration root. Paths are resolved from the server
+configuration directory. Place the file at
+`robots/so_follower/<calibration-id>.json` inside that root, where the ID comes
+from the profile’s `calibration_ids`. The server validates the file while
+building the configuration and includes the resulting limits in the controller
+bundle. Restart with the arm disabled to apply a new calibration.
+
 Set `pairing_code_file` in the group's remote deployment to a file in a
 private directory accessible to the operator issuing codes. Create the
 directory before starting the server and use a separate file for each group.
