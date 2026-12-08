@@ -11,6 +11,7 @@ use crate::arm::{
 };
 use crate::sync::LockUnpoisoned;
 #[cfg(test)]
+#[cfg(feature = "host")]
 use hebbian_contracts::ArmMove;
 use hebbian_contracts::{ArmRecord, Command, CommandRecord, RejectionReason, TraceContext};
 
@@ -19,6 +20,7 @@ pub(crate) const MAXIMUM_REQUESTS_PER_CYCLE: usize = 64;
 
 pub(crate) enum CommandReply<T> {
     Blocking(Sender<T>),
+    #[cfg(feature = "host")]
     Async(tokio::sync::oneshot::Sender<T>),
 }
 
@@ -28,6 +30,7 @@ impl<T> CommandReply<T> {
             Self::Blocking(sender) => {
                 let _ = sender.send(value);
             }
+            #[cfg(feature = "host")]
             Self::Async(sender) => {
                 let _ = sender.send(value);
             }
@@ -145,6 +148,7 @@ impl ArmHandle {
         Ok(answer)
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn submit_async(
         &self,
         command: Command,
@@ -160,6 +164,7 @@ impl ArmHandle {
         Ok(answer)
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn action_step_async(
         &self,
         actions: Vec<PreparedArmAction>,
@@ -248,6 +253,7 @@ impl GroupRequest {
 }
 
 #[cfg(test)]
+#[cfg(feature = "host")]
 pub(crate) fn admit_group(
     cores: BTreeMap<&str, &mut ArmCore>,
     label: &str,
@@ -549,9 +555,10 @@ pub(crate) fn apply_single_request(request: ArmRequest, arm: &mut ArmCore) {
 }
 
 #[cfg(test)]
+#[cfg(feature = "host")]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicU64;
+    use portable_atomic::AtomicU64;
     use std::time::{Duration, Instant};
 
     use crate::arm::Limits;

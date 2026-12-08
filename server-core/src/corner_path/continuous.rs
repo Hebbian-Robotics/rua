@@ -5,7 +5,9 @@ use rsruckig::prelude::{
     ThrowErrorHandler, Trajectory,
 };
 
-use super::{CONTINUITY_RADIANS, INITIAL_PERIOD_SECONDS, plan_initial_corner, validate_plan};
+#[cfg(any(test, feature = "host"))]
+use super::CONTINUITY_RADIANS;
+use super::{INITIAL_PERIOD_SECONDS, plan_initial_corner, validate_plan};
 use crate::reference_filter::Reference;
 
 #[derive(Debug)]
@@ -156,6 +158,7 @@ impl ContinuousPath {
         (start, ends[index])
     }
 
+    #[cfg(any(test, feature = "host"))]
     pub(crate) fn section_joint_travel_bounds(&self, index: usize) -> Result<Vec<f64>> {
         let (start, end) = self.section_bounds(index);
         let duration = end - start;
@@ -166,6 +169,7 @@ impl ContinuousPath {
             .collect()
     }
 
+    #[cfg(any(test, feature = "host"))]
     pub(crate) fn check_joint_bounds(
         &self,
         start: &[f64],

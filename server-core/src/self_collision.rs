@@ -1,4 +1,6 @@
-use crate::robot::{PathCheck, Robot, interpolate_path_sample, path_sample_fractions};
+#[cfg(any(test, feature = "host"))]
+use crate::robot::PathCheck;
+use crate::robot::{Robot, interpolate_path_sample, path_sample_fractions};
 use hebbian_robot_geometry::self_collision::{CollisionWorkspace, SelfCollisionModel};
 use std::sync::Arc;
 
@@ -51,6 +53,7 @@ impl SelfCollisionGuard {
         Ok(None)
     }
 
+    #[cfg(any(test, feature = "host"))]
     pub(crate) fn safe_prefix(
         &self,
         start: &[f64],
@@ -81,6 +84,7 @@ impl SelfCollisionGuard {
         Ok(PathCheck::StopsAt { last_safe, reason })
     }
 
+    #[cfg(any(test, feature = "host"))]
     pub(crate) fn swept_prefix(
         &self,
         arm_speeds: &[f64],

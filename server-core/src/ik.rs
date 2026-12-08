@@ -1,8 +1,10 @@
+#[cfg(feature = "host")]
 use crate::{config::ControllerConfig, robot::Robot};
 pub use hebbian_robot_geometry::ik::{
     IkRefusal, IkSolver, ORIENTATION_TOLERANCE_RADIANS, POSITION_TOLERANCE_METERS,
 };
 
+#[cfg(feature = "host")]
 pub(crate) fn solver_for_arm(
     config: &ControllerConfig,
     robot: &Robot,

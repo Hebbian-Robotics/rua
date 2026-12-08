@@ -1554,6 +1554,7 @@ dependencies = [
  "nalgebra",
  "nix 0.31.4",
  "ort",
+ "portable-atomic",
  "proptest",
  "recordings",
  "reqwest 0.13.5",
@@ -1642,7 +1643,7 @@ dependencies = [
 [[package]]
 name = "hebbian-so101"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/so101?rev=085102141021118480958f835227b46c9062af7f#085102141021118480958f835227b46c9062af7f"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=5a92f24c7530d5d5433fd1950b767e01cbef0dc8#5a92f24c7530d5d5433fd1950b767e01cbef0dc8"
 dependencies = [
  "anyhow",
  "directories-next",

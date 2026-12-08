@@ -64,7 +64,7 @@ impl Planner {
             .to_vec();
         Ok(Some(Self {
             solver,
-            jaw_yaw_roll_index: config.jaw_yaw_roll_index,
+            jaw_yaw_roll_index: config.jaw_yaw_roll_index(),
             joint_names,
             lower: config.lower_limits.clone(),
             upper: config.upper_limits.clone(),

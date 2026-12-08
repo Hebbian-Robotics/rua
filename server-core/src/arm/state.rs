@@ -1,7 +1,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Instant;
+
+use portable_atomic::AtomicU64;
 
 use super::types::{
     GripperCommand, GroupMembership, HeldStreamGoal, Limits, Observation, Poses, PowerState,

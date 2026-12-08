@@ -15,6 +15,7 @@ pub(crate) struct PolicyRuntime {
 }
 
 impl PolicyRuntime {
+    #[cfg(feature = "host")]
     pub(crate) fn new(
         policy: Box<dyn LearnedPolicy>,
         robot: Arc<Robot>,

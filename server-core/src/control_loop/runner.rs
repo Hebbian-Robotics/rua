@@ -21,6 +21,7 @@ use power::StartupHold;
 #[path = "power.rs"]
 mod power;
 #[cfg(test)]
+#[cfg(feature = "host")]
 #[path = "runner_tests.rs"]
 mod runner_tests;
 

@@ -5,8 +5,11 @@ mod runtime;
 use std::path::Path;
 use std::sync::Arc;
 
+#[cfg(feature = "host")]
 use anyhow::Context;
-use hebbian_contracts::{PolicyConfig, PolicyKind};
+use hebbian_contracts::PolicyConfig;
+#[cfg(feature = "host")]
+use hebbian_contracts::PolicyKind;
 use nalgebra::Isometry3;
 
 use crate::plant::Feedback;
@@ -30,12 +33,14 @@ pub(crate) trait LearnedPolicy: Send {
     ) -> anyhow::Result<Vec<f64>>;
 }
 
+#[cfg(feature = "host")]
 pub(crate) struct ProfileLayout<'a> {
     pub(crate) arm_count: usize,
     pub(crate) joint_names: &'a [String],
     pub(crate) has_base_poses: bool,
 }
 
+#[cfg(feature = "host")]
 pub(crate) struct ArmLayout<'a> {
     pub(crate) joint_count: usize,
     pub(crate) frequency_hertz: f64,
@@ -43,6 +48,7 @@ pub(crate) struct ArmLayout<'a> {
     pub(crate) has_base_pose: bool,
 }
 
+#[cfg(feature = "host")]
 pub(crate) trait PolicyDefinition: Sync {
     fn control_frequency_hertz(&self) -> f64;
 
@@ -51,12 +57,14 @@ pub(crate) trait PolicyDefinition: Sync {
     fn validate_arm(&self, layout: &ArmLayout<'_>) -> anyhow::Result<()>;
 }
 
+#[cfg(feature = "host")]
 pub(crate) fn definition(kind: PolicyKind) -> &'static dyn PolicyDefinition {
     match kind {
         PolicyKind::So101PoseV1 => &crate::so101::policy::So101PoseV1,
     }
 }
 
+#[cfg(feature = "host")]
 pub(crate) fn build_runtime(
     settings: &PolicyConfig,
     urdf: &Path,
@@ -74,4 +82,14 @@ pub(crate) fn build_runtime(
         Arc::clone(robot),
         settings.tool_link.clone(),
     ))
+}
+
+#[cfg(not(feature = "host"))]
+pub(crate) fn build_runtime(
+    _settings: &PolicyConfig,
+    _urdf: &Path,
+    _lead_law: &TargetLeadLaw,
+    _robot: Option<&Arc<Robot>>,
+) -> anyhow::Result<PolicyRuntime> {
+    anyhow::bail!("Learned policy inference is unavailable in this build")
 }
