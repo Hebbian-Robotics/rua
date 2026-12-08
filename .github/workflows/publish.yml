@@ -140,7 +140,7 @@ jobs:
   server-image:
     if: github.repository == 'Hebbian-Robotics/rua' && github.event_name == 'release'
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
     environment: sdk-release
     permissions:
       contents: read
