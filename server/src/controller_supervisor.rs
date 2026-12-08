@@ -291,6 +291,7 @@ pub struct RemoteControllerListener {
     pub pairing_code_file: Option<std::path::PathBuf>,
     pub pairing_issuer: Option<PairingIssuer>,
     pub trace_directories: BTreeMap<String, std::path::PathBuf>,
+    pub trace_archive: Option<recordings::TraceArchive>,
 }
 
 pub fn start_remote(
@@ -330,7 +331,7 @@ pub fn start_remote(
     );
     let ingress = ingress
         .with_pairing_code_file(configuration.pairing_code_file)
-        .with_trace_directories(configuration.trace_directories);
+        .with_trace_directories(configuration.trace_directories, configuration.trace_archive);
     let mut server =
         Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
     let (wake_worker, _) = mpsc::channel();

@@ -9,6 +9,8 @@ description = "Robot control, profile resolution, and server HTTP services."
 publish = false
 
 [dependencies]
+futures-util = "0.3"
+recordings = { path = "../recordings" }
 tracing.workspace = true
 hebbian-robot-geometry = { path = "../robot-geometry" }
 hebbian-so101 = { git = "https://github.com/Hebbian-Robotics/so101", rev = "085102141021118480958f835227b46c9062af7f", features = ["schema"] }

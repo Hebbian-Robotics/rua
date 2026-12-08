@@ -322,6 +322,10 @@ arm and uploads them in the background with its controller credential. Segments
 stay in the controller's trace directory until the server confirms the content
 digest. The controller retries queued files when it reconnects using the same
 enrollment. Local controllers keep their traces in the configured directory.
+When Azure recording storage is configured, the server puts remote controller
+traces in the same private container under a distinct prefix. It acknowledges
+a trace after the archive upload completes. The server can list and download
+those traces after its local disk is replaced.
 
 The listing shows each trace's original name and its opaque ID. Pass one or more
 listed IDs to `traces pull` to select specific traces. Each download is saved as

@@ -136,18 +136,21 @@ impl DeploymentConfiguration {
                         Ok(PairingIssuer::new(code_file, issuer_credential))
                     })
                     .transpose()?;
-                return Ok(ControllerDeployment::Remote(RemoteControllerListener {
-                    address,
-                    credential,
-                    usb_serials,
-                    pairing_code_file,
-                    pairing_issuer,
-                    trace_directories: BTreeMap::new(),
-                    identity: tonic::transport::Identity::from_pem(
-                        std::fs::read(config_directory.join(tls_certificate))?,
-                        std::fs::read(config_directory.join(tls_key))?,
-                    ),
-                }));
+                return Ok(ControllerDeployment::Remote(Box::new(
+                    RemoteControllerListener {
+                        address,
+                        credential,
+                        usb_serials,
+                        pairing_code_file,
+                        pairing_issuer,
+                        trace_directories: BTreeMap::new(),
+                        trace_archive: None,
+                        identity: tonic::transport::Identity::from_pem(
+                            std::fs::read(config_directory.join(tls_certificate))?,
+                            std::fs::read(config_directory.join(tls_key))?,
+                        ),
+                    },
+                )));
             }
         };
         Ok(ControllerDeployment::Local(plant))

@@ -1,7 +1,7 @@
 mod archive;
 mod library;
 mod routes;
-pub use archive::RecordingArchive;
+pub use archive::{RecordingArchive, TraceArchive};
 pub use hebbian_contracts::{Recording, Recordings};
 pub use library::RecordingLibrary;
 pub use routes::router;

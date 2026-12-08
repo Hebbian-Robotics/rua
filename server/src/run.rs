@@ -200,7 +200,7 @@ fn validate_arms(arms: &[ConfiguredArm]) -> anyhow::Result<()> {
 
 pub(crate) enum ControllerDeployment {
     Local(PlantSelection),
-    Remote(controller_supervisor::RemoteControllerListener),
+    Remote(Box<controller_supervisor::RemoteControllerListener>),
 }
 
 impl ControllerDeployment {
@@ -231,7 +231,7 @@ impl ControllerDeployment {
             )),
             Self::Remote(configuration) => controller_supervisor::start_remote(
                 group,
-                configuration,
+                *configuration,
                 arms,
                 session,
                 links,
@@ -250,6 +250,7 @@ pub(crate) struct ControllerGroup {
 
 fn start_controller_groups(
     groups: Vec<ControllerGroup>,
+    archive: Option<&recordings::RecordingArchive>,
     shutdown: &Arc<AtomicBool>,
 ) -> anyhow::Result<ControllerGroups> {
     let lease = Arc::new(Lease::for_controller_groups(
@@ -268,6 +269,7 @@ fn start_controller_groups(
         let mut handoffs = BTreeMap::new();
         let mut assignments = Vec::new();
         if let ControllerDeployment::Remote(configuration) = &mut group.deployment {
+            configuration.trace_archive = archive.map(recordings::RecordingArchive::traces);
             configuration.trace_directories = group
                 .arms
                 .iter()
@@ -393,7 +395,11 @@ impl RunningApi {
             trace_directories: server_api::trace_directories(
                 trace_directories.iter().map(PathBuf::as_path),
             ),
-            controllers: start_controller_groups(deployment.groups, shutdown)?,
+            controllers: start_controller_groups(
+                deployment.groups,
+                deployment.web.recording_archive.as_ref(),
+                shutdown,
+            )?,
             web: deployment.web,
             media: deployment.media,
         })
@@ -420,6 +426,9 @@ impl RunningApi {
             live_run.clone(),
             Arc::clone(&self.controllers.shutdown),
         );
+        if let Some(archive) = &self.web.recording_archive {
+            scope.attach_trace_archive(archive.traces());
+        }
         let availability: Vec<_> = self
             .controllers
             .supervisors

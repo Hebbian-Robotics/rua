@@ -317,6 +317,7 @@ pub struct ControllerIngress {
     pairing_code_file: Option<std::path::PathBuf>,
     trace_directories: std::collections::BTreeMap<String, std::path::PathBuf>,
     trace_uploads: Semaphore,
+    trace_archive: Option<recordings::TraceArchive>,
 }
 
 impl ControllerIngress {
@@ -337,6 +338,7 @@ impl ControllerIngress {
                 pairing_code_file: None,
                 trace_directories: std::collections::BTreeMap::new(),
                 trace_uploads: Semaphore::new(1),
+                trace_archive: None,
             },
             accepted,
         )
@@ -349,8 +351,10 @@ impl ControllerIngress {
     pub(crate) fn with_trace_directories(
         mut self,
         directories: std::collections::BTreeMap<String, std::path::PathBuf>,
+        archive: Option<recordings::TraceArchive>,
     ) -> Self {
         self.trace_directories = directories;
+        self.trace_archive = archive;
         self
     }
 
@@ -380,7 +384,11 @@ impl ControllerLink for ControllerIngress {
         })?;
         let receipt = tokio::time::timeout(
             Duration::from_secs(60),
-            crate::controller_trace_upload::receive(request.into_inner(), &self.trace_directories),
+            crate::controller_trace_upload::receive(
+                request.into_inner(),
+                &self.trace_directories,
+                self.trace_archive.as_ref(),
+            ),
         )
         .await
         .map_err(|_| Status::deadline_exceeded("Controller trace upload timed out"))??;
@@ -743,8 +751,10 @@ mod tests {
             },
             ["arm".to_owned()].into(),
         );
-        let ingress =
-            ingress.with_trace_directories([("arm".into(), directory.path().to_path_buf())].into());
+        let ingress = ingress.with_trace_directories(
+            [("arm".into(), directory.path().to_path_buf())].into(),
+            None,
+        );
         let server = tokio::spawn(
             Server::builder()
                 .add_service(ControllerLinkServer::new(ingress))
@@ -804,6 +814,78 @@ mod tests {
         )
         .await?;
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn acknowledged_archived_traces_are_readable_without_a_local_copy() -> anyhow::Result<()>
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
+        let credential = uuid::Uuid::new_v4().to_string();
+        let directory = tempfile::tempdir()?;
+        let controller = tempfile::tempdir()?;
+        let path = controller.path().join("trace.jsonl");
+        let bytes = b"{\"cycle\":1}\n";
+        std::fs::write(&path, bytes)?;
+        let store = Arc::new(object_store::memory::InMemory::new());
+        let archive = recordings::RecordingArchive::new(store.clone(), "staging/left")?.traces();
+        let other = recordings::RecordingArchive::new(store, "staging/right")?.traces();
+        let (ingress, _accepted) = ControllerIngress::new(
+            credential.clone(),
+            ControllerAssignment::LocalLaunch {
+                instance: ControllerInstanceId([1; 16]),
+                configuration_id: uuid::Uuid::new_v4(),
+            },
+            ["arm".to_owned()].into(),
+        );
+        let ingress = ingress.with_trace_directories(
+            [("arm".into(), directory.path().to_path_buf())].into(),
+            Some(archive.clone()),
+        );
+        let server = tokio::spawn(
+            Server::builder()
+                .add_service(ControllerLinkServer::new(ingress))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        upload_controller_trace(endpoint, &credential, "arm", &path).await?;
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
+        let files = archive.files().await?;
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            archive.download(&files[0].id).await?.bytes().await?,
+            bytes.as_slice()
+        );
+        assert!(matches!(
+            other.download(&files[0].id).await,
+            Err(recordings::Error::NotFound)
+        ));
+        let scope = hebbian_rua_core::server_api::HttpScope::new(
+            &tokio::runtime::Handle::current(),
+            vec![],
+            Arc::new(crate::run_telemetry::LiveRunStore::default()),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        scope.attach_trace_archive(archive);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/traces", listener.local_addr()?);
+        let http = tokio::spawn(async move { axum::serve(listener, scope.routes()).await });
+        let listed = reqwest::get(&url)
+            .await?
+            .error_for_status()?
+            .json::<Vec<hebbian_contracts::TraceFile>>()
+            .await?;
+        assert_eq!(listed[0].id, files[0].id);
+        let download = reqwest::get(format!("{url}/{}", listed[0].id))
+            .await?
+            .error_for_status()?;
+        assert_eq!(
+            download.headers()[reqwest::header::CONTENT_TYPE],
+            "application/gzip"
+        );
+        assert!(download.bytes().await?.starts_with(&[0x1f, 0x8b]));
+        http.abort();
         server.abort();
         Ok(())
     }

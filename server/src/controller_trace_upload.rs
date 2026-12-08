@@ -14,6 +14,7 @@ pub(crate) const MAX_CHUNK_BYTES: usize = 256 * 1024;
 pub(crate) async fn receive(
     mut stream: Streaming<TraceUploadFrame>,
     directories: &BTreeMap<String, PathBuf>,
+    archive: Option<&recordings::TraceArchive>,
 ) -> Result<TraceUploadReceipt, Status> {
     let Some(Message::Header(header)) = stream.message().await?.and_then(|frame| frame.message)
     else {
@@ -65,6 +66,13 @@ pub(crate) async fn receive(
     output.sync_all().await.map_err(storage_error)?;
     drop(output);
     let sha256 = format!("{:x}", digest.finalize());
+    if let Some(archive) = archive {
+        archive
+            .upload(&header.arm, &sha256, staged.path())
+            .await
+            .map_err(storage_error)?;
+        return Ok(TraceUploadReceipt { sha256 });
+    }
     let destination = directory.join(format!("controller-{sha256}-trace.jsonl"));
     // INVARIANT: Retries are idempotent and cannot overwrite a published segment.
     match tokio::task::spawn_blocking(move || staged.persist_noclobber(destination))
