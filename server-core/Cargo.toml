@@ -9,7 +9,6 @@ description = "Robot control, profile resolution, and server HTTP services."
 publish = false
 
 [dependencies]
-futures-util = "0.3"
 recordings = { path = "../recordings" }
 tracing.workspace = true
 hebbian-robot-geometry = { path = "../robot-geometry" }

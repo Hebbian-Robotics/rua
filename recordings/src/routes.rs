@@ -7,7 +7,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use futures_util::{StreamExt, stream};
 use object_store::{GetOptions, GetRange};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -179,14 +178,7 @@ async fn serve_archive(
     let body = if head {
         Body::empty()
     } else {
-        Body::from_stream(stream::unfold(Some(result.into_stream()), |input| async {
-            let mut input = input?;
-            match tokio::time::timeout(ARCHIVE_READ_TIMEOUT, input.next()).await {
-                Ok(Some(chunk)) => Some((chunk.map_err(Error::Archive), Some(input))),
-                Ok(None) => None,
-                Err(_) => Some((Err(Error::ArchiveReadTimedOut), None)),
-            }
-        }))
+        Body::from_stream(crate::archive_read_stream(result))
     };
     response
         .body(body)

@@ -1450,16 +1450,9 @@ async fn download_trace(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
-        let stream = futures_util::stream::unfold(Some(result.into_stream()), |stream| async {
-            use futures_util::StreamExt as _;
-            let mut stream = stream?;
-            match tokio::time::timeout(Duration::from_secs(3), stream.next()).await {
-                Ok(Some(chunk)) => Some((chunk.map_err(std::io::Error::other), Some(stream))),
-                Ok(None) => None,
-                Err(error) => Some((Err(std::io::Error::other(error)), None)),
-            }
-        });
-        let compressed = GzipEncoder::new(tokio_util::io::StreamReader::new(Box::pin(stream)));
+        let compressed = GzipEncoder::new(tokio_util::io::StreamReader::new(
+            recordings::archive_read_stream(result),
+        ));
         return (
             [
                 (header::CONTENT_TYPE, "application/gzip".to_owned()),

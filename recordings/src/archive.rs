@@ -2,7 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::TryStreamExt;
+use axum::body::Bytes;
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use object_store::azure::MicrosoftAzureBuilder;
 use object_store::path::Path as ObjectPath;
 use object_store::{
@@ -104,6 +105,22 @@ impl TraceArchive {
 }
 
 pub(crate) const ARCHIVE_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub fn archive_read_stream(
+    result: GetResult,
+) -> impl Stream<Item = std::io::Result<Bytes>> + Send + Unpin {
+    Box::pin(stream::unfold(Some(result.into_stream()), |input| async {
+        let mut input = input?;
+        match tokio::time::timeout(ARCHIVE_READ_TIMEOUT, input.next()).await {
+            Ok(Some(chunk)) => Some((chunk.map_err(std::io::Error::other), Some(input))),
+            Ok(None) => None,
+            Err(error) => Some((
+                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, error)),
+                None,
+            )),
+        }
+    }))
+}
 
 impl RecordingArchive {
     pub fn azure(account: &str, container: &str, namespace: &str) -> Result<Self, Error> {

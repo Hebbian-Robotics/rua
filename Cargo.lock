@@ -1464,7 +1464,6 @@ dependencies = [
  "async-compression",
  "axum",
  "flate2",
- "futures-util",
  "hdrhistogram",
  "hebbian-robot-geometry",
  "hebbian-rua-contracts",
