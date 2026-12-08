@@ -24,19 +24,42 @@ const LIST_CACHE_DURATION: Duration = Duration::from_secs(2);
 pub struct RecordingArchive {
     store: Arc<dyn ObjectStore>,
     prefix: ObjectPath,
-    listing: Arc<tokio::sync::Mutex<Option<ArchiveListing>>>,
+    listing: ListingCache<Recording>,
+    trace_listing: ListingCache<hebbian_contracts::TraceFile>,
 }
 
+type ListingCache<Entry> = Arc<tokio::sync::Mutex<Option<ArchiveListing<Entry>>>>;
+
 #[derive(Debug)]
-struct ArchiveListing {
+struct ArchiveListing<Entry> {
     expires_at: tokio::time::Instant,
-    recordings: Vec<Recording>,
+    entries: Vec<Entry>,
+}
+
+async fn cached_listing<Entry: Clone>(
+    cache: &ListingCache<Entry>,
+    fetch: impl Future<Output = Result<Vec<Entry>, Error>>,
+) -> Result<Vec<Entry>, Error> {
+    let mut listing = cache.lock().await;
+    if let Some(cached) = listing
+        .as_ref()
+        .filter(|cached| cached.expires_at > tokio::time::Instant::now())
+    {
+        return Ok(cached.entries.clone());
+    }
+    let entries = fetch.await?;
+    *listing = Some(ArchiveListing {
+        expires_at: tokio::time::Instant::now() + LIST_CACHE_DURATION,
+        entries: entries.clone(),
+    });
+    Ok(entries)
 }
 
 #[derive(Debug, Clone)]
 pub struct TraceArchive {
     store: Arc<dyn ObjectStore>,
     prefix: ObjectPath,
+    listing: ListingCache<hebbian_contracts::TraceFile>,
 }
 
 impl TraceArchive {
@@ -52,38 +75,41 @@ impl TraceArchive {
     }
 
     pub async fn files(&self) -> Result<Vec<hebbian_contracts::TraceFile>, Error> {
-        tokio::time::timeout(ARCHIVE_READ_TIMEOUT, async {
-            let mut objects = self.store.list(Some(&self.prefix));
-            let mut files = Vec::new();
-            while let Some(object) = objects.try_next().await? {
-                let Some(mut parts) = object.location.prefix_match(&self.prefix) else {
-                    continue;
-                };
-                let (Some(arm), Some(name), None) = (parts.next(), parts.next(), parts.next())
-                else {
-                    continue;
-                };
-                let arm = arm.as_ref();
-                let name = name.as_ref();
-                let Some(digest) = name
-                    .strip_prefix("controller-")
-                    .and_then(|value| value.strip_suffix("-trace.jsonl"))
-                    .filter(|digest| valid_segment(arm) && valid_digest(digest))
-                else {
-                    continue;
-                };
-                let modified_unix_seconds = std::time::SystemTime::from(object.last_modified)
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0.0, |duration| duration.as_secs_f64());
-                files.push(hebbian_contracts::TraceFile {
-                    id: format!("archive-{arm}-{digest}"),
-                    name: name.to_owned(),
-                    size_bytes: object.size,
-                    modified_unix_seconds,
-                });
-            }
-            Ok(files)
-        })
+        tokio::time::timeout(
+            ARCHIVE_READ_TIMEOUT,
+            cached_listing(&self.listing, async {
+                let mut objects = self.store.list(Some(&self.prefix));
+                let mut files = Vec::new();
+                while let Some(object) = objects.try_next().await? {
+                    let Some(mut parts) = object.location.prefix_match(&self.prefix) else {
+                        continue;
+                    };
+                    let (Some(arm), Some(name), None) = (parts.next(), parts.next(), parts.next())
+                    else {
+                        continue;
+                    };
+                    let arm = arm.as_ref();
+                    let name = name.as_ref();
+                    let Some(digest) = name
+                        .strip_prefix("controller-")
+                        .and_then(|value| value.strip_suffix("-trace.jsonl"))
+                        .filter(|digest| valid_segment(arm) && valid_digest(digest))
+                    else {
+                        continue;
+                    };
+                    let modified_unix_seconds = std::time::SystemTime::from(object.last_modified)
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0.0, |duration| duration.as_secs_f64());
+                    files.push(hebbian_contracts::TraceFile {
+                        id: format!("archive-{arm}-{digest}"),
+                        name: name.to_owned(),
+                        size_bytes: object.size,
+                        modified_unix_seconds,
+                    });
+                }
+                Ok(files)
+            }),
+        )
         .await
         .map_err(|_| Error::ArchiveReadTimedOut)?
     }
@@ -122,7 +148,9 @@ impl TraceArchive {
             if stored > TRACE_QUOTA_BYTES {
                 return Err(Error::TraceQuotaExceeded);
             }
-            upload_file(&*self.store, &key, file, bytes).await
+            upload_file(&*self.store, &key, file, bytes).await?;
+            *self.listing.lock().await = None;
+            Ok(())
         })
         .await
         .map_err(|_| Error::ArchiveTimedOut)?
@@ -178,7 +206,8 @@ impl RecordingArchive {
         Ok(Self {
             store,
             prefix: ObjectPath::from_iter(namespace.split('/')),
-            listing: Arc::new(tokio::sync::Mutex::new(None)),
+            listing: Arc::default(),
+            trace_listing: Arc::default(),
         })
     }
 
@@ -229,17 +258,15 @@ impl RecordingArchive {
         TraceArchive {
             store: Arc::clone(&self.store),
             prefix: self.prefix.clone().join("traces"),
+            listing: Arc::clone(&self.trace_listing),
         }
     }
 
     pub async fn recordings(&self) -> Result<Vec<Recording>, Error> {
-        let mut listing = self.listing.lock().await;
-        if let Some(cached) = listing
-            .as_ref()
-            .filter(|cached| cached.expires_at > tokio::time::Instant::now())
-        {
-            return Ok(cached.recordings.clone());
-        }
+        cached_listing(&self.listing, self.list_recordings()).await
+    }
+
+    async fn list_recordings(&self) -> Result<Vec<Recording>, Error> {
         let prefix = self.prefix.clone().join("recordings");
         let mut objects = self.store.list(Some(&prefix));
         let mut recordings = Vec::new();
@@ -259,10 +286,6 @@ impl RecordingArchive {
             }
         }
         recordings.sort_by(|left, right| right.name.cmp(&left.name));
-        *listing = Some(ArchiveListing {
-            expires_at: tokio::time::Instant::now() + LIST_CACHE_DURATION,
-            recordings: recordings.clone(),
-        });
         Ok(recordings)
     }
 

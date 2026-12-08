@@ -897,6 +897,7 @@ mod tests {
                 .add_service(ControllerLinkServer::new(ingress))
                 .serve_with_incoming(TcpListenerStream::new(listener)),
         );
+        assert!(archive.files().await?.is_empty());
         upload_controller_trace(endpoint, &credential, "arm", &path).await?;
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
         let files = archive.files().await?;
