@@ -257,10 +257,12 @@ impl ActiveGroup {
         if confirmed {
             self.confirm_step();
         } else {
+            let failure = self.ended_member_failure(runners);
+            let detail = failure
+                .as_deref()
+                .unwrap_or("A synchronized setpoint write was not confirmed");
             for &index in &self.members {
-                runners[index]
-                    .state
-                    .request_group_stop("A synchronized setpoint write was not confirmed");
+                runners[index].state.request_group_stop(detail);
             }
         }
         for &index in &self.members {
@@ -270,28 +272,32 @@ impl ActiveGroup {
         }
     }
 
+    fn is_following<P: Plant>(&self, runner: &Runner<'_, P>) -> bool {
+        runner
+            .group_member()
+            .is_some_and(|member| member.group.id == self.id)
+    }
+
+    fn ended_member_failure<P: Plant>(&self, runners: &[Runner<'_, P>]) -> Option<String> {
+        self.members
+            .iter()
+            .map(|index| &runners[*index])
+            .filter(|runner| !self.is_following(runner))
+            .find_map(|runner| runner.last_group_failure(&self.id))
+    }
+
     // ROBOT-SAFETY: Stop the remaining arms if a member fails and retire the group once no arms follow it.
     fn settle<P: Plant>(&self, runners: &mut [Runner<'_, P>]) -> bool {
-        let is_following = |runner: &Runner<'_, P>| {
-            runner
-                .group_member()
-                .is_some_and(|member| member.group.id == self.id)
-        };
         if !self
             .members
             .iter()
-            .any(|index| is_following(&runners[*index]))
+            .any(|index| self.is_following(&runners[*index]))
         {
             return false;
         }
-        let ended_badly = self
-            .members
-            .iter()
-            .filter(|index| !is_following(&runners[**index]))
-            .find_map(|index| runners[*index].last_group_failure(&self.id));
-        if let Some(detail) = ended_badly {
+        if let Some(detail) = self.ended_member_failure(runners) {
             for index in &self.members {
-                if is_following(&runners[*index]) {
+                if self.is_following(&runners[*index]) {
                     runners[*index].state.request_group_stop(&detail);
                 }
             }
