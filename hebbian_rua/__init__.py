@@ -9,6 +9,7 @@ from hebbian_rua.client.contract.server_api import (
     JobTraceContext,
     RobotState,
 )
+from hebbian_rua.client.llm.history_tool import HistoryTool
 from hebbian_rua.client.llm.response_format import (
     concise_output,
     concise_response,
@@ -58,6 +59,7 @@ __all__ = [
     "AngleUnit",
     "CompiledJob",
     "ExecutionTrace",
+    "HistoryTool",
     "HttpError",
     "Job",
     "JobContinuation",

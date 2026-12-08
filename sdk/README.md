@@ -130,6 +130,25 @@ let state = client.state().await?;
 # }
 ```
 
+## Optional history tool
+
+Register the experimental history tool by passing its definition alongside the
+robot tool definitions to your provider. Route matching calls to its executor.
+
+```rust
+use hebbian_rua::HistoryTool;
+
+let history = HistoryTool::new(client.clone());
+let history_definition = history.definition();
+// Register history_definition with your provider.
+if call.name == history_definition.name {
+    let result = history.execute(call).await;
+    // Send result.data() back to the model.
+}
+```
+
+See [history query examples](../docs/write-your-own-loop.md#let-a-model-query-saved-history).
+
 ## Model-facing tools
 
 Use `RobotTools::new(&lease, "arm")` after acquiring a lease. Its

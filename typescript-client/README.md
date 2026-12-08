@@ -222,6 +222,26 @@ const cameras = createRuaHttpClient({ serverUrl, ...auth });
 Pass the same options to `createRecordingClient(serverUrl, auth)` when the
 gateway permits recording requests.
 
+## Optional history tool
+
+Register the experimental history tool alongside the robot tool definitions in
+your custom loop, and route its calls to `history.execute`.
+
+```ts
+import { createHistoryTool, type RobotToolCall } from "hebbian-rua";
+
+const history = createHistoryTool(connection);
+const toolSpecs = [...robot.tools, history.spec];
+
+async function executeCall(call: RobotToolCall) {
+  if (call.name === history.spec.name) return history.execute(call);
+  const [result] = await robot.execute([call], observation.revisions);
+  return result;
+}
+```
+
+See [history query examples](../docs/write-your-own-loop.md#let-a-model-query-saved-history).
+
 ## Write a model loop
 
 Start with the [TypeScript reference agent](../examples/typescript/agent/README.md)
