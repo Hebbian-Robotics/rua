@@ -377,6 +377,7 @@ impl GroupClearanceWorker {
 }
 
 #[cfg(test)]
+#[cfg(feature = "host")]
 fn admit_test_action_step(
     mut cores: BTreeMap<&str, &mut ArmCore>,
     actions: Vec<PreparedArmAction>,
