@@ -138,6 +138,7 @@ Set `RUA_RECORDING_AZURE_ACCOUNT`, `RUA_RECORDING_AZURE_CONTAINER`, and
 `RUA_RECORDING_NAMESPACE` to store finalized MCAP recordings in Azure Blob
 Storage. Use a private container and grant its blob read/write permissions
 to the server's Azure managed identity. The namespace separates deployments.
+Archive retention and deletion are managed in Azure.
 Each API group has a distinct prefix within it.
 
 The active recorder writes to the usual local directory. After finalization

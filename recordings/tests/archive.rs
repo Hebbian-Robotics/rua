@@ -50,6 +50,16 @@ async fn completed_recording_can_be_replayed_off_box_within_its_scope()
         listing["recordings"],
         serde_json::json!([{"name":"take","mcapPath":"take/recording.mcap","sizeBytes":bytes.len()}])
     );
+    let deletion = left_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/recordings/take")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(deletion.status(), StatusCode::CONFLICT);
     let response = left_router.clone().oneshot(request()?).await?;
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(

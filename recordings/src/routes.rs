@@ -21,7 +21,7 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self {
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::RecordingInProgress => StatusCode::CONFLICT,
+            Self::RecordingInProgress | Self::ArchivedRecording => StatusCode::CONFLICT,
             Self::Archive(_) | Self::ArchiveTimedOut => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -58,7 +58,7 @@ async fn delete(
     if library.active_recording().as_deref() == Some(name.as_str()) {
         return Err(Error::RecordingInProgress);
     }
-    let archived = if let Some(archive) = &library.archive {
+    if let Some(archive) = &library.archive {
         match archive
             .get(
                 &name,
@@ -69,20 +69,12 @@ async fn delete(
             )
             .await
         {
-            Ok(_) => {
-                archive.delete(&name).await?;
-                true
-            }
-            Err(Error::NotFound) => false,
+            Ok(_) => return Err(Error::ArchivedRecording),
+            Err(Error::NotFound) => {}
             Err(error) => return Err(error),
         }
-    } else {
-        false
-    };
-    match tokio::task::spawn_blocking(move || library.delete_recording(&name)).await? {
-        Err(Error::NotFound) if archived => {}
-        result => result?,
     }
+    tokio::task::spawn_blocking(move || library.delete_recording(&name)).await??;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn file(

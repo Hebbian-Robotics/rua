@@ -127,13 +127,6 @@ impl RecordingArchive {
             .await
             .map_err(map_store_error)
     }
-
-    pub async fn delete(&self, name: &str) -> Result<(), Error> {
-        self.store
-            .delete(&self.key(name)?)
-            .await
-            .map_err(map_store_error)
-    }
 }
 
 fn map_store_error(error: object_store::Error) -> Error {
