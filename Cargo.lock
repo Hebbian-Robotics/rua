@@ -1555,6 +1555,7 @@ dependencies = [
  "nix 0.31.4",
  "ort",
  "proptest",
+ "recordings",
  "reqwest 0.13.5",
  "rsruckig",
  "rusqlite",

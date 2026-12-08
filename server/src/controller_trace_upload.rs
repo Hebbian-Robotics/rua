@@ -14,7 +14,7 @@ use crate::controller_grpc::wire::{
 pub(crate) const MAX_TRACE_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_CHUNK_BYTES: usize = 256 * 1024;
 
-const LOCAL_TRACE_QUOTA_BYTES: u64 = 512 * 1024 * 1024;
+use recordings::TRACE_QUOTA_BYTES;
 
 enum LocalPublication {
     Stored,
@@ -24,6 +24,7 @@ enum LocalPublication {
 pub(crate) async fn receive(
     mut stream: Streaming<TraceUploadFrame>,
     directories: &BTreeMap<String, PathBuf>,
+    archive: Option<&recordings::TraceArchive>,
 ) -> Result<TraceUploadReceipt, Status> {
     let Some(Message::Header(header)) = stream.message().await?.and_then(|frame| frame.message)
     else {
@@ -75,6 +76,18 @@ pub(crate) async fn receive(
     output.sync_all().await.map_err(storage_error)?;
     drop(output);
     let sha256 = format!("{:x}", digest.finalize());
+    if let Some(archive) = archive {
+        archive
+            .upload(&header.arm, &sha256, staged.path())
+            .await
+            .map_err(|error| match error {
+                recordings::Error::TraceQuotaExceeded => {
+                    Status::resource_exhausted(error.to_string())
+                }
+                error => storage_error(error),
+            })?;
+        return Ok(TraceUploadReceipt { sha256 });
+    }
     let directory = directory.clone();
     let name = format!("controller-{sha256}-trace.jsonl");
     let publication = tokio::task::spawn_blocking(move || {
@@ -114,7 +127,7 @@ fn publish_local(
                 stored = stored.saturating_add(entry.metadata()?.len());
             }
         }
-        if stored.saturating_add(size) > LOCAL_TRACE_QUOTA_BYTES {
+        if stored.saturating_add(size) > TRACE_QUOTA_BYTES {
             return Ok(LocalPublication::QuotaExceeded);
         }
         // INVARIANT: Retries are idempotent and cannot overwrite a published segment.
@@ -142,8 +155,7 @@ mod tests {
     fn a_full_trace_directory_refuses_new_files_but_acknowledges_retries() -> std::io::Result<()> {
         let directory = tempfile::tempdir()?;
         let existing = format!("controller-{}-trace.jsonl", "a".repeat(64));
-        std::fs::File::create(directory.path().join(&existing))?
-            .set_len(LOCAL_TRACE_QUOTA_BYTES)?;
+        std::fs::File::create(directory.path().join(&existing))?.set_len(TRACE_QUOTA_BYTES)?;
         let incoming = format!("controller-{}-trace.jsonl", "b".repeat(64));
         assert!(matches!(
             publish_local(

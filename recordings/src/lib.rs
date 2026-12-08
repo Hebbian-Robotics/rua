@@ -1,7 +1,7 @@
 mod archive;
 mod library;
 mod routes;
-pub use archive::RecordingArchive;
+pub use archive::{RecordingArchive, TRACE_QUOTA_BYTES, TraceArchive, archive_read_stream};
 pub use hebbian_contracts::{Recording, Recordings};
 pub use library::RecordingLibrary;
 pub use routes::router;
@@ -18,6 +18,8 @@ pub enum Error {
     ArchivedRecording,
     #[error("Invalid recording archive location")]
     InvalidArchiveLocation,
+    #[error("The controller trace archive is full")]
+    TraceQuotaExceeded,
     #[error("The recording archive is not complete")]
     IncompleteArchive,
     #[error("Uploading the recording archive timed out")]

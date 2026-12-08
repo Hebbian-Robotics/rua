@@ -74,6 +74,10 @@ impl HttpScope {
         router(Arc::clone(&self.server_state))
     }
 
+    pub fn attach_trace_archive(&self, archive: recordings::TraceArchive) {
+        let _ = self.server_state.trace_archive.set(archive);
+    }
+
     pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
         let _ = self.server_state.job_cameras.set(source);
     }
@@ -1422,12 +1426,22 @@ fn visible_trace_name(name: &str) -> Option<&str> {
 
 async fn list_traces(State(server_state): State<Arc<ServerHttpState>>) -> Response {
     let directories = server_state.trace_directories.clone();
-    match tokio::task::spawn_blocking(move || trace_files(&directories)).await {
-        Ok(files) => {
-            Json(files.into_iter().map(|(file, _)| file).collect::<Vec<_>>()).into_response()
+    let Ok(files) = tokio::task::spawn_blocking(move || trace_files(&directories)).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut traces: Vec<_> = files.into_iter().map(|(file, _)| file).collect();
+    if let Some(archive) = server_state.trace_archive.get() {
+        match archive.files().await {
+            Ok(archived) => traces.extend(archived),
+            Err(error) => tracing::warn!(%error, "Cannot list archived controller traces"),
         }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        traces.sort_by(|left, right| {
+            right
+                .modified_unix_seconds
+                .total_cmp(&left.modified_unix_seconds)
+        });
     }
+    Json(traces).into_response()
 }
 
 // INVARIANT: Resolve IDs only against the configured trace directory listing.
@@ -1441,6 +1455,32 @@ async fn download_trace(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
+    if id.starts_with("archive-")
+        && let Some(archive) = server_state.trace_archive.get()
+    {
+        let result = match archive.download(&id).await {
+            Ok(result) => result,
+            Err(recordings::Error::NotFound) => return StatusCode::NOT_FOUND.into_response(),
+            Err(error) => {
+                tracing::warn!(%error, "Cannot read archived controller trace");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        let compressed = GzipEncoder::new(tokio_util::io::StreamReader::new(
+            recordings::archive_read_stream(result),
+        ));
+        return (
+            [
+                (header::CONTENT_TYPE, "application/gzip".to_owned()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{id}.jsonl.gz\""),
+                ),
+            ],
+            Body::from_stream(ReaderStream::new(compressed)),
+        )
+            .into_response();
+    }
     let directories = server_state.trace_directories.clone();
     let lookup_id = id.clone();
     let Ok(Some((trace, path))) =
