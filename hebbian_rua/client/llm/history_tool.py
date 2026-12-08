@@ -1,6 +1,6 @@
 """Opt-in, read-only access to saved tasks and jobs from a model loop."""
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from hebbian_rua.bindings._native import HttpError
 from hebbian_rua.client.contract.server_api import HistoryQuery
@@ -21,6 +21,24 @@ class _QueryHistoryArguments(BaseModel):
     )
 
 
+def _parameters_schema() -> dict[str, JsonValue]:
+    schema = _QueryHistoryArguments.model_json_schema()
+    definitions = schema.pop("$defs", {})
+
+    # Provider tool schemas must carry their nested argument schemas inline.
+    def inline(value: JsonValue) -> JsonValue:
+        if isinstance(value, dict):
+            reference = value.get("$ref")
+            if isinstance(reference, str) and reference.startswith("#/$defs/"):
+                return inline(definitions[reference.removeprefix("#/$defs/")])
+            return {key: inline(child) for key, child in value.items()}
+        if isinstance(value, list):
+            return [inline(child) for child in value]
+        return value
+
+    return {key: inline(value) for key, value in schema.items()}
+
+
 class HistoryTool:
     """Experimental tool to query live history from a custom loop without a lease."""
 
@@ -38,7 +56,7 @@ class HistoryTool:
                 "descriptions, then search by task_id to find linked jobs. Pass a job's "
                 "run_id to see the submission, execution steps, and recorded outcome."
             ),
-            parameters_schema=_QueryHistoryArguments.model_json_schema(),
+            parameters_schema=_parameters_schema(),
         )
 
     async def execute(self, call: RobotToolCall) -> RobotToolResult:

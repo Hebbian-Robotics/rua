@@ -1,7 +1,7 @@
 //! Experimental read-only history access for custom model loops.
 
-use hebbian_contracts::HistoryQuery;
-use schemars::{JsonSchema, schema_for};
+use hebbian_contracts::{HistoryQuery, adapt_model_schema};
+use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -45,7 +45,12 @@ impl HistoryTool {
                 prompt, search for distinctive words from it, compare the returned task \
                 descriptions, then search by task_id to find linked jobs. Pass a job's \
                 run_id to see the submission, execution steps, and recorded outcome.",
-            parameters: schema_for!(HistoryArguments).to_value(),
+            parameters: adapt_model_schema(
+                SchemaSettings::default()
+                    .with(|settings| settings.inline_subschemas = true)
+                    .into_generator()
+                    .into_root_schema_for::<HistoryArguments>(),
+            ),
         }
     }
 

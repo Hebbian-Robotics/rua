@@ -230,7 +230,7 @@ your custom loop, and route its calls to `history.execute`.
 ```ts
 import { createHistoryTool, type RobotToolCall } from "hebbian-rua";
 
-const history = createHistoryTool(server);
+const history = createHistoryTool(connection);
 const toolSpecs = [...robot.tools, history.spec];
 
 async function executeCall(call: RobotToolCall) {
