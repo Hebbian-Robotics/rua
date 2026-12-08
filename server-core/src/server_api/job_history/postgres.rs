@@ -127,7 +127,7 @@ impl PostgresHistory {
         event: AgentHistoryEvent,
     ) -> Result<AgentEventReceipt> {
         let mut transaction = self.pool.begin().await?;
-        // Serialize same-task inserts so a later cursor cannot skip an earlier uncommitted row.
+        // INVARIANT: Serialize same-task inserts so a later cursor cannot skip an earlier uncommitted row.
         query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
             .bind(self.group.as_ref())
             .bind(&event.task_id)
