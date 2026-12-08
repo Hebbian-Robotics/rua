@@ -315,6 +315,8 @@ pub struct ControllerIngress {
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
     attachment: Arc<Semaphore>,
     pairing_code_file: Option<std::path::PathBuf>,
+    trace_directories: std::collections::BTreeMap<String, std::path::PathBuf>,
+    trace_uploads: Semaphore,
 }
 
 impl ControllerIngress {
@@ -333,12 +335,22 @@ impl ControllerIngress {
                 accepted: sender,
                 attachment: Arc::new(Semaphore::new(1)),
                 pairing_code_file: None,
+                trace_directories: std::collections::BTreeMap::new(),
+                trace_uploads: Semaphore::new(1),
             },
             accepted,
         )
     }
     pub(crate) fn with_pairing_code_file(mut self, path: Option<std::path::PathBuf>) -> Self {
         self.pairing_code_file = path;
+        self
+    }
+
+    pub(crate) fn with_trace_directories(
+        mut self,
+        directories: std::collections::BTreeMap<String, std::path::PathBuf>,
+    ) -> Self {
+        self.trace_directories = directories;
         self
     }
 
@@ -357,6 +369,23 @@ impl ControllerIngress {
 #[tonic::async_trait]
 impl ControllerLink for ControllerIngress {
     type AttachStream = ReceiverStream<Result<ServerFrame, Status>>;
+
+    async fn upload_trace(
+        &self,
+        request: Request<Streaming<wire::TraceUploadFrame>>,
+    ) -> Result<Response<wire::TraceUploadReceipt>, Status> {
+        self.authenticate(request.metadata())?;
+        let _upload = self.trace_uploads.try_acquire().map_err(|_| {
+            Status::resource_exhausted("This controller group already has a trace upload")
+        })?;
+        let receipt = tokio::time::timeout(
+            Duration::from_secs(60),
+            crate::controller_trace_upload::receive(request.into_inner(), &self.trace_directories),
+        )
+        .await
+        .map_err(|_| Status::deadline_exceeded("Controller trace upload timed out"))??;
+        Ok(Response::new(receipt))
+    }
 
     async fn redeem_pairing_code(
         &self,
@@ -478,6 +507,108 @@ fn authenticated_request<T>(message: T, credential: &str) -> anyhow::Result<Requ
         .metadata_mut()
         .insert("authorization", authorization);
     Ok(request)
+}
+
+pub async fn upload_controller_trace(
+    endpoint: tonic::transport::Endpoint,
+    credential: &str,
+    arm: &str,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncReadExt as _;
+    use wire::trace_upload_frame::Message;
+
+    let mut file = tokio::fs::File::open(path).await?;
+    let size_bytes = file.metadata().await?.len();
+    anyhow::ensure!(
+        (1..=crate::controller_trace_upload::MAX_TRACE_BYTES).contains(&size_bytes),
+        "Controller trace size is outside the upload limit"
+    );
+    let mut client =
+        ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT)).await?;
+    let (sender, frames) = mpsc::channel(2);
+    let mut request = authenticated_request(ReceiverStream::new(frames), credential)?;
+    request.set_timeout(Duration::from_secs(50));
+    let send_frames = async move {
+        sender
+            .send(wire::TraceUploadFrame {
+                message: Some(Message::Header(wire::TraceUploadHeader {
+                    arm: arm.to_owned(),
+                    size_bytes,
+                })),
+            })
+            .await?;
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0; crate::controller_trace_upload::MAX_CHUNK_BYTES];
+        loop {
+            let count = file.read(&mut buffer).await?;
+            if count == 0 {
+                return Ok::<_, anyhow::Error>(format!("{:x}", digest.finalize()));
+            }
+            digest.update(&buffer[..count]);
+            sender
+                .send(wire::TraceUploadFrame {
+                    message: Some(Message::Chunk(buffer[..count].to_vec())),
+                })
+                .await?;
+        }
+    };
+    let (response, digest) = tokio::time::timeout(Duration::from_secs(50), async {
+        tokio::join!(client.upload_trace(request), send_frames)
+    })
+    .await?;
+    anyhow::ensure!(
+        response?.into_inner().sha256 == digest?,
+        "Controller trace receipt did not match the transmitted file"
+    );
+    Ok(())
+}
+
+pub async fn ship_controller_traces(
+    endpoint: &tonic::transport::Endpoint,
+    credential: &str,
+    directories: &[(String, std::path::PathBuf)],
+) {
+    for (arm, directory) in directories {
+        if let Err(error) = ship_arm(endpoint, credential, arm, directory).await {
+            tracing::debug!(%arm, %error, "Controller trace remains queued locally");
+        }
+    }
+}
+
+async fn ship_arm(
+    endpoint: &tonic::transport::Endpoint,
+    credential: &str,
+    arm: &str,
+    directory: &std::path::Path,
+) -> anyhow::Result<()> {
+    let mut entries = match tokio::fs::read_dir(directory).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut traces = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        let Some(timestamp) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("controller-"))
+            .and_then(|name| name.strip_suffix("-trace.jsonl"))
+            .and_then(|timestamp| timestamp.parse::<u128>().ok())
+        else {
+            continue;
+        };
+        if entry.file_type().await?.is_file() && entry.metadata().await?.len() > 0 {
+            traces.push((timestamp, entry.path()));
+        }
+    }
+    traces.sort_unstable_by_key(|(timestamp, _)| *timestamp);
+    for (_, trace) in traces {
+        upload_controller_trace(endpoint.clone(), credential, arm, &trace).await?;
+        tokio::fs::remove_file(&trace).await?;
+    }
+    Ok(())
 }
 
 pub async fn redeem_controller_pairing_code(
@@ -637,6 +768,91 @@ mod tests {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
         }));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn trace_uploads_are_scoped_and_only_complete_segments_are_published()
+    -> anyhow::Result<()> {
+        use wire::trace_upload_frame::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let endpoint = Endpoint::from_shared(format!("http://{address}"))?;
+        let credential = uuid::Uuid::new_v4().to_string();
+        let directory = tempfile::tempdir()?;
+        let (ingress, _accepted) = ControllerIngress::new(
+            credential.clone(),
+            ControllerAssignment::LocalLaunch {
+                instance: ControllerInstanceId([1; 16]),
+                configuration_id: uuid::Uuid::new_v4(),
+            },
+            ["arm".to_owned()].into(),
+        );
+        let ingress =
+            ingress.with_trace_directories([("arm".into(), directory.path().to_path_buf())].into());
+        let server = tokio::spawn(
+            Server::builder()
+                .add_service(ControllerLinkServer::new(ingress))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        let mut client = ControllerLinkClient::connect(endpoint).await?;
+        let bytes = b"{\"cycle\":1}\n";
+        let upload = |arm: &str, size_bytes| {
+            tokio_stream::iter([
+                wire::TraceUploadFrame {
+                    message: Some(Message::Header(wire::TraceUploadHeader {
+                        arm: arm.into(),
+                        size_bytes,
+                    })),
+                },
+                wire::TraceUploadFrame {
+                    message: Some(Message::Chunk(bytes.to_vec())),
+                },
+            ])
+        };
+        let size = bytes.len() as u64;
+        for (arm, size, token, expected) in [
+            (
+                "arm",
+                size,
+                "wrong credential",
+                tonic::Code::Unauthenticated,
+            ),
+            ("other", size, &credential, tonic::Code::PermissionDenied),
+            ("arm", size + 1, &credential, tonic::Code::InvalidArgument),
+        ] {
+            let result = client
+                .upload_trace(authenticated_request(upload(arm, size), token)?)
+                .await;
+            assert_eq!(result.unwrap_err().code(), expected);
+            assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
+        }
+        for _ in 0..2 {
+            let result = client
+                .upload_trace(authenticated_request(upload("arm", size), &credential)?)
+                .await?
+                .into_inner();
+            let path = directory
+                .path()
+                .join(format!("controller-{}-trace.jsonl", result.sha256));
+            assert_eq!(std::fs::read(path)?, bytes);
+            assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
+        }
+        let controller = tempfile::tempdir()?;
+        let trace = controller.path().join("controller-1-trace.jsonl");
+        let pending = controller.path().join(".controller-2-trace.jsonl.partial");
+        std::fs::write(&trace, bytes)?;
+        std::fs::write(&pending, bytes)?;
+        let endpoint = Endpoint::from_shared(format!("http://{address}"))?;
+        let spool = [("arm".into(), controller.path().to_owned())];
+        ship_controller_traces(&endpoint, "invalid credential", &spool).await;
+        assert!(trace.exists());
+        ship_controller_traces(&endpoint, &credential, &spool).await;
+        assert!(!trace.exists());
+        assert!(pending.exists());
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
+        server.abort();
         Ok(())
     }
 

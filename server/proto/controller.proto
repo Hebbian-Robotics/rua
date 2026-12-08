@@ -3,6 +3,7 @@ syntax = "proto3";
 package rua.controller.v1;
 
 service ControllerLink {
+  rpc UploadTrace(stream TraceUploadFrame) returns (TraceUploadReceipt);
   rpc Attach(stream ControllerFrame) returns (stream ServerFrame);
   rpc GetConfiguration(ConfigurationRequest) returns (ControllerConfiguration);
   rpc RedeemPairingCode(PairingRequest) returns (PairingResponse);
@@ -76,4 +77,20 @@ message PairingRequest {
 
 message PairingResponse {
   string credential = 1;
+}
+
+message TraceUploadFrame {
+  oneof message {
+    TraceUploadHeader header = 1;
+    bytes chunk = 2;
+  }
+}
+
+message TraceUploadHeader {
+  string arm = 1;
+  uint64 size_bytes = 2;
+}
+
+message TraceUploadReceipt {
+  string sha256 = 1;
 }

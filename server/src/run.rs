@@ -262,11 +262,24 @@ fn start_controller_groups(
         links: BTreeMap::new(),
         shutdown: Arc::clone(shutdown),
     };
-    for group in groups {
+    for mut group in groups {
         let name: Arc<str> = Arc::from(group.name.as_str());
         let mut links = BTreeMap::new();
         let mut handoffs = BTreeMap::new();
         let mut assignments = Vec::new();
+        if let ControllerDeployment::Remote(configuration) = &mut group.deployment {
+            configuration.trace_directories = group
+                .arms
+                .iter()
+                .map(|arm| {
+                    let name = arm.name.as_str();
+                    (
+                        name.to_owned(),
+                        arm.config.arm_trace_directory(name, group.arms.len()),
+                    )
+                })
+                .collect();
+        }
         for arm in group.arms {
             let arm_name = arm.name.as_str().to_owned();
             let (link, handoff) =
@@ -650,10 +663,51 @@ fn run_connected(
             });
         }
     });
+    let mut trace_directories = Vec::new();
+    let trace_shipping = if target.endpoint.uri().scheme_str() == Some("https") {
+        let arm_count = setups.len();
+        for setup in &mut *setups {
+            let directory = crate::controller_trace_shipping::spool(
+                target,
+                Path::new(&setup.config.trace_directory),
+                &setup.name,
+            );
+            setup
+                .config
+                .set_trace_directory(directory.to_string_lossy().into_owned());
+            trace_directories.push((
+                setup.name.clone(),
+                setup.config.arm_trace_directory(&setup.name, arm_count),
+            ));
+        }
+        Some(
+            runtime.spawn(crate::controller_trace_shipping::keep_shipping(
+                target.clone(),
+                trace_directories.clone(),
+            )),
+        )
+    } else {
+        None
+    };
     let reports = run_arms(setups, None, shutdown_requested);
     shutting_down.store(true, Ordering::Release);
     let _ = stop_socket.close();
     let _ = service.join();
+    if let Some(trace_shipping) = trace_shipping {
+        trace_shipping.abort();
+        runtime.block_on(async {
+            let _ = trace_shipping.await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                hebbian_rua_server::controller_grpc::ship_controller_traces(
+                    &target.endpoint,
+                    &target.credential,
+                    &trace_directories,
+                ),
+            )
+            .await;
+        });
+    }
     Ok(reports)
 }
 

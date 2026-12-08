@@ -3,6 +3,7 @@ mod companion;
 mod controller_backend;
 mod controller_connection;
 mod controller_setup;
+mod controller_trace_shipping;
 mod media;
 mod run;
 mod serve;
