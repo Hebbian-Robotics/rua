@@ -12,7 +12,7 @@ use hebbian_rua_core::plant::NoPhysicsStandIn;
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::media_status::MediaStatus;
 use hebbian_rua_server::run_telemetry::LiveRunStore;
-use hebbian_rua_server::web::{self, CameraForwarding, MediaCapabilities, WebSettings};
+use hebbian_rua_server::web::{self, MediaCapabilities, WebSettings};
 use server_access::Credentials;
 
 #[test]
@@ -77,7 +77,7 @@ fn check_status(
                     recordings_directory: std::env::temp_dir(),
                     enable_recording: false,
                     media_address: None,
-                    camera_forwarding: CameraForwarding::DirectOnly,
+                    disable_camera_forwarding: true,
                     media_executable: companion.into(),
                     room: None,
                     phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
