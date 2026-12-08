@@ -69,6 +69,8 @@ impl Preview {
             settings,
             std::path::Path::new(&config.urdf),
             &config.policy_lead_law(),
+            &config.lower_limits,
+            &config.upper_limits,
             robot.as_ref(),
         )?;
         Ok(Some(Self {
@@ -144,7 +146,7 @@ impl Preview {
             if ending.is_none() {
                 let joint_goal = self
                     .runtime
-                    .joint_goal(config, &feedback, &target)
+                    .joint_goal(&feedback, &target)
                     .context("The policy failed")?;
                 match guard_command(
                     config,
