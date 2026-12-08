@@ -184,7 +184,10 @@ async fn a_finished_capture_cannot_be_deleted_while_its_archive_is_uploading()
         library.delete_recording("take"),
         Err(recordings::Error::ArchiveUploadInProgress)
     ));
-    assert_eq!(library.recording_file("take/recording.mcap")?, path);
+    assert_eq!(
+        library.recording_file("take/recording.mcap")?,
+        path.canonicalize()?
+    );
     finalizer.abort();
     Ok(())
 }
