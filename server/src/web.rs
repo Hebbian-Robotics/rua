@@ -250,8 +250,10 @@ pub fn mount_at_url(
     let manager = RecordingManager::new(recording, server_url, controller_available);
     let arms = ServedArms::default();
     let recording_manager = manager.clone();
-    let recording_library =
-        recording_library.with_active_recording(move || recording_manager.active_recording());
+    let upload_manager = manager.clone();
+    let recording_library = recording_library
+        .with_active_recording(move || recording_manager.active_recording())
+        .with_archive_upload_guard(move |name| upload_manager.archive_upload_pending(name));
     let access = Arc::new(Access {
         cameras: capabilities,
         room,
