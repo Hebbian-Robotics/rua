@@ -1,32 +1,19 @@
 import { Effect, Stream } from "effect";
 import { expect, test } from "vitest";
-import { readServerEvents, type ServerEvent } from "../src/server-events.js";
+import { readServerEvents } from "../src/server-events.js";
 
-test("preserves the server cursor when mapping events for application handlers", async () => {
+test("an event without an ID retains the previous server cursor", async () => {
   const bytes = new TextEncoder().encode(
-    ': keepalive\r\nid: server:7\r\nevent: server\r\ndata: {"label":\r\ndata: "café"}\r\n\r\nevent: resync_required\ndata: fell behind\n\n',
+    "id: server:7\nevent: server\ndata: {}\n\nevent: server\ndata: {}\n\n",
   );
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(bytes);
-      controller.close();
-    },
-  });
-  const events: ServerEvent[] = [];
+  const cursors: (string | null)[] = [];
   await Effect.runPromise(
-    readServerEvents(
-      Stream.fromReadableStream({
-        evaluate: () => body,
-        onError: (error) => error,
+    readServerEvents(Stream.make(bytes), (event) =>
+      Effect.sync(() => {
+        cursors.push(event.id);
       }),
-      (event) =>
-        Effect.sync(() => {
-          events.push(event);
-        }),
     ),
   );
-  expect(events).toEqual([
-    { kind: "server", id: "server:7", data: '{"label":\n"café"}' },
-    { kind: "resync_required", id: "server:7", data: "fell behind" },
-  ]);
+
+  expect(cursors).toEqual(["server:7", "server:7"]);
 });

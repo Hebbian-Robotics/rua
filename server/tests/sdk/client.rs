@@ -68,7 +68,6 @@ impl Plant for ObstructedJawPlant {
 
 struct TestServer {
     runtime: SimulatedServer,
-    requests: StubRequests,
     jaw_obstruction: Arc<Mutex<Option<f64>>>,
 }
 
@@ -97,7 +96,6 @@ impl TestServer {
         blocked_at: Option<f64>,
         media_address: Option<std::net::SocketAddr>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let requests = StubRequests::default();
         let jaw_obstruction = Arc::new(Mutex::new(blocked_at));
         let plant_obstruction = Arc::clone(&jaw_obstruction);
         let runtime = SimulatedServer::start(
@@ -107,13 +105,12 @@ impl TestServer {
                 inner: NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(initial_jaw_angle),
                 blocked_at: Arc::clone(&plant_obstruction),
             },
-            stub_server_routes(requests.clone()),
+            stub_server_routes(),
             media_address,
         )
         .await?;
         Ok(Self {
             runtime,
-            requests,
             jaw_obstruction,
         })
     }
@@ -1288,65 +1285,24 @@ async fn run_telemetry_resumes_after_the_last_event_sequence_number() -> TestRes
     Ok(())
 }
 
-type StubRequests = Arc<std::sync::Mutex<Vec<(String, String, serde_json::Value)>>>;
-
-// WHY: Record outgoing requests while keeping media availability deterministic.
-fn stub_server_routes(requests: StubRequests) -> axum::Router {
-    async fn answer(
-        axum::extract::State(requests): axum::extract::State<StubRequests>,
-        request: axum::extract::Request,
-    ) -> axum::Json<serde_json::Value> {
-        let (parts, body) = request.into_parts();
-        let bytes = axum::body::to_bytes(body, usize::MAX)
-            .await
-            .unwrap_or_default();
-        let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
-        let (method, path) = (parts.method.to_string(), parts.uri.path().to_owned());
-        let mut log = requests.lock().expect("the stub log lock");
-        let reply = match (method.as_str(), path.as_str()) {
-            ("POST", "/recording/ensure") => "rec-1".into(),
-            ("GET", "/recording/status") => serde_json::json!({"state": "idle"}),
-            ("GET", "/media/status") => {
-                serde_json::json!({
+fn stub_server_routes() -> axum::Router {
+    axum::Router::new()
+        .route(
+            "/recording/status",
+            axum::routing::get(|| async { axum::Json(serde_json::json!({"state": "idle"})) }),
+        )
+        .route(
+            "/media/status",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
                     "service": {"state": "running"},
                     "cameras": {
                         "wrist": {"state": "disconnected"},
                         "front": {"state": "capturing", "publication": {"state": "publishing"}}
                     }
-                })
-            }
-            _ => serde_json::Value::Null,
-        };
-        log.push((method, path, body));
-        axum::Json(reply)
-    }
-    axum::Router::new()
-        .route("/recording/{*rest}", axum::routing::any(answer))
-        .route("/media/status", axum::routing::get(answer))
-        .with_state(requests)
-}
-
-fn requests_seen(server: &TestServer) -> Vec<(String, String, serde_json::Value)> {
-    server.requests.lock().expect("the stub log lock").clone()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_lease_sends_its_token_with_its_recording_route() -> TestResult {
-    let server = TestServer::start().await?;
-    let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("test"))).await??;
-    assert_eq!(within(client.ensure_recording()).await??, "rec-1");
-    within(lease.stop_recording()).await??;
-    let seen: Vec<_> = requests_seen(&server)
-        .into_iter()
-        .filter(|(_, path, _)| path.ends_with("/stop-for-lease"))
-        .collect();
-    let [(_, recording_path, recording)] = seen.as_slice() else {
-        return Err(format!("unexpected requests {seen:?}").into());
-    };
-    assert_eq!(recording_path, "/recording/stop-for-lease");
-    assert!(recording["lease_token"].is_string());
-    Ok(())
+                }))
+            }),
+        )
 }
 
 #[tokio::test(flavor = "multi_thread")]

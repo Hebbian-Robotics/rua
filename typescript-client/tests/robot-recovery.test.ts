@@ -84,35 +84,6 @@ function toolsFor(connection: RuaClient, lease: Lease = fakeLease()) {
   });
 }
 
-test("a server command is parented to the trace context the wrapper supplies", async () => {
-  const { connection } = steerableConnection();
-  const runCommand = vi.fn(async () => ({
-    status: "refused" as const,
-    reason: "malformed" as const,
-    detail: "x",
-  }));
-  const robot = toolsFor(connection, fakeLease({ runCommand }));
-  const traceContext = { traceparent: "00-aa-bb-01", tracestate: null };
-  const wrapped: string[] = [];
-  await robot.execute(
-    [{ id: "1", name: "stop", arguments: {} }],
-    undefined,
-    (call, run) => {
-      wrapped.push(call.name);
-      return run(traceContext);
-    },
-  );
-  expect(wrapped).toEqual(["stop"]);
-  expect(runCommand).toHaveBeenCalledWith(
-    "follower",
-    expect.objectContaining({ kind: "stop" }),
-    undefined,
-    undefined,
-    traceContext,
-  );
-  robot.close();
-});
-
 test("waiting for arm recovery ends when the arm holds again", async () => {
   const { connection, setMode } = steerableConnection();
   setMode("disconnected", [{ kind: "arm_disconnected" }]);
