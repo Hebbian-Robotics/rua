@@ -37,12 +37,26 @@ async fn list(State(library): State<RecordingLibrary>) -> Result<impl IntoRespon
     let archive = library.archive.clone();
     let mut listed = tokio::task::spawn_blocking(move || library.recordings()).await??;
     if let Some(archive) = archive {
+        let remote =
+            match tokio::time::timeout(std::time::Duration::from_secs(3), archive.recordings())
+                .await
+            {
+                Ok(Ok(recordings)) => recordings,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "Cannot list archived recordings");
+                    return Ok(Json(listed));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Listing archived recordings timed out");
+                    return Ok(Json(listed));
+                }
+            };
         let mut by_name: std::collections::BTreeMap<_, _> = listed
             .recordings
             .into_iter()
             .map(|recording| (recording.name.clone(), recording))
             .collect();
-        for recording in archive.recordings().await? {
+        for recording in remote {
             if listed.active.as_deref() != Some(recording.name.as_str()) {
                 by_name.insert(recording.name.clone(), recording);
             }

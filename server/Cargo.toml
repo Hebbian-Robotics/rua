@@ -57,6 +57,8 @@ mimalloc = { version = "0.1.52", features = ["v2"] }
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
+mcap = { version = "=0.26.0", default-features = false }
+object_store = { version = "0.14.2", default-features = false }
 hebbian-rua = { path = "../sdk", default-features = false }
 
 [lints]

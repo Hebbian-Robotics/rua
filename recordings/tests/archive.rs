@@ -86,3 +86,32 @@ async fn completed_recording_can_be_replayed_off_box_within_its_scope()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_unresponsive_archive_leaves_local_recordings_listed()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let store = object_store::azure::MicrosoftAzureBuilder::new()
+        .with_account("staging")
+        .with_container_name("recordings")
+        .with_endpoint(format!("http://{}", listener.local_addr()?))
+        .with_allow_http(true)
+        .with_bearer_token_authorization("test")
+        .build()?;
+    let archive = RecordingArchive::new(Arc::new(store), "staging/groups/left")?;
+    let spool = tempfile::tempdir()?;
+    let local_recording = spool.path().join("local");
+    std::fs::create_dir(&local_recording)?;
+    std::fs::write(local_recording.join("recording.mcap"), b"local data")?;
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        router(RecordingLibrary::new(spool.path()).with_archive(Some(archive)))
+            .oneshot(Request::builder().uri("/recordings").body(Body::empty())?),
+    )
+    .await??;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listing: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+    assert_eq!(listing["recordings"][0]["name"], "local");
+    Ok(())
+}

@@ -87,3 +87,58 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn archive_finalization_removes_only_successfully_uploaded_recordings()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let archive = recordings::RecordingArchive::new(store, "staging/group")?;
+    let manager = RecordingManager::new(
+        Some(RecordingConfiguration {
+            credentials: server_access::Credentials::from_values([
+                Some("http://127.0.0.1:1".into()),
+                Some("key".into()),
+                Some("secret".into()),
+            ])?,
+            room: "test".into(),
+            directory: directory.path().to_owned(),
+            executable: PathBuf::from("unused"),
+            archive: Some(archive.clone()),
+        }),
+        "http://127.0.0.1:1".into(),
+        || true,
+    );
+    let finished = |name: &str| RecordingState::Finished {
+        name: name.into(),
+        warning: None,
+    };
+    let complete = directory.path().join("complete");
+    std::fs::create_dir(&complete)?;
+    let complete = complete.join("recording.mcap");
+    let mut writer = mcap::Writer::new(std::fs::File::create(&complete)?)?;
+    writer.finish()?;
+    drop(writer);
+    assert!(matches!(
+        manager
+            .archive_recording("complete".into(), finished("complete"))
+            .await,
+        RecordingState::Finished { .. }
+    ));
+    assert!(!complete.exists());
+    assert_eq!(archive.recordings().await?[0].name, "complete");
+
+    let incomplete = directory.path().join("incomplete");
+    std::fs::create_dir(&incomplete)?;
+    let incomplete = incomplete.join("recording.mcap");
+    std::fs::write(&incomplete, b"unfinished recording")?;
+    assert!(matches!(
+        manager
+            .archive_recording("incomplete".into(), finished("incomplete"))
+            .await,
+        RecordingState::Failed { .. }
+    ));
+    assert_eq!(std::fs::read(incomplete)?, b"unfinished recording");
+    assert_eq!(archive.recordings().await?.len(), 1);
+    Ok(())
+}

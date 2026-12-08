@@ -1527,8 +1527,10 @@ dependencies = [
  "hebbian-rua-contracts",
  "hebbian-rua-core",
  "hebbian-rua-schema",
+ "mcap",
  "mimalloc",
  "nix 0.31.4",
+ "object_store",
  "prost",
  "recordings",
  "reqwest 0.13.5",
@@ -3931,6 +3933,7 @@ dependencies = [
  "tokio",
  "tower",
  "tower-http",
+ "tracing",
 ]
 
 [[package]]
