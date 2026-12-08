@@ -98,6 +98,7 @@ impl SelfCollisionGuard {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct GroupCollisionArm {
     pub(crate) guard: Arc<SelfCollisionGuard>,
     pub(crate) base: nalgebra::Isometry3<f64>,

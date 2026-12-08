@@ -47,17 +47,14 @@ pub(super) struct MotionEffects {
 pub(super) enum MotionOutput {
     None,
     Arm(MotionEffects),
-    Group {
-        effects: MotionEffects,
-        attempt: GroupWriteAttempt,
-    },
+    Group(MotionEffects),
 }
 
 impl MotionOutput {
     pub(super) fn ends_motion(&self) -> bool {
         match self {
             Self::None => false,
-            Self::Arm(effects) | Self::Group { effects, .. } => effects.completion.is_some(),
+            Self::Arm(effects) | Self::Group(effects) => effects.completion.is_some(),
         }
     }
 }
@@ -66,12 +63,6 @@ struct MotionCompletion {
     outcome: CommandOutcome,
     detail: Option<String>,
     hold: Vec<f64>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum GroupWriteAttempt {
-    First,
-    Retry,
 }
 
 pub(super) struct ActiveStream {
