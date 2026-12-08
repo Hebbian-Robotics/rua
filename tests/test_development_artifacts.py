@@ -7,6 +7,29 @@ import pytest
 import tomli_w
 from rua_dev.bundle import NativeComponentWheels, assemble_bundle
 from rua_dev.generated import check_generated_files
+from rua_dev.packaging import stage_robot_assets
+
+
+def test_release_assets_exclude_tracked_installation_profiles(tmp_path: Path) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    subprocess.run(["git", "init", "--quiet"], cwd=repository, check=True)
+    public_profile = Path("robots/so101/profiles/so101.toml")
+    local_profile = Path("robots/so101/local/calibration/bench.toml")
+    for profile, profile_content in [
+        (public_profile, 'name = "public"\n'),
+        (local_profile, 'name = "local"\n'),
+    ]:
+        (repository / profile).parent.mkdir(parents=True)
+        (repository / profile).write_text(profile_content)
+    (repository / ".gitignore").write_text("/robots/*/local/\n")
+    subprocess.run(["git", "add", "--force", "robots"], cwd=repository, check=True)
+
+    destination = tmp_path / "release-assets"
+    stage_robot_assets(repository, destination)
+
+    assert (destination / public_profile).read_text() == 'name = "public"\n'
+    assert not (destination / "robots/so101/local").exists()
 
 
 @pytest.mark.parametrize(
