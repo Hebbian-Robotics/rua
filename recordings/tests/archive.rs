@@ -137,3 +137,28 @@ async fn an_unresponsive_archive_leaves_local_recordings_listed()
     assert_eq!(missing.status(), StatusCode::SERVICE_UNAVAILABLE);
     Ok(())
 }
+
+#[tokio::test]
+async fn trace_archive_quota_is_scoped_and_preserves_retry_receipts()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let objects = tempfile::tempdir()?;
+    let spool = tempfile::tempdir()?;
+    let store = Arc::new(LocalFileSystem::new_with_prefix(objects.path())?);
+    let archive = RecordingArchive::new(store, "staging/left")?.traces();
+    let full_arm = objects.path().join("staging/left/traces/arm");
+    std::fs::create_dir_all(&full_arm)?;
+    let existing = "a".repeat(64);
+    let incoming = "b".repeat(64);
+    std::fs::File::create(full_arm.join(format!("controller-{existing}-trace.jsonl")))?
+        .set_len(recordings::TRACE_QUOTA_BYTES)?;
+    let segment = spool.path().join("controller-trace.jsonl");
+    std::fs::write(&segment, b"{\"cycle\":1}\n")?;
+    assert!(matches!(
+        archive.upload("arm", &incoming, &segment).await,
+        Err(Error::TraceQuotaExceeded)
+    ));
+    archive.upload("arm", &existing, &segment).await?;
+    archive.upload("other-arm", &incoming, &segment).await?;
+    assert_eq!(archive.files().await?.len(), 2);
+    Ok(())
+}

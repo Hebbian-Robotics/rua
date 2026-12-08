@@ -17,6 +17,7 @@ use crate::{Error, Recording};
 const MCAP_MAGIC: [u8; 8] = *b"\x89MCAP0\r\n";
 const CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const UPLOAD_TIMEOUT: Duration = Duration::from_mins(15);
+pub const TRACE_QUOTA_BYTES: u64 = 512 * 1024 * 1024;
 const LIST_CACHE_DURATION: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
@@ -101,12 +102,28 @@ impl TraceArchive {
 
     pub async fn upload(&self, arm: &str, digest: &str, path: &Path) -> Result<(), Error> {
         let key = self.key(arm, digest)?;
-        let file = File::open(path).await?;
-        let bytes = file.metadata().await?.len();
-        tokio::time::timeout(
-            Duration::from_secs(45),
-            upload_file(&*self.store, &key, file, bytes),
-        )
+        tokio::time::timeout(Duration::from_secs(45), async {
+            match self.store.head(&key).await {
+                Ok(_) => return Ok(()),
+                Err(object_store::Error::NotFound { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let file = File::open(path).await?;
+            let bytes = file.metadata().await?.len();
+            let prefix = self.prefix.clone().join(arm);
+            let mut objects = self.store.list(Some(&prefix));
+            let mut stored = bytes;
+            while let Some(object) = objects.try_next().await? {
+                stored = stored.saturating_add(object.size);
+                if stored > TRACE_QUOTA_BYTES {
+                    return Err(Error::TraceQuotaExceeded);
+                }
+            }
+            if stored > TRACE_QUOTA_BYTES {
+                return Err(Error::TraceQuotaExceeded);
+            }
+            upload_file(&*self.store, &key, file, bytes).await
+        })
         .await
         .map_err(|_| Error::ArchiveTimedOut)?
     }
