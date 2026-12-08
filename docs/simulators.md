@@ -35,7 +35,7 @@ Then start your simulator integration before the server's connection timeout,
 30 seconds by default (`--simulator-connect-seconds`).
 For the bundled SO-101 profile it connects to `/tmp/rua-server/arm.plant.sock`.
 The `so101-sim-only-no-real-arm` preset and the hardware profile share the
-SO-101 control defaults in [`so101-common.toml`](../profiles/so101-common.toml).
+SO-101 control defaults in [`so101-common.toml`](../robots/so101/profiles/so101-common.toml).
 The simulator adapter supplies plant feedback and uses its own physics and transport settings.
 Each arm has its own Unix-domain stream socket, named `<arm>.plant.sock`.
 Arm names in profiles must be unique and use ASCII letters, digits,

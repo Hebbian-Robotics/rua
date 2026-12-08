@@ -217,7 +217,7 @@ mod tests {
     use hebbian_rua_server::controller_grpc::wire::ModelAsset;
 
     fn bundle() -> anyhow::Result<AssignedArm> {
-        let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../profiles");
+        let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
         let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
         let mut config =
             controller_config_input(&profile, "arm", JointLimitSource::Urdf, &profiles)?;

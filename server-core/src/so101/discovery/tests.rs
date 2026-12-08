@@ -74,7 +74,7 @@ fn profiles() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("profiles")
+        .join("robots")
 }
 
 #[test]

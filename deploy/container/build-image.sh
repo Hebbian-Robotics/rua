@@ -29,15 +29,13 @@ uv run --no-sync python - "$image_context/notices" "$build_messages" <<'PYTHON'
 import sys
 from pathlib import Path
 
-from rua_dev.packaging import stage_container_notices
+from rua_dev.packaging import stage_container_notices, stage_robot_assets
 
 stage_container_notices(Path.cwd(), Path(sys.argv[1]), Path(sys.argv[2]))
+stage_robot_assets(Path.cwd(), Path(sys.argv[1]).parent)
 PYTHON
 
 install -s "$target_directory"/release/hebbian-rua-{server,media} "$image_context/"
-cp -a profiles "$image_context/"
-mkdir "$image_context/robots"
-cp -LR robots/so101 "$image_context/robots/"
 
 time docker build --platform "$platform" --label "org.opencontainers.image.revision=$source_revision" \
     --file "$container_directory/Dockerfile" --tag "$image" "$image_context"

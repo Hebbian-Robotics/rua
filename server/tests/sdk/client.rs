@@ -101,7 +101,7 @@ impl TestServer {
         let jaw_obstruction = Arc::new(Mutex::new(blocked_at));
         let plant_obstruction = Arc::clone(&jaw_obstruction);
         let runtime = SimulatedServer::start(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../profiles"),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"),
             arm_names,
             move || ObstructedJawPlant {
                 inner: NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(initial_jaw_angle),

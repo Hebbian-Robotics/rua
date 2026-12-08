@@ -328,7 +328,7 @@ pub fn default_profile_directory() -> anyhow::Result<PathBuf> {
         return Ok(PathBuf::from(directory));
     }
     if let Some(directory) = std::env::var_os("HEBBIAN_RUA_INSTALL_DATA")
-        .map(|directory| PathBuf::from(directory).join("share/hebbian-rua/profiles"))
+        .map(|directory| PathBuf::from(directory).join("share/hebbian-rua/robots"))
         .filter(|directory| directory.is_dir())
     {
         return Ok(directory);
@@ -347,15 +347,15 @@ pub fn default_profile_directory() -> anyhow::Result<PathBuf> {
         .flat_map(|start| start.ancestors())
         .flat_map(|ancestor| {
             [
-                ancestor.join("share/hebbian-rua/profiles"),
-                ancestor.join("data/share/hebbian-rua/profiles"),
-                ancestor.join("profiles"),
+                ancestor.join("share/hebbian-rua/robots"),
+                ancestor.join("data/share/hebbian-rua/robots"),
+                ancestor.join("robots"),
             ]
         })
         .find(|candidate| candidate.is_dir())
         .with_context(|| {
             format!(
-                "No profiles/ directory above the server binary or the working directory; \
+                "No robots/ directory above the server binary or the working directory; \
                  set {PROFILE_DIRECTORY_VARIABLE} or pass --profile-directory"
             )
         })
@@ -388,6 +388,30 @@ fn resolve_local_asset(table: &mut toml::Table, key: &str, directory: &Path) {
     }
 }
 
+fn named_profile_path(directory: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    let filename = format!("{name}.toml");
+    let explicit_directory_profile = directory.join(&filename);
+    if explicit_directory_profile.is_file() {
+        return Ok(explicit_directory_profile);
+    }
+    let mut matching_profile = None;
+    for model in std::fs::read_dir(directory)
+        .with_context(|| format!("Cannot read profile directory {}", directory.display()))?
+    {
+        let candidate = model?.path().join("profiles").join(&filename);
+        if candidate.is_file() {
+            ensure!(
+                matching_profile.is_none(),
+                "Profile {name} is defined under more than one robot model in {}",
+                directory.display()
+            );
+            matching_profile = Some(candidate);
+        }
+    }
+    matching_profile
+        .with_context(|| format!("Cannot find profile {name} in {}", directory.display()))
+}
+
 fn profile_tables(directory: &Path, name: &str, depth: usize) -> anyhow::Result<toml::Table> {
     ensure!(
         depth < 16,
@@ -397,13 +421,13 @@ fn profile_tables(directory: &Path, name: &str, depth: usize) -> anyhow::Result<
     let path = if requested_path.is_absolute() {
         requested_path.to_owned()
     } else {
-        directory.join(format!("{name}.toml"))
+        named_profile_path(directory, name)?
     };
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("Cannot read the profile {}", path.display()))?;
     let mut tables: toml::Table =
         toml::from_str(&text).with_context(|| format!("Cannot parse {}", path.display()))?;
-    if requested_path.is_absolute() {
+    if requested_path.is_absolute() || path.parent() != Some(directory) {
         let local_directory = path
             .parent()
             .context("Profile file has no parent directory")?;
@@ -454,6 +478,13 @@ pub fn load_robot_profile_with_fragments(
     name: &str,
     fragments: &[&str],
 ) -> anyhow::Result<RobotProfile> {
+    let absolute_directory;
+    let directory = if directory.is_absolute() {
+        directory
+    } else {
+        absolute_directory = std::env::current_dir()?.join(directory);
+        &absolute_directory
+    };
     let mut tables = profile_tables(directory, name, 0)?;
     for fragment in fragments {
         merge_tables(&mut tables, profile_tables(directory, fragment, 0)?);

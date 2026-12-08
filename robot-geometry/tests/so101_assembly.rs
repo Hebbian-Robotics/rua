@@ -9,7 +9,7 @@ use nalgebra::Point3;
 #[test]
 fn the_wrist_camera_is_included_when_it_is_the_lowest_moving_part() -> anyhow::Result<()> {
     let model = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../robots/so101/robot-soft-gripper-camera.urdf");
+        .join("../robots/so101/model/robot-soft-gripper-camera.urdf");
     let joint_names = [
         "shoulder_pan",
         "shoulder_lift",

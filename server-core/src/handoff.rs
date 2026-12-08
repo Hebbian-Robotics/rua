@@ -851,7 +851,7 @@ mod tests {
         ]
         .map(str::to_owned);
         let urdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../robots/so101/robot-soft-gripper-camera.urdf");
+            .join("../robots/so101/model/robot-soft-gripper-camera.urdf");
         let robot = Arc::new(Robot::load(&urdf, &names).unwrap());
         Arc::new(SelfCollisionGuard::new(robot, 0.01, &[]).unwrap())
     }

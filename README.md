@@ -195,11 +195,8 @@ shows how to configure a robot setup with an existing calibration.
 
 ## Robot support
 
-RUA supports single-arm and bimanual SO-101 setups. It also supports
-[learned pose control](docs/hardware.md#learned-policies) on a single arm through
-a compatible ONNX policy supplied by the user.
-
-Use the [MuJoCo example](docs/simulation.md) when you need to test without hardware.
+See [supported robots](robots/README.md) for hardware and simulation support.
+To add a model or backend, follow the [contribution layout](CONTRIBUTING.md#robot-integrations).
 
 The API can move a real arm. Run it on a trusted network, verify clearance,
 supervise initial motions and keep a physical power cutoff accessible. Support
