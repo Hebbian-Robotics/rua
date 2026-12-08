@@ -582,7 +582,7 @@ fn run_connected(
     setups: &mut [ControllerArm],
     links: &[Link],
     target: &ControllerTarget,
-    configuration_id: Option<Uuid>,
+    configuration_id: Uuid,
     managed: bool,
     shutdown_requested: &Arc<AtomicBool>,
 ) -> anyhow::Result<Vec<(String, Report)>> {
@@ -665,7 +665,10 @@ fn run_configured(
     } else {
         None
     };
-    let configuration_id = downloaded.as_ref().map(|bundle| bundle.id);
+    let configuration_id = match &downloaded {
+        Some(bundle) => bundle.id,
+        None => hebbian_rua_server::controller_bootstrap::local_configuration_id(arm_arguments)?,
+    };
     let arms = load_arms(
         downloaded
             .as_ref()

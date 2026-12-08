@@ -126,6 +126,10 @@ impl ControllerProcess {
                 .iter()
                 .map(|(arm, _)| arm.clone())
                 .collect(),
+            crate::controller_bootstrap::PublishedConfiguration::load(
+                configuration.arms.clone(),
+                &std::collections::BTreeMap::new(),
+            )?,
         );
         runtime.spawn(async move {
             if let Err(error) = Server::builder()

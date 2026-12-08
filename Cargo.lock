@@ -1536,6 +1536,7 @@ dependencies = [
  "serde",
  "serde_json",
  "server-access",
+ "sha2",
  "signal-hook 0.4.6",
  "subtle",
  "tempfile",

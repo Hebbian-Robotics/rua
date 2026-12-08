@@ -321,14 +321,12 @@ pub fn start_remote(
         configuration.credential.to_string(),
         ControllerAssignment::Provisioned,
         links.keys().cloned().collect(),
-    );
-    let ingress = ingress
-        .with_pairing_code_file(configuration.pairing_code_file)
-        .with_configuration(crate::controller_bootstrap::PublishedConfiguration {
+        crate::controller_bootstrap::PublishedConfiguration::load(
             arms,
-            usb_serials: configuration.usb_serials,
-            id: uuid::Uuid::new_v4(),
-        });
+            &configuration.usb_serials,
+        )?,
+    );
+    let ingress = ingress.with_pairing_code_file(configuration.pairing_code_file);
     let mut server =
         Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
     let (wake_worker, _) = mpsc::channel();

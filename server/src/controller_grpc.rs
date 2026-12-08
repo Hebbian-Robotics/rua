@@ -311,16 +311,17 @@ pub struct ControllerIngress {
     arms: std::collections::BTreeSet<String>,
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
     attachment: Arc<Semaphore>,
-    configuration: Option<Arc<PublishedConfiguration>>,
+    configuration: Arc<PublishedConfiguration>,
     pairing_code_file: Option<std::path::PathBuf>,
 }
 
 impl ControllerIngress {
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         credential: String,
         assignment: ControllerAssignment,
         arms: std::collections::BTreeSet<String>,
+        configuration: PublishedConfiguration,
     ) -> (Self, std::sync::mpsc::Receiver<ServerConnection>) {
         let (sender, accepted) = std::sync::mpsc::sync_channel(1);
         (
@@ -330,17 +331,12 @@ impl ControllerIngress {
                 arms,
                 accepted: sender,
                 attachment: Arc::new(Semaphore::new(1)),
-                configuration: None,
+                configuration: Arc::new(configuration),
                 pairing_code_file: None,
             },
             accepted,
         )
     }
-    pub(crate) fn with_configuration(mut self, configuration: PublishedConfiguration) -> Self {
-        self.configuration = Some(Arc::new(configuration));
-        self
-    }
-
     pub(crate) fn with_pairing_code_file(mut self, path: Option<std::path::PathBuf>) -> Self {
         self.pairing_code_file = path;
         self
@@ -393,17 +389,12 @@ impl ControllerLink for ControllerIngress {
         request: Request<wire::ConfigurationRequest>,
     ) -> Result<Response<wire::ControllerConfiguration>, Status> {
         self.authenticate(request.metadata())?;
-        let configuration = self.configuration.clone().ok_or_else(|| {
-            Status::failed_precondition("This listener does not provision controllers")
-        })?;
-        tokio::task::spawn_blocking(move || configuration.read())
-            .await
-            .map_err(|_| Status::internal("Controller configuration task stopped"))?
-            .map(Response::new)
-            .map_err(|error| {
-                tracing::warn!(error = %format_args!("{error:#}"), "Could not prepare controller configuration");
-                Status::failed_precondition("Assigned controller configuration is unavailable; check server logs")
-            })
+        if matches!(self.assignment, ControllerAssignment::LocalLaunch(_)) {
+            return Err(Status::failed_precondition(
+                "This listener does not provision controllers",
+            ));
+        }
+        Ok(Response::new(self.configuration.bundle()))
     }
 
     async fn attach(
@@ -429,18 +420,16 @@ impl ControllerLink for ControllerIngress {
             ControllerAssignment::LocalLaunch(expected) => instance != expected,
             ControllerAssignment::Provisioned => false,
         };
-        if !hello.configuration_id.is_empty()
-            && !self.configuration.as_ref().is_some_and(|configuration| {
-                hello.configuration_id.as_slice() == configuration.id.as_bytes()
-            })
-        {
-            return Err(Status::aborted(
-                "Controller configuration changed; fetch the assigned configuration again",
-            ));
-        }
         if wrong_instance || !hello.arms.iter().eq(self.arms.iter()) {
             return Err(Status::permission_denied(
                 "Controller identity or arm assignment mismatch",
+            ));
+        }
+        let configuration_id = uuid::Uuid::from_slice(&hello.configuration_id)
+            .map_err(|_| Status::invalid_argument("Expected a controller configuration ID"))?;
+        if configuration_id != self.configuration.id {
+            return Err(Status::aborted(
+                "Controller configuration changed; reload the assigned configuration",
             ));
         }
         let attachment = Arc::clone(&self.attachment)
@@ -520,7 +509,7 @@ pub async fn connect_controller(
     credential: &str,
     instance: ControllerInstanceId,
     arms: Vec<String>,
-    configuration_id: Option<uuid::Uuid>,
+    configuration_id: uuid::Uuid,
 ) -> anyhow::Result<GrpcConnection<ServerFrame, ControllerFrame>> {
     let endpoint = endpoint
         .connect_timeout(HANDSHAKE_TIMEOUT)
@@ -533,8 +522,7 @@ pub async fn connect_controller(
             message: Some(controller_frame::Message::Hello(wire::Hello {
                 instance_id: instance.0.to_vec(),
                 arms,
-                configuration_id: configuration_id
-                    .map_or_else(Vec::new, |id| id.as_bytes().to_vec()),
+                configuration_id: configuration_id.as_bytes().to_vec(),
             })),
         })
         .await?;
@@ -564,11 +552,27 @@ mod tests {
         let config = controller_config_input(&profile, arm, JointLimitSource::Urdf, directory)?;
         let config_path = directory.join("arm.json");
         std::fs::write(&config_path, serde_json::to_vec(&config)?)?;
-        Ok(PublishedConfiguration {
-            arms: vec![(arm.to_owned(), config_path)],
-            usb_serials: std::collections::BTreeMap::new(),
-            id: uuid::Uuid::new_v4(),
-        })
+        PublishedConfiguration::load(
+            vec![(arm.to_owned(), config_path)],
+            &std::collections::BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn configuration_id_tracks_the_assigned_content() -> anyhow::Result<()> {
+        let first_directory = tempfile::tempdir()?;
+        let second_directory = tempfile::tempdir()?;
+        let first = test_configuration("arm", first_directory.path())?;
+        let same = test_configuration("arm", second_directory.path())?;
+        assert_eq!(first.id, same.id);
+
+        let config_path = second_directory.path().join("arm.json");
+        let assigned = PublishedConfiguration::load(
+            vec![("arm".into(), config_path)],
+            &[("arm".into(), "assigned-usb-serial".into())].into(),
+        )?;
+        assert_ne!(first.id, assigned.id);
+        Ok(())
     }
 
     async fn assert_assigned_configuration(
@@ -613,9 +617,9 @@ mod tests {
             credential.clone(),
             ControllerAssignment::Provisioned,
             [arm.clone()].into(),
+            configuration,
         );
-        let ingress = ingress.with_configuration(configuration);
-        let listener_task = tokio::spawn(
+        tokio::spawn(
             Server::builder()
                 .add_service(ControllerLinkServer::new(ingress))
                 .serve_with_incoming(TcpListenerStream::new(listener)),
@@ -626,17 +630,31 @@ mod tests {
             (
                 "other credential",
                 arm.clone(),
+                configuration_id,
                 tonic::Code::Unauthenticated,
             ),
             (
                 credential.as_str(),
                 "other_arm".into(),
+                configuration_id,
                 tonic::Code::PermissionDenied,
             ),
+            (
+                credential.as_str(),
+                arm.clone(),
+                uuid::Uuid::new_v4(),
+                tonic::Code::Aborted,
+            ),
         ];
-        for (credential, arm, expected) in cases {
-            let refused =
-                connect_controller(endpoint.clone(), credential, instance, vec![arm], None).await;
+        for (credential, arm, configuration_id, expected) in cases {
+            let refused = connect_controller(
+                endpoint.clone(),
+                credential,
+                instance,
+                vec![arm],
+                configuration_id,
+            )
+            .await;
             assert_eq!(
                 refused
                     .err()
@@ -649,27 +667,12 @@ mod tests {
                 Err(std::sync::mpsc::TryRecvError::Empty)
             ));
         }
-        let stale = connect_controller(
-            endpoint.clone(),
-            &credential,
-            instance,
-            vec![arm.clone()],
-            Some(uuid::Uuid::new_v4()),
-        )
-        .await;
-        assert_eq!(
-            stale
-                .err()
-                .and_then(|error| error.downcast::<Status>().ok())
-                .map(|status| status.code()),
-            Some(tonic::Code::Aborted),
-        );
         let controller = connect_controller(
             endpoint.clone(),
             &credential,
             instance,
             vec![arm.clone()],
-            Some(configuration_id),
+            configuration_id,
         )
         .await?;
         let session = accepted.try_recv()?;
@@ -681,7 +684,7 @@ mod tests {
             &credential,
             replacement,
             vec![arm.clone()],
-            None,
+            configuration_id,
         )
         .await;
         assert_eq!(
@@ -694,10 +697,15 @@ mod tests {
         session.close()?;
         drop(session);
         drop(controller);
-        let _replacement =
-            connect_controller(endpoint, &credential, replacement, vec![arm], None).await?;
+        let _replacement = connect_controller(
+            endpoint,
+            &credential,
+            replacement,
+            vec![arm],
+            configuration_id,
+        )
+        .await?;
         assert_eq!(accepted.try_recv()?.instance(), replacement);
-        listener_task.abort();
         Ok(())
     }
 }

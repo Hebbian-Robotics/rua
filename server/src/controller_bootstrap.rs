@@ -4,6 +4,8 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, ensure};
 use hebbian_rua_core::config::ControllerConfigInput;
+use prost::Message;
+use sha2::{Digest, Sha256};
 
 use crate::controller_grpc::wire::{AssignedArm, ControllerConfiguration, ModelAsset};
 
@@ -11,32 +13,47 @@ pub(crate) const CONFIGURATION_LIMIT: usize = 32 * 1024 * 1024;
 const ASSET_LIMIT: usize = CONFIGURATION_LIMIT - 1024 * 1024;
 
 pub(crate) struct PublishedConfiguration {
-    pub arms: Vec<(String, PathBuf)>,
-    pub usb_serials: BTreeMap<String, String>,
+    bundle: ControllerConfiguration,
     pub id: uuid::Uuid,
 }
 
 impl PublishedConfiguration {
-    pub fn read(&self) -> anyhow::Result<ControllerConfiguration> {
+    pub fn load(
+        mut arms: Vec<(String, PathBuf)>,
+        usb_serials: &BTreeMap<String, String>,
+    ) -> anyhow::Result<Self> {
+        arms.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         let mut byte_budget = ASSET_LIMIT;
-        let arms = self
-            .arms
+        let arms = arms
             .iter()
             .map(|(name, path)| {
-                build_arm(
-                    name,
-                    path,
-                    self.usb_serials.get(name).cloned(),
-                    &mut byte_budget,
-                )
-                .with_context(|| format!("Cannot prepare configuration for arm {name}"))
+                build_arm(name, path, usb_serials.get(name).cloned(), &mut byte_budget)
+                    .with_context(|| format!("Cannot prepare configuration for arm {name}"))
             })
             .collect::<anyhow::Result<_>>()?;
-        Ok(ControllerConfiguration {
+        let mut bundle = ControllerConfiguration {
             arms,
-            configuration_id: self.id.as_bytes().to_vec(),
-        })
+            configuration_id: Vec::new(),
+        };
+        let mut digest = Sha256::new();
+        digest.update(b"rua.controller.configuration.v1\0");
+        digest.update(bundle.encode_to_vec());
+        let digest = digest.finalize();
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        let id = uuid::Builder::from_custom_bytes(bytes).into_uuid();
+        bundle.configuration_id = id.as_bytes().to_vec();
+        Ok(Self { bundle, id })
     }
+
+    pub fn bundle(&self) -> ControllerConfiguration {
+        self.bundle.clone()
+    }
+}
+
+#[doc(hidden)]
+pub fn local_configuration_id(arms: &[(String, PathBuf)]) -> anyhow::Result<uuid::Uuid> {
+    Ok(PublishedConfiguration::load(arms.to_vec(), &BTreeMap::new())?.id)
 }
 
 fn read_asset(path: &Path, remaining: &mut usize) -> anyhow::Result<Vec<u8>> {
