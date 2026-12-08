@@ -14,7 +14,7 @@ host = [
     "dep:recordings",
     "dep:async-compression",
     "dep:axum",
-    "hebbian-so101/host",
+    "hebbian-so101/local-arm-discovery-and-commissioning",
     "dep:nix",
     "dep:ort",
     "dep:serialport",
@@ -33,7 +33,7 @@ host = [
 recordings = { optional = true, path = "../recordings" }
 tracing.workspace = true
 hebbian-robot-geometry = { path = "../robot-geometry" }
-hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "5a92f24c7530d5d5433fd1950b767e01cbef0dc8", features = ["schema"] }
+hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "31a9125d4859bfa7f049b1e87fbd99807de9ecb7", features = ["schema"] }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts" }
 anyhow = "1.0.105"
 async-compression = { optional = true, version = "0.4.52", features = ["tokio", "gzip"] }

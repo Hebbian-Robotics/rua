@@ -1046,19 +1046,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "env_logger"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cd405aab171cb85d6735e5c8d9db038c17d3ca007a4d2c25f337935c3d90580"
-dependencies = [
- "humantime",
- "is-terminal",
- "log",
- "regex",
- "termcolor",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1625,7 +1612,7 @@ dependencies = [
  "serde_json",
  "server-access",
  "sha2",
- "signal-hook 0.4.6",
+ "signal-hook",
  "subtle",
  "tempfile",
  "tokio",
@@ -1643,7 +1630,7 @@ dependencies = [
 [[package]]
 name = "hebbian-so101"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/so101?rev=5a92f24c7530d5d5433fd1950b767e01cbef0dc8#5a92f24c7530d5d5433fd1950b767e01cbef0dc8"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=31a9125d4859bfa7f049b1e87fbd99807de9ecb7#31a9125d4859bfa7f049b1e87fbd99807de9ecb7"
 dependencies = [
  "anyhow",
  "directories-next",
@@ -2025,17 +2012,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "928bae27f42bc99b60d9ac7334e3a21d10ad8f1835a4e12ec3ec0464765ed1b3"
 dependencies = [
  "once_cell",
-]
-
-[[package]]
-name = "is-terminal"
-version = "0.4.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
-dependencies = [
- "hermit-abi",
- "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4417,17 +4393,14 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "rustypot"
 version = "1.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eec60d3eccd5af117ab1dad8978c7185619898af37e18c3f654f086d1ff69a43"
+source = "git+https://github.com/kstonekuan/rustypot?rev=6cdf65e5e8c86b5a75a2461080bada597e98170c#6cdf65e5e8c86b5a75a2461080bada597e98170c"
 dependencies = [
  "clap",
- "env_logger",
  "log",
  "num_enum",
  "paste",
  "proc-macro2",
  "serialport",
- "signal-hook 0.3.18",
 ]
 
 [[package]]
@@ -4718,16 +4691,6 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
-
-[[package]]
-name = "signal-hook"
-version = "0.3.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
-dependencies = [
- "libc",
- "signal-hook-registry",
-]
 
 [[package]]
 name = "signal-hook"
