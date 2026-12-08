@@ -57,6 +57,7 @@ struct ArmConfiguration {
     #[serde(default)]
     profile_arm: String,
     so101_serial: Option<String>,
+    calibration_directory: Option<PathBuf>,
     base_pose: Option<BasePose>,
     policy_onnx: Option<PathBuf>,
     mirror_so101_serial: Option<String>,
@@ -165,6 +166,7 @@ impl ServerConfiguration {
                             profile: "auto".into(),
                             profile_arm: arm.clone(),
                             so101_serial: None,
+                            calibration_directory: None,
                             base_pose: None,
                             policy_onnx: None,
                             mirror_so101_serial: None,
@@ -202,7 +204,8 @@ impl ServerConfiguration {
                 ensure!(
                     arm.profile.is_empty()
                         && arm.profile_arm.is_empty()
-                        && arm.mirror_so101_serial.is_none(),
+                        && arm.mirror_so101_serial.is_none()
+                        && arm.calibration_directory.is_none(),
                     "Arm {arm_name}: use so101_serial by itself to select the registered profile"
                 );
                 match usb_serials.entry(arm_name.clone()) {
@@ -429,18 +432,17 @@ impl TraceStorage<'_> {
     }
 }
 
-fn configured_arm(
-    name: &str,
-    arm: &ArmConfiguration,
-    deployment: &DeploymentConfiguration,
-    arguments: &ServeArguments,
-    profiles: &ArmProfiles<'_>,
-    work_directory: &Path,
-    trace_storage: &TraceStorage<'_>,
-) -> anyhow::Result<ConfiguredArm> {
-    let registry_calibration = work_directory.join("registered-calibration");
-    let local_calibration = profile::lerobot_calibration_root();
-    let (robot, profile_arm, calibration_root) = if let Some(serial) = &arm.so101_serial {
+fn resolve_arm_profile<'a>(
+    arm: &'a ArmConfiguration,
+    profiles: &'a ArmProfiles<'_>,
+    registry_calibration: &Path,
+) -> anyhow::Result<(std::borrow::Cow<'a, RobotProfile>, &'a str, PathBuf)> {
+    let explicit_calibration = arm
+        .calibration_directory
+        .as_ref()
+        .map(|path| profiles.config_directory.join(path));
+    let local_calibration = explicit_calibration.unwrap_or_else(profile::lerobot_calibration_root);
+    if let Some(serial) = &arm.so101_serial {
         let selection = SelectionArguments {
             so101_serial: Some(serial.clone()),
             so101_config_directory: arm
@@ -454,17 +456,34 @@ fn configured_arm(
             .map(|path| profiles.config_directory.join(path));
         let robot = selection.registered_remote_profile(
             profiles.profile_directory,
-            &registry_calibration,
+            registry_calibration,
             policy.as_deref(),
         )?;
-        (std::borrow::Cow::Owned(robot), "arm", &registry_calibration)
-    } else {
-        (
-            profiles.load(arm)?,
-            arm.profile_arm.as_str(),
-            &local_calibration,
-        )
-    };
+        return Ok((
+            std::borrow::Cow::Owned(robot),
+            "arm",
+            registry_calibration.to_path_buf(),
+        ));
+    }
+    Ok((
+        profiles.load(arm)?,
+        arm.profile_arm.as_str(),
+        local_calibration,
+    ))
+}
+
+fn configured_arm(
+    name: &str,
+    arm: &ArmConfiguration,
+    deployment: &DeploymentConfiguration,
+    arguments: &ServeArguments,
+    profiles: &ArmProfiles<'_>,
+    work_directory: &Path,
+    trace_storage: &TraceStorage<'_>,
+) -> anyhow::Result<ConfiguredArm> {
+    let registry_calibration = work_directory.join("registered-calibration");
+    let (robot, profile_arm, calibration_root) =
+        resolve_arm_profile(arm, profiles, &registry_calibration)?;
     let joint_limits = match deployment {
         DeploymentConfiguration::Hardware | DeploymentConfiguration::Remote { .. } => {
             JointLimitSource::Calibration
@@ -473,8 +492,15 @@ fn configured_arm(
             JointLimitSource::Urdf
         }
     };
+    ensure!(
+        arm.calibration_directory.is_none()
+            || (arm.so101_serial.is_none()
+                && joint_limits == JointLimitSource::Calibration
+                && robot.feetech().is_some()),
+        "Arm {name}: calibration_directory requires a hardware or remote Feetech profile",
+    );
     let mut input =
-        profile::controller_config_input(&robot, profile_arm, joint_limits, calibration_root)?;
+        profile::controller_config_input(&robot, profile_arm, joint_limits, &calibration_root)?;
     if arm.so101_serial.is_none()
         && (arm.mirror_so101_serial.is_some() || arm.so101_config_directory.is_some())
     {
@@ -744,6 +770,70 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arm_uses_its_configured_calibration_and_refuses_invalid_replacements()
+    -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let profile_directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
+        let profiles = ArmProfiles {
+            config_directory: root,
+            profile_directory: &profile_directory,
+            discovered: None,
+        };
+        let arm = serde_json::from_value(serde_json::json!({
+            "profile": "so101",
+            "profile_arm": "arm",
+            "calibration_directory": "customer-calibration",
+        }))?;
+        let path = profile::so_follower_calibration_path(&root.join("customer-calibration"), "arm");
+        std::fs::create_dir_all(path.parent().context("calibration directory")?)?;
+        let mut calibration = serde_json::Map::new();
+        for motor in 1..=6 {
+            calibration.insert(
+                motor.to_string(),
+                serde_json::json!({
+                    "id": motor, "drive_mode": 0, "homing_offset": 0,
+                    "range_min": 1500, "range_max": 2600,
+                }),
+            );
+        }
+        std::fs::write(&path, serde_json::to_vec(&calibration)?)?;
+        let arguments = ServeArguments {
+            config: None,
+            selection: SelectionArguments::default(),
+            profile_directory: None,
+            http_address: "127.0.0.1:0".into(),
+            media_address: "127.0.0.1:0".parse()?,
+            cameras: Vec::new(),
+            work_directory: None,
+            trace_directory: None,
+            simulator_connect_seconds: 30.0,
+            simulator_reply_seconds: 5.0,
+        };
+        let configure = || {
+            configured_arm(
+                "arm",
+                &arm,
+                &DeploymentConfiguration::Hardware,
+                &arguments,
+                &profiles,
+                root,
+                &TraceStorage::Standard { arm_count: 1 },
+            )
+        };
+        let input = configure()?.config.into_input();
+        assert!(input.lower_limits.iter().all(|limit| *limit < 0.0));
+        assert!(input.upper_limits.iter().all(|limit| *limit > 0.0));
+        calibration.get_mut("1").context("first motor")?["range_max"] = 4096.into();
+        std::fs::write(&path, serde_json::to_vec(&calibration)?)?;
+        let error = configure()
+            .err()
+            .context("invalid range should prevent configuration")?;
+        assert!(format!("{error:#}").contains("invalid calibrated range"));
+        Ok(())
+    }
 
     fn configuration_with_pairing_paths(
         first: &Path,
