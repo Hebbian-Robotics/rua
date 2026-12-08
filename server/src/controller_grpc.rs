@@ -573,6 +573,52 @@ pub async fn upload_controller_trace(
     Ok(())
 }
 
+pub async fn ship_controller_traces(
+    endpoint: &tonic::transport::Endpoint,
+    credential: &str,
+    directories: &[(String, std::path::PathBuf)],
+) {
+    for (arm, directory) in directories {
+        if let Err(error) = ship_arm(endpoint, credential, arm, directory).await {
+            tracing::debug!(%arm, %error, "Controller trace remains queued locally");
+        }
+    }
+}
+
+async fn ship_arm(
+    endpoint: &tonic::transport::Endpoint,
+    credential: &str,
+    arm: &str,
+    directory: &std::path::Path,
+) -> anyhow::Result<()> {
+    let mut entries = match tokio::fs::read_dir(directory).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut traces = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        let Some(timestamp) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("controller-"))
+            .and_then(|name| name.strip_suffix("-trace.jsonl"))
+            .and_then(|timestamp| timestamp.parse::<u128>().ok())
+        else {
+            continue;
+        };
+        if entry.file_type().await?.is_file() && entry.metadata().await?.len() > 0 {
+            traces.push((timestamp, entry.path()));
+        }
+    }
+    traces.sort_unstable_by_key(|(timestamp, _)| *timestamp);
+    for (_, trace) in traces {
+        upload_controller_trace(endpoint.clone(), credential, arm, &trace).await?;
+        tokio::fs::remove_file(&trace).await?;
+    }
+    Ok(())
+}
+
 pub async fn redeem_controller_pairing_code(
     endpoint: tonic::transport::Endpoint,
     code: uuid::Uuid,
@@ -804,15 +850,17 @@ mod tests {
             assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
         }
         let controller = tempfile::tempdir()?;
-        let trace = controller.path().join("controller-trace.jsonl");
+        let trace = controller.path().join("controller-1-trace.jsonl");
+        let pending = controller.path().join(".controller-2-trace.jsonl.partial");
         std::fs::write(&trace, bytes)?;
-        upload_controller_trace(
-            Endpoint::from_shared(format!("http://{address}"))?,
-            &credential,
-            "arm",
-            &trace,
-        )
-        .await?;
+        std::fs::write(&pending, bytes)?;
+        let endpoint = Endpoint::from_shared(format!("http://{address}"))?;
+        let spool = [("arm".into(), controller.path().to_owned())];
+        ship_controller_traces(&endpoint, "invalid credential", &spool).await;
+        assert!(trace.exists());
+        ship_controller_traces(&endpoint, &credential, &spool).await;
+        assert!(!trace.exists());
+        assert!(pending.exists());
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
         server.abort();
         Ok(())

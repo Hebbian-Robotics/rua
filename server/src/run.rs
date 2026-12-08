@@ -709,7 +709,11 @@ fn run_connected(
             let _ = trace_shipping.await;
             let _ = tokio::time::timeout(
                 Duration::from_secs(2),
-                crate::controller_trace_shipping::ship_available(target, &trace_directories),
+                hebbian_rua_server::controller_grpc::ship_controller_traces(
+                    &target.endpoint,
+                    &target.credential,
+                    &trace_directories,
+                ),
             )
             .await;
         });
