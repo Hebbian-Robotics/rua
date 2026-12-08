@@ -142,6 +142,7 @@ impl DeploymentConfiguration {
                     usb_serials,
                     pairing_code_file,
                     pairing_issuer,
+                    trace_directories: BTreeMap::new(),
                     identity: tonic::transport::Identity::from_pem(
                         std::fs::read(config_directory.join(tls_certificate))?,
                         std::fs::read(config_directory.join(tls_key))?,

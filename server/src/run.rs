@@ -262,11 +262,24 @@ fn start_controller_groups(
         links: BTreeMap::new(),
         shutdown: Arc::clone(shutdown),
     };
-    for group in groups {
+    for mut group in groups {
         let name: Arc<str> = Arc::from(group.name.as_str());
         let mut links = BTreeMap::new();
         let mut handoffs = BTreeMap::new();
         let mut assignments = Vec::new();
+        if let ControllerDeployment::Remote(configuration) = &mut group.deployment {
+            configuration.trace_directories = group
+                .arms
+                .iter()
+                .map(|arm| {
+                    let name = arm.name.as_str();
+                    (
+                        name.to_owned(),
+                        arm.config.arm_trace_directory(name, group.arms.len()),
+                    )
+                })
+                .collect();
+        }
         for arm in group.arms {
             let arm_name = arm.name.as_str().to_owned();
             let (link, handoff) =
