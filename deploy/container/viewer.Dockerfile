@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --prod 
 
 FROM node:24-trixie-slim AS viewer
 WORKDIR /app
-ENV NODE_ENV=production AGENT_HOST=0.0.0.0 AGENT_PORT=8793
+ENV NODE_ENV=production AGENT_PORT=8793
 COPY --from=build --chown=node:node /app/package.json /app/
 COPY --from=production-dependencies --chown=node:node /app/node_modules /app/node_modules
 COPY --from=build --chown=node:node /app/dist/viewer /app/dist/viewer
