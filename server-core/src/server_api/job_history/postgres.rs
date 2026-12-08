@@ -1,0 +1,387 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use sqlx_core::query::query;
+use sqlx_core::query_as::query_as;
+use sqlx_core::query_scalar::query_scalar;
+use sqlx_postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions, PgSslMode};
+use uuid::Uuid;
+
+use super::{
+    AgentEventReceipt, AgentHistoryEvent, AgentHistoryPage, ExecutionTrace, HistoryJobMatch,
+    HistoryMatches, HistoryQuery, HistoryTaskMatch, JobEvent, JobRecordingReference, JobRun,
+    JobSubmissionRecord, LeaseHolder, UnixNanos, event_payload, resolve_interrupted_phase,
+    resolve_interrupted_run, resolve_interrupted_submission,
+};
+
+#[derive(Clone)]
+pub(super) struct PostgresHistory {
+    pool: PgPool,
+    group: Arc<str>,
+}
+
+type JobSearchRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    Uuid,
+);
+
+impl PostgresHistory {
+    pub(super) fn open(database_url: &str, group: Arc<str>) -> Result<Self> {
+        let options = database_url
+            .parse::<PgConnectOptions>()
+            .map_err(|_| anyhow::anyhow!("Invalid Postgres history connection settings"))?
+            .ssl_mode(PgSslMode::VerifyFull);
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(3))
+            .connect_lazy_with(options);
+        Ok(Self { pool, group })
+    }
+
+    pub(super) async fn reserve(
+        &self,
+        id: &str,
+        instance: &str,
+        submission: JobSubmissionRecord,
+    ) -> Result<bool> {
+        let mut transaction = self.pool.begin().await?;
+        let inserted = query(
+            "INSERT INTO rua_history.job_submissions
+             (api_group, run_id, server_instance_id, submitted_unix_nano)
+             VALUES ($1, $2, $3, $4) ON CONFLICT (api_group, run_id) DO NOTHING",
+        )
+        .bind(self.group.as_ref())
+        .bind(id)
+        .bind(Uuid::parse_str(instance)?)
+        .bind(now()?)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected()
+            == 1;
+        if inserted {
+            self.insert_event(
+                &mut transaction,
+                id,
+                JobEvent::Submitted(Box::new(submission)),
+            )
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(inserted)
+    }
+
+    async fn insert_event(
+        &self,
+        connection: &mut PgConnection,
+        id: &str,
+        event: JobEvent,
+    ) -> Result<()> {
+        let (kind, payload) = event_payload(event)?;
+        query(
+            "INSERT INTO rua_history.job_events (api_group, run_id, received_unix_nano, kind, payload)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(self.group.as_ref())
+        .bind(id)
+        .bind(now()?)
+        .bind(kind)
+        .bind(payload)
+        .execute(connection)
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn append(&self, id: &str, event: JobEvent) -> Result<()> {
+        self.insert_event(&mut *self.pool.acquire().await?, id, event)
+            .await
+    }
+
+    pub(super) async fn append_run(
+        &self,
+        run: JobRun,
+        recording: Option<JobRecordingReference>,
+    ) -> Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        let id = run.id.clone();
+        if let Some(recording) = recording {
+            self.insert_event(&mut transaction, &id, JobEvent::Recording(recording))
+                .await?;
+        }
+        self.insert_event(&mut transaction, &id, JobEvent::RunState(Box::new(run)))
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn append_agent_event(
+        &self,
+        event: AgentHistoryEvent,
+    ) -> Result<AgentEventReceipt> {
+        let mut transaction = self.pool.begin().await?;
+        // Serialize same-task inserts so a later cursor cannot skip an earlier uncommitted row.
+        query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+            .bind(self.group.as_ref())
+            .bind(&event.task_id)
+            .execute(&mut *transaction)
+            .await?;
+        let inserted = query(
+            "INSERT INTO rua_history.agent_events (api_group, event_id, task_id, received_unix_nano, payload)
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (api_group, event_id) DO NOTHING",
+        )
+        .bind(self.group.as_ref())
+        .bind(&event.event_id)
+        .bind(&event.task_id)
+        .bind(now()?)
+        .bind(serde_json::to_value(&event)?)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected() == 1;
+        let receipt = if inserted {
+            AgentEventReceipt::Recorded
+        } else {
+            let saved: Value = query_scalar(
+                "SELECT payload FROM rua_history.agent_events WHERE api_group = $1 AND event_id = $2",
+            )
+            .bind(self.group.as_ref())
+            .bind(&event.event_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if serde_json::from_value::<AgentHistoryEvent>(saved)? == event {
+                AgentEventReceipt::AlreadyRecorded
+            } else {
+                AgentEventReceipt::ConflictingId
+            }
+        };
+        transaction.commit().await?;
+        Ok(receipt)
+    }
+
+    pub(super) async fn task_events(&self, task_id: &str, after: i64) -> Result<AgentHistoryPage> {
+        const LIMIT: usize = 100;
+        let mut rows: Vec<(i64, Value)> = query_as(
+            "SELECT sequence, payload FROM rua_history.agent_events
+             WHERE api_group = $1 AND task_id = $2 AND sequence > $3 ORDER BY sequence LIMIT 101",
+        )
+        .bind(self.group.as_ref())
+        .bind(task_id)
+        .bind(after)
+        .fetch_all(&self.pool)
+        .await?;
+        let next_after = if rows.len() > LIMIT {
+            rows.truncate(LIMIT);
+            rows.last().map(|(sequence, _)| sequence.to_string())
+        } else {
+            None
+        };
+        let events = rows
+            .into_iter()
+            .map(|(_, payload)| serde_json::from_value(payload))
+            .collect::<serde_json::Result<_>>()?;
+        Ok(AgentHistoryPage { events, next_after })
+    }
+
+    async fn latest_event<ValueType: DeserializeOwned>(
+        &self,
+        connection: &mut PgConnection,
+        id: &str,
+        kind: &str,
+    ) -> Result<Option<ValueType>> {
+        let payload: Option<Value> = query_scalar(
+            "SELECT payload FROM rua_history.job_events WHERE api_group = $1 AND run_id = $2
+             AND kind = $3 ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(self.group.as_ref())
+        .bind(id)
+        .bind(kind)
+        .fetch_optional(connection)
+        .await?;
+        Ok(payload.map(serde_json::from_value).transpose()?)
+    }
+
+    pub(super) async fn inspect_run(
+        &self,
+        id: &str,
+        current_instance: &str,
+    ) -> Result<Option<JobRun>> {
+        let saved: Option<(Value, Uuid)> = query_as(
+            "SELECT events.payload, submissions.server_instance_id
+             FROM rua_history.job_events events
+             JOIN rua_history.job_submissions submissions USING (api_group, run_id)
+             WHERE api_group = $1 AND run_id = $2 AND events.kind = 'run_state'
+             ORDER BY events.sequence DESC LIMIT 1",
+        )
+        .bind(self.group.as_ref())
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        saved
+            .map(|(payload, recorded_instance)| {
+                let run = serde_json::from_value(payload).context("Invalid saved job run")?;
+                Ok(resolve_interrupted_run(
+                    run,
+                    &recorded_instance.to_string(),
+                    current_instance,
+                ))
+            })
+            .transpose()
+    }
+
+    pub(super) async fn execution_trace(
+        &self,
+        id: String,
+        current_instance: &str,
+    ) -> Result<Option<ExecutionTrace>> {
+        let mut transaction = self.pool.begin().await?;
+        query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+        let metadata: Option<(Uuid, i64)> = query_as(
+            "SELECT server_instance_id, submitted_unix_nano FROM rua_history.job_submissions
+             WHERE api_group = $1 AND run_id = $2",
+        )
+        .bind(self.group.as_ref())
+        .bind(&id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((instance, submitted_at)) = metadata else {
+            return Ok(None);
+        };
+        let server_instance_id = instance.to_string();
+        let payloads: Vec<Value> = query_scalar(
+            "SELECT payload FROM rua_history.job_events WHERE api_group = $1 AND run_id = $2
+             AND kind = 'recording' ORDER BY sequence",
+        )
+        .bind(self.group.as_ref())
+        .bind(&id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        let recordings = payloads
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<serde_json::Result<_>>()?;
+        let run = self
+            .latest_event::<JobRun>(&mut transaction, &id, "run_state")
+            .await?
+            .map(|run| resolve_interrupted_run(run, &server_instance_id, current_instance));
+        let rejection = resolve_interrupted_submission(
+            self.latest_event(&mut transaction, &id, "rejected").await?,
+            run.is_some(),
+            &server_instance_id,
+            current_instance,
+        );
+        let trace = ExecutionTrace {
+            submitted_unix_nano: UnixNanos(submitted_at.try_into()?),
+            submission: self
+                .latest_event(&mut transaction, &id, "submitted")
+                .await?,
+            compilation: self.latest_event(&mut transaction, &id, "compiled").await?,
+            rejection,
+            recordings,
+            run,
+            run_id: id,
+            server_instance_id,
+        };
+        transaction.commit().await?;
+        Ok(Some(trace))
+    }
+
+    pub(super) async fn search(
+        &self,
+        filters: HistoryQuery,
+        current_instance: &str,
+    ) -> Result<HistoryMatches> {
+        const LIMIT: usize = 100;
+        const FETCH_LIMIT: i64 = 101;
+        let text = filters
+            .text
+            .as_deref()
+            .filter(|text| !text.trim().is_empty());
+        let role = filters.operator.map(|holder| match holder {
+            LeaseHolder::Agent => "agent",
+            LeaseHolder::Manual => "manual",
+        });
+        let mut transaction = self.pool.begin().await?;
+        query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+        let tasks: Vec<(String, Option<String>, Option<String>, String)> =
+            query_as(include_str!("../postgres_history_tasks.sql"))
+                .bind(self.group.as_ref())
+                .bind(text)
+                .bind(&filters.task_id)
+                .bind(&filters.model)
+                .bind(filters.failures_only)
+                .bind(role)
+                .bind(FETCH_LIMIT)
+                .fetch_all(&mut *transaction)
+                .await?;
+        let jobs: Vec<JobSearchRow> = query_as(include_str!("../postgres_history_jobs.sql"))
+            .bind(self.group.as_ref())
+            .bind(text)
+            .bind(&filters.task_id)
+            .bind(&filters.model)
+            .bind(filters.failures_only)
+            .bind(role)
+            .bind(FETCH_LIMIT)
+            .bind(Uuid::parse_str(current_instance)?)
+            .fetch_all(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        let truncated = tasks.len() > LIMIT || jobs.len() > LIMIT;
+        let tasks = tasks
+            .into_iter()
+            .take(LIMIT)
+            .map(|(task_id, description, model, time)| {
+                Ok(HistoryTaskMatch {
+                    task_id,
+                    description,
+                    model,
+                    last_event_unix_nano: UnixNanos(time.parse()?),
+                })
+            })
+            .collect::<Result<_>>()?;
+        let jobs = jobs
+            .into_iter()
+            .take(LIMIT)
+            .map(|row| job_match(row, current_instance))
+            .collect::<Result<_>>()?;
+        Ok(HistoryMatches {
+            tasks,
+            jobs,
+            truncated,
+        })
+    }
+}
+
+fn job_match(row: JobSearchRow, current_instance: &str) -> Result<HistoryJobMatch> {
+    let (run_id, task_id, operator, demonstration_label, phase, rejection, time, instance) = row;
+    let instance = instance.to_string();
+    let phase = phase.as_deref().map(serde_json::from_str).transpose()?;
+    Ok(HistoryJobMatch {
+        run_id,
+        task_id,
+        operator: operator.as_deref().map(serde_json::from_str).transpose()?,
+        demonstration_label,
+        rejection: resolve_interrupted_submission(
+            rejection,
+            phase.is_some(),
+            &instance,
+            current_instance,
+        ),
+        phase: phase.map(|phase| resolve_interrupted_phase(phase, &instance, current_instance)),
+        submitted_unix_nano: UnixNanos(time.try_into()?),
+    })
+}
+
+fn now() -> Result<i64> {
+    Ok(UnixNanos::now().0.try_into()?)
+}

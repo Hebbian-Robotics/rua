@@ -132,6 +132,19 @@ In **Manual** control, enter a **Demonstration label** before moving the arm
 to tag new manual job runs. Start a recording to capture their video and
 telemetry. Find the runs by label in **History** and open their recording links.
 
+### Postgres run history
+
+RUA uses SQLite for run history by default. Deployments with a provisioned
+Postgres history schema can set `RUA_HISTORY_DATABASE_URL` and
+`RUA_HISTORY_NAMESPACE`. Use a TLS endpoint and a dedicated database
+credential. Set a different namespace for each deployment sharing a database.
+Each API group has its own history within that namespace.
+
+RUA uses one live history store at a time. Selecting Postgres starts reading
+and writing there, without importing existing SQLite history. The MCAP
+recorder still writes its files to the configured recordings directory.
+The archive export command below reads SQLite archives.
+
 ### Export history across robots
 
 On each robot, export from the server's recordings directory. Each export

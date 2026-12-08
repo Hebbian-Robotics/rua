@@ -13,9 +13,17 @@ use tokio::sync::watch;
 
 use super::submissions::OperationId;
 
+mod postgres;
+
+#[derive(Clone)]
+enum HistoryStorage {
+    Sqlite(Arc<Mutex<Connection>>),
+    Postgres(postgres::PostgresHistory),
+}
+
 #[derive(Clone)]
 pub(super) struct JobHistory {
-    connection: Arc<Mutex<Connection>>,
+    storage: HistoryStorage,
     active_recording: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     changes: watch::Sender<()>,
 }
@@ -79,7 +87,22 @@ impl JobHistory {
         migration.execute_batch(include_str!("../../../hebbian_rua/history_search.sql"))?;
         migration.commit()?;
         Ok(Self {
-            connection: Arc::new(Mutex::new(connection)),
+            storage: HistoryStorage::Sqlite(Arc::new(Mutex::new(connection))),
+            active_recording: Arc::new(active_recording),
+            changes: watch::channel(()).0,
+        })
+    }
+
+    pub(super) fn open_postgres(
+        database_url: &str,
+        group: Arc<str>,
+        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        Ok(Self {
+            storage: HistoryStorage::Postgres(postgres::PostgresHistory::open(
+                database_url,
+                group,
+            )?),
             active_recording: Arc::new(active_recording),
             changes: watch::channel(()).0,
         })
@@ -93,7 +116,10 @@ impl JobHistory {
         &self,
         operation: impl FnOnce(&Connection) -> Result<Value> + Send + 'static,
     ) -> Result<Value> {
-        let connection = Arc::clone(&self.connection);
+        let HistoryStorage::Sqlite(connection) = &self.storage else {
+            anyhow::bail!("Expected the SQLite history backend");
+        };
+        let connection = Arc::clone(connection);
         tokio::task::spawn_blocking(move || {
             let connection = connection
                 .lock()
@@ -110,6 +136,15 @@ impl JobHistory {
         server_instance_id: String,
         submission: JobSubmissionRecord,
     ) -> Result<bool> {
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            let inserted = history
+                .reserve(&id.canonical_string(), &server_instance_id, submission)
+                .await?;
+            if inserted {
+                self.changes.send_replace(());
+            }
+            return Ok(inserted);
+        }
         let changes = self.changes.clone();
         self.access(move |connection| {
             let transaction = connection.unchecked_transaction()?;
@@ -139,6 +174,11 @@ impl JobHistory {
     }
 
     pub(super) async fn append(&self, id: String, event: JobEvent) -> Result<()> {
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            history.append(&id, event).await?;
+            self.changes.send_replace(());
+            return Ok(());
+        }
         let changes = self.changes.clone();
         self.access(move |connection| {
             insert_event(connection, &id, event)?;
@@ -152,6 +192,13 @@ impl JobHistory {
         &self,
         event: AgentHistoryEvent,
     ) -> Result<AgentEventReceipt> {
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            let receipt = history.append_agent_event(event).await?;
+            if matches!(receipt, AgentEventReceipt::Recorded) {
+                self.changes.send_replace(());
+            }
+            return Ok(receipt);
+        }
         let changes = self.changes.clone();
         self.access(move |connection| {
             let payload = serde_json::to_string(&event)?;
@@ -189,6 +236,9 @@ impl JobHistory {
         after: i64,
     ) -> Result<AgentHistoryPage> {
         const PAGE_SIZE: u16 = 100;
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            return history.task_events(&task_id, after).await;
+        }
         self.access(move |connection| {
             let mut query = connection.prepare(
                 "SELECT sequence, payload FROM agent_events WHERE task_id = ?1 AND sequence > ?2
@@ -220,6 +270,9 @@ impl JobHistory {
         current_instance: String,
     ) -> Result<HistoryMatches> {
         const LIMIT: u16 = 100;
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            return history.search(query, &current_instance).await;
+        }
         self.access(move |connection| {
             let text = query.text.as_deref().and_then(search_terms);
             let role = query.operator.map(|holder| match holder {
@@ -255,6 +308,11 @@ impl JobHistory {
             name,
             captured_unix_nano: UnixNanos::now(),
         });
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            history.append_run(run, recording).await?;
+            self.changes.send_replace(());
+            return Ok(());
+        }
         self.access(move |connection| {
             let transaction = connection.unchecked_transaction()?;
             let id = run.id.clone();
@@ -274,6 +332,9 @@ impl JobHistory {
         id: String,
         current_instance: String,
     ) -> Result<Option<ExecutionTrace>> {
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            return history.execution_trace(id, &current_instance).await;
+        }
         self.access(move |connection| {
             let metadata: Option<(String, String)> = connection
                 .query_row(
@@ -321,6 +382,9 @@ impl JobHistory {
         id: String,
         current_instance: String,
     ) -> Result<Option<JobRun>> {
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            return history.inspect_run(&id, &current_instance).await;
+        }
         self.access(move |connection| {
             let saved: Option<(String, String)> = connection
                 .query_row(
@@ -347,19 +411,28 @@ impl JobHistory {
 }
 
 fn insert_event(connection: &Connection, id: &str, event: JobEvent) -> Result<()> {
-    let (kind, payload) = match event {
-        JobEvent::Submitted(submission) => ("submitted", serde_json::to_string(&submission)?),
-        JobEvent::Recording(recording) => ("recording", serde_json::to_string(&recording)?),
-        JobEvent::Compiled(compiled) => ("compiled", serde_json::to_string(&compiled)?),
-        JobEvent::Rejected(detail) => ("rejected", serde_json::to_string(&detail)?),
-        JobEvent::RunState(run) => ("run_state", serde_json::to_string(&run)?),
-    };
+    let (kind, payload) = event_payload(event)?;
     connection.execute(
         "INSERT INTO job_events (run_id, received_unix_nano, kind, payload)
          VALUES (?1, ?2, ?3, ?4)",
-        params![id, UnixNanos::now().0.to_string(), kind, payload],
+        params![
+            id,
+            UnixNanos::now().0.to_string(),
+            kind,
+            payload.to_string()
+        ],
     )?;
     Ok(())
+}
+
+fn event_payload(event: JobEvent) -> Result<(&'static str, serde_json::Value)> {
+    Ok(match event {
+        JobEvent::Submitted(submission) => ("submitted", serde_json::to_value(submission)?),
+        JobEvent::Recording(recording) => ("recording", serde_json::to_value(recording)?),
+        JobEvent::Compiled(compiled) => ("compiled", serde_json::to_value(compiled)?),
+        JobEvent::Rejected(detail) => ("rejected", serde_json::to_value(detail)?),
+        JobEvent::RunState(run) => ("run_state", serde_json::to_value(run)?),
+    })
 }
 
 fn latest_event<Value: serde::de::DeserializeOwned>(
@@ -516,6 +589,71 @@ mod tests {
                 .await?
         );
         Ok(id)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    async fn postgres_history_survives_reconnect_and_isolates_groups() -> anyhow::Result<()> {
+        use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, UnixNanos};
+        use std::sync::Arc;
+
+        let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
+        let group: Arc<str> = Arc::from(uuid::Uuid::new_v4().to_string());
+        let separate_group = Arc::from(uuid::Uuid::new_v4().to_string());
+        let original = uuid::Uuid::new_v4().to_string();
+        let replacement = uuid::Uuid::new_v4().to_string();
+        let history = JobHistory::open_postgres(&url, group.clone(), || None)?;
+        let isolated_history = JobHistory::open_postgres(&url, separate_group, || None)?;
+        let id = reserve_job(&history, &original).await?;
+        let task = AgentHistoryEvent {
+            event_id: "event".into(),
+            task_id: "task".into(),
+            occurred_unix_nano: UnixNanos::now(),
+            event: AgentHistoryPayload::TaskStarted {
+                description: "red cube".into(),
+            },
+        };
+        assert!(matches!(
+            history.append_agent_event(task.clone()).await?,
+            super::AgentEventReceipt::Recorded
+        ));
+        assert!(matches!(
+            history.append_agent_event(task.clone()).await?,
+            super::AgentEventReceipt::AlreadyRecorded
+        ));
+        assert_eq!(
+            isolated_history.task_events("task".into(), 0).await?.events,
+            []
+        );
+        drop(history);
+
+        let history = JobHistory::open_postgres(&url, group, || None)?;
+        assert_eq!(
+            history.task_events("task".into(), 0).await?.events,
+            vec![task]
+        );
+        let matches = history
+            .search(
+                HistoryQuery {
+                    text: Some("red".into()),
+                    ..HistoryQuery::default()
+                },
+                replacement.clone(),
+            )
+            .await?;
+        assert_eq!(matches.tasks.len(), 1);
+        let trace = history
+            .execution_trace(id.clone(), replacement.clone())
+            .await?
+            .expect("saved trace");
+        assert!(trace.rejection.is_some());
+        assert!(
+            isolated_history
+                .execution_trace(id, replacement)
+                .await?
+                .is_none()
+        );
+        Ok(())
     }
 
     #[tokio::test]
