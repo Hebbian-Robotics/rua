@@ -22,7 +22,7 @@ def maturin_build_command(requirement: str) -> list[str]:
 
 def tracked_assets(repository: Path) -> list[Path]:
     result = subprocess.run(
-        ["git", "ls-files", "-z", "--", "robots"],
+        ["git", "ls-files", "-z", "--", "robots", ":(exclude,glob)robots/*/local/**"],
         cwd=repository,
         capture_output=True,
         check=True,
