@@ -19,13 +19,8 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub(crate) async fn stop_leased_arm_http(&self, arm: &str, body: &LeaseToken) -> Result<()> {
-        self.request(
-            Method::POST,
-            &self.server,
-            &["arms", arm, "stop"],
-            Some(body),
-        )
-        .await?;
+        self.request(Method::POST, &["arms", arm, "stop"], Some(body))
+            .await?;
         Ok(())
     }
 
@@ -35,7 +30,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn list_cameras(&self) -> Result<Vec<CameraListing>> {
         Ok(self
-            .request(Method::GET, &self.media_server, &["cameras"], None::<&()>)
+            .request(Method::GET, &["cameras"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -46,13 +41,8 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn get_camera(&self, name: &str) -> Result<Response> {
-        self.request(
-            Method::GET,
-            &self.media_server,
-            &["cameras", name],
-            None::<&()>,
-        )
-        .await
+        self.request(Method::GET, &["cameras", name], None::<&()>)
+            .await
     }
 
     /// Submit an individual arm command.
@@ -64,7 +54,7 @@ impl RuaClient {
         body: &CommandSubmissionRequest,
     ) -> Result<CommandAnswer> {
         Ok(self
-            .request(Method::POST, &self.server, &["commands"], Some(body))
+            .request(Method::POST, &["commands"], Some(body))
             .await?
             .json()
             .await?)
@@ -79,7 +69,7 @@ impl RuaClient {
         body: &GroupCommandSubmissionRequest,
     ) -> Result<CommandAnswer> {
         Ok(self
-            .request(Method::POST, &self.server, &["group_commands"], Some(body))
+            .request(Method::POST, &["group_commands"], Some(body))
             .await?
             .json()
             .await?)
@@ -93,13 +83,8 @@ impl RuaClient {
         &self,
         body: &AgentHistoryEvent,
     ) -> Result<()> {
-        self.request(
-            Method::POST,
-            &self.server,
-            &["history", "events"],
-            Some(body),
-        )
-        .await?;
+        self.request(Method::POST, &["history", "events"], Some(body))
+            .await?;
         Ok(())
     }
 
@@ -109,12 +94,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn search_history(&self, body: &HistoryQuery) -> Result<HistoryMatches> {
         Ok(self
-            .request(
-                Method::POST,
-                &self.server,
-                &["history", "search"],
-                Some(body),
-            )
+            .request(Method::POST, &["history", "search"], Some(body))
             .await?
             .json()
             .await?)
@@ -132,7 +112,6 @@ impl RuaClient {
         Ok(self
             .request(
                 Method::GET,
-                &self.server,
                 &["history", "tasks", id, "events", after],
                 None::<&()>,
             )
@@ -147,7 +126,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn get_server_instance(&self) -> Result<ServerInstance> {
         Ok(self
-            .request(Method::GET, &self.server, &["instance"], None::<&()>)
+            .request(Method::GET, &["instance"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -159,7 +138,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn inspect_run(&self, id: &str) -> Result<JobRun> {
         Ok(self
-            .request(Method::GET, &self.server, &["job-runs", id], None::<&()>)
+            .request(Method::GET, &["job-runs", id], None::<&()>)
             .await?
             .json()
             .await?)
@@ -170,13 +149,8 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn cancel_job_run_http(&self, id: &str) -> Result<()> {
-        self.request(
-            Method::POST,
-            &self.server,
-            &["job-runs", id, "cancel"],
-            None::<&()>,
-        )
-        .await?;
+        self.request(Method::POST, &["job-runs", id, "cancel"], None::<&()>)
+            .await?;
         Ok(())
     }
 
@@ -186,12 +160,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn wait_job_run_completion(&self, id: &str) -> Result<Option<JobRun>> {
         Ok(self
-            .request(
-                Method::GET,
-                &self.server,
-                &["job-runs", id, "completion"],
-                None::<&()>,
-            )
+            .request(Method::GET, &["job-runs", id, "completion"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -203,12 +172,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn get_job_camera_history(&self, id: &str) -> Result<Option<JobCameraHistory>> {
         Ok(self
-            .request(
-                Method::GET,
-                &self.server,
-                &["job-runs", id, "images"],
-                None::<&()>,
-            )
+            .request(Method::GET, &["job-runs", id, "images"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -220,12 +184,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn inspect_execution_trace(&self, id: &str) -> Result<ExecutionTrace> {
         Ok(self
-            .request(
-                Method::GET,
-                &self.server,
-                &["job-runs", id, "trace"],
-                None::<&()>,
-            )
+            .request(Method::GET, &["job-runs", id, "trace"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -239,7 +198,6 @@ impl RuaClient {
         Ok(self
             .request(
                 Method::GET,
-                &self.server,
                 &["job-runs", server_instance_id, id],
                 None::<&()>,
             )
@@ -255,7 +213,6 @@ impl RuaClient {
     pub async fn cancel_instance_job_run(&self, server_instance_id: &str, id: &str) -> Result<()> {
         self.request(
             Method::POST,
-            &self.server,
             &["job-runs", server_instance_id, id, "cancel"],
             None::<&()>,
         )
@@ -275,7 +232,6 @@ impl RuaClient {
         Ok(self
             .request(
                 Method::GET,
-                &self.server,
                 &["job-runs", server_instance_id, id, "completion"],
                 None::<&()>,
             )
@@ -290,7 +246,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub(crate) async fn start_job_http(&self, body: &StartJobRequest) -> Result<String> {
         Ok(self
-            .request(Method::POST, &self.server, &["jobs"], Some(body))
+            .request(Method::POST, &["jobs"], Some(body))
             .await?
             .json()
             .await?)
@@ -302,7 +258,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn compile_job(&self, body: &Job) -> Result<CompilationOutcome> {
         Ok(self
-            .request(Method::POST, &self.server, &["jobs", "compile"], Some(body))
+            .request(Method::POST, &["jobs", "compile"], Some(body))
             .await?
             .json()
             .await?)
@@ -314,12 +270,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn import_compiled_job(&self, body: &CompiledJob) -> Result<CompilationOutcome> {
         Ok(self
-            .request(
-                Method::POST,
-                &self.server,
-                &["jobs", "compiled", "import"],
-                Some(body),
-            )
+            .request(Method::POST, &["jobs", "compiled", "import"], Some(body))
             .await?
             .json()
             .await?)
@@ -334,12 +285,7 @@ impl RuaClient {
         body: &RunCompiledJobRequest,
     ) -> Result<String> {
         Ok(self
-            .request(
-                Method::POST,
-                &self.server,
-                &["jobs", "compiled", "run"],
-                Some(body),
-            )
+            .request(Method::POST, &["jobs", "compiled", "run"], Some(body))
             .await?
             .json()
             .await?)
@@ -351,12 +297,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn inspect_compiled_job(&self, id: &str) -> Result<CompiledJob> {
         Ok(self
-            .request(
-                Method::GET,
-                &self.server,
-                &["jobs", "compiled", id],
-                None::<&()>,
-            )
+            .request(Method::GET, &["jobs", "compiled", id], None::<&()>)
             .await?
             .json()
             .await?)
@@ -368,12 +309,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub(crate) async fn continue_job_http(&self, body: &ContinueJobRequest) -> Result<String> {
         Ok(self
-            .request(
-                Method::POST,
-                &self.server,
-                &["jobs", "continue"],
-                Some(body),
-            )
+            .request(Method::POST, &["jobs", "continue"], Some(body))
             .await?
             .json()
             .await?)
@@ -385,7 +321,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn acquire_lease_http(&self, body: &LeaseAcquireRequest) -> Result<LeaseGrant> {
         Ok(self
-            .request(Method::POST, &self.server, &["leases"], Some(body))
+            .request(Method::POST, &["leases"], Some(body))
             .await?
             .json()
             .await?)
@@ -396,13 +332,8 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub(crate) async fn report_lease_camera_http(&self, body: &LeaseCameraReport) -> Result<()> {
-        self.request(
-            Method::POST,
-            &self.server,
-            &["leases", "camera"],
-            Some(body),
-        )
-        .await?;
+        self.request(Method::POST, &["leases", "camera"], Some(body))
+            .await?;
         Ok(())
     }
 
@@ -411,13 +342,8 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub(crate) async fn release_lease_http(&self, body: &LeaseToken) -> Result<()> {
-        self.request(
-            Method::POST,
-            &self.server,
-            &["leases", "release"],
-            Some(body),
-        )
-        .await?;
+        self.request(Method::POST, &["leases", "release"], Some(body))
+            .await?;
         Ok(())
     }
 
@@ -426,7 +352,7 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub(crate) async fn renew_lease_http(&self, body: &LeaseToken) -> Result<()> {
-        self.request(Method::POST, &self.server, &["leases", "renew"], Some(body))
+        self.request(Method::POST, &["leases", "renew"], Some(body))
             .await?;
         Ok(())
     }
@@ -436,13 +362,8 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn revoke_lease_http(&self, body: &LeaseRevokeRequest) -> Result<()> {
-        self.request(
-            Method::POST,
-            &self.server,
-            &["leases", "revoke"],
-            Some(body),
-        )
-        .await?;
+        self.request(Method::POST, &["leases", "revoke"], Some(body))
+            .await?;
         Ok(())
     }
 
@@ -452,12 +373,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn phone_invite(&self, body: &PhoneInviteRequest) -> Result<PhoneInvite> {
         Ok(self
-            .request(
-                Method::POST,
-                &self.server,
-                &["media", "phone-invites"],
-                Some(body),
-            )
+            .request(Method::POST, &["media", "phone-invites"], Some(body))
             .await?
             .json()
             .await?)
@@ -472,7 +388,7 @@ impl RuaClient {
         body: &ObservationRequest,
     ) -> Result<ObservationAnswer> {
         Ok(self
-            .request(Method::POST, &self.server, &["observations"], Some(body))
+            .request(Method::POST, &["observations"], Some(body))
             .await?
             .json()
             .await?)
@@ -484,7 +400,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn get_operation(&self, id: &str) -> Result<OperationStatus> {
         Ok(self
-            .request(Method::GET, &self.server, &["operations", id], None::<&()>)
+            .request(Method::GET, &["operations", id], None::<&()>)
             .await?
             .json()
             .await?)
@@ -499,13 +415,8 @@ impl RuaClient {
         id: &str,
         body: &CommandCancellationRequest,
     ) -> Result<()> {
-        self.request(
-            Method::POST,
-            &self.server,
-            &["operations", id, "cancel"],
-            Some(body),
-        )
-        .await?;
+        self.request(Method::POST, &["operations", id, "cancel"], Some(body))
+            .await?;
         Ok(())
     }
 
@@ -519,12 +430,7 @@ impl RuaClient {
         body: &ServerInstance,
     ) -> Result<Option<OperationCompletion>> {
         Ok(self
-            .request(
-                Method::POST,
-                &self.server,
-                &["operations", id, "completion"],
-                Some(body),
-            )
+            .request(Method::POST, &["operations", id, "completion"], Some(body))
             .await?
             .json()
             .await?)
@@ -542,7 +448,6 @@ impl RuaClient {
         Ok(self
             .request(
                 Method::POST,
-                &self.server,
                 &["operations", id, "finish-stream"],
                 Some(body),
             )
@@ -561,12 +466,7 @@ impl RuaClient {
         body: &StreamGoalUpdateRequest,
     ) -> Result<CommandAnswer> {
         Ok(self
-            .request(
-                Method::POST,
-                &self.server,
-                &["operations", id, "goal"],
-                Some(body),
-            )
+            .request(Method::POST, &["operations", id, "goal"], Some(body))
             .await?
             .json()
             .await?)
@@ -581,7 +481,7 @@ impl RuaClient {
         body: &PosePreviewBatchRequest,
     ) -> Result<PosePreviewBatchResponse> {
         Ok(self
-            .request(Method::POST, &self.server, &["pose_previews"], Some(body))
+            .request(Method::POST, &["pose_previews"], Some(body))
             .await?
             .json()
             .await?)
@@ -593,12 +493,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn ensure_recording(&self) -> Result<String> {
         Ok(self
-            .request(
-                Method::POST,
-                &self.server,
-                &["recording", "ensure"],
-                None::<&()>,
-            )
+            .request(Method::POST, &["recording", "ensure"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -610,12 +505,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn start_recording(&self) -> Result<String> {
         Ok(self
-            .request(
-                Method::POST,
-                &self.server,
-                &["recording", "start"],
-                None::<&()>,
-            )
+            .request(Method::POST, &["recording", "start"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -627,12 +517,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn recording_status(&self) -> Result<RecordingStatus> {
         Ok(self
-            .request(
-                Method::GET,
-                &self.server,
-                &["recording", "status"],
-                None::<&()>,
-            )
+            .request(Method::GET, &["recording", "status"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -643,13 +528,8 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn stop_recording(&self) -> Result<()> {
-        self.request(
-            Method::POST,
-            &self.server,
-            &["recording", "stop"],
-            None::<&()>,
-        )
-        .await?;
+        self.request(Method::POST, &["recording", "stop"], None::<&()>)
+            .await?;
         Ok(())
     }
 
@@ -658,13 +538,8 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub(crate) async fn stop_recording_for_lease(&self, body: &LeaseToken) -> Result<()> {
-        self.request(
-            Method::POST,
-            &self.server,
-            &["recording", "stop-for-lease"],
-            Some(body),
-        )
-        .await?;
+        self.request(Method::POST, &["recording", "stop-for-lease"], Some(body))
+            .await?;
         Ok(())
     }
 
@@ -674,7 +549,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn describe_robot(&self) -> Result<RobotDescription> {
         Ok(self
-            .request(Method::GET, &self.server, &["robot"], None::<&()>)
+            .request(Method::GET, &["robot"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -685,7 +560,7 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn record_run_event_http(&self, body: &RunEvent) -> Result<()> {
-        self.request(Method::POST, &self.server, &["run", "events"], Some(body))
+        self.request(Method::POST, &["run", "events"], Some(body))
             .await?;
         Ok(())
     }
@@ -695,7 +570,7 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn record_run_spans_http(&self, body: &RunSpansRequest) -> Result<()> {
-        self.request(Method::POST, &self.server, &["run", "spans"], Some(body))
+        self.request(Method::POST, &["run", "spans"], Some(body))
             .await?;
         Ok(())
     }
@@ -706,7 +581,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn get_state(&self) -> Result<RobotState> {
         Ok(self
-            .request(Method::GET, &self.server, &["state"], None::<&()>)
+            .request(Method::GET, &["state"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -718,7 +593,7 @@ impl RuaClient {
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn list_traces(&self) -> Result<Vec<TraceFile>> {
         Ok(self
-            .request(Method::GET, &self.server, &["traces"], None::<&()>)
+            .request(Method::GET, &["traces"], None::<&()>)
             .await?
             .json()
             .await?)
@@ -729,7 +604,7 @@ impl RuaClient {
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
     pub async fn get_trace_file(&self, id: &str) -> Result<Response> {
-        self.request(Method::GET, &self.server, &["traces", id], None::<&()>)
+        self.request(Method::GET, &["traces", id], None::<&()>)
             .await
     }
 }

@@ -9,9 +9,7 @@ Import `RobotTools` and `RuaClient` from `hebbian_rua`; use
 Start with the [read-only state check](../../examples/python/README.md#read-your-arms-state)
 or run one of the [agent examples](../../examples/python/README.md#run-an-agent).
 `RuaClient()` uses `HEBBIAN_RUA_SERVER_URL` or `http://127.0.0.1:8792` for
-server requests, including observations. Set `media_server` or
-`HEBBIAN_MEDIA_SERVER` to use the media companion directly for individual camera
-requests. The SDK fetches
+server requests, including camera snapshots and observations. The SDK fetches
 [job image history](../../docs/model-output.md#images-during-jobs)
 from the server by run ID. The examples use the default model view.
 Use the [motion unit converters](../../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)

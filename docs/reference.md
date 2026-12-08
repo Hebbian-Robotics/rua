@@ -88,8 +88,6 @@ rua status --camera wrist
 The check looks for advancing arm feedback, which works with torque off, and
 requests a fresh JPEG from the named camera. Leave out `--camera` to skip the
 snapshot check. For a server on another address, pass `--server URL`.
-If the server serves snapshots only from its media companion, pass
-`--media-server URL`.
 
 The LiveKit check briefly joins the room without publishing or subscribing to
 tracks. It reports whether video is published, the room is waiting for cameras,

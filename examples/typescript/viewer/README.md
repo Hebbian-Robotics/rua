@@ -5,8 +5,7 @@
 The example Node server hosts the React viewer and agent loop. Run `pnpm build` and
 `pnpm start:viewer`, then open <http://127.0.0.1:8793/viewer/>. Set
 `HEBBIAN_RUA_SERVER_URL` to connect to a server other than the local default.
-Use `HEBBIAN_MEDIA_SERVER` to forward camera requests to a separate media service.
-Both URLs can include a path prefix such as `/rua` or `/media`. Follow the
+The server URL can include a path prefix such as `/rua`. Follow the
 [viewer build instructions](../../../docs/install-from-source.md#optional-viewer)
 and start a server with [a real arm connected](../../../docs/getting-started.md)
 whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for

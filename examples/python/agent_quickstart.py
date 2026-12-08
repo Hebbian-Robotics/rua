@@ -833,9 +833,6 @@ async def main(
     server: Annotated[
         str | None, Parameter(help="RUA server URL. Overrides HEBBIAN_RUA_SERVER_URL.")
     ] = None,
-    media_server: Annotated[
-        str | None, Parameter(help="Media URL. Overrides HEBBIAN_MEDIA_SERVER.")
-    ] = None,
 ) -> int | None:
     print(
         "Example agent. This script runs a simple agent loop. Extend the example "
@@ -870,7 +867,6 @@ async def main(
             print(f"Trace ID: {span_context.trace_id:032x}", file=sys.stderr)
         async with RuaClient(
             server,
-            media_server=media_server,
             bearer_token=os.environ.get("HEBBIAN_RUA_BEARER_TOKEN"),
         ) as client:
             try:

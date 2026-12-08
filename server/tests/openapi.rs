@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_schema::openapi_json;
-use hebbian_rua_server::web::{self, CameraForwarding, WebSettings};
+use hebbian_rua_server::web::{self, WebSettings};
 use serde_json::Value;
 
 fn probe(address: SocketAddr, path: &str) -> (u16, Option<String>) {
@@ -60,7 +60,6 @@ fn the_openapi_document_matches_the_routers() {
         recordings_directory: scratch.path().join("recordings"),
         enable_recording: false,
         media_address: None,
-        camera_forwarding: CameraForwarding::Enabled,
         media_executable: scratch.path().join("hebbian-rua-media"),
         room: None,
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
@@ -95,18 +94,12 @@ fn the_openapi_document_matches_the_routers() {
 
     let document: Value = serde_json::from_str(&openapi_json(env!("CARGO_PKG_VERSION"))).unwrap();
     let mut documented = BTreeMap::new();
-    let mut media_paths = BTreeSet::new();
     for (path, operations) in document["paths"].as_object().unwrap() {
-        let operations = operations.as_object().unwrap();
-        if operations
-            .values()
-            .any(|operation| operation["x-direct-media"].as_bool() == Some(true))
-        {
-            media_paths.insert(path.clone());
-        }
         documented.insert(
             path.clone(),
             operations
+                .as_object()
+                .unwrap()
                 .keys()
                 .map(|method| method.to_uppercase())
                 .collect::<BTreeSet<_>>(),
@@ -129,13 +122,10 @@ fn the_openapi_document_matches_the_routers() {
         assert_eq!(&routed_methods, methods, "methods of {path}");
     }
 
-    assert_registered_paths_match_documentation(&documented.into_keys().collect(), &media_paths);
+    assert_registered_paths_match_documentation(&documented.into_keys().collect());
 }
 
-fn assert_registered_paths_match_documentation(
-    documented_paths: &BTreeSet<String>,
-    media_paths: &BTreeSet<String>,
-) {
+fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<String>) {
     // CONSTRAINT: Axum exposes no path inventory. HTTP probes can check each
     // documented route, while the registration scan also catches undocumented paths.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -158,11 +148,6 @@ fn assert_registered_paths_match_documentation(
     ));
     registered.extend(registered_paths(&read("server/src/recording.rs"), ""));
     registered.extend(registered_paths(&read("recordings/src/routes.rs"), ""));
-    assert_eq!(
-        &registered_paths(&read("livekit-cameras/src/snapshots.rs"), ""),
-        media_paths,
-        "direct media routes against documented overrides"
-    );
     assert_eq!(
         &registered, documented_paths,
         "routed paths against documented paths"

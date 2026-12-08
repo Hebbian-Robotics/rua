@@ -220,14 +220,8 @@ curl --fail http://127.0.0.1:8792/cameras/wrist --output wrist.jpg
 The server limits concurrent forwarded camera requests and returns `503` when
 the limit is reached or `504` when the media companion times out.
 
-For direct access, use the companion URL, `http://127.0.0.1:8781` by default.
-For direct camera requests, set the Python SDK or viewer's
-`HEBBIAN_MEDIA_SERVER` override, set the TypeScript HTTP client's `mediaUrl`,
-or pass `--media-server` to the CLI. SDK observations and job image
-history use server routes. To serve previews and snapshots exclusively from the companion, start the server with
-`--disable-camera-forwarding`. Use `--media-address` to choose which address
-the companion listens on. The media URL override also lets a new SDK fetch
-snapshots from an older server's companion.
+Use `--media-address` to configure the media companion’s listening address.
+SDK clients use the robot server URL for cameras, observations, and job image history.
 
 ## RUA configuration
 

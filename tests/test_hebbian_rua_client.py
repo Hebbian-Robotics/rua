@@ -245,7 +245,7 @@ def test_a_camera_without_a_frame_names_the_cameras_the_media_service_lists(
 ) -> None:
     async def exercise() -> None:
         # WHY: One stub plays both the server (media status) and the media service.
-        async with RuaClient(media_url, media_server=media_url) as client:
+        async with RuaClient(media_url) as client:
             with pytest.raises(CameraUnavailable) as failure:
                 await client.camera_jpeg("wrist")
             assert failure.value.name == "wrist"

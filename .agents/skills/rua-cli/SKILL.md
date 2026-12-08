@@ -17,10 +17,8 @@ measured joints, faults, interlocks, and the lease holder without changing
 torque. It also includes the configured robot description. Each invocation
 returns its own result. Camera snapshots are available as separate commands. Each command’s `--help` shows argument shapes and JSON examples.
 
-Global options: `--server URL` (default `http://127.0.0.1:8792`, or `HEBBIAN_RUA_SERVER_URL`),
-`--media-server URL` overrides the camera service (also settable with
-`HEBBIAN_MEDIA_SERVER`). Camera calls use the server URL by default. A direct
-media companion typically listens on `http://127.0.0.1:8781`.
+`--server URL` sets the server for every request, including camera snapshots.
+It defaults to `http://127.0.0.1:8792` or the value of `HEBBIAN_RUA_SERVER_URL`.
 Check the server's actual port if a connection fails. `--expected-revision ARM=REV` refuses a
 command as stale if the arm's revision moved on since you read `state`; `--take-lease` takes the
 lease from its holder and needs the user's authorization. Output is the concise

@@ -189,10 +189,9 @@ telemetry, and attempts to release its lease. Call `start()` to reopen it.
   once the lease changes.
 - `onRunRecord` delivers a model loop's run events, spans and resyncs, each
   record once; `recordRunEvent` and `recordRunSpans` report them.
-- `createRuaHttpClient({ serverUrl, mediaUrl })` lists cameras, fetches
+- `createRuaHttpClient({ serverUrl })` lists cameras, fetches
   snapshots, creates phone invites and lists or downloads traces (gzip bytes as served).
-  Direct camera requests use the server URL unless `mediaUrl` is set.
-  Both URLs may carry a path prefix (`https://host/rua`), which the SDK keeps
+  The server URL may carry a path prefix (`https://host/rua`), which the SDK keeps
   on every route, including the event stream.
   `createRobotTools` uses the server’s observation route and retrieves
   job image history from the server by execution ID. See
@@ -203,14 +202,12 @@ message the server could not act on), `LeaseHeldElsewhereError` and
 `RuaHttpError` (`status`, `body`). A refused or unfinished command is reported
 in the answer's records, not thrown. Timeouts: 10 s to connect, 30 s for a reply, an
 awaited state and every HTTP request. The server defaults to `http://127.0.0.1:8792`.
-The direct media address defaults to `http://127.0.0.1:8781`.
 
 ### Connect through an authenticated gateway
 
 Use the gateway's HTTPS URL and pass its token as `bearerToken`. The SDK
 sends it to the server's origin on HTTP requests and event-stream reconnects.
-Requests carrying the token reject redirects. A direct `mediaUrl` on another
-origin receives no server token.
+Requests carrying the token reject redirects.
 
 ```ts
 import { createRuaClient, createRuaHttpClient } from "hebbian-rua";

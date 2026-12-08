@@ -115,33 +115,14 @@ async fn bearer_authentication_stays_on_the_configured_origin() -> TestResult {
             ),
     )
     .await?;
-    let direct_media = start_router(Router::new().route(
-        "/cameras/wrist",
-        get(|headers: HeaderMap| async move {
-            if headers.contains_key("authorization") {
-                StatusCode::BAD_REQUEST.into_response()
-            } else {
-                [4, 5, 6].into_response()
-            }
-        }),
-    ))
-    .await?;
     let options = ConnectOptions {
         server: gateway,
         ..ConnectOptions::default()
     };
     let token = Some("test-team-token");
-    let (client, _) = RuaClient::open_with_token(options.clone(), token)?;
+    let (client, _) = RuaClient::open_with_token(options, token)?;
     assert_eq!(client.camera_jpeg("wrist").await?.jpeg, [1, 2, 3]);
     assert!(client.camera_jpeg("redirect").await.is_err());
-    let (client, _) = RuaClient::open_with_token(
-        ConnectOptions {
-            media_server: direct_media,
-            ..options
-        },
-        token,
-    )?;
-    assert_eq!(client.camera_jpeg("wrist").await?.jpeg, [4, 5, 6]);
     Ok(())
 }
 

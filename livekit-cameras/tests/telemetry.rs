@@ -5,7 +5,7 @@ use hebbian_rua_core::{
     server_api::{HttpListener, HttpScope, HttpServer},
 };
 use hebbian_rua_server::run_telemetry::LiveRunStore;
-use hebbian_rua_server::web::{self, CameraForwarding, MediaCapabilities, WebSettings};
+use hebbian_rua_server::web::{self, MediaCapabilities, WebSettings};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -136,7 +136,6 @@ exec "$(dirname "$0")/media" "$@"
         recordings_directory: directory.join("recordings"),
         local_cameras_only: false,
         enable_recording: true,
-        camera_forwarding: CameraForwarding::DirectOnly,
         media_address: None,
         room: Some("scoped-test".into()),
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),

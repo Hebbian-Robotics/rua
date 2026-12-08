@@ -42,7 +42,6 @@ struct Route {
     operation: &'static str,
     method: &'static str,
     path: &'static str,
-    direct_media: bool,
     summary: &'static str,
     request: Option<SchemaOf>,
     reply: Reply,
@@ -63,7 +62,6 @@ const fn route(
         operation,
         method,
         path,
-        direct_media: false,
         summary,
         request,
         reply,
@@ -80,7 +78,7 @@ const fn with_lease_refusals(mut route: Route) -> Route {
 #[must_use]
 #[allow(clippy::too_many_lines)]
 fn routes() -> Vec<Route> {
-    let table = [
+    vec![
         route(
             "stop_leased_arm_http",
             "post",
@@ -504,18 +502,15 @@ fn routes() -> Vec<Route> {
             Reply::Json(schema_of::<RoomAccess>),
             false,
         ),
-        Route {
-            direct_media: true,
-            ..route(
-                "list_local_preview_cameras",
-                "get",
-                "/media/local-cameras",
-                "List USB cameras available for local preview in local-only mode. Fetch frames from `/cameras/{name}`.",
-                None,
-                Reply::Json(schema_of::<Vec<CameraListing>>),
-                false,
-            )
-        },
+        route(
+            "list_local_preview_cameras",
+            "get",
+            "/media/local-cameras",
+            "List USB cameras available for local preview in local-only mode. Fetch frames from `/cameras/{name}`.",
+            None,
+            Reply::Json(schema_of::<Vec<CameraListing>>),
+            false,
+        ),
         route(
             "phone_invite",
             "post",
@@ -561,18 +556,15 @@ fn routes() -> Vec<Route> {
             Reply::Json(schema_of::<ControllerStatus>),
             false,
         ),
-        Route {
-            direct_media: true,
-            ..route(
-                "get_media_status",
-                "get",
-                "/media/status",
-                "The media service and the current state of each configured camera.",
-                None,
-                Reply::Json(schema_of::<MediaStatusReport>),
-                false,
-            )
-        },
+        route(
+            "get_media_status",
+            "get",
+            "/media/status",
+            "The media service and the current state of each configured camera.",
+            None,
+            Reply::Json(schema_of::<MediaStatusReport>),
+            false,
+        ),
         route(
             "start_recording",
             "post",
@@ -645,37 +637,25 @@ fn routes() -> Vec<Route> {
             Reply::NoContent,
             false,
         ),
-    ];
-    let mut routes: Vec<Route> = table.into_iter().collect();
-    for media in [
-        Route {
-            direct_media: true,
-            ..route(
-                "list_cameras",
-                "get",
-                "/cameras",
-                "The cameras the media service knows.",
-                None,
-                Reply::Json(schema_of::<Vec<CameraListing>>),
-                true,
-            )
-        },
-        Route {
-            direct_media: true,
-            ..route(
-                "get_camera",
-                "get",
-                "/cameras/{name}",
-                "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
-                None,
-                Reply::File(&["image/jpeg"]),
-                true,
-            )
-        },
-    ] {
-        routes.push(media);
-    }
-    routes
+        route(
+            "list_cameras",
+            "get",
+            "/cameras",
+            "The cameras the media service knows.",
+            None,
+            Reply::Json(schema_of::<Vec<CameraListing>>),
+            true,
+        ),
+        route(
+            "get_camera",
+            "get",
+            "/cameras/{name}",
+            "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
+            None,
+            Reply::File(&["image/jpeg"]),
+            true,
+        ),
+    ]
 }
 
 fn path_parameters(path: &str) -> Vec<Value> {
@@ -742,9 +722,6 @@ pub fn openapi_json(server_version: &str) -> String {
             "x-sdk": route.sdk,
             "x-server": "server",
         });
-        if route.direct_media {
-            operation["x-direct-media"] = json!(true);
-        }
         let parameters = path_parameters(route.path);
         if !parameters.is_empty() {
             operation["parameters"] = Value::Array(parameters);

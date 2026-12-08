@@ -77,9 +77,6 @@ pub(crate) enum Command {
             default_value = "http://127.0.0.1:8792"
         )]
         server: reqwest::Url,
-        /// Direct camera service address. Defaults to the RUA server URL.
-        #[arg(long, env = "HEBBIAN_MEDIA_SERVER")]
-        media_server: Option<reqwest::Url>,
         /// Camera whose latest frame must be available.
         #[arg(long)]
         camera: Option<String>,
@@ -183,9 +180,6 @@ pub(crate) struct WebArguments {
     /// Default: beside this executable, else on `PATH`, else `target/debug`.
     #[arg(long, env = "HEBBIAN_MEDIA")]
     media_executable: Option<PathBuf>,
-    /// Serve camera snapshots only on the media companion's address.
-    #[arg(long)]
-    disable_camera_forwarding: bool,
     /// The `LiveKit` room every camera publishes to; a new one each start by default.
     #[arg(long, env = "HEBBIAN_LIVEKIT_ROOM")]
     room: Option<String>,
@@ -200,18 +194,13 @@ pub(crate) struct WebArguments {
 
 impl WebArguments {
     pub(crate) fn settings(self) -> hebbian_rua_server::web::WebSettings {
-        use hebbian_rua_server::web::{CameraForwarding, WebSettings};
+        use hebbian_rua_server::web::WebSettings;
 
         WebSettings {
             local_cameras_only: self.local_cameras_only,
             recordings_directory: self.recordings_directory,
             enable_recording: !self.local_cameras_only && !self.no_recording,
             media_address: None,
-            camera_forwarding: if self.disable_camera_forwarding {
-                CameraForwarding::DirectOnly
-            } else {
-                CameraForwarding::Enabled
-            },
             media_executable: crate::media::find_media(self.media_executable),
             room: self.room,
             phone_page_url: self.phone_page_url,

@@ -7405,7 +7405,6 @@
           }
         },
         "summary": "The cameras the media service knows.",
-        "x-direct-media": true,
         "x-sdk": true,
         "x-server": "server"
       }
@@ -7456,7 +7455,6 @@
           }
         },
         "summary": "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
-        "x-direct-media": true,
         "x-sdk": true,
         "x-server": "server"
       }
@@ -9135,7 +9133,6 @@
           }
         },
         "summary": "List USB cameras available for local preview in local-only mode. Fetch frames from `/cameras/{name}`.",
-        "x-direct-media": true,
         "x-sdk": false,
         "x-server": "server"
       }
@@ -9222,7 +9219,6 @@
           }
         },
         "summary": "The media service and the current state of each configured camera.",
-        "x-direct-media": true,
         "x-sdk": false,
         "x-server": "server"
       }

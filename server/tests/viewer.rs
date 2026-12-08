@@ -22,7 +22,7 @@ use hebbian_rua_core::plant::{
     Feedback, NoPhysicsStandIn, Plant, PlantWritePermit, RecoveryObservation,
 };
 use hebbian_rua_core::server_api::HttpServer;
-use hebbian_rua_server::web::{self, CameraForwarding, WebSettings};
+use hebbian_rua_server::web::{self, WebSettings};
 use serde_json::{Value, json};
 
 const CONFIG: &str = include_str!("../../server-core/tests/support/two_joint_config.json");
@@ -250,7 +250,6 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         recordings_directory: scratch.join("recordings"),
         enable_recording: true,
         media_address: Some("127.0.0.1:8784".parse().unwrap()),
-        camera_forwarding: CameraForwarding::Enabled,
         media_executable: media_executable(&scratch),
         room: Some("server-test".into()),
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),

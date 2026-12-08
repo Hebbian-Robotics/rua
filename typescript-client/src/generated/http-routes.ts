@@ -9,10 +9,7 @@ import {
 import * as schemas from "./api-schemas.js";
 
 /** Effect-native server routes; the caller supplies the HTTP client service. */
-export function createServerEffectApi(
-  serverUrl: string | URL,
-  mediaUrl: string | URL,
-) {
+export function createServerEffectApi(serverUrl: string | URL) {
   return {
     /** Stop one arm while holding the lease. */
     stopLeasedArmHttp(
@@ -29,7 +26,7 @@ export function createServerEffectApi(
     /** The cameras the media service knows. */
     listCameras() {
       return serverParsedJsonEffect(
-        () => serverRouteUrl(mediaUrl, `/cameras`),
+        () => serverRouteUrl(serverUrl, `/cameras`),
         "GET",
         (payload) => z.array(schemas.cameraListingSchema).parse(payload),
       );
@@ -37,7 +34,7 @@ export function createServerEffectApi(
     /** The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known. */
     getCamera(name: string) {
       return serverBinaryEffect(
-        () => serverRouteUrl(mediaUrl, `/cameras/${encodeURIComponent(name)}`),
+        () => serverRouteUrl(serverUrl, `/cameras/${encodeURIComponent(name)}`),
         "GET",
       );
     },

@@ -33,7 +33,6 @@ test("viewer forwards routes under their configured upstream prefixes", async ()
           AGENT_HOST: "127.0.0.1",
           AGENT_PORT: "0",
           HEBBIAN_RUA_SERVER_URL: `${origin}/gateway/rua///`,
-          HEBBIAN_MEDIA_SERVER: `${origin}/gateway/media/`,
         },
         stdio: ["ignore", "pipe", "inherit"],
       },
@@ -66,7 +65,7 @@ test("viewer forwards routes under their configured upstream prefixes", async ()
       );
       expect(paths).toEqual([
         "/gateway/rua/controllers?detail=1",
-        "/gateway/media/cameras/wrist%20camera",
+        "/gateway/rua/cameras/wrist%20camera",
         "/gateway/rua/model/arm/robot.urdf",
       ]);
     } finally {
