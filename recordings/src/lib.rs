@@ -12,6 +12,8 @@ pub enum Error {
     NotFound,
     #[error("Recording is still in progress")]
     RecordingInProgress,
+    #[error("The recording is still being archived")]
+    ArchiveUploadInProgress,
     #[error("Archived recordings are managed by the storage administrator")]
     ArchivedRecording,
     #[error("Invalid recording archive location")]

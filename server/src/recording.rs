@@ -12,6 +12,7 @@ use hebbian_contracts::{
 };
 use nix::sys::signal::Signal;
 use std::{
+    collections::BTreeSet,
     io::Write,
     path::PathBuf,
     process::Stdio,
@@ -42,7 +43,7 @@ pub struct RecordingManager {
     controller_available: Arc<dyn Fn() -> bool + Send + Sync>,
     shutting_down: Arc<AtomicBool>,
     ended: watch::Sender<()>,
-    archive_uploads: watch::Sender<usize>,
+    archive_uploads: watch::Sender<BTreeSet<String>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -202,7 +203,7 @@ impl RecordingManager {
             controller_available: Arc::new(controller_available),
             shutting_down: Arc::new(AtomicBool::new(false)),
             ended: watch::Sender::new(()),
-            archive_uploads: watch::Sender::new(0),
+            archive_uploads: watch::Sender::new(BTreeSet::new()),
         }
     }
 
@@ -238,6 +239,11 @@ impl RecordingManager {
         if let Err(error) = self.mark_interruption_file(&recording_name) {
             tracing::warn!(%error, "Could not mark the recording's controller interruption");
         }
+    }
+
+    #[must_use]
+    pub fn archive_upload_pending(&self, name: &str) -> bool {
+        self.archive_uploads.borrow().contains(name)
     }
 
     #[must_use]
@@ -369,7 +375,10 @@ impl RecordingManager {
                     .as_ref()
                     .is_some_and(|config| config.archive.is_some());
             if upload {
-                self.archive_uploads.send_modify(|pending| *pending += 1);
+                // INVARIANT: Protect deletion before exposing capture completion.
+                self.archive_uploads.send_modify(|pending| {
+                    pending.insert(recording_name.clone());
+                });
             }
             *state = terminal;
             upload
@@ -385,14 +394,16 @@ impl RecordingManager {
                 if matches!(&*state, RecordingState::Finished { name, .. } if name == &recording_name)
                 {
                     *state = RecordingState::Failed {
-                        name: recording_name,
+                        name: recording_name.clone(),
                         detail:
                             "Recording upload failed. The local file is available for recovery."
                                 .into(),
                     };
                 }
             }
-            self.archive_uploads.send_modify(|pending| *pending -= 1);
+            self.archive_uploads.send_modify(|pending| {
+                pending.remove(&recording_name);
+            });
         }
     }
 
@@ -454,7 +465,7 @@ impl RecordingManager {
         let _ = self
             .archive_uploads
             .subscribe()
-            .wait_for(|pending| *pending == 0)
+            .wait_for(BTreeSet::is_empty)
             .await;
         let revision = self.announcements.borrow().revision;
         let mut announced = self.announced.clone();

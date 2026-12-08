@@ -22,7 +22,9 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self {
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::RecordingInProgress | Self::ArchivedRecording => StatusCode::CONFLICT,
+            Self::RecordingInProgress | Self::ArchiveUploadInProgress | Self::ArchivedRecording => {
+                StatusCode::CONFLICT
+            }
             Self::Archive(_) | Self::ArchiveTimedOut | Self::ArchiveReadTimedOut => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -69,9 +71,6 @@ async fn delete(
     State(library): State<RecordingLibrary>,
     Path(name): Path<String>,
 ) -> Result<impl IntoResponse, Error> {
-    if library.active_recording().as_deref() == Some(name.as_str()) {
-        return Err(Error::RecordingInProgress);
-    }
     let archive = library.archive.clone();
     let archive_name = name.clone();
     match tokio::task::spawn_blocking(move || library.delete_recording(&name)).await? {
