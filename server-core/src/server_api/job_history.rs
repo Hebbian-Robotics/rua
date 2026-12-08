@@ -137,12 +137,35 @@ impl JobHistory {
         submission: JobSubmissionRecord,
     ) -> Result<bool> {
         if let HistoryStorage::Postgres(history) = &self.storage {
-            let inserted = postgres::with_deadline(history.reserve(
-                &id.canonical_string(),
+            let run_id = id.canonical_string();
+            let reservation = postgres::with_deadline(history.persist_reservation(
+                &run_id,
                 &server_instance_id,
-                submission,
+                submission.clone(),
+                postgres::ReservationState::Pending,
             ))
-            .await?;
+            .await;
+            let inserted = match reservation {
+                Ok(inserted) => inserted,
+                Err(error) => {
+                    let repaired = postgres::with_deadline(history.persist_reservation(
+                        &run_id,
+                        &server_instance_id,
+                        submission,
+                        postgres::ReservationState::Unconfirmed,
+                    ))
+                    .await;
+                    match repaired {
+                        Ok(_) => {
+                            self.changes.send_replace(());
+                        }
+                        Err(repair_error) => {
+                            tracing::warn!(%repair_error, "Cannot record unconfirmed job admission");
+                        }
+                    }
+                    return Err(error);
+                }
+            };
             if inserted {
                 self.changes.send_replace(());
             }
@@ -569,26 +592,26 @@ mod tests {
         RecordedJobRequest,
     };
 
+    fn sample_submission() -> JobSubmissionRecord {
+        JobSubmissionRecord {
+            purpose: None,
+            request: RecordedJobRequest::Compiled {
+                compilation_id: "compiled".into(),
+                expected_revisions: std::collections::BTreeMap::new(),
+                continuation: None,
+            },
+            operator: None,
+            demonstration_label: None,
+            trace_context: None,
+        }
+    }
+
     async fn reserve_job(history: &JobHistory, instance: &str) -> anyhow::Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let operation_id = OperationId::parse(&id).expect("generated UUID");
         assert!(
             history
-                .reserve(
-                    operation_id,
-                    instance.to_owned(),
-                    JobSubmissionRecord {
-                        purpose: None,
-                        request: RecordedJobRequest::Compiled {
-                            compilation_id: "compiled".into(),
-                            expected_revisions: std::collections::BTreeMap::new(),
-                            continuation: None,
-                        },
-                        operator: None,
-                        demonstration_label: None,
-                        trace_context: None,
-                    },
-                )
+                .reserve(operation_id, instance.to_owned(), sample_submission(),)
                 .await?
         );
         Ok(id)
@@ -656,6 +679,98 @@ mod tests {
                 .await?
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    async fn postgres_recognizes_retried_numeric_agent_events() -> anyhow::Result<()> {
+        use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, UnixNanos};
+
+        let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
+        let group = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
+        let history = JobHistory::open_postgres(&url, group, || None)?;
+        let turn = AgentHistoryEvent {
+            event_id: "event".into(),
+            task_id: "task".into(),
+            occurred_unix_nano: UnixNanos::now(),
+            event: AgentHistoryPayload::ModelTurn {
+                turn_id: "turn".into(),
+                provider: "fixture".into(),
+                model: "fixture".into(),
+                provider_response_id: None,
+                settings: serde_json::json!({"temperature": 0.0}),
+                input: serde_json::json!([1.0]),
+                output: serde_json::json!([2.0]),
+                reasoning_summary: None,
+                tool_calls: Vec::new(),
+            },
+        };
+        assert!(matches!(
+            history.append_agent_event(turn.clone()).await?,
+            super::AgentEventReceipt::Recorded
+        ));
+        assert!(matches!(
+            history.append_agent_event(turn.clone()).await?,
+            super::AgentEventReceipt::AlreadyRecorded
+        ));
+        let mut equivalent = turn;
+        if let AgentHistoryPayload::ModelTurn { settings, .. } = &mut equivalent.event {
+            *settings = serde_json::json!({"temperature": 0});
+        }
+        assert!(matches!(
+            history.append_agent_event(equivalent).await?,
+            super::AgentEventReceipt::AlreadyRecorded
+        ));
+        assert_eq!(history.task_events("task".into(), 0).await?.events.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    async fn an_unconfirmed_reservation_is_recorded_as_not_dispatched() -> anyhow::Result<()> {
+        use super::{HistoryStorage, postgres::ReservationState};
+
+        let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
+        let instance = uuid::Uuid::new_v4().to_string();
+        let group = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
+        let history = JobHistory::open_postgres(&url, group, || None)?;
+        let committed_id = reserve_job(&history, &instance).await?;
+        let rolled_back_id = uuid::Uuid::new_v4().to_string();
+        let HistoryStorage::Postgres(backend) = &history.storage else {
+            anyhow::bail!("Expected the Postgres history backend");
+        };
+
+        for id in [committed_id, rolled_back_id] {
+            backend
+                .persist_reservation(
+                    &id,
+                    &instance,
+                    sample_submission(),
+                    ReservationState::Unconfirmed,
+                )
+                .await?;
+            let trace = history
+                .execution_trace(id.clone(), instance.clone())
+                .await?
+                .expect("recorded outcome");
+            assert!(
+                trace
+                    .rejection
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("No job step was dispatched"))
+            );
+            assert!(trace.run.is_none());
+            assert!(
+                !history
+                    .reserve(
+                        OperationId::parse(&id).expect("generated UUID"),
+                        instance.clone(),
+                        sample_submission()
+                    )
+                    .await?
+            );
+        }
         Ok(())
     }
 

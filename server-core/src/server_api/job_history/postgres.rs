@@ -34,6 +34,12 @@ type JobSearchRow = (
     Uuid,
 );
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReservationState {
+    Pending,
+    Unconfirmed,
+}
+
 impl PostgresHistory {
     pub(super) fn open(database_url: &str, group: Arc<str>) -> Result<Self> {
         // INVARIANT: The Postgres driver gets its TLS backend from sqlx-core.
@@ -51,12 +57,14 @@ impl PostgresHistory {
         Ok(Self { pool, group })
     }
 
-    pub(super) async fn reserve(
+    pub(super) async fn persist_reservation(
         &self,
         id: &str,
         instance: &str,
         submission: JobSubmissionRecord,
+        state: ReservationState,
     ) -> Result<bool> {
+        let instance = Uuid::parse_str(instance)?;
         let mut transaction = self.pool.begin().await?;
         let inserted = query(
             "INSERT INTO rua_history.job_submissions
@@ -65,7 +73,7 @@ impl PostgresHistory {
         )
         .bind(self.group.as_ref())
         .bind(id)
-        .bind(Uuid::parse_str(instance)?)
+        .bind(instance)
         .bind(now()?)
         .execute(&mut *transaction)
         .await?
@@ -77,6 +85,28 @@ impl PostgresHistory {
                 id,
                 JobEvent::Submitted(Box::new(submission)),
             )
+            .await?;
+        }
+        if state == ReservationState::Unconfirmed {
+            // INVARIANT: The conflicting insert waits out an earlier in-flight commit.
+            // An unconfirmed reservation never reached the dispatch path.
+            query(
+                "INSERT INTO rua_history.job_events (api_group, run_id, received_unix_nano, kind, payload)
+                 SELECT api_group, run_id, $4, 'rejected', to_jsonb($5::text)
+                 FROM rua_history.job_submissions AS submission
+                 WHERE api_group = $1 AND run_id = $2 AND server_instance_id = $3
+                 AND NOT EXISTS (
+                     SELECT 1 FROM rua_history.job_events AS event
+                     WHERE event.api_group = submission.api_group AND event.run_id = submission.run_id
+                       AND event.kind IN ('run_state', 'rejected')
+                 )",
+            )
+            .bind(self.group.as_ref())
+            .bind(id)
+            .bind(instance)
+            .bind(now()?)
+            .bind("Job history did not confirm admission. No job step was dispatched.")
+            .execute(&mut *transaction)
             .await?;
         }
         transaction.commit().await?;
@@ -137,6 +167,7 @@ impl PostgresHistory {
             .bind(&event.task_id)
             .execute(&mut *transaction)
             .await?;
+        let payload = serde_json::to_value(&event)?;
         let inserted = query(
             "INSERT INTO rua_history.agent_events (api_group, event_id, task_id, received_unix_nano, payload)
              VALUES ($1, $2, $3, $4, $5) ON CONFLICT (api_group, event_id) DO NOTHING",
@@ -145,21 +176,22 @@ impl PostgresHistory {
         .bind(&event.event_id)
         .bind(&event.task_id)
         .bind(now()?)
-        .bind(serde_json::to_value(&event)?)
+        .bind(&payload)
         .execute(&mut *transaction)
         .await?
         .rows_affected() == 1;
         let receipt = if inserted {
             AgentEventReceipt::Recorded
         } else {
-            let saved: Value = query_scalar(
-                "SELECT payload FROM rua_history.agent_events WHERE api_group = $1 AND event_id = $2",
+            let matches: bool = query_scalar(
+                "SELECT payload = $3 FROM rua_history.agent_events WHERE api_group = $1 AND event_id = $2",
             )
             .bind(self.group.as_ref())
             .bind(&event.event_id)
+            .bind(&payload)
             .fetch_one(&mut *transaction)
             .await?;
-            if serde_json::from_value::<AgentHistoryEvent>(saved)? == event {
+            if matches {
                 AgentEventReceipt::AlreadyRecorded
             } else {
                 AgentEventReceipt::ConflictingId
