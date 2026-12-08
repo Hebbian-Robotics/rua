@@ -57,6 +57,7 @@ fn the_openapi_document_matches_the_routers() {
     let scratch = tempfile::tempdir().unwrap();
     let settings = WebSettings {
         local_cameras_only: true,
+        camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
         recordings_directory: scratch.path().join("recordings"),
         recording_archive: None,
         enable_recording: false,

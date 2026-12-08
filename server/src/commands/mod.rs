@@ -207,6 +207,7 @@ impl WebArguments {
 
         WebSettings {
             local_cameras_only: self.local_cameras_only,
+            camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
             recordings_directory: self.recordings_directory,
             recording_archive: None,
             enable_recording: !self.local_cameras_only && !self.no_recording,
@@ -261,6 +262,12 @@ pub(crate) struct ControllerArguments {
 pub(crate) enum CameraCommand {
     /// List local camera devices and their identifiers.
     Devices,
+    /// Publish a local camera to a RUA arm with scoped credentials.
+    #[command(disable_help_flag = true)]
+    Publish {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
     /// Publish a local camera with the `LiveKit` Cameras CLI.
     #[command(disable_help_flag = true)]
     Livekit {

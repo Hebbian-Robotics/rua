@@ -149,6 +149,20 @@ class CameraPublication4(BaseModel):
     state: Literal["reconnecting"] = "reconnecting"
 
 
+class CameraPublishRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    name: Annotated[
+        str,
+        Field(
+            description="A camera participant and recording-path name.",
+            pattern="^[a-z0-9_]{1,40}$",
+        ),
+    ]
+
+
 class CameraStatus1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

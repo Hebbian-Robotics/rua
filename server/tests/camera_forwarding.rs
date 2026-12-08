@@ -36,6 +36,8 @@ fn server(media_address: SocketAddr, disable_camera_forwarding: bool) -> HttpSer
                 address,
                 WebSettings {
                     local_cameras_only: true,
+                    camera_publish_issuer:
+                        hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
                     recordings_directory: std::env::temp_dir(),
                     recording_archive: None,
                     enable_recording: false,

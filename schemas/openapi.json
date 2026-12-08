@@ -824,6 +824,20 @@
           }
         ]
       },
+      "CameraPublishRequest": {
+        "description": "`POST /media/camera-publish-token`.",
+        "properties": {
+          "name": {
+            "description": "A camera participant and recording-path name.",
+            "pattern": "^[a-z0-9_]{1,40}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CameraStatus": {
         "description": "The current lifecycle of a configured camera.",
         "oneOf": [
@@ -9094,6 +9108,54 @@
         },
         "summary": "Watch-only LiveKit access to every camera in the room.",
         "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/media/camera-publish-token": {
+      "post": {
+        "operationId": "camera_publish_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CameraPublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoomAccess"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway.",
+        "x-sdk": true,
         "x-server": "server"
       }
     },

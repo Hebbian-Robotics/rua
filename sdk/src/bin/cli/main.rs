@@ -1,3 +1,4 @@
+mod camera_publish;
 mod commands;
 mod hosted;
 mod hosted_session;
@@ -51,6 +52,12 @@ async fn main() -> ExitCode {
     }
     if executable.as_deref().is_some_and(|name| name == "rua arms") {
         return hosted::run(arguments).await;
+    }
+    if executable
+        .as_deref()
+        .is_some_and(|name| name == "rua camera publish")
+    {
+        return camera_publish::run(arguments).await;
     }
     let command = Cli::command();
     let command = if executable.is_some_and(|name| name == "rua client") {

@@ -136,6 +136,7 @@ exec "$(dirname "$0")/media" "$@"
         media_executable: executable,
         recordings_directory: directory.join("recordings"),
         local_cameras_only: false,
+        camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
         enable_recording: true,
         media_address: None,
         disable_camera_forwarding: false,

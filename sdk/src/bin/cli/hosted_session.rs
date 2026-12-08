@@ -176,9 +176,13 @@ pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, St
         })?;
         return Ok((origin, token));
     }
-    let session = saved_bearer(requested_origin.as_ref())
+    resolve_saved_account(requested_origin.as_ref()).await
+}
+
+pub(super) async fn resolve_saved_account(required_origin: Option<&Url>) -> Result<(Url, String)> {
+    let session = saved_bearer(required_origin)
         .await?
-        .ok_or_else(|| Error::Connection("Run rua auth login to use this hosted RUA API".into()))?;
+        .ok_or_else(sign_in_required)?;
     Ok((session.origin, session.access_token))
 }
 

@@ -1,8 +1,8 @@
 use hebbian_contracts::{
-    CameraListing, ClientMessage, CommandAnswer, CommandCancellationRequest, CommandRecord,
-    CommandSubmissionRequest, CompilationOutcome, CompiledJob, ControllerPairingCode,
-    ControllerStatus, GroupCommandSubmissionRequest, Job, JobCameraHistory, JobRun,
-    LeaseAcquireRequest, LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest,
+    CameraListing, CameraPublishRequest, ClientMessage, CommandAnswer, CommandCancellationRequest,
+    CommandRecord, CommandSubmissionRequest, CompilationOutcome, CompiledJob,
+    ControllerPairingCode, ControllerStatus, GroupCommandSubmissionRequest, Job, JobCameraHistory,
+    JobRun, LeaseAcquireRequest, LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest,
     LeaseToken, LiveRun, MediaStatusReport, ObservationAnswer, ObservationRequest,
     OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
     PosePreviewBatchResponse, ReconnectRequest, RecordingStatus, Recordings, RobotState,
@@ -510,6 +510,15 @@ fn routes() -> Vec<Route> {
             None,
             Reply::Json(schema_of::<Vec<CameraListing>>),
             false,
+        ),
+        route(
+            "camera_publish_token",
+            "post",
+            "/media/camera-publish-token",
+            "Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway.",
+            Some(schema_of::<CameraPublishRequest>),
+            Reply::Json(schema_of::<RoomAccess>),
+            true,
         ),
         route(
             "phone_invite",

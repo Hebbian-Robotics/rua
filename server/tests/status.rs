@@ -74,6 +74,8 @@ fn check_status(
                 address,
                 WebSettings {
                     local_cameras_only: !capabilities.remote_cameras(),
+                    camera_publish_issuer:
+                        hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
                     recordings_directory: std::env::temp_dir(),
                     recording_archive: None,
                     enable_recording: false,

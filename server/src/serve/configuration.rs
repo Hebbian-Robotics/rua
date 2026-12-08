@@ -649,6 +649,8 @@ fn group_api_deployments(
                 .context("Missing validated API group")?;
             let room = new_room_name();
             let group_web = WebSettings {
+                camera_publish_issuer:
+                    hebbian_rua_server::web::CameraPublishIssuerPolicy::RequireGateway,
                 room: Some(room.clone()),
                 media_address: Some(media_config.media_address),
                 recordings_directory: isolated_directory(&recordings_root, &name)?,

@@ -288,6 +288,17 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
+    /** Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway. */
+    cameraPublishToken(
+      body: z.input<typeof schemas.cameraPublishRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/media/camera-publish-token`),
+        "POST",
+        (payload) => schemas.roomAccessSchema.parse(payload),
+        body,
+      );
+    },
     /** Create an invite from a loopback connection to stream a phone as camera `phone_<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address a phone can reach. */
     phoneInvite(body: z.input<typeof schemas.phoneInviteRequestSchema>) {
       return serverParsedJsonEffect(
