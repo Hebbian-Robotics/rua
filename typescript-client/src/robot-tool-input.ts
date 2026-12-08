@@ -1,6 +1,11 @@
 import { match } from "ts-pattern";
 import { z } from "zod";
-import { apiSchemas } from "./generated/api-schemas.js";
+import {
+  armCommandSchema,
+  clientMessageSchema,
+  posePreviewBatchRequestSchema,
+  posePreviewCandidateSchema,
+} from "./generated/api-schemas.js";
 import {
   armMotionCommands,
   armPowerCommands,
@@ -18,7 +23,7 @@ interface ToolInputContext {
   readonly revisions?: Readonly<Record<string, number>>;
 }
 
-type ClientMessage = z.infer<typeof apiSchemas.shape.ClientMessage>;
+type ClientMessage = z.infer<typeof clientMessageSchema>;
 type PreparedMessage =
   | Extract<ClientMessage, { kind: "command" | "move_arms" }>
   | (Extract<ClientMessage, { kind: "start_job" }> & { purpose: string });
@@ -33,7 +38,7 @@ type ParsedRobotToolCall =
       readonly call: RobotToolCall;
       readonly arm: string;
       readonly poses: readonly Omit<
-        z.infer<typeof apiSchemas.shape.PosePreviewCandidate>,
+        z.infer<typeof posePreviewCandidateSchema>,
         "id"
       >[];
     }
@@ -74,7 +79,7 @@ const runJobArguments = z
 const stopArguments = z.object({}).strict();
 
 function clientMessage(input: unknown) {
-  return apiSchemas.shape.ClientMessage.parse(input);
+  return clientMessageSchema.parse(input);
 }
 
 function commandMessageForArm(arm: string) {
@@ -191,7 +196,7 @@ export function parseRobotToolCall(
                         `Arm ${name} is not available in this job`,
                       );
                     const raw = argumentsObject.parse(rawAction);
-                    const action = apiSchemas.shape.ArmCommand.parse({
+                    const action = armCommandSchema.parse({
                       ...raw,
                       ...(Array.isArray(raw["waypoints"])
                         ? {
@@ -259,15 +264,17 @@ export function parseRobotToolCall(
           .parse(args["poses"]);
         if (Object.keys(args).some((key) => key !== "poses"))
           throw new Error("Unexpected preview arguments");
-        const request = apiSchemas.shape.PosePreviewBatchRequest.omit({
-          poses: true,
-        }).parse({ arm: context.arm });
+        const request = posePreviewBatchRequestSchema
+          .omit({
+            poses: true,
+          })
+          .parse({ arm: context.arm });
         return {
           kind: "preview",
           call,
           arm: request.arm,
           poses: poses.map((candidate) =>
-            apiSchemas.shape.PosePreviewCandidate.omit({ id: true }).parse({
+            posePreviewCandidateSchema.omit({ id: true }).parse({
               pose: addMovementOrientationKind(candidate.pose),
             }),
           ),

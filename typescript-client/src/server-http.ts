@@ -1,6 +1,11 @@
 import { Effect } from "effect";
 import type { z } from "zod";
-import { apiSchemas } from "./generated/api-schemas.js";
+import {
+  type cameraStatusSchema,
+  mediaStatusReportSchema,
+  type phoneInviteSchema,
+  type traceFileSchema,
+} from "./generated/api-schemas.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
 import { CameraUnavailableError, RuaHttpError } from "./server-errors.js";
 import {
@@ -15,8 +20,8 @@ export const DEFAULT_MEDIA_URL = "http://127.0.0.1:8781";
 
 const CAPTURED_AT_HEADER = "X-Captured-At-Unix-Ns";
 
-export type PhoneInvite = z.infer<typeof apiSchemas.shape.PhoneInvite>;
-export type TraceFile = z.infer<typeof apiSchemas.shape.TraceFile>;
+export type PhoneInvite = z.infer<typeof phoneInviteSchema>;
+export type TraceFile = z.infer<typeof traceFileSchema>;
 
 /** One JPEG frame and when it was captured. */
 export interface CameraJpeg {
@@ -26,7 +31,7 @@ export interface CameraJpeg {
 }
 
 function snapshotProblem(
-  camera: z.infer<typeof apiSchemas.shape.CameraStatus>,
+  camera: z.infer<typeof cameraStatusSchema>,
 ): string | null {
   switch (camera.state) {
     case "resolving":
@@ -69,7 +74,7 @@ export function createRuaHttpClient(
     return serverParsedJsonEffect(
       () => serverRouteUrl(serverUrl, "/media/status"),
       "GET",
-      apiSchemas.shape.MediaStatusReport.parse,
+      mediaStatusReportSchema.parse,
     ).pipe(
       Effect.map((status) => {
         const camera = status.cameras[name];

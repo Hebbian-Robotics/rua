@@ -1,7 +1,7 @@
 import {
-  apiSchemas,
   type RobotObservation,
   type RobotToolResult,
+  robotStateSchema,
 } from "hebbian-rua";
 import { type RunEnvironment, reportEvent } from "./environment.js";
 import type { Observation } from "./providers/types.js";
@@ -40,7 +40,7 @@ export function reuseBatchObservation(results: RobotToolResult[]): {
   const observation =
     observationIndex === undefined ? undefined : results[observationIndex];
   if (observation === undefined) return { results };
-  const parsed = apiSchemas.shape.RobotState.safeParse(observation.data);
+  const parsed = robotStateSchema.safeParse(observation.data);
   if (!parsed.success) return { results };
 
   return {

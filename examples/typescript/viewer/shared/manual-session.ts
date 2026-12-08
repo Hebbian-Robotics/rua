@@ -1,4 +1,10 @@
-import { apiSchemas } from "hebbian-rua";
+import {
+  jobRunSchema,
+  liveRunSchema,
+  previewPoseSchema,
+  robotCommandSchema,
+  robotStateSchema,
+} from "hebbian-rua";
 import { z } from "zod";
 
 const leaseId = z.uuid();
@@ -33,7 +39,7 @@ export const manualRequest = z.discriminatedUnion("kind", [
     leaseId,
     arm,
     operationId,
-    command: apiSchemas.shape.RobotCommand,
+    command: robotCommandSchema,
     demonstrationLabel,
   }),
   z.object({
@@ -59,7 +65,7 @@ export const manualRequest = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("preview"),
     arm,
-    pose: apiSchemas.shape.PreviewPose,
+    pose: previewPoseSchema,
   }),
 ]);
 export type ManualRequest = z.input<typeof manualRequest>;
@@ -69,11 +75,11 @@ export const viewerEvent = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("heartbeat") }),
   z.object({ kind: z.literal("connected"), connected: z.boolean() }),
   z.object({ kind: z.literal("leaseLost"), leaseId }),
-  z.object({ kind: z.literal("state"), state: apiSchemas.shape.RobotState }),
-  z.object({ kind: z.literal("run"), run: apiSchemas.shape.LiveRun }),
+  z.object({ kind: z.literal("state"), state: robotStateSchema }),
+  z.object({ kind: z.literal("run"), run: liveRunSchema }),
   z.object({
     kind: z.literal("sequence"),
-    sequence: apiSchemas.shape.JobRun.nullable(),
+    sequence: jobRunSchema.nullable(),
   }),
 ]);
 export type ViewerEvent = z.output<typeof viewerEvent>;

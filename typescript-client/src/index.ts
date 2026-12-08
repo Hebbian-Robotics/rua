@@ -1,4 +1,4 @@
-export { type ApiSchemas, apiSchemas } from "./generated/api-schemas.js";
+export * from "./generated/api-schemas.js";
 export {
   armMotionCommands,
   armPowerCommands,

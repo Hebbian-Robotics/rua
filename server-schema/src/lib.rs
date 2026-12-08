@@ -10,6 +10,7 @@ use hebbian_contracts::{
     SimPlantContract, StartJobRequest, StreamGoalUpdateRequest, TraceFile,
 };
 use schemars::generate::SchemaSettings;
+use schemars::transform::RemoveRefSiblings;
 use schemars::{JsonSchema, SchemaGenerator};
 use serde_json::{Map, Value, json};
 
@@ -717,7 +718,9 @@ fn response(reply: &Reply, generator: &mut SchemaGenerator) -> Value {
 #[must_use]
 pub fn openapi_json(server_version: &str) -> String {
     let settings = SchemaSettings::draft2020_12()
-        .with(|settings| settings.definitions_path = "/components/schemas".into());
+        .with(|settings| settings.definitions_path = "/components/schemas".into())
+        // CONSTRAINT: Kubb reads tagged reference fields through allOf.
+        .with_transform(RemoveRefSiblings::default());
     let mut generator = settings.clone().into_generator();
     let routes = routes();
     // WHY: Shared request and response components must still describe accepted inputs.

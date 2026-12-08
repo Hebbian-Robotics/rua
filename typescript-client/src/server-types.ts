@@ -3,14 +3,24 @@
 // nothing here restates a field.
 
 import type * as z from "zod";
-import { type ApiSchemas, apiSchemas } from "./generated/api-schemas.js";
+import type {
+  CommandOutcomeSchemaType,
+  CompiledJobSchemaType,
+  clientMessageSchema,
+  ExecutionTraceSchemaType,
+  JobContinuationSchemaType,
+  JobRunSchemaType,
+  LiveRunSchemaType,
+  RobotStateSchemaType,
+  ServerMessageSchemaType,
+} from "./generated/api-schemas.js";
 
 /** What the viewer sends: fields with defaults may be left out. */
-export type ClientMessage = z.input<typeof apiSchemas>["ClientMessage"];
-export type ServerMessage = ApiSchemas["ServerMessage"];
-export type RobotState = ApiSchemas["RobotState"];
+export type ClientMessage = z.input<typeof clientMessageSchema>;
+export type ServerMessage = ServerMessageSchemaType;
+export type RobotState = RobotStateSchemaType;
 export type ArmState = RobotState["arms"][number];
-export type LiveRun = ApiSchemas["LiveRun"];
+export type LiveRun = LiveRunSchemaType;
 export type Interlock = ArmState["interlocks"][number];
 
 export type RobotCommand = Extract<
@@ -25,10 +35,10 @@ export type PreviewPose = Extract<ClientMessage, { kind: "preview" }>["pose"];
 export type Job = Extract<ClientMessage, { kind: "start_job" }>["job"];
 export type JobStep = Job["steps"][number];
 export type ArmCommand = JobStep["arms"][string];
-export type CompiledJob = ApiSchemas["CompiledJob"];
-export type JobRun = ApiSchemas["JobRun"];
-export type JobContinuation = ApiSchemas["JobContinuation"];
-export type ExecutionTrace = ApiSchemas["ExecutionTrace"];
+export type CompiledJob = CompiledJobSchemaType;
+export type JobRun = JobRunSchemaType;
+export type JobContinuation = JobContinuationSchemaType;
+export type ExecutionTrace = ExecutionTraceSchemaType;
 export type PoseOrientation = NonNullable<PreviewPose["orientation"]>;
 
 export type CommandAnswer = Extract<
@@ -50,8 +60,6 @@ export type LeaseStatus = NonNullable<RobotState["lease"]>;
 export type LeaseHolder = LeaseStatus["holder"];
 export type OnInterruption = LeaseStatus["on_interruption"];
 
-export const serverMessageSchema = apiSchemas.shape.ServerMessage;
-
 /** The caller's W3C trace context, which parents a command's span on the server. */
 export type TraceContext = NonNullable<
   Extract<ClientMessage, { kind: "command" }>["trace_context"]
@@ -60,7 +68,7 @@ export type TraceContext = NonNullable<
 /** The public outcome of a terminal command, including an interrupted controller. */
 export function commandResult(record: CommandRecord | null | undefined):
   | {
-      outcome: ApiSchemas["CommandOutcome"];
+      outcome: CommandOutcomeSchemaType;
       finished_unix_nano: string;
       detail?: string | null;
     }

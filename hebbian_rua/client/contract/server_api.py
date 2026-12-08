@@ -532,72 +532,6 @@ class EffectiveMotionLimits(BaseModel):
     max_joint_speed: StrictFloat
 
 
-class State(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    active_command: Annotated[
-        str | None, Field(description="The command being carried out, when one is.")
-    ]
-    active_trip: Annotated[
-        str | None,
-        Field(
-            description="The protective check currently preventing new motion, if any."
-        ),
-    ]
-    commanded_positions: Annotated[
-        list[StrictFloat] | None,
-        Field(description="Joint setpoint successfully sent this cycle, if any."),
-    ]
-    cycle: Annotated[int, Field(ge=0)]
-    cycle_seconds: StrictFloat
-    efforts: Annotated[
-        list[StrictFloat],
-        Field(
-            description="Each arm joint's load, in percent of the servo's rated load."
-        ),
-    ]
-    fault: Annotated[
-        str | None,
-        Field(description="A fault the hardware reports this cycle, tripped or not."),
-    ]
-    gripper_angle: StrictFloat | None
-    hold_pose: Annotated[
-        list[StrictFloat] | None,
-        Field(
-            description="Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled."
-        ),
-    ]
-    mode: ArmMode
-    positions: list[StrictFloat]
-    recovery_issue: ArmRecoveryIssue | None
-    rest_pose: Annotated[
-        list[StrictFloat] | None,
-        Field(
-            description="Where the arm rested unpowered when it was enabled; shutdown returns there."
-        ),
-    ]
-    segment: Annotated[
-        str | None,
-        Field(description="The segment of the active motion being followed."),
-    ]
-    temperatures_celsius: Annotated[
-        list[StrictFloat],
-        Field(
-            description="The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows."
-        ),
-    ]
-    velocities: list[StrictFloat]
-    voltages_volts: Annotated[
-        list[StrictFloat],
-        Field(
-            description="The supply voltage each driven motor last reported, as the temperatures."
-        ),
-    ]
-    kind: Literal["state"] = "state"
-
-
 class Resync(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1908,6 +1842,14 @@ class CompilationTarget(BaseModel):
     supports_pose: bool
 
 
+class State(Sample):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["state"] = "state"
+
+
 class PreparationFailure(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2763,17 +2705,6 @@ class LeaseAcquireRequest(BaseModel):
     take: bool = False
 
 
-class LeaseGranted(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    lease_seconds: StrictFloat
-    lease_token: str
-    status: LeaseStatus
-    kind: Literal["granted"] = "granted"
-
-
 class LeaseHeld(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2894,19 +2825,6 @@ class RunSpansRequest(BaseModel):
         frozen=True,
     )
     spans: list[TraceSpan]
-
-
-class LeaseReply(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    answer: Annotated[
-        LeaseGranted | LeaseHeld,
-        Field(description="What a request about the lease answers."),
-    ]
-    kind: Literal["lease"] = "lease"
-    request_id: str | None
 
 
 class PreviewAnswerMessage(BaseModel):
@@ -3230,6 +3148,14 @@ class JobStep(BaseModel):
     arms: dict[str, JobRehome | JobJointStream | JobMove | JobGripper]
 
 
+class LeaseGranted(LeaseGrant):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["granted"] = "granted"
+
+
 class OperationCompletion(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3348,6 +3274,19 @@ class RobotState(BaseModel):
         SurfaceGuardConfig | None,
         Field(description="None when the profile turns the table guard off."),
     ]
+
+
+class LeaseReply(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    answer: Annotated[
+        LeaseGranted | LeaseHeld,
+        Field(description="What a request about the lease answers."),
+    ]
+    kind: Literal["lease"] = "lease"
+    request_id: str | None
 
 
 class CommandAnswerMessage(BaseModel):

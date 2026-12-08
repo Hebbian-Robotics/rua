@@ -5,7 +5,7 @@ import {
   type SyncedClip,
 } from "@hebbian/mcap-tools/playback-clock";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { apiSchemas } from "hebbian-rua";
+import { recordingsSchema } from "hebbian-rua";
 import {
   lazy,
   Suspense,
@@ -49,7 +49,7 @@ import "../../app/ui.css";
 import "../../app/workspace.css";
 import "./recordings.css";
 
-type Recordings = z.infer<typeof apiSchemas.shape.Recordings>;
+type Recordings = z.infer<typeof recordingsSchema>;
 type Recording = Recordings["recordings"][number];
 function recordingTitle(name: string): string {
   const match = /^(\d{13})-[a-f0-9]{32}$/.exec(name);
@@ -318,7 +318,7 @@ export function RecordingsApp() {
   const recordingsQuery = useQuery({
     queryKey: ["recordings"],
     queryFn: async () =>
-      apiSchemas.shape.Recordings.parse(await serverJson("/api/recordings")),
+      recordingsSchema.parse(await serverJson("/api/recordings")),
     retry: false,
   });
   const recordings = recordingsQuery.data ?? null;

@@ -2,7 +2,8 @@ import { Effect, Stream } from "effect";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 
-import { type ServerMessage, serverMessageSchema } from "./server-types.js";
+import { serverMessageSchema } from "./generated/api-schemas.js";
+import type { ServerMessage } from "./server-types.js";
 
 /** One decoded server-sent event. */
 export interface ServerEvent {
@@ -21,10 +22,9 @@ const serverMessagesByKind = new Map<
   string,
   (typeof serverMessageSchema.options)[number]
 >(
-  serverMessageSchema.options.map((schema) => [
-    schema.shape.kind.value,
-    schema,
-  ]),
+  serverMessageSchema.options.flatMap((schema) =>
+    schema.shape.kind.options.map((kind) => [kind, schema] as const),
+  ),
 );
 
 export type IncomingServerMessage =

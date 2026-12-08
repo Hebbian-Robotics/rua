@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { apiSchemas } from "hebbian-rua";
+import { phoneInviteSchema } from "hebbian-rua";
 import { useId, useState } from "react";
 import { Alert } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
@@ -32,7 +32,7 @@ export function PhoneCameraSetup() {
   );
   const inviteMutation = useMutation({
     mutationFn: async (cameraLabel: string) => {
-      const invite = apiSchemas.shape.PhoneInvite.parse(
+      const invite = phoneInviteSchema.parse(
         await serverJson("/api/media/phone-invites", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

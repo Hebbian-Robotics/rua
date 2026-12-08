@@ -12,7 +12,35 @@ import {
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { match, P } from "ts-pattern";
 import type { z } from "zod";
-import { apiSchemas } from "./generated/api-schemas.js";
+import {
+  type AgentHistoryEventSchemaType,
+  type AgentHistoryPageSchemaType,
+  type CompilationOutcomeSchemaType,
+  type CompiledJobSchemaType,
+  commandSubmissionRequestSchema,
+  compiledJobSchema,
+  continueJobRequestSchema,
+  type ExecutionTraceSchemaType,
+  groupCommandSubmissionRequestSchema,
+  type HistoryMatchesSchemaType,
+  historyQuerySchema,
+  type JobCameraHistorySchemaType,
+  type JobContinuationSchemaType,
+  type JobTraceContextSchemaType,
+  jobSchema,
+  leaseAcquireRequestSchema,
+  leaseRefusalSchema,
+  type ObservationAnswerSchemaType,
+  type ObservationRequestSchemaType,
+  type OperationStatusSchemaType,
+  type PosePreviewBatchResponseSchemaType,
+  posePreviewBatchRequestSchema,
+  type RobotDescriptionSchemaType,
+  runCompiledJobRequestSchema,
+  runSpansRequestSchema,
+  serverMessageSchema,
+  startJobRequestSchema,
+} from "./generated/api-schemas.js";
 import {
   armMotionCommands,
   armPowerCommands,
@@ -43,28 +71,26 @@ import {
   createServerTransport,
   serverRouteUrl,
 } from "./server-request.js";
-import {
-  type ClientMessage,
-  type CommandAnswer,
-  type Job,
-  type JobRun,
-  type LeaseAnswer,
-  type LeaseHolder,
-  type LeaseStatus,
-  type LiveRun,
-  type MoveArmsCommand,
-  type OnInterruption,
-  type PreviewAnswer,
-  type PreviewPose,
-  type RobotCommand,
-  type RobotState,
-  type ServerMessage,
-  serverMessageSchema,
-  type TraceContext,
+import type {
+  ClientMessage,
+  CommandAnswer,
+  Job,
+  JobRun,
+  LeaseAnswer,
+  LeaseHolder,
+  LeaseStatus,
+  LiveRun,
+  MoveArmsCommand,
+  OnInterruption,
+  PreviewAnswer,
+  PreviewPose,
+  RobotCommand,
+  RobotState,
+  ServerMessage,
+  TraceContext,
 } from "./server-types.js";
 
-type HistorySchemas = import("./generated/api-schemas.js").ApiSchemas;
-export type JobTraceContext = HistorySchemas["JobTraceContext"];
+export type JobTraceContext = JobTraceContextSchemaType;
 
 function jobTraceContext(
   explicit?: JobTraceContext,
@@ -220,7 +246,7 @@ export interface Lease {
     compilationId: string,
     purpose: string,
     expectedRevisions?: Record<string, number>,
-    continuation?: import("./generated/api-schemas.js").ApiSchemas["JobContinuation"],
+    continuation?: JobContinuationSchemaType,
   ): Promise<string>;
   /** Start an ordered job and return its server-bound handle. */
   startJobExecution(
@@ -248,19 +274,17 @@ export interface Lease {
     compilationId: string,
     purpose: string,
     expectedRevisions?: Record<string, number>,
-    continuation?: import("./generated/api-schemas.js").ApiSchemas["JobContinuation"],
+    continuation?: JobContinuationSchemaType,
     traceContext?: JobTraceContext,
   ): Promise<JobRunHandle>;
   /** Stop an arm only while this lease is current; throws `LeaseLostError` once it is not. */
   stopArm(arm: string): Promise<void>;
   waitForObservation(
-    selection: import("./generated/api-schemas.js").ApiSchemas["ObservationRequest"],
+    selection: ObservationRequestSchemaType,
     arm: string,
     timeoutMilliseconds: number,
     signal?: AbortSignal,
-  ): Promise<
-    import("./generated/api-schemas.js").ApiSchemas["ObservationAnswer"]
-  >;
+  ): Promise<ObservationAnswerSchemaType>;
   /** Report whether a camera the lease requires gives frames; a fresh frame clears its interlock. */
   reportCamera(camera: string, available: boolean): Promise<void>;
   /** Stop the recording only while this lease is current; does nothing once it is not. */
@@ -290,49 +314,27 @@ export interface RuaClient {
     options?: ArmCommandOptions,
   ): ReturnType<typeof armPowerCommands<Promise<CommandAnswer>>>;
   captureObservation(
-    selection: import("./generated/api-schemas.js").ApiSchemas["ObservationRequest"],
+    selection: ObservationRequestSchemaType,
     signal?: AbortSignal,
-  ): Promise<
-    import("./generated/api-schemas.js").ApiSchemas["ObservationAnswer"]
-  >;
-  getOperation(
-    operationId: string,
-  ): Promise<
-    import("./generated/api-schemas.js").ApiSchemas["OperationStatus"]
-  >;
+  ): Promise<ObservationAnswerSchemaType>;
+  getOperation(operationId: string): Promise<OperationStatusSchemaType>;
   preview(arm: string, pose: PreviewPose): Promise<PreviewAnswer>;
   previewPoses(
-    body: z.input<typeof apiSchemas.shape.PosePreviewBatchRequest>,
+    body: z.input<typeof posePreviewBatchRequestSchema>,
     signal?: AbortSignal,
-  ): Promise<
-    import("./generated/api-schemas.js").ApiSchemas["PosePreviewBatchResponse"]
-  >;
-  compileJob(
-    source: Job,
-  ): Promise<
-    import("./generated/api-schemas.js").ApiSchemas["CompilationOutcome"]
-  >;
+  ): Promise<PosePreviewBatchResponseSchemaType>;
+  compileJob(source: Job): Promise<CompilationOutcomeSchemaType>;
   importCompiledJob(
-    artifact: z.input<typeof apiSchemas.shape.CompiledJob>,
-  ): Promise<
-    import("./generated/api-schemas.js").ApiSchemas["CompilationOutcome"]
-  >;
-  inspectCompiledJob(
-    compilationId: string,
-  ): Promise<import("./generated/api-schemas.js").ApiSchemas["CompiledJob"]>;
+    artifact: z.input<typeof compiledJobSchema>,
+  ): Promise<CompilationOutcomeSchemaType>;
+  inspectCompiledJob(compilationId: string): Promise<CompiledJobSchemaType>;
   inspectRun(jobRunId: string): Promise<JobRun>;
-  describeRobot(): Promise<
-    import("./generated/api-schemas.js").ApiSchemas["RobotDescription"]
-  >;
-  inspectExecutionTrace(
-    runId: string,
-  ): Promise<import("./generated/api-schemas.js").ApiSchemas["ExecutionTrace"]>;
+  describeRobot(): Promise<RobotDescriptionSchemaType>;
+  inspectExecutionTrace(runId: string): Promise<ExecutionTraceSchemaType>;
   getJobCameraHistory?(
     executionId: string,
     signal?: AbortSignal,
-  ): Promise<
-    import("./generated/api-schemas.js").ApiSchemas["JobCameraHistory"] | null
-  >;
+  ): Promise<JobCameraHistorySchemaType | null>;
   /** Wait for a terminal result. Aborting or timing out ends the wait; cancel the job run to stop motion. */
   waitForJobRun(
     jobRunId: string,
@@ -373,16 +375,14 @@ export interface RuaClient {
   onRunRecord(listener: (record: RunRecord) => void): () => void;
   /** Report a model-loop event to the viewer's live run. */
   recordRunEvent(event: unknown): void;
-  recordAgentHistoryEvent(
-    event: HistorySchemas["AgentHistoryEvent"],
-  ): Promise<void>;
+  recordAgentHistoryEvent(event: AgentHistoryEventSchemaType): Promise<void>;
   readTaskHistoryEvents(
     taskId: string,
     after?: string,
-  ): Promise<HistorySchemas["AgentHistoryPage"]>;
+  ): Promise<AgentHistoryPageSchemaType>;
   searchHistory(
-    query: z.input<typeof apiSchemas.shape.HistoryQuery>,
-  ): Promise<HistorySchemas["HistoryMatches"]>;
+    query: z.input<typeof historyQuerySchema>,
+  ): Promise<HistoryMatchesSchemaType>;
   /** Report trace spans: running ones as they start, then finished. */
   recordRunSpans(
     spans: Extract<ClientMessage, { kind: "run_spans" }>["spans"],
@@ -871,7 +871,7 @@ export function createRuaClient(
     return runCommandSubmission(
       (identity, lease_token) =>
         api.submitCommandHttp(
-          apiSchemas.shape.CommandSubmissionRequest.parse({
+          commandSubmissionRequestSchema.parse({
             ...identity,
             lease_token,
             arm,
@@ -900,7 +900,7 @@ export function createRuaClient(
     return runCommandSubmission(
       (identity, lease_token) =>
         api.submitGroupCommandHttp(
-          apiSchemas.shape.GroupCommandSubmissionRequest.parse({
+          groupCommandSubmissionRequestSchema.parse({
             ...identity,
             command,
             lease_token,
@@ -1192,7 +1192,7 @@ export function createRuaClient(
         const acquisitionGeneration = lifecycle.generation;
         const instance = yield* api.getServerInstance();
         const body = yield* attempt(() =>
-          apiSchemas.shape.LeaseAcquireRequest.parse({
+          leaseAcquireRequestSchema.parse({
             request_id: newOperationId(),
             server_instance_id: instance.id,
             take: kind === "take_lease",
@@ -1214,8 +1214,7 @@ export function createRuaClient(
             if (!(error instanceof RuaHttpError && error.status === 409))
               return Effect.fail(error);
             return Effect.try({
-              try: () =>
-                apiSchemas.shape.LeaseRefusal.parse(JSON.parse(error.body)),
+              try: () => leaseRefusalSchema.parse(JSON.parse(error.body)),
               catch: () => error,
             }).pipe(
               Effect.flatMap((refusal) =>
@@ -1457,7 +1456,7 @@ export function createRuaClient(
             : {}),
         },
         (submission) =>
-          api.startJobHttp(apiSchemas.shape.StartJobRequest.parse(submission)),
+          api.startJobHttp(startJobRequestSchema.parse(submission)),
         options?.operationId,
       );
     });
@@ -1632,7 +1631,7 @@ export function createRuaClient(
             },
             (submission) =>
               api.runCompiledJobHttp(
-                apiSchemas.shape.RunCompiledJobRequest.parse(submission),
+                runCompiledJobRequestSchema.parse(submission),
               ),
           ),
         );
@@ -1664,9 +1663,7 @@ export function createRuaClient(
               capture_cameras: captureCameras ? [...captureCameras] : undefined,
             },
             (submission) =>
-              api.continueJobHttp(
-                apiSchemas.shape.ContinueJobRequest.parse(submission),
-              ),
+              api.continueJobHttp(continueJobRequestSchema.parse(submission)),
           ),
         );
       },
@@ -1722,7 +1719,7 @@ export function createRuaClient(
   }
 
   const previewPoses = (body: Parameters<RuaClient["previewPoses"]>[0]) =>
-    attempt(() => apiSchemas.shape.PosePreviewBatchRequest.parse(body)).pipe(
+    attempt(() => posePreviewBatchRequestSchema.parse(body)).pipe(
       Effect.flatMap(api.previewPoses),
     );
 
@@ -1793,14 +1790,14 @@ export function createRuaClient(
       ),
     compileJob: (source) =>
       runServerEffect(
-        attempt(() => apiSchemas.shape.Job.parse(source)).pipe(
+        attempt(() => jobSchema.parse(source)).pipe(
           Effect.flatMap(api.compileJob),
         ),
         requestSignal(),
       ),
     importCompiledJob: (artifact) =>
       runServerEffect(
-        attempt(() => apiSchemas.shape.CompiledJob.parse(artifact)).pipe(
+        attempt(() => compiledJobSchema.parse(artifact)).pipe(
           Effect.flatMap(api.importCompiledJob),
         ),
         requestSignal(),
@@ -1874,12 +1871,12 @@ export function createRuaClient(
       ),
     searchHistory: (query) =>
       runServerEffect(
-        api.searchHistory(apiSchemas.shape.HistoryQuery.parse(query)),
+        api.searchHistory(historyQuerySchema.parse(query)),
         requestSignal(),
       ),
     recordRunSpans(spans) {
       reportTelemetry(
-        attempt(() => apiSchemas.shape.RunSpansRequest.parse({ spans })).pipe(
+        attempt(() => runSpansRequestSchema.parse({ spans })).pipe(
           Effect.flatMap(api.recordRunSpansHttp),
         ),
       );

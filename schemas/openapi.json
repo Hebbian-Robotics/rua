@@ -572,7 +572,11 @@
             ]
           },
           "controller": {
-            "$ref": "#/components/schemas/ControllerKind",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ControllerKind"
+              }
+            ],
             "description": "Which controller turns commands into motion."
           },
           "fault": {
@@ -1065,7 +1069,11 @@
                 "type": "string"
               },
               "on_interruption": {
-                "$ref": "#/components/schemas/OnInterruption",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/OnInterruption"
+                  }
+                ],
                 "default": "wait_for_approval"
               },
               "request_id": {
@@ -1109,7 +1117,11 @@
                 "type": "string"
               },
               "on_interruption": {
-                "$ref": "#/components/schemas/OnInterruption",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/OnInterruption"
+                  }
+                ],
                 "default": "wait_for_approval"
               },
               "request_id": {
@@ -2195,7 +2207,11 @@
             "type": "string"
           },
           "remaining": {
-            "$ref": "#/components/schemas/Job",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Job"
+              }
+            ],
             "description": "Replacement steps and fresh revision fences. The server supplies the attempted prefix."
           },
           "request_id": {
@@ -2386,7 +2402,11 @@
         "description": "Controller to client.",
         "oneOf": [
           {
-            "$ref": "#/components/schemas/Sample",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Sample"
+              }
+            ],
             "properties": {
               "kind": {
                 "const": "state",
@@ -2938,7 +2958,11 @@
         "description": "One line from the controller: a sequenced log event or an unsequenced feedback frame.",
         "properties": {
           "emitted_unix_nano": {
-            "$ref": "#/components/schemas/UnixNanos",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UnixNanos"
+              }
+            ],
             "description": "When the controller's writer made the frame; a replayed log event keeps\nthe time it was first emitted."
           },
           "event": {
@@ -3954,7 +3978,11 @@
         "description": "What a request about the lease answers.",
         "oneOf": [
           {
-            "$ref": "#/components/schemas/LeaseGrant",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LeaseGrant"
+              }
+            ],
             "description": "The lease is yours.",
             "properties": {
               "kind": {
@@ -4123,7 +4151,11 @@
             "type": "string"
           },
           "on_interruption": {
-            "$ref": "#/components/schemas/OnInterruption",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OnInterruption"
+              }
+            ],
             "default": "wait_for_approval"
           },
           "required_cameras": {
@@ -6189,7 +6221,11 @@
             ]
           },
           "jaw_closing_axis": {
-            "$ref": "#/components/schemas/JawClosingAxis",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JawClosingAxis"
+              }
+            ],
             "description": "The tool-frame axis the jaws close along."
           },
           "joint_names": {
@@ -6927,7 +6963,11 @@
       "SpanStatus": {
         "properties": {
           "code": {
-            "$ref": "#/components/schemas/SpanStatusCode",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpanStatusCode"
+              }
+            ],
             "default": "STATUS_CODE_UNSET"
           },
           "message": {
@@ -7188,7 +7228,11 @@
             "$ref": "#/components/schemas/UnixNanos"
           },
           "status": {
-            "$ref": "#/components/schemas/SpanStatus",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpanStatus"
+              }
+            ],
             "default": {
               "code": "STATUS_CODE_UNSET",
               "message": null

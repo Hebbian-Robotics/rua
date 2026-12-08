@@ -1,4 +1,8 @@
-import { apiSchemas, type LiveRun } from "hebbian-rua";
+import {
+  knownRunEventSchema,
+  type LiveRun,
+  unixNanosSchema,
+} from "hebbian-rua";
 import * as z from "zod";
 import type { RecordingTimeline } from "./recording-timeline.js";
 
@@ -7,9 +11,9 @@ type RunUsage = NonNullable<LiveRun["usage"]>;
 
 const recordedEventSchema = z.object({
   event: z.intersection(
-    apiSchemas.shape.KnownRunEvent,
+    knownRunEventSchema,
     z.object({
-      timestamp_unix_ns: apiSchemas.shape.UnixNanos.optional(),
+      timestamp_unix_ns: unixNanosSchema.optional(),
     }),
   ),
 });
@@ -51,7 +55,7 @@ export function recordedRunTelemetry(timeline: RecordingTimeline) {
   for (const { timestamp, event } of updates) {
     switch (event.type) {
       case "run_started":
-        memory = { ...emptyMemory(), task: event.task };
+        memory = { ...emptyMemory(), task: event.task ?? null };
         break;
       case "plan_update":
         memory = { ...memory, plan: event.steps };

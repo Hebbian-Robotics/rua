@@ -1,5 +1,5 @@
 /** Readable model responses; server records retain their original SI values. */
-import { apiSchemas } from "./generated/api-schemas.js";
+import { commandRecordSchema } from "./generated/api-schemas.js";
 import {
   modelOutcomes,
   modelOutputUnits,
@@ -38,7 +38,7 @@ function modelCommandRecord(
   record: Record<string, unknown>,
 ): Record<string, unknown> {
   if (!("command_id" in record)) return record;
-  const parsed = apiSchemas.shape.CommandRecord.safeParse(record);
+  const parsed = commandRecordSchema.safeParse(record);
   if (!parsed.success) return record;
   const { command, phase, ...metadata } = parsed.data;
   const { kind, ...target } = command;

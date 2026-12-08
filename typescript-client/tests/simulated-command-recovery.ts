@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { apiSchemas, commandResult, createRuaClient } from "hebbian-rua";
+import {
+  commandResult,
+  compilationOutcomeSchema,
+  createRuaClient,
+} from "hebbian-rua";
 
 const [serverUrl, arm, operation] = process.argv.slice(2);
 assert.ok(serverUrl && arm);
@@ -33,7 +37,7 @@ try {
           body: JSON.stringify(source),
         });
         assert.ok(response.ok);
-        const compilation = apiSchemas.shape.CompilationOutcome.parse(
+        const compilation = compilationOutcomeSchema.parse(
           await response.json(),
         );
         assert.ok("artifact" in compilation);

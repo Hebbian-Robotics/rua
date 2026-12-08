@@ -309,6 +309,17 @@ The transforms return updated outputs in SI units. The renderer converts units
 once and returns text and images. For custom payload selection, the package also
 exports `conciseOutput`, `modelResponse` and `conciseResponse`.
 
+## Validate wire data
+
+Import the named Zod validator and its inferred type from `hebbian-rua`.
+For example, use `robotStateSchema.parse(payload)` to validate a state snapshot
+and `RobotStateSchemaType` for its parsed type. The SDK's `RobotState` type
+also describes parsed snapshots.
+
+When upgrading from the aggregate schema export, replace
+`apiSchemas.shape.RobotState` with `robotStateSchema` and
+`ApiSchemas["RobotState"]` with `RobotStateSchemaType`.
+
 ## Package builds
 
 The package exports compiled JavaScript and declarations from `dist/`.
