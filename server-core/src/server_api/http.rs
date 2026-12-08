@@ -1360,7 +1360,7 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
         if !visited_directories.insert(directory.clone()) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(directory) else {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -1370,9 +1370,12 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            if !metadata.is_file() || name.starts_with('.') {
+            if !metadata.is_file() {
                 continue;
             }
+            let Some(name) = visible_trace_name(&name) else {
+                continue;
+            };
             let modified_unix_seconds = metadata
                 .modified()
                 .ok()
@@ -1380,11 +1383,14 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
                 .map_or(0.0, |since| since.as_secs_f64());
             let path = entry.path();
             // WHY: The canonical path distinguishes arms and keeps IDs stable across restarts.
-            let id = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
+            let id = format!(
+                "{:x}",
+                Sha256::digest(directory.join(name).as_os_str().as_encoded_bytes())
+            );
             files.push((
                 TraceFile {
                     id,
-                    name,
+                    name: name.to_owned(),
                     size_bytes: metadata.len(),
                     modified_unix_seconds,
                 },
@@ -1399,6 +1405,19 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
             .total_cmp(&left.0.modified_unix_seconds)
     });
     files
+}
+
+fn visible_trace_name(name: &str) -> Option<&str> {
+    if let Some(hidden) = name.strip_prefix('.') {
+        let pending = hidden.strip_suffix(".partial")?;
+        let timestamp = pending
+            .strip_prefix("controller-")?
+            .strip_suffix("-trace.jsonl")?;
+        (!timestamp.is_empty() && timestamp.bytes().all(|byte| byte.is_ascii_digit()))
+            .then_some(pending)
+    } else {
+        Some(name)
+    }
 }
 
 async fn list_traces(State(server_state): State<Arc<ServerHttpState>>) -> Response {
@@ -1430,7 +1449,13 @@ async fn download_trace(
         return (StatusCode::NOT_FOUND, format!("No trace with ID {id}")).into_response();
     };
     let name = trace.name;
-    match tokio::fs::File::open(&path).await {
+    let opened = match tokio::fs::File::open(&path).await {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            tokio::fs::File::open(path.with_file_name(&name)).await
+        }
+        opened => opened,
+    };
+    match opened {
         Ok(file) => {
             let compressed = GzipEncoder::new(BufReader::new(file));
             (

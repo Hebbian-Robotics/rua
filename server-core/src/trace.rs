@@ -14,6 +14,7 @@ use serde::Serialize;
 
 const QUEUE_LENGTH: usize = 1024;
 const FLUSH_EVERY: u64 = 25;
+const RECORDS_PER_SEGMENT: u64 = 6_000;
 
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,77 +59,140 @@ pub(crate) struct TraceRecord {
 #[derive(Debug, Clone)]
 pub struct TraceSummary {
     pub path: PathBuf,
+    pub segments: Vec<PathBuf>,
     pub written: u64,
     pub dropped: u64,
     pub error: Option<String>,
 }
 
-pub(crate) struct TraceWriter {
-    sender: Option<SyncSender<TraceRecord>>,
-    // WHY: Recycle trace record buffers to avoid allocations in the control loop.
-    recycled: Receiver<TraceRecord>,
-    dropped: Arc<AtomicU64>,
-    writer: Option<JoinHandle<(u64, Option<String>)>>,
-    path: PathBuf,
+struct TraceSegment {
+    pending_path: PathBuf,
+    completed_path: PathBuf,
+    output: BufWriter<File>,
 }
 
-impl TraceWriter {
-    // INVARIANT: Do not start a run if its trace file cannot be created.
-    pub fn open(directory: &Path) -> anyhow::Result<Self> {
-        std::fs::create_dir_all(directory).with_context(|| {
-            format!("Cannot create the trace directory {}", directory.display())
-        })?;
+impl TraceSegment {
+    fn open(directory: &Path) -> anyhow::Result<Self> {
         let mut nanoseconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("The system clock is before 1970")?
             .as_nanos();
         // CONSTRAINT: The clock ticks in microseconds on some platforms, so controllers starting in the same
         // tick would otherwise collide on the name; take the next free one.
-        let (path, file) = loop {
-            let path = directory.join(format!("controller-{nanoseconds}-trace.jsonl"));
-            match File::create_new(&path) {
-                Ok(file) => break (path, file),
+        loop {
+            let name = format!("controller-{nanoseconds}-trace.jsonl");
+            let completed_path = directory.join(&name);
+            let pending_path = directory.join(format!(".{name}.partial"));
+            match File::create_new(&pending_path) {
+                Ok(file) => {
+                    // INVARIANT: Check the finished name after reserving the pending name.
+                    if !completed_path.try_exists()? {
+                        return Ok(Self {
+                            pending_path,
+                            completed_path,
+                            output: BufWriter::new(file),
+                        });
+                    }
+                    drop(file);
+                    std::fs::remove_file(&pending_path)?;
+                    nanoseconds += 1;
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     nanoseconds += 1;
                 }
                 Err(error) => {
                     return Err(error).with_context(|| {
-                        format!("Cannot create the trace file {}", path.display())
+                        format!("Cannot create the trace file {}", pending_path.display())
                     });
                 }
             }
-        };
+        }
+    }
+
+    fn publish(mut self) -> (PathBuf, Option<String>) {
+        let result = self.output.flush();
+        drop(self.output);
+        match result.and_then(|()| std::fs::rename(&self.pending_path, &self.completed_path)) {
+            Ok(()) => (self.completed_path, None),
+            Err(error) => (self.pending_path, Some(error.to_string())),
+        }
+    }
+}
+
+type TraceOutput = (Vec<PathBuf>, u64, Option<String>);
+
+pub(crate) struct TraceWriter {
+    sender: Option<SyncSender<TraceRecord>>,
+    // WHY: Recycle trace record buffers to avoid allocations in the control loop.
+    recycled: Receiver<TraceRecord>,
+    dropped: Arc<AtomicU64>,
+    writer: Option<JoinHandle<TraceOutput>>,
+}
+
+impl TraceWriter {
+    // INVARIANT: Do not start a run if its trace file cannot be created.
+    pub fn open(directory: &Path) -> anyhow::Result<Self> {
+        Self::open_with_segment_size(directory, RECORDS_PER_SEGMENT)
+    }
+
+    fn open_with_segment_size(directory: &Path, records_per_segment: u64) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(directory).with_context(|| {
+            format!("Cannot create the trace directory {}", directory.display())
+        })?;
+        let first_segment = TraceSegment::open(directory)?;
+        let directory = directory.to_owned();
         let (sender, queue) = sync_channel::<TraceRecord>(QUEUE_LENGTH);
         let (recycle, recycled) = sync_channel::<TraceRecord>(QUEUE_LENGTH);
         let writer = std::thread::spawn(move || {
-            let mut output = BufWriter::new(file);
+            let mut segment = Some(first_segment);
+            let mut segments = Vec::new();
             let mut written = 0_u64;
             for record in queue {
-                let result = serde_json::to_writer(&mut output, &record)
+                let mut current = match segment.take() {
+                    Some(segment) => segment,
+                    None => match TraceSegment::open(&directory) {
+                        Ok(next) => next,
+                        Err(error) => return (segments, written, Some(error.to_string())),
+                    },
+                };
+                let result = serde_json::to_writer(&mut current.output, &record)
                     .map_err(std::io::Error::from)
-                    .and_then(|()| output.write_all(b"\n"))
-                    .and_then(|()| {
-                        written += 1;
-                        if written.is_multiple_of(FLUSH_EVERY) {
-                            output.flush()
-                        } else {
-                            Ok(())
-                        }
-                    });
+                    .and_then(|()| current.output.write_all(b"\n"));
                 if let Err(error) = result {
-                    return (written, Some(error.to_string()));
+                    segments.push(current.pending_path);
+                    return (segments, written, Some(error.to_string()));
+                }
+                written += 1;
+                if written.is_multiple_of(records_per_segment) {
+                    let (path, error) = current.publish();
+                    segments.push(path);
+                    if error.is_some() {
+                        return (segments, written, error);
+                    }
+                } else {
+                    if written.is_multiple_of(FLUSH_EVERY)
+                        && let Err(error) = current.output.flush()
+                    {
+                        segments.push(current.pending_path);
+                        return (segments, written, Some(error.to_string()));
+                    }
+                    segment = Some(current);
                 }
                 // CONSTRAINT: A full return queue only costs the loop an allocation.
                 let _ = recycle.try_send(record);
             }
-            (written, output.flush().err().map(|error| error.to_string()))
+            let error = segment.and_then(|segment| {
+                let (path, error) = segment.publish();
+                segments.push(path);
+                error
+            });
+            (segments, written, error)
         });
         Ok(Self {
             sender: Some(sender),
             recycled,
             dropped: Arc::new(AtomicU64::new(0)),
             writer: Some(writer),
-            path,
         })
     }
 
@@ -149,13 +213,15 @@ impl TraceWriter {
     #[must_use]
     pub(crate) fn finish(mut self) -> TraceSummary {
         drop(self.sender.take());
-        let (written, error) = self.writer.take().map_or((0, None), |writer| {
-            writer
-                .join()
-                .unwrap_or_else(|_| (0, Some("The trace writer panicked".to_owned())))
-        });
+        let (segments, written, error) =
+            self.writer.take().map_or((Vec::new(), 0, None), |writer| {
+                writer.join().unwrap_or_else(|_| {
+                    (Vec::new(), 0, Some("The trace writer panicked".to_owned()))
+                })
+            });
         TraceSummary {
-            path: self.path.clone(),
+            path: segments.last().cloned().unwrap_or_default(),
+            segments,
             written,
             dropped: self.dropped.load(Ordering::Relaxed),
             error,
@@ -209,14 +275,64 @@ mod tests {
     }
 
     #[test]
+    fn a_running_writer_publishes_full_segments_and_flushes_the_final_segment() {
+        let directory = tempfile::tempdir().unwrap();
+        let writer = TraceWriter::open_with_segment_size(directory.path(), 2).unwrap();
+        for cycle in 0..3 {
+            writer.record(record(cycle));
+            writer
+                .recycled
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        }
+        let completed: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().unwrap() == "jsonl")
+            .collect();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&completed[0])
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+
+        let summary = writer.finish();
+        assert!(summary.error.is_none());
+        assert_eq!(summary.written, 3);
+        assert_eq!(
+            summary.segments,
+            [completed[0].clone(), summary.path.clone()]
+        );
+        assert_eq!(
+            std::fs::read_to_string(summary.path)
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn every_cycle_becomes_one_line_with_camel_case_field_names() {
         let directory = std::env::temp_dir().join(format!("trace-test-{}", std::process::id()));
         let writer = TraceWriter::open(&directory).unwrap();
+        let pending = std::fs::read_dir(&directory)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(pending.file_name().to_string_lossy().ends_with(".partial"));
         for cycle in 0..60 {
             writer.record(record(cycle));
         }
         let summary = writer.finish();
         assert_eq!((summary.written, summary.dropped), (60, 0));
+        assert!(summary.error.is_none());
+        assert_eq!(summary.path.extension().unwrap(), "jsonl");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
         let text = std::fs::read_to_string(&summary.path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 60);
@@ -262,7 +378,6 @@ mod tests {
             recycled,
             dropped: Arc::new(AtomicU64::new(0)),
             writer: None,
-            path: PathBuf::new(),
         };
         writer.record(record(10));
         let (finished, result) = sync_channel(1);
