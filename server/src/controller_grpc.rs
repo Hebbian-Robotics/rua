@@ -509,6 +509,62 @@ fn authenticated_request<T>(message: T, credential: &str) -> anyhow::Result<Requ
     Ok(request)
 }
 
+pub async fn upload_controller_trace(
+    endpoint: tonic::transport::Endpoint,
+    credential: &str,
+    arm: &str,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncReadExt as _;
+    use wire::trace_upload_frame::Message;
+
+    let mut file = tokio::fs::File::open(path).await?;
+    let size_bytes = file.metadata().await?.len();
+    anyhow::ensure!(
+        (1..=crate::controller_trace_upload::MAX_TRACE_BYTES).contains(&size_bytes),
+        "Controller trace size is outside the upload limit"
+    );
+    let mut client =
+        ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT)).await?;
+    let (sender, frames) = mpsc::channel(2);
+    let mut request = authenticated_request(ReceiverStream::new(frames), credential)?;
+    request.set_timeout(Duration::from_secs(50));
+    let send_frames = async move {
+        sender
+            .send(wire::TraceUploadFrame {
+                message: Some(Message::Header(wire::TraceUploadHeader {
+                    arm: arm.to_owned(),
+                    size_bytes,
+                })),
+            })
+            .await?;
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0; crate::controller_trace_upload::MAX_CHUNK_BYTES];
+        loop {
+            let count = file.read(&mut buffer).await?;
+            if count == 0 {
+                return Ok::<_, anyhow::Error>(format!("{:x}", digest.finalize()));
+            }
+            digest.update(&buffer[..count]);
+            sender
+                .send(wire::TraceUploadFrame {
+                    message: Some(Message::Chunk(buffer[..count].to_vec())),
+                })
+                .await?;
+        }
+    };
+    let (response, digest) = tokio::time::timeout(Duration::from_secs(50), async {
+        tokio::join!(client.upload_trace(request), send_frames)
+    })
+    .await?;
+    anyhow::ensure!(
+        response?.into_inner().sha256 == digest?,
+        "Controller trace receipt did not match the transmitted file"
+    );
+    Ok(())
+}
+
 pub async fn redeem_controller_pairing_code(
     endpoint: tonic::transport::Endpoint,
     code: uuid::Uuid,
@@ -675,7 +731,8 @@ mod tests {
         use wire::trace_upload_frame::Message;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
+        let address = listener.local_addr()?;
+        let endpoint = Endpoint::from_shared(format!("http://{address}"))?;
         let credential = uuid::Uuid::new_v4().to_string();
         let directory = tempfile::tempdir()?;
         let (ingress, _accepted) = ControllerIngress::new(
@@ -736,6 +793,17 @@ mod tests {
             assert_eq!(std::fs::read(path)?, bytes);
             assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
         }
+        let controller = tempfile::tempdir()?;
+        let trace = controller.path().join("controller-trace.jsonl");
+        std::fs::write(&trace, bytes)?;
+        upload_controller_trace(
+            Endpoint::from_shared(format!("http://{address}"))?,
+            &credential,
+            "arm",
+            &trace,
+        )
+        .await?;
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
         server.abort();
         Ok(())
     }

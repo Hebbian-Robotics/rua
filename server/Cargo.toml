@@ -42,7 +42,7 @@ signal-hook = { version = "0.4.6", default-features = false }
 server-access = { path = "../server-access" }
 tempfile = "3"
 subtle = "2.6"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "process", "fs", "io-util", "macros"] }
 
 h2 = "0.4"
 prost = "0.14"

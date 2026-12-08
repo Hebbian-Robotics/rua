@@ -16,6 +16,7 @@ struct RememberedController {
     credential: Uuid,
 }
 
+#[derive(Clone)]
 pub(crate) struct ControllerTarget {
     pub endpoint: Endpoint,
     pub credential: String,

@@ -8,8 +8,8 @@ use crate::controller_grpc::wire::{
     TraceUploadFrame, TraceUploadReceipt, trace_upload_frame::Message,
 };
 
-const MAX_TRACE_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_CHUNK_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_TRACE_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_CHUNK_BYTES: usize = 256 * 1024;
 
 pub(crate) async fn receive(
     mut stream: Streaming<TraceUploadFrame>,

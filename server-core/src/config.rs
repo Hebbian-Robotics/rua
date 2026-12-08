@@ -206,6 +206,10 @@ impl ControllerConfig {
         )
     }
 
+    pub fn set_trace_directory(&mut self, directory: String) {
+        self.input.trace_directory = directory;
+    }
+
     #[must_use]
     pub fn into_input(self) -> ControllerConfigInput {
         self.input

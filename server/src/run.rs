@@ -640,10 +640,47 @@ fn run_connected(
             });
         }
     });
+    let mut trace_directories = Vec::new();
+    let trace_shipping = if target.endpoint.uri().scheme_str() == Some("https") {
+        let arm_count = setups.len();
+        for setup in &mut *setups {
+            let directory = crate::controller_trace_shipping::spool(
+                target,
+                Path::new(&setup.config.trace_directory),
+                &setup.name,
+            );
+            setup
+                .config
+                .set_trace_directory(directory.to_string_lossy().into_owned());
+            trace_directories.push((
+                setup.name.clone(),
+                setup.config.arm_trace_directory(&setup.name, arm_count),
+            ));
+        }
+        Some(
+            runtime.spawn(crate::controller_trace_shipping::keep_shipping(
+                target.clone(),
+                trace_directories.clone(),
+            )),
+        )
+    } else {
+        None
+    };
     let reports = run_arms(setups, None, shutdown_requested);
     shutting_down.store(true, Ordering::Release);
     let _ = stop_socket.close();
     let _ = service.join();
+    if let Some(trace_shipping) = trace_shipping {
+        trace_shipping.abort();
+        runtime.block_on(async {
+            let _ = trace_shipping.await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                crate::controller_trace_shipping::ship_available(target, &trace_directories),
+            )
+            .await;
+        });
+    }
     Ok(reports)
 }
 
