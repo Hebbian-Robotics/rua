@@ -31,7 +31,7 @@
   "dependencies": {
     "@assistant-ui/react": "^0.15.38",
     "@base-ui/react": "^1.9.0",
-    "@hebbian/mcap-tools": "github:Hebbian-Robotics/mcap-tools#0f85b02b304afbac5a0f74b1eadce9e27694f939",
+    "@hebbian/mcap-tools": "github:Hebbian-Robotics/mcap-tools#0ff89d201b92917df55b58c8e1c0edbd38b6b7c7",
     "@hebbian/so101-model": "github:Hebbian-Robotics/so101#085102141021118480958f835227b46c9062af7f",
     "@hono/node-server": "2.1.11",
     "@mcap/core": "^2.4.0",
