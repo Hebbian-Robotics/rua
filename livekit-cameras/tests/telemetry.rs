@@ -137,6 +137,7 @@ exec "$(dirname "$0")/media" "$@"
         local_cameras_only: false,
         enable_recording: true,
         media_address: None,
+        disable_camera_forwarding: false,
         room: Some("scoped-test".into()),
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
         media_status: hebbian_rua_server::media_status::MediaStatus::default(),

@@ -180,6 +180,9 @@ pub(crate) struct WebArguments {
     /// Default: beside this executable, else on `PATH`, else `target/debug`.
     #[arg(long, env = "HEBBIAN_MEDIA")]
     media_executable: Option<PathBuf>,
+    /// Disable camera listings and live snapshots on the robot HTTP server.
+    #[arg(long)]
+    disable_camera_forwarding: bool,
     /// The `LiveKit` room every camera publishes to; a new one each start by default.
     #[arg(long, env = "HEBBIAN_LIVEKIT_ROOM")]
     room: Option<String>,
@@ -201,6 +204,7 @@ impl WebArguments {
             recordings_directory: self.recordings_directory,
             enable_recording: !self.local_cameras_only && !self.no_recording,
             media_address: None,
+            disable_camera_forwarding: self.disable_camera_forwarding,
             media_executable: crate::media::find_media(self.media_executable),
             room: self.room,
             phone_page_url: self.phone_page_url,

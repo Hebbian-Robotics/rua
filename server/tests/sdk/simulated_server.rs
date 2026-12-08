@@ -45,6 +45,7 @@ fn simulated_web_settings(media_address: Option<std::net::SocketAddr>) -> WebSet
         recordings_directory: std::env::temp_dir(),
         enable_recording: false,
         media_address,
+        disable_camera_forwarding: false,
         media_executable: "unused".into(),
         room: None,
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),

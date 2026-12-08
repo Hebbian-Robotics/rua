@@ -220,7 +220,10 @@ curl --fail http://127.0.0.1:8792/cameras/wrist --output wrist.jpg
 The server limits concurrent forwarded camera requests and returns `503` when
 the limit is reached or `504` when the media companion times out.
 
-Use `--media-address` to configure the media companion’s listening address.
+Pass `--disable-camera-forwarding` to the robot server to disable camera
+listings and live snapshots on its HTTP address, including camera frames in
+observations. Use `--media-address` to configure the media companion’s listening
+address.
 SDK clients use the robot server URL for cameras, observations, and job image history.
 
 ## RUA configuration

@@ -42,6 +42,7 @@ pub struct WebSettings {
     pub recordings_directory: PathBuf,
     pub enable_recording: bool,
     pub media_address: Option<SocketAddr>,
+    pub disable_camera_forwarding: bool,
     pub media_executable: PathBuf,
     pub room: Option<String>,
     pub phone_page_url: String,
@@ -272,11 +273,16 @@ pub fn mount_at_url(
         )
         .merge(crate::recording::router(manager.clone(), arms.clone()))
         .merge(recordings::router(recording_library));
-    let router = router.merge(crate::camera_proxy::observation_router(
-        arms.clone(),
-        proxy.clone(),
-    ));
-    let router = router.merge(crate::camera_proxy::router(proxy.clone()));
+    let router = if settings.disable_camera_forwarding {
+        router.merge(crate::camera_proxy::observation_router(arms.clone(), None))
+    } else {
+        router
+            .merge(crate::camera_proxy::observation_router(
+                arms.clone(),
+                proxy.clone(),
+            ))
+            .merge(crate::camera_proxy::router(proxy.clone()))
+    };
     (
         router,
         Mounted {

@@ -60,6 +60,7 @@ fn the_openapi_document_matches_the_routers() {
         recordings_directory: scratch.path().join("recordings"),
         enable_recording: false,
         media_address: None,
+        disable_camera_forwarding: false,
         media_executable: scratch.path().join("hebbian-rua-media"),
         room: None,
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),

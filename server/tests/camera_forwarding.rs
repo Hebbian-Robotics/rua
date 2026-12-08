@@ -22,7 +22,7 @@ use reqwest::{Client, StatusCode};
 use serde_json::json;
 use tokio::sync::Semaphore;
 
-fn server(media_address: SocketAddr) -> HttpServer {
+fn server(media_address: SocketAddr, disable_camera_forwarding: bool) -> HttpServer {
     let media_status = MediaStatus::default();
     media_status.set(MediaState::Running);
     HttpServer::start(
@@ -39,6 +39,7 @@ fn server(media_address: SocketAddr) -> HttpServer {
                     recordings_directory: std::env::temp_dir(),
                     enable_recording: false,
                     media_address: Some(media_address),
+                    disable_camera_forwarding,
                     media_executable: "unused".into(),
                     room: None,
                     phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
@@ -54,11 +55,33 @@ fn server(media_address: SocketAddr) -> HttpServer {
 }
 
 #[test]
+fn disabled_camera_routes_return_not_found() {
+    let media_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let robot_server = server(media_listener.local_addr().unwrap(), true);
+    let base_url = format!("http://{}", robot_server.local_address());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = Client::new();
+            for path in ["/cameras", "/cameras/wrist", "/media/local-cameras"] {
+                let response = client
+                    .get(format!("{base_url}{path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+            }
+        });
+}
+
+#[test]
 fn stalled_snapshots_shed_load_and_leave_control_responsive() {
     let media_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     media_listener.set_nonblocking(true).unwrap();
     let media_address = media_listener.local_addr().unwrap();
-    let forwarding = server(media_address);
+    let forwarding = server(media_address, false);
     let base = format!("http://{}", forwarding.local_address());
     let config = ControllerConfig::parse(include_str!(
         "../../server-core/tests/support/two_joint_config.json"
