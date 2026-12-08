@@ -16,7 +16,8 @@ corners must stay within the joint bounds.
 A coordinated step is admitted as a group. If any resource is refused, none of
 the step's commands are applied. The
 [control loop](../server-core/src/control_loop/mod.rs) checks live tracking and
-setpoints throughout execution.
+setpoints throughout execution. If any member’s setpoint write goes
+unconfirmed, the group stops and requires a new command.
 
 ## Geometry guards
 

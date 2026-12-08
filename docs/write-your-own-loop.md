@@ -285,6 +285,39 @@ methods remain available regardless of the model catalog. Model speeds use
 degrees per second and are clamped to the profile maximum; SDK server arguments
 use SI units.
 
+## Let a model query saved history
+
+Custom loops can register the experimental history tool alongside robot
+tools. Agents have successfully used history to inform a run, but model
+behavior varies in when they search and how they use the results. The tool
+queries live history through the connected server and needs no lease.
+
+The Python example below shows how to register and dispatch calls. See the
+[TypeScript](../typescript-client/README.md#optional-history-tool) and
+[Rust](../sdk/README.md#optional-history-tool) guides for equivalent examples.
+
+```python
+from hebbian_rua import HistoryTool, RobotToolCall
+
+history = HistoryTool(server)
+tool_specs = [*robot.tools, history.spec]
+
+
+async def execute_call(call: RobotToolCall):
+    if call.name == history.spec.name:
+        return await history.execute(call)
+    return await robot.execute_one(call, expected_revisions=observation.revisions)
+```
+
+If your loop dispatches calls in batches, route history calls to
+`history.execute` and pass the remaining calls to your existing robot dispatcher.
+For a repeated prompt such as “Lift the part clear of the tray”, the model can
+call `query_history` with `{"search": {"text": "part tray"}}`, compare the
+returned task descriptions with the prompt, and search again with
+`{"search": {"task_id": "…"}}`. A call with `{"run_id": "…"}` reads a job's
+trace, including its steps and outcome. Use fresh observations before making
+motion decisions based on saved runs.
+
 ## Host your application
 
 Run your loop where it can reach the server, with its own model credentials

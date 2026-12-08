@@ -40,6 +40,9 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
+    /// Discover and publish cameras on this machine.
+    #[command(subcommand)]
+    Camera(CameraCommand),
     /// Configure and calibrate an SO-101.
     #[command(disable_help_flag = true)]
     So101 {
@@ -252,4 +255,16 @@ pub(crate) struct ControllerArguments {
     #[arg(long)]
     /// Open each configured hardware backend instead of the no-physics stand-in.
     pub(crate) hardware: bool,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CameraCommand {
+    /// List local camera devices and their identifiers.
+    Devices,
+    /// Publish a local camera with the `LiveKit` Cameras CLI.
+    #[command(disable_help_flag = true)]
+    Livekit {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
 }

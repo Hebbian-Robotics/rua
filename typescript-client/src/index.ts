@@ -3,6 +3,7 @@ export {
   armMotionCommands,
   armPowerCommands,
 } from "./generated/arm-commands.js";
+export { createHistoryTool } from "./history-tool.js";
 export type {
   ModelContent,
   OutputFormatter,

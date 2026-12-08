@@ -10,8 +10,8 @@ use hebbian_rua::contracts::{
     TraceContext,
 };
 use hebbian_rua::{
-    CommandOptions, ConnectOptions, Error, LeaseRequest, RobotToolCall, RobotToolOutcome,
-    RobotTools, RuaClient, RunUpdate,
+    CommandOptions, ConnectOptions, Error, HistoryTool, LeaseRequest, RobotToolCall,
+    RobotToolOutcome, RobotTools, RuaClient, RunUpdate,
 };
 use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 use serde_json::json;
@@ -19,6 +19,75 @@ use serde_json::json;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 use super::simulated_server::{ARM, REST, SimulatedServer};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    let lease = within(client.acquire_lease(agent("save history"))).await??;
+    within(client.enable(ARM)).await??;
+    let execution = within(lease.start_job_execution(
+        Job {
+            steps: vec![JobStep::single(
+                ARM,
+                ArmCommand::Move {
+                    at_seconds: None,
+                    max_joint_speed: None,
+                    max_joint_acceleration: None,
+                    max_joint_jerk: None,
+                    goal: JobMoveGoal::Joints {
+                        joints: REST.to_vec(),
+                        max_joint_speed: None,
+                    },
+                    waypoints: Vec::new(),
+                    gripper_opening: None,
+                },
+            )],
+            expected_revisions: BTreeMap::new(),
+        },
+        Vec::new(),
+        "Inspect quartzneedle".into(),
+    ))
+    .await??;
+    let run = within(execution.wait()).await??;
+    lease.return_lease().await?;
+    let history = HistoryTool::new(client);
+    let definition = history.definition();
+    assert!(definition.parameters.get("$schema").is_none());
+    assert!(definition.parameters.get("$defs").is_none());
+    assert!(definition.parameters["properties"]["run_id"]["anyOf"].is_array());
+    let call = |arguments| RobotToolCall {
+        id: "lookup".into(),
+        name: definition.name.into(),
+        arguments,
+    };
+    let search = history
+        .execute(call(json!({"search": {"text": "quartzneedle"}})))
+        .await;
+    assert_eq!(search.data()["jobs"][0]["run_id"], run.id);
+    let trace = history.execute(call(json!({"run_id": run.id}))).await;
+    assert_eq!(trace.data()["run"]["phase"]["state"], "completed");
+    assert_eq!(
+        trace.data()["submission"]["purpose"],
+        "Inspect quartzneedle"
+    );
+    for arguments in [
+        json!({}),
+        json!({"search": {}, "run_id": run.id}),
+        json!({"run_id": ""}),
+    ] {
+        let invalid = history.execute(call(arguments)).await;
+        assert!(matches!(invalid.outcome, RobotToolOutcome::InvalidInput(_)));
+    }
+    let missing = history
+        .execute(call(json!({"run_id": "missing-run"})))
+        .await;
+    assert!(matches!(
+        missing.outcome,
+        RobotToolOutcome::Failed(Error::Http { status: 404, .. })
+    ));
+    Ok(())
+}
 
 struct ObstructedJawPlant {
     inner: NoPhysicsStandIn,

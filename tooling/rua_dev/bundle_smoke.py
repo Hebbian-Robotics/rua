@@ -177,6 +177,9 @@ def main() -> None:
     subprocess.run([command, "--version"], check=True)
     shared_data = Path(sysconfig.get_path("data")) / "share"
     check_so101_setup(command, shared_data)
+    subprocess.run(
+        [command, "camera", "livekit", "--help"], check=True, stdout=subprocess.DEVNULL
+    )
     shared_assets = shared_data / "hebbian-rua"
     asset_pin = tomllib.loads((shared_assets / "robots/so101/assets.toml").read_text())
     model_directory = shared_assets / "robots/so101/model"

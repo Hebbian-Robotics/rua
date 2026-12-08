@@ -84,6 +84,21 @@ For a per-arm file, omit the model-variant heading. Use hexadecimal vendor
 and product IDs followed by the USB serial. An explicit `--camera` flag takes
 precedence over these files.
 
+## Publish a camera from another computer
+
+With RUA installed on the computer connected to the camera, list its local
+devices and open the bundled publisher's help:
+
+```sh
+rua camera devices
+rua camera livekit --help
+```
+
+Set `LIVEKIT_URL` and `LIVEKIT_TOKEN` to the LiveKit server URL and a publishing token
+issued for that room. Then run `rua camera livekit --name wrist --device DEVICE`
+with the identifier returned by `rua camera devices`. Keep the publishing token
+private and prefer the environment variable over passing it on the command line.
+
 ## Watch a USB camera
 
 1. With LiveKit configured and the server running, get a viewer token on the

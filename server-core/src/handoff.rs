@@ -232,24 +232,178 @@ impl SingleArmRequest {
     }
 }
 
-impl GroupRequest {
-    pub(crate) fn apply(self, cores: BTreeMap<&str, &mut ArmCore>) {
-        match self {
-            Self::ActionStep {
-                actions,
-                trace_context,
-                now,
-                reply,
-            } => {
-                reply.send(admit_action_step(
-                    cores,
-                    actions,
-                    now,
-                    trace_context.as_ref(),
-                ));
+type GroupReply = CommandReply<Result<Vec<ArmRecord>, Rejection>>;
+
+struct ClearanceWork {
+    actions: Vec<PreparedArmAction>,
+    members: Vec<ClearanceMember>,
+    trace_context: Option<TraceContext>,
+    reply: GroupReply,
+}
+
+pub(crate) struct GroupClearanceWorker {
+    work: std::sync::mpsc::SyncSender<ClearanceWork>,
+    checked: Receiver<(ClearanceWork, Result<(), Rejection>)>,
+    pending_arms: Option<Vec<String>>,
+}
+
+impl GroupClearanceWorker {
+    pub(crate) fn new() -> Self {
+        let (work, queued) = std::sync::mpsc::sync_channel::<ClearanceWork>(1);
+        let (finished, checked) = channel();
+        std::thread::spawn(move || {
+            while let Ok(work) = queued.recv() {
+                let result = check_group_clearance(&work.members)
+                    .map_err(|error| invalid_step(format!("{error:#}")));
+                if finished.send((work, result)).is_err() {
+                    break;
+                }
             }
+        });
+        Self {
+            work,
+            checked,
+            pending_arms: None,
         }
     }
+
+    pub(crate) fn apply(&mut self, request: GroupRequest, mut cores: BTreeMap<&str, &mut ArmCore>) {
+        let GroupRequest::ActionStep {
+            actions,
+            trace_context,
+            now,
+            reply,
+        } = request;
+        if actions.len() <= 1 {
+            if let Some(action) = actions.first() {
+                self.invalidate(Some(action.arm()));
+            }
+            reply.send(admit_action_step(
+                cores,
+                actions,
+                now,
+                trace_context.as_ref(),
+                None,
+            ));
+            return;
+        }
+        if self.pending_arms.is_some() {
+            reply.send(Err(crate::arm::rejection(
+                RejectionReason::ArmBusy,
+                "Another grouped clearance check is pending",
+            )));
+            return;
+        }
+        let members = match prepare_action_step(&mut cores, actions.clone()).and_then(|actions| {
+            clearance_members(&actions).map_err(|error| invalid_step(format!("{error:#}")))
+        }) {
+            Ok(members) => members,
+            Err(error) => {
+                reply.send(Err(error));
+                return;
+            }
+        };
+        let pending_arms = actions
+            .iter()
+            .map(|action| action.arm().to_owned())
+            .collect();
+        match self.work.try_send(ClearanceWork {
+            actions,
+            members,
+            trace_context,
+            reply,
+        }) {
+            Ok(()) => self.pending_arms = Some(pending_arms),
+            Err(
+                std::sync::mpsc::TrySendError::Full(work)
+                | std::sync::mpsc::TrySendError::Disconnected(work),
+            ) => work.reply.send(Err(loop_not_running())),
+        }
+    }
+
+    pub(crate) fn pending_for(&self, arm: &str) -> bool {
+        self.pending_arms
+            .as_ref()
+            .is_some_and(|arms| arms.iter().any(|member| member == arm))
+    }
+
+    // INVARIANT: A later command can overtake a check on the worker.
+    pub(crate) fn invalidate(&mut self, arm: Option<&str>) {
+        if let Some(arms) = &mut self.pending_arms
+            && arm.is_none_or(|arm| arms.iter().any(|member| member == arm))
+        {
+            arms.clear();
+        }
+    }
+
+    pub(crate) fn finish<'a>(
+        &mut self,
+        cores: impl FnOnce() -> BTreeMap<&'a str, &'a mut ArmCore>,
+    ) {
+        let Ok((work, checked)) = self.checked.try_recv() else {
+            return;
+        };
+        self.commit(work, checked, cores);
+    }
+
+    fn commit<'a>(
+        &mut self,
+        work: ClearanceWork,
+        checked: Result<(), Rejection>,
+        cores: impl FnOnce() -> BTreeMap<&'a str, &'a mut ArmCore>,
+    ) {
+        let valid = self
+            .pending_arms
+            .take()
+            .is_some_and(|arms| !arms.is_empty());
+        let result = if valid {
+            checked.and_then(|()| {
+                admit_action_step(
+                    cores(),
+                    work.actions,
+                    Now::current(),
+                    work.trace_context.as_ref(),
+                    Some(&work.members),
+                )
+            })
+        } else {
+            Err(crate::arm::rejection(
+                RejectionReason::ArmBusy,
+                "Grouped admission was superseded",
+            ))
+        };
+        work.reply.send(result);
+    }
+}
+
+#[cfg(test)]
+fn admit_test_action_step(
+    mut cores: BTreeMap<&str, &mut ArmCore>,
+    actions: Vec<PreparedArmAction>,
+    now: Now,
+) -> Result<Vec<ArmRecord>, Rejection> {
+    let mut worker = GroupClearanceWorker::new();
+    let (reply, answer) = channel();
+    worker.apply(
+        GroupRequest::ActionStep {
+            actions,
+            trace_context: None,
+            now,
+            reply: CommandReply::Blocking(reply),
+        },
+        cores
+            .iter_mut()
+            .map(|(name, core)| (*name, &mut **core))
+            .collect(),
+    );
+    if worker.pending_arms.is_some() {
+        let (work, result) = worker
+            .checked
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        worker.commit(work, result, || cores);
+    }
+    answer.recv().unwrap()
 }
 
 #[cfg(test)]
@@ -260,14 +414,13 @@ pub(crate) fn admit_group(
     moves: Vec<ArmMove>,
     now: Now,
 ) -> Result<Vec<CommandRecord>, Rejection> {
-    admit_action_step(
+    admit_test_action_step(
         cores,
         moves
             .into_iter()
             .map(|part| PreparedArmAction::from_group_move(label, part))
             .collect(),
         now,
-        None,
     )
     .map(|records| records.into_iter().map(|record| record.record).collect())
 }
@@ -337,13 +490,14 @@ fn prepare_arm_action(
     })
 }
 
-fn check_group_clearance(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<()> {
-    use hebbian_robot_geometry::self_collision::CollisionWorkspace;
+struct ClearanceMember {
+    arm: String,
+    geometry: crate::self_collision::GroupCollisionArm,
+    start: Vec<f64>,
+    end: Vec<f64>,
+}
 
-    const INTER_ARM_PENETRATION_METERS: f64 = 0.003;
-    if actions.len() < 2 {
-        return Ok(());
-    }
+fn clearance_members(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<Vec<ClearanceMember>> {
     let mut members = Vec::with_capacity(actions.len());
     let mut moving_arms = 0;
     let mut moving_jaws = 0;
@@ -396,7 +550,12 @@ fn check_group_clearance(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<()
         }
         let initial = geometry.joints_with_gripper(initial, geometry.gripper_angle);
         let target = geometry.joints_with_gripper(target, target_jaw);
-        members.push((&action.arm, geometry, initial, target));
+        members.push(ClearanceMember {
+            arm: action.arm.clone(),
+            geometry: geometry.clone(),
+            start: initial,
+            end: target,
+        });
     }
     // ROBOT-SAFETY: A jaw advances independently from the grouped joint trajectory and
     // other jaws. Only sweep one independent motion at a time.
@@ -404,54 +563,62 @@ fn check_group_clearance(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<()
         moving_jaws == 0 || (moving_jaws == 1 && moving_arms == 0),
         "Use separate steps for grouped arm motion and each jaw movement"
     );
+    Ok(members)
+}
+
+fn check_group_clearance(members: &[ClearanceMember]) -> anyhow::Result<()> {
+    use hebbian_robot_geometry::self_collision::CollisionWorkspace;
+
+    const INTER_ARM_PENETRATION_METERS: f64 = 0.003;
     let start = members
         .iter()
-        .flat_map(|(_, _, start, _)| start.iter().copied())
+        .flat_map(|member| member.start.iter().copied())
         .collect::<Vec<_>>();
     let end = members
         .iter()
-        .flat_map(|(_, _, _, end)| end.iter().copied())
+        .flat_map(|member| member.end.iter().copied())
         .collect::<Vec<_>>();
     let mut joints = members
         .iter()
-        .map(|(_, _, start, _)| start.clone())
+        .map(|member| member.start.clone())
         .collect::<Vec<_>>();
     let mut workspace = CollisionWorkspace::default();
     for fraction in std::iter::once(0.0).chain(crate::robot::path_sample_fractions(&start, &end)) {
-        for ((_, _, start, end), arm_joints) in members.iter().zip(&mut joints) {
-            crate::robot::interpolate_path_sample(start, end, fraction, arm_joints);
+        for (member, arm_joints) in members.iter().zip(&mut joints) {
+            crate::robot::interpolate_path_sample(&member.start, &member.end, fraction, arm_joints);
         }
         let bodies = members
             .iter()
             .zip(&joints)
-            .map(|((_, geometry, _, _), joints)| geometry.body(joints))
+            .map(|(member, joints)| member.geometry.body(joints))
             .collect::<Vec<_>>();
         if let Some(hit) = workspace.scene_collision(&bodies, INTER_ARM_PENETRATION_METERS)? {
             let [first, second] = hit.bodies;
             let [first_link, second_link] = hit.links;
             anyhow::bail!(
                 "Grouped motion would exceed allowed penetration between {}:{first_link} and {}:{second_link}",
-                members[first].0,
-                members[second].0
+                members[first].arm,
+                members[second].arm
             );
         }
     }
     Ok(())
 }
 
-// INVARIANT: Validate every resource before admitting the entire step in one control-loop cycle.
-fn admit_action_step(
-    mut cores: BTreeMap<&str, &mut ArmCore>,
-    actions: Vec<PreparedArmAction>,
-    now: Now,
-    trace_context: Option<&TraceContext>,
-) -> Result<Vec<ArmRecord>, Rejection> {
-    let invalid = |detail: String| Rejection {
+fn invalid_step(detail: String) -> Rejection {
+    Rejection {
         reason: RejectionReason::InvalidTarget,
         detail,
-    };
+    }
+}
+
+// INVARIANT: Validate every resource before admitting the entire step in one control-loop cycle.
+fn prepare_action_step<'a>(
+    cores: &mut BTreeMap<&str, &'a mut ArmCore>,
+    actions: Vec<PreparedArmAction>,
+) -> Result<Vec<AdmittedArmAction<'a>>, Rejection> {
     if actions.is_empty() {
-        return Err(invalid("An action step needs at least one arm".into()));
+        return Err(invalid_step("An action step needs at least one arm".into()));
     }
     let mut names = actions
         .iter()
@@ -459,7 +626,7 @@ fn admit_action_step(
         .collect::<Vec<_>>();
     names.sort_unstable();
     if let Some([duplicate, _]) = names.windows(2).find(|pair| pair[0] == pair[1]) {
-        return Err(invalid(format!("Arm {duplicate} appears twice")));
+        return Err(invalid_step(format!("Arm {duplicate} appears twice")));
     }
     let scope = if actions.len() == 1 {
         MotionScope::Individual
@@ -471,7 +638,7 @@ fn admit_action_step(
         .map(|action| {
             let core = cores
                 .remove(action.arm())
-                .ok_or_else(|| invalid(format!("No arm {}", action.arm())))?;
+                .ok_or_else(|| invalid_step(format!("No arm {}", action.arm())))?;
             let arm = action.arm().to_owned();
             prepare_arm_action(core, action, scope).map_err(|refused| Rejection {
                 reason: refused.reason,
@@ -479,8 +646,24 @@ fn admit_action_step(
             })
         })
         .collect::<Result<Vec<_>, Rejection>>()?;
-    check_group_clearance(&actions).map_err(|error| invalid(format!("{error:#}")))?;
-    let group = matches!(scope, MotionScope::Grouped).then(|| GroupMembership {
+    Ok(actions)
+}
+
+fn admit_action_step(
+    mut cores: BTreeMap<&str, &mut ArmCore>,
+    actions: Vec<PreparedArmAction>,
+    now: Now,
+    trace_context: Option<&TraceContext>,
+    checked: Option<&[ClearanceMember]>,
+) -> Result<Vec<ArmRecord>, Rejection> {
+    let actions = prepare_action_step(&mut cores, actions)?;
+    let grouped = actions.len() > 1;
+    if grouped {
+        let members =
+            clearance_members(&actions).map_err(|error| invalid_step(format!("{error:#}")))?;
+        check_prepared_clearance(&members, checked)?;
+    }
+    let group = grouped.then(|| GroupMembership {
         id: crate::arm::new_identifier().into(),
         arms: actions
             .iter()
@@ -493,6 +676,36 @@ fn admit_action_step(
         action.commit(group.as_ref(), now, trace_context, &mut records);
     }
     Ok(records)
+}
+
+fn check_prepared_clearance(
+    members: &[ClearanceMember],
+    checked: Option<&[ClearanceMember]>,
+) -> Result<(), Rejection> {
+    if checked.is_some_and(|checked| {
+        checked.len() == members.len()
+            && checked.iter().zip(members).all(|(before, current)| {
+                before.arm == current.arm
+                    && before.geometry.base == current.geometry.base
+                    && Arc::ptr_eq(&before.geometry.guard, &current.geometry.guard)
+                    && before
+                        .start
+                        .iter()
+                        .map(|joint| joint.to_bits())
+                        .eq(current.start.iter().map(|joint| joint.to_bits()))
+                    && before
+                        .end
+                        .iter()
+                        .map(|joint| joint.to_bits())
+                        .eq(current.end.iter().map(|joint| joint.to_bits()))
+            })
+    }) {
+        Ok(())
+    } else {
+        Err(invalid_step(
+            "The grouped path changed during clearance preparation".into(),
+        ))
+    }
 }
 
 impl AdmittedArmAction<'_> {
@@ -934,7 +1147,7 @@ mod tests {
             .into_iter()
             .map(|movement| PreparedArmAction::from_group_move("crossing", movement))
             .collect();
-            let outcome = admit_action_step(cores, actions, Now::current(), None);
+            let outcome = admit_test_action_step(cores, actions, Now::current());
             if accepted {
                 let records = outcome.unwrap();
                 assert_eq!(records.len(), 2);
@@ -948,6 +1161,49 @@ mod tests {
             assert_eq!(left.next_job().is_some(), accepted);
             assert_eq!(right.next_job().is_some(), accepted);
         }
+    }
+
+    #[test]
+    fn grouped_admission_refuses_a_path_when_the_checked_jaw_pose_changes() {
+        let guard = so101_collision_guard();
+        let mut left = so101_group_arm(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_group_arm(guard, -1.0, 0.5, 0.0);
+        let actions = [
+            so101_group_move("left", 1.0, 0.5, 0.8),
+            so101_group_move("right", -1.0, 0.5, 0.8),
+        ]
+        .into_iter()
+        .map(|movement| PreparedArmAction::from_group_move("together", movement))
+        .collect();
+        let (reply, answer) = channel();
+        let mut worker = GroupClearanceWorker::new();
+        worker.apply(
+            GroupRequest::ActionStep {
+                actions,
+                trace_context: None,
+                now: Now::current(),
+                reply: CommandReply::Blocking(reply),
+            },
+            BTreeMap::from([("left", &mut left), ("right", &mut right)]),
+        );
+        let (work, result) = worker
+            .checked
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(result.is_ok());
+        right.group_collision.as_mut().unwrap().gripper_angle = Some(0.2);
+        worker.commit(work, result, || {
+            BTreeMap::from([("left", &mut left), ("right", &mut right)])
+        });
+        assert!(
+            answer
+                .recv()
+                .unwrap()
+                .unwrap_err()
+                .detail
+                .contains("changed during clearance preparation")
+        );
+        assert!(left.next_job().is_none() && right.next_job().is_none());
     }
 
     #[test]
@@ -984,7 +1240,7 @@ mod tests {
             let movement = so101_group_move("left", 1.0, 0.5, 0.8);
             let left_action = PreparedArmAction::from_group_move("move_to_joints", movement);
             let error =
-                admit_action_step(cores, vec![left_action, right_action], Now::current(), None)
+                admit_test_action_step(cores, vec![left_action, right_action], Now::current())
                     .unwrap_err();
             assert!(error.detail.contains(reason), "{error:?}");
             assert!(left.next_job().is_none());

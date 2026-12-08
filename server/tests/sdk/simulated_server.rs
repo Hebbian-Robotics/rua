@@ -128,6 +128,9 @@ impl SimulatedServer {
             .map(|server| (server, mounted))
         })
         .await??;
+        server
+            .scope()
+            .attach_job_history(&directory.join("history.sqlite3"), || None)?;
         let handles = links
             .iter()
             .map(|(name, _, link, _)| (name.clone(), link.handle()))

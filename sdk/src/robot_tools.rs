@@ -55,7 +55,7 @@ pub struct RobotToolResult {
 }
 
 impl RobotToolResult {
-    fn new(call_id: String, outcome: RobotToolOutcome) -> Self {
+    pub(crate) fn new(call_id: String, outcome: RobotToolOutcome) -> Self {
         Self {
             call_id,
             outcome,
