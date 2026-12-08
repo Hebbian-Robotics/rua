@@ -29,6 +29,7 @@ async fn completed_recording_can_be_replayed_off_box_within_its_scope()
         left_archive.upload("incomplete", &incomplete).await,
         Err(Error::IncompleteArchive)
     ));
+    assert!(left_archive.recordings().await?.is_empty());
     left_archive.upload("take", &recording).await?;
     std::fs::remove_file(recording)?;
     let request = || {
