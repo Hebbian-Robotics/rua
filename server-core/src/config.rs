@@ -136,6 +136,11 @@ impl TryFrom<ControllerConfigInput> for ControllerConfig {
                 "Stream goal timeout",
             )?,
         };
+        #[cfg(not(feature = "host"))]
+        anyhow::ensure!(
+            input.guard.is_none(),
+            "The independent safety guard is unavailable in this build"
+        );
         #[cfg(feature = "host")]
         let guard_timing = input
             .guard
@@ -448,6 +453,23 @@ mod tests {
                     .contains("Guard heartbeat timeout")
             );
         }
+    }
+
+    #[cfg(not(feature = "host"))]
+    #[test]
+    fn controller_only_build_rejects_a_configured_independent_guard() {
+        let mut input: ControllerConfigInput = serde_json::from_str(TEST_CONFIG).unwrap();
+        input.guard = Some(GuardConfig {
+            heartbeat_timeout_seconds: 0.2,
+            poll_seconds: 0.05,
+            hold_limit_seconds: 30.0,
+        });
+        let error = ControllerConfig::try_from(input).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("The independent safety guard is unavailable in this build")
+        );
     }
 
     #[test]
