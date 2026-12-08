@@ -3405,6 +3405,7 @@
             "type": "object"
           },
           "steps": {
+            "description": "The compiler accepts at most 1024 steps.",
             "items": {
               "$ref": "#/components/schemas/JobStep"
             },

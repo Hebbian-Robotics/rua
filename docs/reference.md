@@ -92,7 +92,8 @@ snapshot check. For a server on another address, pass `--server URL`.
 The LiveKit check briefly joins the room without publishing or subscribing to
 tracks. It reports whether video is published, the room is waiting for cameras,
 or the join failed. With LiveKit off, local server and camera checks still
-run. A failed check returns a nonzero exit status.
+run. A failed check returns a nonzero exit status. Add
+`--require-livekit-video` when setup or automation requires published video.
 
 A JPEG snapshot may include `X-Captured-At-Unix-Ns`, the frame's capture time
 as Unix nanoseconds. The hosted gateway forwards this header when present.

@@ -158,7 +158,7 @@ post `{"supported": true}` to `/controllers/{group}/reconnect`.
 
 ## Adding an arm backend
 
-Start with the [robot integration layout](../CONTRIBUTING.md#robot-integrations).
+Start with the [robot integration layout](../robots/README.md#adding-a-model).
 Register the backend in [`controller_backend.rs`](../server/src/controller_backend.rs).
 The registry owns backend-specific validation, and startup validates each arm
 before opening a device.

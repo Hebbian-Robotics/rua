@@ -53,7 +53,7 @@ reports what happened for the model’s next turn.
 - [Server reference](reference.md): commands, settings and operating behavior.
 - [Standalone SO-101 setup package](https://github.com/Hebbian-Robotics/so101/tree/main/setup): calibration
   engine, browser UI, native setup format and its RUA adapter boundary.
-- [Control invariants](control-invariants.md): motion admission, geometry guards and failure handling.
+- [Runtime invariants](control-invariants.md): motion admission, geometry guards and failure handling.
 - [Contributing](../CONTRIBUTING.md): contributor workflow, validation and style.
 - [Development reference](development.md) covers test selection, setup and generated contracts.
 - [Release preparation](releasing.md): distribution and checks before publishing.

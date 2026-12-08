@@ -1,4 +1,4 @@
-# Control invariants and failure responses
+# Runtime invariants and failure responses
 
 The controller checks a plan's structure, admits it against the current arm
 state, and checks live feedback during execution. See the
@@ -65,3 +65,11 @@ See the [runner](../server-core/src/control_loop/runner.rs),
 [independent guard](../server-core/src/guard.rs) for the exact conditions and
 actions. Tests in the [control loop module](../server-core/src/control_loop/)
 cover failure handling at the plant boundary.
+
+## Simulation and replay
+
+[Simulation](simulation.md) runs the server against a simulated plant so
+commands and feedback exercise the control path. [Policy replay](../server/src/tools.rs)
+feeds recorded observations and targets into the ONNX policy and reports its
+actions and joint targets. [Recording playback](recording.md#export-and-playback)
+lets you inspect captured telemetry and video.

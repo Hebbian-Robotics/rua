@@ -3334,7 +3334,9 @@ class Job(BaseModel):
             description="Revisions fence every participating arm throughout the job."
         ),
     ] = {}
-    steps: list[JobStep]
+    steps: Annotated[
+        list[JobStep], Field(description="The compiler accepts at most 1024 steps.")
+    ]
 
 
 class JobRun(BaseModel):

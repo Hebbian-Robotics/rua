@@ -3,13 +3,13 @@ import platform
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Generator
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from rua_dev.licenses.rust import collect_rust_licenses
 from rua_dev.licenses.webrtc import collect_webrtc_license
-from rua_dev.robot_assets import prepare_robot_assets
+from rua_dev.robot_assets import asset_path, prepare_robot_model
 from rua_dev.so101_cli import stage_so101_cli
 from rua_dev.versions import check_release_versions
 
@@ -20,18 +20,27 @@ def maturin_build_command(requirement: str) -> list[str]:
     return ["uvx", "--from", requirement, "maturin", "build"]
 
 
-def tracked_assets(repository: Path) -> list[Path]:
+def tracked_robot_assets(repository: Path) -> list[Path]:
     result = subprocess.run(
         ["git", "ls-files", "-z", "--", "robots", ":(exclude,glob)robots/*/local/**"],
         cwd=repository,
         capture_output=True,
         check=True,
     )
-    return [
+    assets = (
         Path(os.fsdecode(filename))
         for filename in result.stdout.split(b"\0")
         if filename
+    )
+    return [
+        asset
+        for asset in assets
+        if asset.suffix.lower() not in {".onnx", ".pt", ".pth", ".safetensors"}
     ]
+
+
+def robot_model_manifests(assets: Iterable[Path]) -> Iterator[Path]:
+    return (asset for asset in assets if asset.match("robots/*/assets.toml"))
 
 
 def host_target() -> str:
@@ -67,19 +76,24 @@ def stage_server_assets(
 
 
 def stage_robot_assets(repository_directory: Path, asset_directory: Path) -> None:
-    robot_assets = prepare_robot_assets(repository_directory)
+    tracked_assets = tracked_robot_assets(repository_directory)
+    tracked_sources = [
+        (asset, asset_path(repository_directory, asset.as_posix()))
+        for asset in tracked_assets
+    ]
+    robot_assets = tuple(
+        source
+        for manifest in robot_model_manifests(tracked_assets)
+        for source in prepare_robot_model(
+            repository_directory / manifest,
+            repository_directory / ".cache" / manifest.parent.name,
+        )
+    )
     (asset_directory / "robots").mkdir(parents=True, exist_ok=True)
-    for asset in tracked_assets(repository_directory):
-        if asset.suffix in {
-            ".onnx",
-            ".pt",
-            ".pth",
-            ".safetensors",
-        }:
-            continue
+    for asset, source in tracked_sources:
         destination = asset_directory / asset
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(repository_directory / asset, destination)
+        shutil.copy2(source, destination)
     for source in robot_assets:
         destination = asset_directory / source.relative_to(repository_directory)
         destination.parent.mkdir(parents=True, exist_ok=True)

@@ -19,9 +19,8 @@ when adopting a new SO-101 release.
 Choose a new version across all three registries. Update the release package
 manifests, the contracts dependency version in `sdk/Cargo.toml`, and the
 lockfiles. Update documentation for changed behaviour in the same change.
-Run the version check with the planned tag, substituting the
-version you are preparing, for example
-`uv run --locked rua-dev check-release-versions --tag v0.1.8`. Regenerate and
+Run `uv run --locked rua-dev check-release-versions --tag "$release_tag"`
+with the planned tag. Regenerate and
 verify affected contracts with `uv run --locked rua-dev contracts --check` after
 committing the generated files.
 
@@ -82,13 +81,13 @@ that are already live.
 After publishing, install the exact release from each registry in a clean
 project and verify the SDK imports, server startup, and a simulator connection.
 
-Every example installs the published packages, so their pins can only move
-after publication. Once PyPI and npm serve the new version, the workflow opens a
-pull request that pins the Python and TypeScript examples to it and refreshes
-their lockfiles. Pull requests opened by the workflow token do not start
-checks, so close and reopen it to run them, then merge it after they pass. Keep release-age exemptions
-limited to the RUA SDK so the usual delay still applies to third-party
-dependencies.
+The [Publish workflow](../.github/workflows/publish.yml) opens a pull request
+to update the Python example pins and lockfiles after the wheel is available on
+PyPI. The Python validation lane checks that both example pins agree.
+The TypeScript examples use the checkout's [workspace SDK](../pnpm-workspace.yaml).
+Pull requests opened by the workflow token do not start
+checks, so close and reopen the pull request to run them, then merge it after
+they pass.
 
 After merging the pin update, point the [example checkout instructions](getting-started.md#check-out-the-examples)
 to that commit and update the quickstarts to use the same published version.

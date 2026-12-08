@@ -21,19 +21,12 @@ motion, and keep the physical power cutoff accessible.
 
 ## Prepare a matching release
 
-Check that `git`, `uv`, and `uvx` are available. Install missing prerequisites
-using their official instructions. Use a complete RUA checkout for the viewer
-and examples. If there is already a checkout, verify its remote and preserve its
-changes; use a separate checkout if switching versions would affect work. If
-not, clone `https://github.com/Hebbian-Robotics/rua.git`.
-
-Use the example commit and published server version listed under **Check out
-the examples** in `docs/getting-started.md` on the default branch. Check out
-that commit in a clean checkout and set `rua_version` to the documented package
-version. Verify the wheel with `uvx --from "hebbian-rua==$rua_version" rua serve --help`. If the
-commit or wheel is unavailable, use a published wheel and a checkout whose
-example manifests and lockfiles pin that version. Use the same wheel version
-for server and CLI commands.
+Use the prerequisites and release pair under **Check out the examples** in
+`docs/getting-started.md`. Verify an existing checkout's remote and use a
+separate checkout when switching revisions would disturb existing work. Verify
+that the documented wheel is available. If a pin is unavailable, choose a
+published wheel and a checkout whose examples pin the same release. Use that
+version for both the server and CLI.
 
 ## Find the arm configuration
 
@@ -69,37 +62,26 @@ entries and USB failures before proceeding.
 
 ## Prepare and start the server
 
-Ask which camera and recording features the user wants. For LiveKit, follow
-`docs/cameras.md`: install the LiveKit CLI and have the user authenticate or
-provide the documented environment variables privately. Use the user's chosen
-project. If LiveKit is unavailable or not wanted, explain the local camera
-fallback and its limitations, including unavailable remote phone cameras and
-recording. Install and verify FFmpeg when recording is wanted; otherwise use
-the documented recording option for the selected release.
+Follow `docs/cameras.md` and `docs/recording.md` for the user's chosen features.
+For LiveKit, use the user's project and ask them to authenticate or provide
+credentials privately. Report which features are available with local cameras
+if LiveKit is unavailable. Install and verify FFmpeg if recording is wanted.
 
-For the viewer, check Node.js and pnpm against `.nvmrc` and the `packageManager`
-field, then run `pnpm install --frozen-lockfile` and `pnpm build` in the matching
-checkout. For the coding-agent path, verify
-`uvx --from "hebbian-rua==$rua_version" hebbian-rua --help` and use the
-checkout's `.agents/skills/rua-cli/SKILL.md` for operation.
-
-Start `uvx --from "hebbian-rua==$rua_version" rua serve` from the checkout root,
-adding `--so101-config-directory "$arm_config_directory"` for the verified
-shared registry or the appropriate option for a custom registry. Use the camera
-and recording options from the matching release's guides. Keep the server
-running. If the wrist camera is not detected, inspect
-`uvx --from "hebbian-rua==$rua_version" rua camera-devices` and configure the
-reported device as documented.
+Build and start the selected viewer or CLI path from the matching checkout.
+Start the server with the verified shared or local registry and the camera and
+recording options from the release guides. Leave it running. If the wrist
+camera is missing, inspect the devices with `rua camera-devices` and follow
+the camera guide.
 
 ## Verify and hand off
 
 Run `uvx --from "hebbian-rua==$rua_version" rua status --camera wrist`, using
 the configured camera name if different. Allow for startup and retry briefly.
-Check that the server responds, arm feedback is fresh, and the camera returns
-a frame. When LiveKit is configured, also verify it reports connected and video
-published; a successful exit alone does not establish publication. Diagnose
-and rerun failed checks. Report unavailable features separately when using the
-local fallback. Fresh feedback does not verify calibration or clearance.
+When LiveKit video is required, use `--require-livekit-video` if the selected
+release lists it in `rua status --help`. For earlier releases, check that the
+status reports published video. Diagnose and rerun failed checks. Report
+unavailable features when using the local fallback. Verify calibration and
+physical clearance during the operator handoff.
 
 Give the user runnable commands for their chosen path. For the viewer, run
 `pnpm start:viewer` from the checkout and open
@@ -108,7 +90,7 @@ and enter any API key locally. Point to the matching getting-started guide for
 checking the physical arm against the 3D model and enabling Agent mode. Suggest
 “Describe what you can observe. Keep the arm and gripper still.” as the first
 task, and explain that the agent can still command motion and needs supervision.
-For the CLI, point to the bundled CLI skill and the same serverary first task.
+For the CLI, point to the bundled CLI skill and the same stationary first task.
 
 Show where to inspect activity, how to record and replay if configured, and how
 to add a phone camera if LiveKit is available. Point to the examples and
