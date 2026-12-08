@@ -1,4 +1,4 @@
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use hebbian_contracts::{ArmState, RobotState, RoomAccess, SnapshotName};
@@ -210,7 +210,7 @@ async fn check_livekit(client: &Client, server: &Url) -> Result<LiveKitStatus> {
 }
 
 async fn probe_room(access: &RoomAccess) -> Result<bool> {
-    let executable = crate::media::find_media(std::env::var_os("HEBBIAN_MEDIA").map(PathBuf::from));
+    let executable = crate::media::find_media(None);
     let mut probe = Command::new(&executable)
         .arg("probe-livekit")
         .stdin(Stdio::piped())

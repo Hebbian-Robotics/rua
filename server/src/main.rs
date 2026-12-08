@@ -41,6 +41,10 @@ fn main() -> anyhow::Result<()> {
         Command::Client { arguments } => companion::run_client("rua client", &arguments),
         Command::Auth { arguments } => companion::run_client("rua auth", &arguments),
         Command::Arms { arguments } => companion::run_client("rua arms", &arguments),
+        Command::Camera(commands::CameraCommand::Devices) => media::list_camera_devices(None),
+        Command::Camera(commands::CameraCommand::Livekit { arguments }) => {
+            companion::run_camera_publisher(&arguments)
+        }
         Command::So101 { arguments } => companion::run_so101(&arguments),
         Command::Serve { arguments, web } => serve::serve(*arguments, web.settings()),
         Command::Controller(arguments) => run::run_controller(arguments),
