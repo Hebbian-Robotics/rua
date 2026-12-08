@@ -110,8 +110,8 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
-    // WHY: LiveKit signaling needs a default when a workspace build also enables AWS-LC.
-    if rustls::crypto::ring::default_provider()
+    // WHY: LiveKit signaling needs an explicit default when both TLS providers are enabled.
+    if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .is_err()
     {

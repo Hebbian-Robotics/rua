@@ -116,11 +116,12 @@ fn check_classical_handshake(address: SocketAddr) -> anyhow::Result<()> {
     ))?;
     let mut trusted_roots = RootCertStore::empty();
     trusted_roots.add(certificate)?;
-    let configuration =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(trusted_roots)
-            .with_no_client_auth();
+    let mut classical_provider = rustls::crypto::aws_lc_rs::default_provider();
+    classical_provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+    let configuration = ClientConfig::builder_with_provider(Arc::new(classical_provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(trusted_roots)
+        .with_no_client_auth();
     let mut connection =
         ClientConnection::new(Arc::new(configuration), ServerName::try_from("localhost")?)?;
     let mut socket = std::net::TcpStream::connect_timeout(&address, STARTUP_TIMEOUT)?;
