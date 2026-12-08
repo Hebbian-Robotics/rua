@@ -421,10 +421,33 @@ impl RunningApi {
             move || availability.iter().all(|available| available()),
         );
         let recording = mounted.recording.clone();
-        scope.attach_job_history(
-            &self.web.recordings_directory.join("history.sqlite3"),
-            move || recording.active_recording(),
-        )?;
+        let active_recording = move || recording.active_recording();
+        if let Some(database_url) = std::env::var_os("RUA_HISTORY_DATABASE_URL") {
+            let database_url = database_url
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("Invalid Postgres history connection settings"))?;
+            let namespace = std::env::var("RUA_HISTORY_NAMESPACE")
+                .context("Set RUA_HISTORY_NAMESPACE for Postgres history")?;
+            ensure!(
+                !namespace.is_empty()
+                    && namespace
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+                "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
+            );
+            let group = self.prefix.as_deref().unwrap_or("/");
+            let _runtime = runtime.enter();
+            scope.attach_postgres_job_history(
+                &database_url,
+                Arc::from(format!("{namespace}{group}")),
+                active_recording,
+            )?;
+        } else {
+            scope.attach_job_history(
+                &self.web.recordings_directory.join("history.sqlite3"),
+                active_recording,
+            )?;
+        }
         for supervisor in self.controllers.supervisors.values() {
             supervisor.attach_recording(mounted.recording.clone());
         }
@@ -606,7 +629,7 @@ fn run_connected(
     setups: &mut [ControllerArm],
     links: &[Link],
     target: &ControllerTarget,
-    configuration_id: Option<Uuid>,
+    configuration_id: Uuid,
     managed: bool,
     shutdown_requested: &Arc<AtomicBool>,
 ) -> anyhow::Result<Vec<(String, Report)>> {
@@ -689,7 +712,10 @@ fn run_configured(
     } else {
         None
     };
-    let configuration_id = downloaded.as_ref().map(|bundle| bundle.id);
+    let configuration_id = match &downloaded {
+        Some(bundle) => bundle.id,
+        None => hebbian_rua_server::controller_bootstrap::local_configuration_id(arm_arguments)?,
+    };
     let arms = load_arms(
         downloaded
             .as_ref()

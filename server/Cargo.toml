@@ -46,6 +46,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "pr
 
 h2 = "0.4"
 prost = "0.14"
+sha2 = "0.10.9"
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots"] }
 tonic-prost = "0.14"

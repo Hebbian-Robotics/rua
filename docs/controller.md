@@ -144,6 +144,11 @@ is limited to 32 MiB per group.
 
 For manual setup and other hardware backends, pass the assigned arm names and
 local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.
+The controller and server derive the configuration ID from the assigned
+configuration and assets. Both must use the same configuration to attach.
+For a remote listener with an assigned USB serial, let the controller fetch
+its configuration so the serial assignment is included. Restart the server
+and controller to apply a configuration change.
 
 Set `cameras` and `usb_cameras` at the top level to configure named camera
 sources. An arm entry can set `policy_onnx` to a local ONNX file. For a simulated
