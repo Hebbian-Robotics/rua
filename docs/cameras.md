@@ -104,10 +104,31 @@ rua camera publish --arm ARM_ID --name wrist --device DEVICE
 For a RUA server with LiveKit configured on the same computer, omit `--arm`.
 Use `--server http://127.0.0.1:PORT` if it listens on a different port.
 
-For a room outside RUA, use the bundled LiveKit command directly. Set `LIVEKIT_URL` and `LIVEKIT_TOKEN` to the LiveKit server URL and a publishing token
-issued for that room. Then run `rua camera livekit --name wrist --device DEVICE`
+For a room outside RUA, use the bundled LiveKit command directly. Set
+`LIVEKIT_URL` and `LIVEKIT_TOKEN` to the LiveKit server URL and a publishing
+token issued for that room. Then run `rua camera livekit --name wrist --device DEVICE`
 with the identifier returned by `rua camera devices`. Keep the publishing token
 private and prefer the environment variable over passing it on the command line.
+
+### Configure hosted camera publishing
+
+A hosted origin needs LiveKit enabled and a dedicated issuer credential. Generate
+one random UUID per deployment with `uuidgen --random` on Linux or `uuidgen` on
+macOS. Store it in the deployment secrets and configure both sides:
+
+1. Set `RUA_CAMERA_PUBLISH_ISSUER_TOKEN` in the RUA server environment, including
+   for a hosted server that serves only one arm.
+2. Set the same value as `CAMERA_PUBLISH_ISSUER_TOKEN` in the RUA Hosted gateway.
+   For a custom gateway, check the user's arm assignment, then send the issuer
+   credential as `Authorization: Bearer <issuer-credential>` when forwarding
+   `POST /media/camera-publish-token`. Replace the user's authorization header.
+3. Restart the server and apply the gateway configuration before trying
+   `rua camera publish --arm ARM_ID`. A missing or invalid issuer value on a
+   grouped server leaves token issuance unavailable. A mismatch between the
+   gateway and server returns an invalid issuer credential error.
+
+The issuer credential stays on the gateway and origin. Participants use their
+regular RUA login.
 
 ## Watch a USB camera
 

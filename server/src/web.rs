@@ -422,8 +422,14 @@ mod tests {
             header::AUTHORIZATION,
             HeaderValue::from_str(&format!("Bearer {issuer}"))?,
         );
+        let mut wrong_issuer_headers = local_headers();
+        wrong_issuer_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", uuid::Uuid::new_v4()))?,
+        );
         for (headers, expected_status) in [
             (local_headers(), StatusCode::UNAUTHORIZED),
+            (wrong_issuer_headers, StatusCode::UNAUTHORIZED),
             (authenticated_headers, StatusCode::CONFLICT),
         ] {
             let result = create_camera_publish_token(
