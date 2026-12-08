@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt as _;
@@ -10,6 +13,13 @@ use crate::controller_grpc::wire::{
 
 pub(crate) const MAX_TRACE_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_CHUNK_BYTES: usize = 256 * 1024;
+
+const LOCAL_TRACE_QUOTA_BYTES: u64 = 512 * 1024 * 1024;
+
+enum LocalPublication {
+    Stored,
+    QuotaExceeded,
+}
 
 pub(crate) async fn receive(
     mut stream: Streaming<TraceUploadFrame>,
@@ -65,20 +75,95 @@ pub(crate) async fn receive(
     output.sync_all().await.map_err(storage_error)?;
     drop(output);
     let sha256 = format!("{:x}", digest.finalize());
-    let destination = directory.join(format!("controller-{sha256}-trace.jsonl"));
-    // INVARIANT: Retries are idempotent and cannot overwrite a published segment.
-    match tokio::task::spawn_blocking(move || staged.persist_noclobber(destination))
-        .await
-        .map_err(storage_error)?
-    {
-        Ok(_) => {}
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(storage_error(error)),
+    let directory = directory.clone();
+    let name = format!("controller-{sha256}-trace.jsonl");
+    let publication = tokio::task::spawn_blocking(move || {
+        publish_local(&directory, &name, header.size_bytes, staged)
+    })
+    .await
+    .map_err(storage_error)?
+    .map_err(storage_error)?;
+    match publication {
+        LocalPublication::Stored => Ok(TraceUploadReceipt { sha256 }),
+        LocalPublication::QuotaExceeded => Err(Status::resource_exhausted(
+            "Local controller trace storage is full",
+        )),
     }
-    Ok(TraceUploadReceipt { sha256 })
+}
+
+fn publish_local(
+    directory: &Path,
+    name: &str,
+    size: u64,
+    staged: tempfile::NamedTempFile,
+) -> std::io::Result<LocalPublication> {
+    let destination = directory.join(name);
+    if !destination.try_exists()? {
+        let mut stored = 0_u64;
+        for entry in std::fs::read_dir(directory)? {
+            let entry = entry?;
+            let entry_name = entry.file_name();
+            let is_received_trace = entry_name.to_str().is_some_and(|name| {
+                name.strip_prefix("controller-")
+                    .and_then(|suffix| suffix.strip_suffix("-trace.jsonl"))
+                    .is_some_and(|digest| {
+                        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+            });
+            if is_received_trace && entry.file_type()?.is_file() {
+                stored = stored.saturating_add(entry.metadata()?.len());
+            }
+        }
+        if stored.saturating_add(size) > LOCAL_TRACE_QUOTA_BYTES {
+            return Ok(LocalPublication::QuotaExceeded);
+        }
+        // INVARIANT: Retries are idempotent and cannot overwrite a published segment.
+        match staged.persist_noclobber(destination) {
+            Ok(_) => {}
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.error),
+        }
+    }
+    // INVARIANT: The controller can discard its copy after this acknowledgement.
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(LocalPublication::Stored)
 }
 
 fn storage_error(error: impl std::fmt::Display) -> Status {
     tracing::warn!(%error, "Cannot store controller trace");
     Status::unavailable("Controller trace storage is unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_trace_directory_refuses_new_files_but_acknowledges_retries() -> std::io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let existing = format!("controller-{}-trace.jsonl", "a".repeat(64));
+        std::fs::File::create(directory.path().join(&existing))?
+            .set_len(LOCAL_TRACE_QUOTA_BYTES)?;
+        let incoming = format!("controller-{}-trace.jsonl", "b".repeat(64));
+        assert!(matches!(
+            publish_local(
+                directory.path(),
+                &incoming,
+                1,
+                tempfile::NamedTempFile::new_in(directory.path())?
+            )?,
+            LocalPublication::QuotaExceeded
+        ));
+        assert!(!directory.path().join(incoming).exists());
+        assert!(matches!(
+            publish_local(
+                directory.path(),
+                &existing,
+                1,
+                tempfile::NamedTempFile::new_in(directory.path())?
+            )?,
+            LocalPublication::Stored
+        ));
+        Ok(())
+    }
 }
