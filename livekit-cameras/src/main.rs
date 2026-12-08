@@ -150,7 +150,7 @@ async fn run() -> Result<ExitCode, PublisherError> {
         MediaCommand::Livekit { arguments } => {
             let publisher_arguments =
                 std::iter::once(OsString::from("rua camera livekit")).chain(arguments);
-            livekit_camera_publisher::cli::run_from(publisher_arguments).await?;
+            livekit_camera_publisher::cli::run_process_from(publisher_arguments).await?;
         }
         MediaCommand::ProbeLivekit => probe_livekit().await?,
         MediaCommand::Serve(arguments) => serve(arguments).await?,
