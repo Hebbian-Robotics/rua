@@ -1,4 +1,8 @@
-import { apiSchemas, RuaHttpError } from "hebbian-rua";
+import {
+  cameraListingSchema,
+  RuaHttpError,
+  roomAccessSchema,
+} from "hebbian-rua";
 import {
   ConnectionState,
   type RemoteParticipant,
@@ -138,7 +142,7 @@ export function useCameraRoom(): CameraRoomState {
             }));
         });
       try {
-        const access = apiSchemas.shape.RoomAccess.parse(
+        const access = roomAccessSchema.parse(
           await serverJson("/api/media/access-token"),
         );
         if (!active) return;
@@ -202,9 +206,9 @@ export function useCameraRoom(): CameraRoomState {
   const localCameras = useQuery({
     queryKey: ["local-cameras"],
     queryFn: async ({ signal }) =>
-      apiSchemas.shape.CameraListing.array().parse(
-        await serverJson("/api/media/local-cameras", { signal }),
-      ),
+      cameraListingSchema
+        .array()
+        .parse(await serverJson("/api/media/local-cameras", { signal })),
     enabled: localCamerasOnly,
     refetchInterval: 2000,
   });

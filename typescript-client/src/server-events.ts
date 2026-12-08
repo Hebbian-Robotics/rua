@@ -2,7 +2,8 @@ import { Effect, Stream } from "effect";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 
-import { type ServerMessage, serverMessageSchema } from "./server-types.js";
+import { serverMessageSchema } from "./generated/api-schemas.js";
+import type { ServerMessage } from "./server-types.js";
 
 /** One decoded server-sent event. */
 export interface ServerEvent {

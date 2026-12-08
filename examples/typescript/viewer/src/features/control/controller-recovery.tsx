@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiSchemas } from "hebbian-rua";
+import { controllerStatusSchema } from "hebbian-rua";
 import { useId, useState } from "react";
 import { z } from "zod";
 import { Alert } from "@/components/ui/alert.js";
@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button.js";
 import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 
-const controllerStatusSchema = apiSchemas.shape.ControllerStatus;
 const controllerGroupsSchema = z.record(z.string(), controllerStatusSchema);
 const controllerGroupsKey = ["controller-groups"];
 type ControllerStatus = z.infer<typeof controllerStatusSchema>;

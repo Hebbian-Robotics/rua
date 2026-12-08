@@ -49,10 +49,10 @@ try {
   writeFileSync(
     join(consumerDirectory, "consumer.mjs"),
     `import assert from "node:assert/strict";
-import { createRuaClient, apiSchemas } from "hebbian-rua";
+import { createRuaClient, robotStateSchema } from "hebbian-rua";
 assert.ok(import.meta.resolve("hebbian-rua").endsWith("/dist/index.js"));
 assert.equal(typeof createRuaClient, "function");
-assert.ok(apiSchemas.shape.RobotState);
+assert.ok(robotStateSchema);
 const serverUrl = process.env.RUA_PACKAGE_CHECK_SERVER;
 if (serverUrl) {
   const connection = createRuaClient(serverUrl, "agent");

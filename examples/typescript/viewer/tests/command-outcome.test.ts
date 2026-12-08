@@ -1,9 +1,9 @@
-import { apiSchemas, type CommandRecord } from "hebbian-rua";
+import { type CommandRecord, commandRecordSchema } from "hebbian-rua";
 import { describe, expect, it } from "vitest";
 import { describeCommandOutcome } from "../src/command-outcome.js";
 
 function stoppedMove(jointErrors: number[] | null): CommandRecord {
-  return apiSchemas.shape.CommandRecord.parse({
+  return commandRecordSchema.parse({
     command_id: "move",
     label: "move_to_joints",
     accepted_unix_nano: "0",

@@ -1,5 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { apiSchemas } from "../src/generated/api-schemas.js";
+import {
+  observationAnswerSchema,
+  robotStateSchema,
+} from "../src/generated/api-schemas.js";
 import {
   createRobotTools,
   createRuaClient,
@@ -24,7 +27,7 @@ function steerableConnection() {
   let interlocks: { kind: string }[] = [];
   const listeners = new Set<(state: RobotState) => void>();
   const currentState = () =>
-    apiSchemas.shape.RobotState.parse({
+    robotStateSchema.parse({
       ...stateMessage([{ mode }]).state,
       robot: "sim",
       arms: stateMessage([{ mode }]).state.arms.map((arm) => ({
@@ -34,7 +37,7 @@ function steerableConnection() {
     });
   vi.spyOn(connection, "captureObservation").mockImplementation(
     async (selection) => {
-      return apiSchemas.shape.ObservationAnswer.parse({
+      return observationAnswerSchema.parse({
         status: "observation_captured",
         state: currentState(),
         cameras: {},

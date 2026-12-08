@@ -1,9 +1,13 @@
 import { vi } from "vitest";
-import type { ApiSchemas, CommandRecord, Lease } from "../src/index.js";
+import type {
+  CommandOutcomeSchemaType,
+  CommandRecord,
+  Lease,
+} from "../src/index.js";
 export function commandRecord(
   commandId: string,
   finishedAt: number | null = null,
-  outcome: ApiSchemas["CommandOutcome"] = "completed",
+  outcome: CommandOutcomeSchemaType = "completed",
 ): CommandRecord {
   return {
     command_id: commandId,

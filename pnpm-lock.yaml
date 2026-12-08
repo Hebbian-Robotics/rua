@@ -242,6 +242,9 @@ importers:
       '@biomejs/biome':
         specifier: 2.6.9
         version: 2.6.9
+      '@kubb/adapter-oas':
+        specifier: 5.31.0
+        version: 5.31.0(@scalar/openapi-types@0.9.10)
       '@kubb/plugin-zod':
         specifier: 5.13.7
         version: 5.13.7(@kubb/core@5.31.0)(zod@4.6.7)

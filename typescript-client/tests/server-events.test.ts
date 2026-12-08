@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect";
 import { expect, test } from "vitest";
-import { apiSchemas } from "../src/index.js";
+import { eventSchema } from "../src/index.js";
 import { readServerEvents, type ServerEvent } from "../src/server-events.js";
 
 test("preserves the server cursor when mapping events for application handlers", async () => {
@@ -64,12 +64,12 @@ test("the wire schema retains and validates state inside a recursive frame", () 
     fault: null,
   };
 
-  expect(apiSchemas.shape.Event.parse(snapshot)).toMatchObject({
+  expect(eventSchema.parse(snapshot)).toMatchObject({
     seq: 1,
     log: [{ event: { kind: "state", positions: [1] } }],
   });
   expect(
-    apiSchemas.shape.Event.safeParse({
+    eventSchema.safeParse({
       ...snapshot,
       log: [
         { ...stateFrame, event: { ...stateEvent, positions: ["invalid"] } },

@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { TracerProvider } from "@opentelemetry/api";
 import type { createRobotTools, Lease, RuaClient } from "hebbian-rua";
-import { type ApiSchemas, RuaConnectionError } from "hebbian-rua";
+import {
+  type AgentHistoryPayloadSchemaType,
+  RuaConnectionError,
+} from "hebbian-rua";
 import type { TaskMemory } from "./tools.js";
 import type { SpanRunner } from "./tracing.js";
 
@@ -27,7 +30,7 @@ export interface RunEnvironment {
 
 export async function saveHistory(
   environment: Pick<RunEnvironment, "connection" | "taskId" | "print">,
-  event: ApiSchemas["AgentHistoryPayload"],
+  event: AgentHistoryPayloadSchemaType,
 ): Promise<void> {
   const envelope = {
     event_id: randomUUID(),

@@ -3,7 +3,11 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ApiSchemas, apiSchemas } from "hebbian-rua";
+import {
+  agentHistoryPageSchema,
+  type HistoryQuerySchemaType,
+  historyMatchesSchema,
+} from "hebbian-rua";
 import { useEffect, useState } from "react";
 import { serverJson } from "../../api.js";
 import {
@@ -18,11 +22,11 @@ import {
 } from "./history-search-limit.js";
 import "./history.css";
 
-type HistoryQuery = Partial<ApiSchemas["HistoryQuery"]>;
+type HistoryQuery = Partial<HistoryQuerySchemaType>;
 type Selection = { kind: "task" | "job"; id: string };
 
 async function searchHistory(query: HistoryQuery, signal: AbortSignal) {
-  return apiSchemas.shape.HistoryMatches.parse(
+  return historyMatchesSchema.parse(
     await serverJson("/api/history/search", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -216,7 +220,7 @@ function TaskTimeline({ taskId, open }: { taskId: string; open: boolean }) {
     queryKey: ["history", "task", taskId],
     initialPageParam: "0",
     queryFn: async ({ pageParam, signal }) =>
-      apiSchemas.shape.AgentHistoryPage.parse(
+      agentHistoryPageSchema.parse(
         await serverJson(
           `/api/history/tasks/${encodeURIComponent(taskId)}/events/${pageParam}`,
           { signal },

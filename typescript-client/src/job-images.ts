@@ -1,5 +1,5 @@
 import { Effect, type Fiber } from "effect";
-import type { ApiSchemas } from "./generated/api-schemas.js";
+import type { JobCameraHistorySchemaType } from "./generated/api-schemas.js";
 import type { JobImageHistory } from "./robot-tool-types.js";
 import { withUnrefTimers } from "./sdk-effect.js";
 
@@ -57,7 +57,7 @@ export class JobImages {
 
   cache(
     selection: JobImageSelection,
-    history: ApiSchemas["JobCameraHistory"],
+    history: JobCameraHistorySchemaType,
   ): void {
     const latest = this.latest;
     if (latest.kind !== "selected" || latest.selection !== selection) return;
