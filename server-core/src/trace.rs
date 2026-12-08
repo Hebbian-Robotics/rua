@@ -69,7 +69,8 @@ pub(crate) struct TraceWriter {
     recycled: Receiver<TraceRecord>,
     dropped: Arc<AtomicU64>,
     writer: Option<JoinHandle<(u64, Option<String>)>>,
-    path: PathBuf,
+    pending_path: PathBuf,
+    completed_path: PathBuf,
 }
 
 impl TraceWriter {
@@ -84,16 +85,26 @@ impl TraceWriter {
             .as_nanos();
         // CONSTRAINT: The clock ticks in microseconds on some platforms, so controllers starting in the same
         // tick would otherwise collide on the name; take the next free one.
-        let (path, file) = loop {
-            let path = directory.join(format!("controller-{nanoseconds}-trace.jsonl"));
-            match File::create_new(&path) {
-                Ok(file) => break (path, file),
+        let (pending_path, completed_path, file) = loop {
+            let name = format!("controller-{nanoseconds}-trace.jsonl");
+            let completed_path = directory.join(&name);
+            let pending_path = directory.join(format!(".{name}.partial"));
+            match File::create_new(&pending_path) {
+                Ok(file) => {
+                    // INVARIANT: Check the finished name after reserving the pending name.
+                    if !completed_path.try_exists()? {
+                        break (pending_path, completed_path, file);
+                    }
+                    drop(file);
+                    std::fs::remove_file(&pending_path)?;
+                    nanoseconds += 1;
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     nanoseconds += 1;
                 }
                 Err(error) => {
                     return Err(error).with_context(|| {
-                        format!("Cannot create the trace file {}", path.display())
+                        format!("Cannot create the trace file {}", pending_path.display())
                     });
                 }
             }
@@ -128,7 +139,8 @@ impl TraceWriter {
             recycled,
             dropped: Arc::new(AtomicU64::new(0)),
             writer: Some(writer),
-            path,
+            pending_path,
+            completed_path,
         })
     }
 
@@ -154,8 +166,15 @@ impl TraceWriter {
                 .join()
                 .unwrap_or_else(|_| (0, Some("The trace writer panicked".to_owned())))
         });
+        let (path, error) = match error {
+            Some(error) => (self.pending_path, Some(error)),
+            None => match std::fs::rename(&self.pending_path, &self.completed_path) {
+                Ok(()) => (self.completed_path, None),
+                Err(error) => (self.pending_path, Some(error.to_string())),
+            },
+        };
         TraceSummary {
-            path: self.path.clone(),
+            path,
             written,
             dropped: self.dropped.load(Ordering::Relaxed),
             error,
@@ -212,11 +231,16 @@ mod tests {
     fn every_cycle_becomes_one_line_with_camel_case_field_names() {
         let directory = std::env::temp_dir().join(format!("trace-test-{}", std::process::id()));
         let writer = TraceWriter::open(&directory).unwrap();
+        assert!(!writer.completed_path.exists());
+        assert!(writer.pending_path.exists());
         for cycle in 0..60 {
             writer.record(record(cycle));
         }
         let summary = writer.finish();
         assert_eq!((summary.written, summary.dropped), (60, 0));
+        assert!(summary.error.is_none());
+        assert_eq!(summary.path.extension().unwrap(), "jsonl");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
         let text = std::fs::read_to_string(&summary.path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 60);
@@ -262,7 +286,8 @@ mod tests {
             recycled,
             dropped: Arc::new(AtomicU64::new(0)),
             writer: None,
-            path: PathBuf::new(),
+            pending_path: PathBuf::new(),
+            completed_path: PathBuf::new(),
         };
         writer.record(record(10));
         let (finished, result) = sync_channel(1);
