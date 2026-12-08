@@ -248,6 +248,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let settings = WebSettings {
         local_cameras_only: false,
         recordings_directory: scratch.join("recordings"),
+        recording_archive: None,
         enable_recording: true,
         media_address: Some("127.0.0.1:8784".parse().unwrap()),
         disable_camera_forwarding: false,

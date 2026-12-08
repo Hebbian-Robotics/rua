@@ -1,0 +1,139 @@
+use std::sync::Arc;
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use http_body_util::BodyExt;
+use object_store::local::LocalFileSystem;
+use recordings::{Error, RecordingArchive, RecordingLibrary, router};
+use tower::ServiceExt as _;
+
+#[tokio::test]
+async fn completed_recording_can_be_replayed_off_box_within_its_scope()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let objects = tempfile::tempdir()?;
+    let spool = tempfile::tempdir()?;
+    let store = Arc::new(LocalFileSystem::new_with_prefix(objects.path())?);
+    let left_archive = RecordingArchive::new(store.clone(), "staging/groups/left")?;
+    let right_archive = RecordingArchive::new(store, "staging/groups/right")?;
+    let recording = spool.path().join("recording.mcap");
+    {
+        let mut writer = mcap::Writer::new(std::fs::File::create(&recording)?)?;
+        writer.finish()?;
+    }
+    let bytes = std::fs::read(&recording)?;
+    let incomplete = spool.path().join("incomplete.mcap");
+    std::fs::write(&incomplete, &bytes[..bytes.len() - 8])?;
+    assert!(matches!(
+        left_archive.upload("incomplete", &incomplete).await,
+        Err(Error::IncompleteArchive)
+    ));
+    assert!(left_archive.recordings().await?.is_empty());
+    left_archive.upload("take", &recording).await?;
+    std::fs::remove_file(recording)?;
+    let request = || {
+        Request::builder()
+            .uri("/recordings/take/recording.mcap")
+            .header(header::RANGE, "bytes=0-7")
+            .body(Body::empty())
+    };
+    let left_router = router(RecordingLibrary::new(spool.path()).with_archive(Some(left_archive)));
+    let right_router =
+        router(RecordingLibrary::new(spool.path()).with_archive(Some(right_archive)));
+    let listing = left_router
+        .clone()
+        .oneshot(Request::builder().uri("/recordings").body(Body::empty())?)
+        .await?;
+    let listing: serde_json::Value =
+        serde_json::from_slice(&listing.into_body().collect().await?.to_bytes())?;
+    assert_eq!(
+        listing["recordings"],
+        serde_json::json!([{"name":"take","mcapPath":"take/recording.mcap","sizeBytes":bytes.len()}])
+    );
+    let deletion = left_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/recordings/take")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(deletion.status(), StatusCode::CONFLICT);
+    let response = left_router.clone().oneshot(request()?).await?;
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        response.headers()[header::CONTENT_RANGE],
+        format!("bytes 0-7/{}", bytes.len())
+    );
+    assert_eq!(response.into_body().collect().await?.to_bytes(), bytes[..8]);
+    let response = left_router
+        .oneshot(
+            Request::builder()
+                .method("HEAD")
+                .uri("/recordings/take/recording.mcap")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(
+        response.headers()[header::CONTENT_LENGTH],
+        bytes.len().to_string()
+    );
+    assert_eq!(response.into_body().collect().await?.to_bytes().len(), 0);
+    assert_eq!(
+        right_router.oneshot(request()?).await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unresponsive_archive_leaves_local_recordings_listed()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let store = object_store::azure::MicrosoftAzureBuilder::new()
+        .with_account("staging")
+        .with_container_name("recordings")
+        .with_endpoint(format!("http://{}", listener.local_addr()?))
+        .with_allow_http(true)
+        .with_bearer_token_authorization("test")
+        .build()?;
+    let archive = RecordingArchive::new(Arc::new(store), "staging/groups/left")?;
+    let spool = tempfile::tempdir()?;
+    let local_recording = spool.path().join("local");
+    std::fs::create_dir(&local_recording)?;
+    std::fs::write(local_recording.join("recording.mcap"), b"local data")?;
+    let recording_routes = router(RecordingLibrary::new(spool.path()).with_archive(Some(archive)));
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        recording_routes
+            .clone()
+            .oneshot(Request::builder().uri("/recordings").body(Body::empty())?),
+    )
+    .await??;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listing: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+    assert_eq!(listing["recordings"][0]["name"], "local");
+    let deletion = recording_routes
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/recordings/local")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(deletion.status(), StatusCode::NO_CONTENT);
+    assert!(!local_recording.exists());
+    let missing = recording_routes
+        .oneshot(
+            Request::builder()
+                .uri("/recordings/missing/recording.mcap")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(missing.status(), StatusCode::SERVICE_UNAVAILABLE);
+    Ok(())
+}

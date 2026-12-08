@@ -58,6 +58,7 @@ fn the_openapi_document_matches_the_routers() {
     let settings = WebSettings {
         local_cameras_only: true,
         recordings_directory: scratch.path().join("recordings"),
+        recording_archive: None,
         enable_recording: false,
         media_address: None,
         disable_camera_forwarding: false,

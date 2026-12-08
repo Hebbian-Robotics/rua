@@ -75,6 +75,7 @@ fn check_status(
                 WebSettings {
                     local_cameras_only: !capabilities.remote_cameras(),
                     recordings_directory: std::env::temp_dir(),
+                    recording_archive: None,
                     enable_recording: false,
                     media_address: None,
                     disable_camera_forwarding: true,

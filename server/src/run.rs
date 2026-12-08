@@ -350,8 +350,32 @@ struct RunningApi {
     media: crate::media::MediaPlan,
 }
 
+fn configured_recording_archive(
+    group: Option<&str>,
+) -> anyhow::Result<Option<recordings::RecordingArchive>> {
+    let Some(account) = std::env::var_os("RUA_RECORDING_AZURE_ACCOUNT") else {
+        return Ok(None);
+    };
+    let account = account
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Invalid Azure storage account"))?;
+    let container = std::env::var("RUA_RECORDING_AZURE_CONTAINER")
+        .context("Set RUA_RECORDING_AZURE_CONTAINER to archive recordings")?;
+    let namespace = std::env::var("RUA_RECORDING_NAMESPACE")
+        .context("Set RUA_RECORDING_NAMESPACE to archive recordings")?;
+    let namespace = group.map_or_else(
+        || format!("{namespace}/root"),
+        |group| format!("{namespace}/groups/{group}"),
+    );
+    Ok(Some(recordings::RecordingArchive::azure(
+        &account, &container, &namespace,
+    )?))
+}
+
 impl RunningApi {
-    fn start(deployment: ApiDeployment, shutdown: &Arc<AtomicBool>) -> anyhow::Result<Self> {
+    fn start(mut deployment: ApiDeployment, shutdown: &Arc<AtomicBool>) -> anyhow::Result<Self> {
+        deployment.web.recording_archive =
+            configured_recording_archive(deployment.group_scope.as_deref())?;
         let trace_directories = deployment
             .groups
             .iter()

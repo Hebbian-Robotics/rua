@@ -43,6 +43,7 @@ fn simulated_web_settings(media_address: Option<std::net::SocketAddr>) -> WebSet
     WebSettings {
         local_cameras_only: true,
         recordings_directory: std::env::temp_dir(),
+        recording_archive: None,
         enable_recording: false,
         media_address,
         disable_camera_forwarding: false,

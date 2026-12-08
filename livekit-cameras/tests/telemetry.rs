@@ -132,6 +132,7 @@ exec "$(dirname "$0")/media" "$@"
     )?;
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
     let settings = WebSettings {
+        recording_archive: None,
         media_executable: executable,
         recordings_directory: directory.join("recordings"),
         local_cameras_only: false,

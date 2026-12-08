@@ -132,6 +132,27 @@ In **Manual** control, enter a **Demonstration label** before moving the arm
 to tag new manual job runs. Start a recording to capture their video and
 telemetry. Find the runs by label in **History** and open their recording links.
 
+### Azure Blob recording storage
+
+Set `RUA_RECORDING_AZURE_ACCOUNT`, `RUA_RECORDING_AZURE_CONTAINER`, and
+`RUA_RECORDING_NAMESPACE` to store finalized MCAP recordings in Azure Blob
+Storage. Use a private container and grant its blob read/write permissions
+to the server's Azure managed identity. The namespace separates deployments.
+Archive retention and deletion are managed in Azure. Local recordings remain
+listed when the archive is unavailable. Local files can also be deleted during
+an archive outage.
+Each API group has a distinct prefix within it.
+
+The active recorder writes to the usual local directory. After finalization
+the server uploads the MCAP and removes the local file once the upload is
+confirmed. A failed upload leaves the local file available for recovery and
+reports an error. The usual recording endpoints serve archived files and
+support byte-range reads for playback. Keep the namespace stable across
+server replacements to preserve playback of existing recordings.
+
+The local export command reads the local recordings directory. Download archived
+MCAP files from Azure if you need to include their bytes in an offline export.
+
 ### Postgres run history
 
 RUA uses SQLite for run history by default. Deployments with a provisioned
@@ -140,10 +161,9 @@ Postgres history schema can set `RUA_HISTORY_DATABASE_URL` and
 credential. Set a different namespace for each deployment sharing a database.
 Each API group has its own history within that namespace.
 
-RUA uses one live history store at a time. Selecting Postgres starts reading
-and writing there, without importing existing SQLite history. The MCAP
-recorder still writes its files to the configured recordings directory.
-The archive export command below reads SQLite archives.
+Selecting Postgres starts reading and writing run history there. Existing
+SQLite history remains in its original file. The export command below reads
+SQLite history and local recordings.
 
 ### Export history across robots
 
