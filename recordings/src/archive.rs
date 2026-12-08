@@ -17,11 +17,19 @@ use crate::{Error, Recording};
 const MCAP_MAGIC: [u8; 8] = *b"\x89MCAP0\r\n";
 const CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const UPLOAD_TIMEOUT: Duration = Duration::from_mins(15);
+const LIST_CACHE_DURATION: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct RecordingArchive {
     store: Arc<dyn ObjectStore>,
     prefix: ObjectPath,
+    listing: Arc<tokio::sync::Mutex<Option<ArchiveListing>>>,
+}
+
+#[derive(Debug)]
+struct ArchiveListing {
+    expires_at: tokio::time::Instant,
+    recordings: Vec<Recording>,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +161,7 @@ impl RecordingArchive {
         Ok(Self {
             store,
             prefix: ObjectPath::from_iter(namespace.split('/')),
+            listing: Arc::new(tokio::sync::Mutex::new(None)),
         })
     }
 
@@ -171,7 +180,9 @@ impl RecordingArchive {
     pub async fn upload(&self, name: &str, path: &Path) -> Result<(), Error> {
         tokio::time::timeout(UPLOAD_TIMEOUT, self.upload_completed(name, path))
             .await
-            .map_err(|_| Error::ArchiveTimedOut)?
+            .map_err(|_| Error::ArchiveTimedOut)??;
+        *self.listing.lock().await = None;
+        Ok(())
     }
 
     async fn upload_completed(&self, name: &str, path: &Path) -> Result<(), Error> {
@@ -205,6 +216,13 @@ impl RecordingArchive {
     }
 
     pub async fn recordings(&self) -> Result<Vec<Recording>, Error> {
+        let mut listing = self.listing.lock().await;
+        if let Some(cached) = listing
+            .as_ref()
+            .filter(|cached| cached.expires_at > tokio::time::Instant::now())
+        {
+            return Ok(cached.recordings.clone());
+        }
         let prefix = self.prefix.clone().join("recordings");
         let mut objects = self.store.list(Some(&prefix));
         let mut recordings = Vec::new();
@@ -224,6 +242,10 @@ impl RecordingArchive {
             }
         }
         recordings.sort_by(|left, right| right.name.cmp(&left.name));
+        *listing = Some(ArchiveListing {
+            expires_at: tokio::time::Instant::now() + LIST_CACHE_DURATION,
+            recordings: recordings.clone(),
+        });
         Ok(recordings)
     }
 

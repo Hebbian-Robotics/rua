@@ -101,6 +101,22 @@ impl HttpScope {
             .map_err(|_| anyhow::anyhow!("Job history is already attached"))
     }
 
+    pub fn attach_postgres_job_history(
+        &self,
+        database_url: &str,
+        group: Arc<str>,
+        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> anyhow::Result<()> {
+        self.server_state
+            .job_history
+            .set(super::job_history::JobHistory::open_postgres(
+                database_url,
+                group,
+                active_recording,
+            )?)
+            .map_err(|_| anyhow::anyhow!("Job history is already attached"))
+    }
+
     pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>) {
         self.server_state.attach_arms(arms, Some(&self.runtime));
     }

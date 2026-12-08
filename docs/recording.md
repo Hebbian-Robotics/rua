@@ -153,6 +153,18 @@ server replacements to preserve playback of existing recordings.
 The local export command reads the local recordings directory. Download archived
 MCAP files from Azure if you need to include their bytes in an offline export.
 
+### Postgres run history
+
+RUA uses SQLite for run history by default. Deployments with a provisioned
+Postgres history schema can set `RUA_HISTORY_DATABASE_URL` and
+`RUA_HISTORY_NAMESPACE`. Use a TLS endpoint and a dedicated database
+credential. Set a different namespace for each deployment sharing a database.
+Each API group has its own history within that namespace.
+
+Selecting Postgres starts reading and writing run history there. Existing
+SQLite history remains in its original file. The export command below reads
+SQLite history and local recordings.
+
 ### Export history across robots
 
 On each robot, export from the server's recordings directory. Each export
