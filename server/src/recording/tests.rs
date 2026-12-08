@@ -63,6 +63,7 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
             room: "test".into(),
             directory: directory.path().to_owned(),
             executable: PathBuf::from("unused"),
+            archive: None,
         }),
         "http://127.0.0.1:1".into(),
         || true,

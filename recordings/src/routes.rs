@@ -1,12 +1,13 @@
-use crate::{Error, RecordingLibrary};
+use crate::{Error, RecordingArchive, RecordingLibrary};
 use axum::{
     Json, Router,
     body::Body,
     extract::{Path, State},
-    http::{Request, StatusCode},
+    http::{Method, Request, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
+use object_store::{GetOptions, GetRange};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 // WHY: The server and offline playback server share the recording library routes.
@@ -21,25 +22,67 @@ impl IntoResponse for Error {
         let status = match self {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::RecordingInProgress => StatusCode::CONFLICT,
+            Self::Archive(_) | Self::ArchiveTimedOut => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        (
-            status,
-            Json(serde_json::json!({ "detail": self.to_string() })),
-        )
-            .into_response()
+        let detail = if matches!(self, Self::Archive(_)) {
+            "Recording storage is unavailable".to_owned()
+        } else {
+            self.to_string()
+        };
+        (status, Json(serde_json::json!({ "detail": detail }))).into_response()
     }
 }
 async fn list(State(library): State<RecordingLibrary>) -> Result<impl IntoResponse, Error> {
-    Ok(Json(
-        tokio::task::spawn_blocking(move || library.recordings()).await??,
-    ))
+    let archive = library.archive.clone();
+    let mut listed = tokio::task::spawn_blocking(move || library.recordings()).await??;
+    if let Some(archive) = archive {
+        let mut by_name: std::collections::BTreeMap<_, _> = listed
+            .recordings
+            .into_iter()
+            .map(|recording| (recording.name.clone(), recording))
+            .collect();
+        for recording in archive.recordings().await? {
+            if listed.active.as_deref() != Some(recording.name.as_str()) {
+                by_name.insert(recording.name.clone(), recording);
+            }
+        }
+        listed.recordings = by_name.into_values().rev().collect();
+    }
+    Ok(Json(listed))
 }
 async fn delete(
     State(library): State<RecordingLibrary>,
     Path(name): Path<String>,
 ) -> Result<impl IntoResponse, Error> {
-    tokio::task::spawn_blocking(move || library.delete_recording(&name)).await??;
+    if library.active_recording().as_deref() == Some(name.as_str()) {
+        return Err(Error::RecordingInProgress);
+    }
+    let archived = if let Some(archive) = &library.archive {
+        match archive
+            .get(
+                &name,
+                GetOptions {
+                    head: true,
+                    ..GetOptions::default()
+                },
+            )
+            .await
+        {
+            Ok(_) => {
+                archive.delete(&name).await?;
+                true
+            }
+            Err(Error::NotFound) => false,
+            Err(error) => return Err(error),
+        }
+    } else {
+        false
+    };
+    match tokio::task::spawn_blocking(move || library.delete_recording(&name)).await? {
+        Err(Error::NotFound) if archived => {}
+        result => result?,
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 async fn file(
@@ -47,9 +90,110 @@ async fn file(
     Path(path): Path<String>,
     request: Request<Body>,
 ) -> Result<Response, Error> {
-    let path = tokio::task::spawn_blocking(move || library.recording_file(&path)).await??;
-    serve(path, request).await
+    let archive = library.archive.clone();
+    let archived_name = path.strip_suffix("/recording.mcap").map(str::to_owned);
+    match tokio::task::spawn_blocking(move || library.recording_file(&path)).await? {
+        Ok(path) => serve(path, request).await,
+        Err(Error::NotFound) => match (archive, archived_name) {
+            (Some(archive), Some(name)) => serve_archive(&archive, &name, request).await,
+            _ => Err(Error::NotFound),
+        },
+        Err(error) => Err(error),
+    }
 }
+
+async fn serve_archive(
+    archive: &RecordingArchive,
+    name: &str,
+    request: Request<Body>,
+) -> Result<Response, Error> {
+    let head = request.method() == Method::HEAD;
+    let mut options = GetOptions {
+        head,
+        ..GetOptions::default()
+    };
+    if !head && let Some(raw_range) = request.headers().get(header::RANGE) {
+        let metadata = archive
+            .get(
+                name,
+                GetOptions {
+                    head: true,
+                    ..GetOptions::default()
+                },
+            )
+            .await?;
+        let Some(range) = raw_range
+            .to_str()
+            .ok()
+            .and_then(parse_range)
+            .and_then(|range| range.as_range(metadata.meta.size).ok())
+            .filter(|range| !range.is_empty())
+        else {
+            return Ok((
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(
+                    header::CONTENT_RANGE,
+                    format!("bytes */{}", metadata.meta.size),
+                )],
+            )
+                .into_response());
+        };
+        options.range = Some(GetRange::Bounded(range));
+        options.if_match = metadata.meta.e_tag;
+    }
+    let partial = options.range.is_some();
+    let result = archive.get(name, options).await?;
+    let range = &result.range;
+    let length = if head {
+        result.meta.size
+    } else {
+        range.end - range.start
+    };
+    let mut response = Response::builder()
+        .status(if partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, length.to_string());
+    if partial {
+        response = response.header(
+            header::CONTENT_RANGE,
+            format!(
+                "bytes {}-{}/{}",
+                range.start,
+                range.end - 1,
+                result.meta.size
+            ),
+        );
+    }
+    let body = if head {
+        Body::empty()
+    } else {
+        Body::from_stream(result.into_stream())
+    };
+    response
+        .body(body)
+        .map_err(std::io::Error::other)
+        .map_err(Into::into)
+}
+
+fn parse_range(value: &str) -> Option<GetRange> {
+    let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
+    if start.is_empty() {
+        let length = end.parse::<u64>().ok()?;
+        return (length != 0).then_some(GetRange::Suffix(length));
+    }
+    let start = start.parse::<u64>().ok()?;
+    if end.is_empty() {
+        return Some(GetRange::Offset(start));
+    }
+    let end = end.parse::<u64>().ok()?.checked_add(1)?;
+    (start < end).then_some(GetRange::Bounded(start..end))
+}
+
 async fn serve(path: std::path::PathBuf, request: Request<Body>) -> Result<Response, Error> {
     match ServeFile::new(path).oneshot(request).await {
         Ok(response) => Ok(response.map(Body::new)),

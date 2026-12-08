@@ -132,6 +132,21 @@ In **Manual** control, enter a **Demonstration label** before moving the arm
 to tag new manual job runs. Start a recording to capture their video and
 telemetry. Find the runs by label in **History** and open their recording links.
 
+### Azure Blob recording storage
+
+Set `RUA_RECORDING_AZURE_ACCOUNT`, `RUA_RECORDING_AZURE_CONTAINER`, and
+`RUA_RECORDING_NAMESPACE` to store finalized MCAP recordings in Azure Blob
+Storage. Use a private container and grant its blob read/write permissions
+to the server's Azure managed identity. The namespace separates deployments.
+Each API group has a distinct prefix within it.
+
+The active recorder writes to the usual local directory. After finalization
+the server uploads the MCAP and removes the local file once the upload is
+confirmed. A failed upload leaves the local file available for recovery and
+reports an error. The usual recording endpoints serve archived files and
+support byte-range reads for playback. Keep the namespace stable across
+server replacements to preserve playback of existing recordings.
+
 ### Export history across robots
 
 On each robot, export from the server's recordings directory. Each export

@@ -205,6 +205,7 @@ impl WebArguments {
         WebSettings {
             local_cameras_only: self.local_cameras_only,
             recordings_directory: self.recordings_directory,
+            recording_archive: None,
             enable_recording: !self.local_cameras_only && !self.no_recording,
             media_address: None,
             disable_camera_forwarding: self.disable_camera_forwarding,

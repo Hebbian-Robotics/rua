@@ -1,0 +1,173 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::TryStreamExt;
+use object_store::azure::MicrosoftAzureBuilder;
+use object_store::path::Path as ObjectPath;
+use object_store::{
+    GetOptions, GetResult, ObjectStore, ObjectStoreExt, RetryConfig, WriteMultipart,
+};
+use tokio::fs::File;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+use crate::{Error, Recording};
+
+const MCAP_MAGIC: [u8; 8] = *b"\x89MCAP0\r\n";
+const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+const UPLOAD_TIMEOUT: Duration = Duration::from_mins(15);
+
+#[derive(Debug, Clone)]
+pub struct RecordingArchive {
+    store: Arc<dyn ObjectStore>,
+    prefix: ObjectPath,
+}
+
+impl RecordingArchive {
+    pub fn azure(account: &str, container: &str, namespace: &str) -> Result<Self, Error> {
+        let is_storage_name = |value: &str| {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        };
+        if !is_storage_name(account) || !is_storage_name(container) {
+            return Err(Error::InvalidArchiveLocation);
+        }
+        let store = MicrosoftAzureBuilder::new()
+            .with_account(account)
+            .with_container_name(container)
+            .with_credential_type("managed_identity")
+            .with_retry(RetryConfig {
+                max_retries: 3,
+                retry_timeout: Duration::from_secs(25),
+                ..RetryConfig::default()
+            })
+            .build()?;
+        Self::new(Arc::new(store), namespace)
+    }
+
+    pub fn new(store: Arc<dyn ObjectStore>, namespace: &str) -> Result<Self, Error> {
+        if namespace.is_empty() || !namespace.split('/').all(valid_segment) {
+            return Err(Error::InvalidArchiveLocation);
+        }
+        Ok(Self {
+            store,
+            prefix: ObjectPath::from_iter(namespace.split('/').chain(["recordings"])),
+        })
+    }
+
+    fn key(&self, name: &str) -> Result<ObjectPath, Error> {
+        if !valid_segment(name) {
+            return Err(Error::NotFound);
+        }
+        Ok(self.prefix.clone().join(name).join("recording.mcap"))
+    }
+
+    pub async fn upload(&self, name: &str, path: &Path) -> Result<(), Error> {
+        tokio::time::timeout(UPLOAD_TIMEOUT, self.upload_completed(name, path))
+            .await
+            .map_err(|_| Error::ArchiveTimedOut)?
+    }
+
+    async fn upload_completed(&self, name: &str, path: &Path) -> Result<(), Error> {
+        let key = self.key(name)?;
+        let mut file = File::open(path).await?;
+        let bytes = file.metadata().await?.len();
+        if bytes <= 2 * MCAP_MAGIC.len() as u64 {
+            return Err(Error::IncompleteArchive);
+        }
+        let mut signature = [0; MCAP_MAGIC.len()];
+        file.read_exact(&mut signature).await?;
+        if signature != MCAP_MAGIC {
+            return Err(Error::IncompleteArchive);
+        }
+        file.seek(std::io::SeekFrom::End(-8)).await?;
+        file.read_exact(&mut signature).await?;
+        if signature != MCAP_MAGIC {
+            return Err(Error::IncompleteArchive);
+        }
+        file.rewind().await?;
+
+        let mut upload =
+            WriteMultipart::new_with_chunk_size(self.store.put_multipart(&key).await?, CHUNK_BYTES);
+        if let Err(error) = stream_archive(file, &mut upload, bytes).await {
+            let _ = upload.abort().await;
+            return Err(error);
+        }
+        upload.finish().await?;
+        Ok(())
+    }
+
+    pub async fn recordings(&self) -> Result<Vec<Recording>, Error> {
+        let mut objects = self.store.list(Some(&self.prefix));
+        let mut recordings = Vec::new();
+        while let Some(object) = objects.try_next().await? {
+            let Some(mut parts) = object.location.prefix_match(&self.prefix) else {
+                continue;
+            };
+            let (Some(name), Some(file), None) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            if file.as_ref() == "recording.mcap" && valid_segment(name.as_ref()) {
+                recordings.push(Recording {
+                    name: name.as_ref().to_owned(),
+                    mcap_path: Some(format!("{}/recording.mcap", name.as_ref())),
+                    size_bytes: object.size,
+                });
+            }
+        }
+        recordings.sort_by(|left, right| right.name.cmp(&left.name));
+        Ok(recordings)
+    }
+
+    pub async fn get(&self, name: &str, options: GetOptions) -> Result<GetResult, Error> {
+        self.store
+            .get_opts(&self.key(name)?, options)
+            .await
+            .map_err(map_store_error)
+    }
+
+    pub async fn delete(&self, name: &str) -> Result<(), Error> {
+        self.store
+            .delete(&self.key(name)?)
+            .await
+            .map_err(map_store_error)
+    }
+}
+
+fn map_store_error(error: object_store::Error) -> Error {
+    match error {
+        object_store::Error::NotFound { .. } => Error::NotFound,
+        error => Error::Archive(error),
+    }
+}
+
+fn valid_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+async fn stream_archive(
+    mut file: File,
+    upload: &mut WriteMultipart,
+    size_bytes: u64,
+) -> Result<(), Error> {
+    let mut bytes_written = 0;
+    let mut buffer = vec![0; CHUNK_BYTES];
+    loop {
+        let count = file.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        bytes_written += count as u64;
+        upload.wait_for_capacity(2).await?;
+        upload.write(&buffer[..count]);
+    }
+    if bytes_written != size_bytes {
+        return Err(Error::IncompleteArchive);
+    }
+    Ok(())
+}

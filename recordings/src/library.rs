@@ -1,4 +1,4 @@
-use crate::{Error, Recording, Recordings};
+use crate::{Error, Recording, RecordingArchive, Recordings};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -8,12 +8,14 @@ use std::{
 #[derive(Clone)]
 pub struct RecordingLibrary {
     pub(crate) directory: PathBuf,
+    pub(crate) archive: Option<RecordingArchive>,
     active_recording: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 impl RecordingLibrary {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
+            archive: None,
             active_recording: Arc::new(|| None),
         }
     }
@@ -23,6 +25,11 @@ impl RecordingLibrary {
         active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         self.active_recording = Arc::new(active_recording);
+        self
+    }
+    #[must_use]
+    pub fn with_archive(mut self, archive: Option<RecordingArchive>) -> Self {
+        self.archive = archive;
         self
     }
     pub(crate) fn active_recording(&self) -> Option<String> {
