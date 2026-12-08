@@ -25,7 +25,7 @@ def _parameters_schema() -> dict[str, JsonValue]:
     schema = _QueryHistoryArguments.model_json_schema()
     definitions = schema.pop("$defs", {})
 
-    # Provider tool schemas must carry their nested argument schemas inline.
+    # CONSTRAINT: Some providers require nested tool argument schemas inline.
     def inline(value: JsonValue) -> JsonValue:
         if isinstance(value, dict):
             reference = value.get("$ref")
