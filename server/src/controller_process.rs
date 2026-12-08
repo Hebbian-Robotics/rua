@@ -120,16 +120,17 @@ impl ControllerProcess {
         };
         let (ingress, accepted) = ControllerIngress::new(
             credential.clone(),
-            ControllerAssignment::LocalLaunch(ControllerInstanceId(*instance.as_bytes())),
+            ControllerAssignment::LocalLaunch {
+                instance: ControllerInstanceId(*instance.as_bytes()),
+                configuration_id: crate::controller_bootstrap::local_configuration_id(
+                    &configuration.arms,
+                )?,
+            },
             configuration
                 .arms
                 .iter()
                 .map(|(arm, _)| arm.clone())
                 .collect(),
-            crate::controller_bootstrap::PublishedConfiguration::load(
-                configuration.arms.clone(),
-                &std::collections::BTreeMap::new(),
-            )?,
         );
         runtime.spawn(async move {
             if let Err(error) = Server::builder()

@@ -298,9 +298,12 @@ where
 
 pub type ServerConnection = GrpcConnection<ControllerFrame, ServerFrame>;
 
-pub enum ControllerAssignment {
-    LocalLaunch(ControllerInstanceId),
-    Provisioned,
+pub(crate) enum ControllerAssignment {
+    LocalLaunch {
+        instance: ControllerInstanceId,
+        configuration_id: uuid::Uuid,
+    },
+    Provisioned(PublishedConfiguration),
 }
 
 use crate::controller_bootstrap::{CONFIGURATION_LIMIT, PublishedConfiguration};
@@ -311,7 +314,6 @@ pub struct ControllerIngress {
     arms: std::collections::BTreeSet<String>,
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
     attachment: Arc<Semaphore>,
-    configuration: Arc<PublishedConfiguration>,
     pairing_code_file: Option<std::path::PathBuf>,
 }
 
@@ -321,7 +323,6 @@ impl ControllerIngress {
         credential: String,
         assignment: ControllerAssignment,
         arms: std::collections::BTreeSet<String>,
-        configuration: PublishedConfiguration,
     ) -> (Self, std::sync::mpsc::Receiver<ServerConnection>) {
         let (sender, accepted) = std::sync::mpsc::sync_channel(1);
         (
@@ -331,7 +332,6 @@ impl ControllerIngress {
                 arms,
                 accepted: sender,
                 attachment: Arc::new(Semaphore::new(1)),
-                configuration: Arc::new(configuration),
                 pairing_code_file: None,
             },
             accepted,
@@ -389,12 +389,14 @@ impl ControllerLink for ControllerIngress {
         request: Request<wire::ConfigurationRequest>,
     ) -> Result<Response<wire::ControllerConfiguration>, Status> {
         self.authenticate(request.metadata())?;
-        if matches!(self.assignment, ControllerAssignment::LocalLaunch(_)) {
-            return Err(Status::failed_precondition(
+        match &self.assignment {
+            ControllerAssignment::Provisioned(configuration) => {
+                Ok(Response::new(configuration.bundle()))
+            }
+            ControllerAssignment::LocalLaunch { .. } => Err(Status::failed_precondition(
                 "This listener does not provision controllers",
-            ));
+            )),
         }
-        Ok(Response::new(self.configuration.bundle()))
     }
 
     async fn attach(
@@ -416,9 +418,12 @@ impl ControllerLink for ControllerIngress {
                 .try_into()
                 .map_err(|_| Status::invalid_argument("Invalid controller instance ID"))?,
         );
-        let wrong_instance = match self.assignment {
-            ControllerAssignment::LocalLaunch(expected) => instance != expected,
-            ControllerAssignment::Provisioned => false,
+        let (wrong_instance, expected_configuration_id) = match &self.assignment {
+            ControllerAssignment::LocalLaunch {
+                instance: expected,
+                configuration_id,
+            } => (instance != *expected, *configuration_id),
+            ControllerAssignment::Provisioned(configuration) => (false, configuration.id),
         };
         if wrong_instance || !hello.arms.iter().eq(self.arms.iter()) {
             return Err(Status::permission_denied(
@@ -427,7 +432,7 @@ impl ControllerLink for ControllerIngress {
         }
         let configuration_id = uuid::Uuid::from_slice(&hello.configuration_id)
             .map_err(|_| Status::invalid_argument("Expected a controller configuration ID"))?;
-        if configuration_id != self.configuration.id {
+        if configuration_id != expected_configuration_id {
             return Err(Status::aborted(
                 "Controller configuration changed; reload the assigned configuration",
             ));
@@ -565,6 +570,11 @@ mod tests {
         let first = test_configuration("arm", first_directory.path())?;
         let same = test_configuration("arm", second_directory.path())?;
         assert_eq!(first.id, same.id);
+        let local_id = crate::controller_bootstrap::local_configuration_id(&[(
+            "arm".into(),
+            first_directory.path().join("arm.json"),
+        )])?;
+        assert_eq!(first.id, local_id);
 
         let config_path = second_directory.path().join("arm.json");
         let assigned = PublishedConfiguration::load(
@@ -572,6 +582,32 @@ mod tests {
             &[("arm".into(), "assigned-usb-serial".into())].into(),
         )?;
         assert_ne!(first.id, assigned.id);
+        Ok(())
+    }
+
+    #[test]
+    fn local_identity_does_not_limit_transfer_size_or_mesh_paths() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        test_configuration("arm", directory.path())?;
+        let config_path = directory.path().join("arm.json");
+        let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&config_path)?)?;
+        let model_dir = directory.path().join("model");
+        std::fs::create_dir(&model_dir)?;
+        let model_path = model_dir.join("robot.urdf");
+        std::fs::write(
+            &model_path,
+            r#"<robot name="robot"><link name="base"><visual><geometry>
+                <mesh filename="../mesh.stl"/></geometry></visual></link></robot>"#,
+        )?;
+        std::fs::File::create(directory.path().join("mesh.stl"))?.set_len(33 * 1024 * 1024)?;
+        config["urdf"] = serde_json::to_value(model_path)?;
+        std::fs::write(&config_path, serde_json::to_vec(&config)?)?;
+        let arms = vec![("arm".into(), config_path)];
+        crate::controller_bootstrap::local_configuration_id(&arms)?;
+        let error = PublishedConfiguration::load(arms, &std::collections::BTreeMap::new())
+            .err()
+            .expect("remote transfer rejects the external mesh");
+        assert!(format!("{error:#}").contains("Invalid relative controller asset path"));
         Ok(())
     }
 
@@ -615,9 +651,8 @@ mod tests {
         let configuration_id = configuration.id;
         let (ingress, accepted) = ControllerIngress::new(
             credential.clone(),
-            ControllerAssignment::Provisioned,
+            ControllerAssignment::Provisioned(configuration),
             [arm.clone()].into(),
-            configuration,
         );
         tokio::spawn(
             Server::builder()

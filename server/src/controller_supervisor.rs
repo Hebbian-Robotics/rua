@@ -319,12 +319,13 @@ pub fn start_remote(
     };
     let (ingress, accepted) = ControllerIngress::new(
         configuration.credential.to_string(),
-        ControllerAssignment::Provisioned,
+        ControllerAssignment::Provisioned(
+            crate::controller_bootstrap::PublishedConfiguration::load(
+                arms,
+                &configuration.usb_serials,
+            )?,
+        ),
         links.keys().cloned().collect(),
-        crate::controller_bootstrap::PublishedConfiguration::load(
-            arms,
-            &configuration.usb_serials,
-        )?,
     );
     let ingress = ingress.with_pairing_code_file(configuration.pairing_code_file);
     let mut server =
@@ -488,7 +489,7 @@ fn run(
             Err(error) => {
                 tracing::warn!(error = %format_args!("{error:#}"), "Cannot start controller");
                 supervisor.set_phase(ControllerPhase::Unavailable {
-                    reason: format!("Cannot start controller: {error:#}"),
+                    reason: format!("Controller startup failed: {error:#}"),
                     guard_released: true,
                     reports: Vec::new(),
                 });
