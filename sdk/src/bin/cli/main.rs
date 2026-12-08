@@ -104,7 +104,6 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
 async fn execute(cli: Cli) -> Result<Value, Failure> {
     let options = ConnectOptions {
         server: cli.server.clone(),
-        media_server: cli.media_server.clone().unwrap_or_default(),
         run_after: None,
     };
     let explicit_token = read_bearer_token()?;

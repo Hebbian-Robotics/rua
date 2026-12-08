@@ -9,7 +9,7 @@ export function createRecordingClient(
     serverUrl,
     options.bearerToken,
   );
-  const api = createServerEffectApi(serverUrl, serverUrl);
+  const api = createServerEffectApi(serverUrl);
   return {
     start: () => runServerEffect(api.startRecording()),
     status: () => runServerEffect(api.recordingStatus()),

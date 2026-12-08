@@ -10,11 +10,7 @@ const FEEDBACK_WINDOW: Duration = Duration::from_secs(2);
 const FEEDBACK_INTERVAL: Duration = Duration::from_millis(200);
 const ROOM_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
-pub(crate) async fn check(
-    server: &Url,
-    media_server: Option<&Url>,
-    camera: Option<&str>,
-) -> Result<()> {
+pub(crate) async fn check(server: &Url, camera: Option<&str>) -> Result<()> {
     let camera = camera
         .map(|name| SnapshotName::try_from(name.to_owned()))
         .transpose()?;
@@ -32,8 +28,7 @@ pub(crate) async fn check(
         check_arm_feedback(&client, &state_url, &initial_state),
         async {
             let camera = camera?;
-            let result =
-                check_camera(&client, server, media_server.unwrap_or(server), &camera).await;
+            let result = check_camera(&client, server, &camera).await;
             Some((camera, result))
         },
         check_livekit(&client, server),
@@ -121,13 +116,8 @@ fn feedback_advanced(initial: &ArmState, current: &ArmState) -> bool {
         })
 }
 
-async fn check_camera(
-    client: &Client,
-    server: &Url,
-    media: &Url,
-    name: &SnapshotName,
-) -> Result<String> {
-    let url = endpoint(media, &["cameras", name.as_str()])?;
+async fn check_camera(client: &Client, server: &Url, name: &SnapshotName) -> Result<String> {
+    let url = endpoint(server, &["cameras", name.as_str()])?;
     let response = client.get(url).send().await?;
     if response.status() == StatusCode::NOT_FOUND {
         if let Some(detail) = camera_problem(client, server, name).await {

@@ -98,8 +98,7 @@ after reconnecting.
   `stop_arm(arm)` use HTTP and are refused as `lease_held_elsewhere` once the lease
   changed; `stop_recording()` is an HTTP route carrying the token. `RuaClient::ensure_recording`
   starts or joins a recording.
-- `camera_names`, `camera_jpeg` (use the server URL by default, or set
-  `ConnectOptions.media_server` for direct access),
+- `camera_names`, `camera_jpeg`,
   `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and
   `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.
 
@@ -112,8 +111,7 @@ against the simulated SO-101.
 
 Pass the token to `RuaClient::connect_with_token` and use the gateway's HTTPS URL. The SDK
 sends the token with HTTP and event-stream requests to the server origin,
-including reconnects. Requests carrying the token reject redirects. A
-`media_server` on another origin receives no server token.
+including reconnects. Requests carrying the token reject redirects.
 
 ```rust,no_run
 # async fn example() -> Result<(), Box<dyn std::error::Error>> {

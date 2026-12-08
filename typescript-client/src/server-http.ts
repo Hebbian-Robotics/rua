@@ -16,7 +16,6 @@ import {
 
 export const DEFAULT_RUA_URL = "http://127.0.0.1:8792";
 /** Default direct media address for clients opting out of forwarding. */
-export const DEFAULT_MEDIA_URL = "http://127.0.0.1:8781";
 
 const CAPTURED_AT_HEADER = "X-Captured-At-Unix-Ns";
 
@@ -62,14 +61,14 @@ function snapshotProblem(
 }
 
 export function createRuaHttpClient(
-  options: { serverUrl?: string; mediaUrl?: string; bearerToken?: string } = {},
+  options: { serverUrl?: string; bearerToken?: string } = {},
 ) {
   const serverUrl = options.serverUrl ?? DEFAULT_RUA_URL;
   const { run: runServerEffect } = createServerTransport(
     serverUrl,
     options.bearerToken,
   );
-  const api = createServerEffectApi(serverUrl, options.mediaUrl ?? serverUrl);
+  const api = createServerEffectApi(serverUrl);
   function cameraProblem(name: string) {
     return serverParsedJsonEffect(
       () => serverRouteUrl(serverUrl, "/media/status"),

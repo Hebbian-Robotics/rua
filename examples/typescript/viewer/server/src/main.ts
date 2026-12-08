@@ -41,7 +41,6 @@ const host = environment["AGENT_HOST"] ?? "127.0.0.1";
 const credentialCommand = environment["HEBBIAN_RUA_BEARER_COMMAND"];
 const serverUrl =
   environment["HEBBIAN_RUA_SERVER_URL"] ?? "http://127.0.0.1:8792";
-const mediaUrl = environment["HEBBIAN_MEDIA_SERVER"] ?? serverUrl;
 const bearerToken = credentialCommand
   ? createBearerTokenProvider(credentialCommand)
   : undefined;
@@ -100,8 +99,8 @@ app.get("/viewer", (context) => context.redirect("/viewer/"));
 app.get("/api/controllers", forwardServerApi);
 app.post("/api/controllers/:group/reconnect", forwardServerApi);
 app.get("/api/media/status", forwardServerApi);
-app.get("/api/media/local-cameras", forwardMediaApi);
-app.get("/api/cameras/:name", forwardMediaApi);
+app.get("/api/media/local-cameras", forwardServerApi);
+app.get("/api/cameras/:name", forwardServerApi);
 app.get("/api/media/access-token", forwardServerApi);
 app.post("/api/media/phone-invites", forwardServerApi);
 app.get("/api/recording/enabled", forwardServerApi);
@@ -128,18 +127,12 @@ function forwardServerApi(context: Context): Promise<Response> {
   return forwardServerRequest(context, path);
 }
 
-function forwardMediaApi(context: Context): Promise<Response> {
-  const path = new URL(context.req.url).pathname.slice("/api".length);
-  return forwardServerRequest(context, path, mediaUrl);
-}
-
 async function forwardServerRequest(
   context: Context,
   path: string,
-  upstreamUrl = serverUrl,
 ): Promise<Response> {
   const incoming = new URL(context.req.url);
-  const target = new URL(upstreamUrl);
+  const target = new URL(serverUrl);
   target.pathname = `${target.pathname.replace(/\/+$/, "")}${path}`;
   target.search = incoming.search;
   const headers = new Headers();
@@ -154,14 +147,12 @@ async function forwardServerRequest(
     const value = context.req.header(name);
     if (value !== undefined) headers.set(name, value);
   }
-  const authenticated =
-    bearerToken && target.origin === new URL(serverUrl).origin;
-  if (authenticated)
+  if (bearerToken)
     headers.set("Authorization", `Bearer ${await bearerToken()}`);
   return proxy(target, {
     raw: context.req.raw,
     headers,
-    redirect: authenticated ? "error" : "manual",
+    redirect: bearerToken ? "error" : "manual",
   });
 }
 

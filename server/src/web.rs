@@ -36,19 +36,13 @@ pub fn local_http_url(address: SocketAddr) -> String {
     format!("http://{}", connectable_local_address(address))
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum CameraForwarding {
-    Enabled,
-    DirectOnly,
-}
-
 #[derive(Debug, Clone)]
 pub struct WebSettings {
     pub local_cameras_only: bool,
     pub recordings_directory: PathBuf,
     pub enable_recording: bool,
     pub media_address: Option<SocketAddr>,
-    pub camera_forwarding: CameraForwarding,
+    pub disable_camera_forwarding: bool,
     pub media_executable: PathBuf,
     pub room: Option<String>,
     pub phone_page_url: String,
@@ -279,13 +273,15 @@ pub fn mount_at_url(
         )
         .merge(crate::recording::router(manager.clone(), arms.clone()))
         .merge(recordings::router(recording_library));
-    let router = router.merge(crate::camera_proxy::observation_router(
-        arms.clone(),
-        proxy.clone(),
-    ));
-    let router = match settings.camera_forwarding {
-        CameraForwarding::Enabled => router.merge(crate::camera_proxy::router(proxy.clone())),
-        CameraForwarding::DirectOnly => router,
+    let router = if settings.disable_camera_forwarding {
+        router.merge(crate::camera_proxy::observation_router(arms.clone(), None))
+    } else {
+        router
+            .merge(crate::camera_proxy::observation_router(
+                arms.clone(),
+                proxy.clone(),
+            ))
+            .merge(crate::camera_proxy::router(proxy.clone()))
     };
     (
         router,

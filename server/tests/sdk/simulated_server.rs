@@ -13,7 +13,7 @@ use hebbian_rua_core::profile::{JointLimitSource, controller_config, load_robot_
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::media_status::MediaStatus;
 use hebbian_rua_server::run_telemetry::LiveRunStore;
-use hebbian_rua_server::web::{self, CameraForwarding, WebSettings};
+use hebbian_rua_server::web::{self, WebSettings};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -45,7 +45,7 @@ fn simulated_web_settings(media_address: Option<std::net::SocketAddr>) -> WebSet
         recordings_directory: std::env::temp_dir(),
         enable_recording: false,
         media_address,
-        camera_forwarding: CameraForwarding::DirectOnly,
+        disable_camera_forwarding: false,
         media_executable: "unused".into(),
         room: None,
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),

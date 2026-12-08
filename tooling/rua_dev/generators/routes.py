@@ -31,7 +31,6 @@ class OpenApiOperation(BaseModel):
     operation_id: str = Field(alias="operationId")
     summary: str
     sdk: bool = Field(alias="x-sdk")
-    direct_media: bool = Field(False, alias="x-direct-media")
     responses: dict[str, OpenApiResponse]
     request_body: OpenApiRequest | None = Field(None, alias="requestBody")
 
@@ -88,7 +87,6 @@ class Operation:
     name: str
     method: str
     path: str
-    direct_media: bool
     summary: str
     body: RequestBody | None
     reply: Reply
@@ -176,7 +174,6 @@ def parse_operations(document: object) -> list[Operation]:
                     operation.operation_id,
                     method.upper(),
                     path,
-                    operation.direct_media,
                     operation.summary,
                     body,
                     reply,
@@ -249,10 +246,9 @@ def generate_rust(operations: list[Operation]) -> str:
                 returns = rust_type(schema)
             case _:
                 assert_never(reply)
-        base = "&self.media_server" if operation.direct_media else "&self.server"
         body = "Some(body)" if operation.body else "None::<&()>"
         call = (
-            f"self.request(Method::{operation.method}, {base}, "
+            f"self.request(Method::{operation.method}, "
             f"&[{rust_segments(operation)}], {body}).await"
         )
         # WHY: Lease routes and the retrying history writer have dedicated SDK entry points.
@@ -311,7 +307,7 @@ def generate_typescript(operations: list[Operation]) -> str:
         'import { serverBinaryEffect, serverParsedJsonEffect, serverRouteUrl, serverVoidEffect } from "../server-request.js";',
         "",
         "/** Effect-native server routes; the caller supplies the HTTP client service. */",
-        "export function createServerEffectApi(serverUrl: string | URL, mediaUrl: string | URL) {",
+        "export function createServerEffectApi(serverUrl: string | URL) {",
         "  return {",
     ]
     for operation in operations:
@@ -328,8 +324,7 @@ def generate_typescript(operations: list[Operation]) -> str:
             else segment
             for segment in operation.segments
         )
-        base = "mediaUrl" if operation.direct_media else "serverUrl"
-        url = f"() => serverRouteUrl({base}, `/{path}`)"
+        url = f"() => serverRouteUrl(serverUrl, `/{path}`)"
         body = ", body" if operation.body else ""
         lines += [
             f"    /** {operation.summary} */",

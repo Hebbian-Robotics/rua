@@ -60,7 +60,6 @@ export {
 export type { CameraJpeg, PhoneInvite, TraceFile } from "./server-http.js";
 export {
   createRuaHttpClient,
-  DEFAULT_MEDIA_URL,
   DEFAULT_RUA_URL,
 } from "./server-http.js";
 export type { BearerToken } from "./server-request.js";

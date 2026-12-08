@@ -53,9 +53,6 @@ pub struct Cli {
     /// The RUA server URL.
     #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]
     pub server: String,
-    /// Direct media URL for cameras. Defaults to the RUA server URL.
-    #[arg(long, global = true, env = "HEBBIAN_MEDIA_SERVER", value_name = "URL")]
-    pub media_server: Option<String>,
     /// Print the server's full records in their native units instead of the compact
     /// millimetre and degree form.
     #[arg(long, global = true)]

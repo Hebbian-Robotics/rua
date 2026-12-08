@@ -1264,7 +1264,6 @@ async fn run_telemetry_resumes_after_the_last_event_sequence_number() -> TestRes
     let options = |run_after| ConnectOptions {
         server: server.url.clone(),
         run_after,
-        ..ConnectOptions::default()
     };
     let (watcher, mut updates) = RuaClient::connect_with(options(Some(0))).await?;
     let (first_seq, first) = within(next_event(&mut updates)).await??;
@@ -1969,7 +1968,6 @@ async fn a_gripper_command_reports_whether_the_jaw_arrived_or_stopped_short() ->
 #[tokio::test(flavor = "multi_thread")]
 async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_failure() -> TestResult
 {
-    let server = TestServer::start().await?;
     let media = axum::Router::new()
         .route(
             "/cameras",
@@ -1982,11 +1980,11 @@ async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_fail
             axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let media_server = format!("http://{}", listener.local_addr()?);
+    let server =
+        TestServer::start_with_media(&[ARM], 0.0, None, Some(listener.local_addr()?)).await?;
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(hebbian_rua::ConnectOptions {
         server: server.url.clone(),
-        media_server,
         run_after: None,
     })
     .await?;
@@ -2168,12 +2166,10 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
     let media = job_camera_routes();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let media_address = listener.local_addr()?;
-    let media_server = format!("http://{media_address}");
     let server = TestServer::start_with_media(&[ARM], 0.0, None, Some(media_address)).await?;
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(ConnectOptions {
         server: server.url.clone(),
-        media_server,
         run_after: None,
     })
     .await?;

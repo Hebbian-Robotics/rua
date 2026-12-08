@@ -93,18 +93,9 @@ test("camera requests send the bearer token only to the configured server origin
     expect([...(await gateway.cameraJpeg("wrist")).jpeg]).toEqual([1, 2, 3]);
     await expect(gateway.cameraJpeg("redirect")).rejects.toThrow();
 
-    const directMedia = createRuaHttpClient({
-      serverUrl: "https://gateway.example",
-      mediaUrl: serverUrl,
-      bearerToken,
-    });
-    expect([...(await directMedia.cameraJpeg("wrist")).jpeg]).toEqual([
-      1, 2, 3,
-    ]);
     expect(receivedAuthorization).toEqual([
       `Bearer ${bearerToken}`,
       `Bearer ${bearerToken}`,
-      undefined,
     ]);
   } finally {
     server.closeAllConnections();
@@ -114,7 +105,7 @@ test("camera requests send the bearer token only to the configured server origin
   }
 });
 
-test("a camera without a frame checks the configured direct media service", async () => {
+test("a camera without a frame uses the server for diagnostics", async () => {
   const requested = stubFetch((url) => {
     if (url.pathname === "/cameras")
       return Response.json([{ name: "wrist", available: false }]);
@@ -130,7 +121,6 @@ test("a camera without a frame checks the configured direct media service", asyn
   });
   const failure = await createRuaHttpClient({
     serverUrl: "http://server:8792",
-    mediaUrl: "http://server:8781",
   })
     .cameraJpeg("wrist")
     .catch((error: unknown) => error);
@@ -145,8 +135,8 @@ test("a camera without a frame checks the configured direct media service", asyn
     "last error: USB camera is ambiguous (multiple matching devices)",
   );
   expect(requested.map(({ url }) => url)).toEqual([
-    "http://server:8781/cameras/wrist",
-    "http://server:8781/cameras",
+    "http://server:8792/cameras/wrist",
+    "http://server:8792/cameras",
     "http://server:8792/media/status",
   ]);
 });
@@ -283,20 +273,19 @@ test.each([
   },
 );
 
-test("server and media prefixes are kept independently, including for camera diagnostics", async () => {
+test("camera diagnostics preserve the server prefix", async () => {
   const requested = stubFetch((url) =>
     url.pathname === "/rua-server/media/status"
       ? Response.json({
           service: { state: "running" },
           cameras: { wrist: { state: "ambiguous" } },
         })
-      : url.pathname === "/rua-media/cameras"
+      : url.pathname === "/rua-server/cameras"
         ? Response.json([{ name: "wrist", available: false }])
         : new Response("", { status: 404 }),
   );
   const failure = await createRuaHttpClient({
     serverUrl: "https://server.example/rua-server/",
-    mediaUrl: "https://media.example/rua-media",
   })
     .cameraJpeg("wrist")
     .catch((error: unknown) => error);
@@ -305,19 +294,8 @@ test("server and media prefixes are kept independently, including for camera dia
     lastError: expect.stringContaining("multiple matching devices"),
   });
   expect(requested.map(({ url }) => url)).toEqual([
-    "https://media.example/rua-media/cameras/wrist",
-    "https://media.example/rua-media/cameras",
+    "https://server.example/rua-server/cameras/wrist",
+    "https://server.example/rua-server/cameras",
     "https://server.example/rua-server/media/status",
-  ]);
-});
-
-test("a media URL with a prefix and a server URL without one stay separate", async () => {
-  const requested = stubFetch(() => Response.json([]));
-  await createRuaHttpClient({
-    serverUrl: "http://server:8792",
-    mediaUrl: "https://media.example/rua-media",
-  }).cameraNames();
-  expect(requested.map(({ url }) => url)).toEqual([
-    "https://media.example/rua-media/cameras",
   ]);
 });

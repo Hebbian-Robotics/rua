@@ -430,7 +430,7 @@ export function createRuaClient(
   const connectionListeners = new Set<(connected: boolean) => void>();
   const leaseLostListeners = new Set<() => void>();
   const changeListeners = new Set<() => void>();
-  const api = createServerEffectApi(serverAddress, serverAddress);
+  const api = createServerEffectApi(serverAddress);
   const { provide: provideServerHttpClient, run: runServerEffect } =
     createServerTransport(serverAddress, options.bearerToken);
   let operationLifetime = new AbortController();

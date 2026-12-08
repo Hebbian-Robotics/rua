@@ -34,18 +34,17 @@ async fn checked(response: Response) -> Result<Response> {
 }
 
 impl RuaClient {
-    /// One request to `base`, with a JSON body when there is one.
+    /// One request to the server, with a JSON body when there is one.
     async fn request(
         &self,
         method: Method,
-        base: &str,
         segments: &[&str],
         body: Option<&(impl Serialize + ?Sized)>,
     ) -> Result<Response> {
         let request = self
             .shared
             .authentication
-            .request(&self.http, method, endpoint(base, segments)?)
+            .request(&self.http, method, endpoint(&self.server, segments)?)
             .await?;
         let request = match body {
             Some(body) => request.json(body),
@@ -117,7 +116,7 @@ impl RuaClient {
 
     async fn camera_problem(&self, name: &str) -> Option<String> {
         let status: MediaStatusReport = self
-            .request(Method::GET, &self.server, &["media", "status"], None::<&()>)
+            .request(Method::GET, &["media", "status"], None::<&()>)
             .await
             .ok()?
             .json()
