@@ -59,6 +59,7 @@ pub(crate) struct TraceRecord {
 #[derive(Debug, Clone)]
 pub struct TraceSummary {
     pub path: PathBuf,
+    pub segments: Vec<PathBuf>,
     pub written: u64,
     pub dropped: u64,
     pub error: Option<String>,
@@ -118,12 +119,14 @@ impl TraceSegment {
     }
 }
 
+type TraceOutput = (Vec<PathBuf>, u64, Option<String>);
+
 pub(crate) struct TraceWriter {
     sender: Option<SyncSender<TraceRecord>>,
     // WHY: Recycle trace record buffers to avoid allocations in the control loop.
     recycled: Receiver<TraceRecord>,
     dropped: Arc<AtomicU64>,
-    writer: Option<JoinHandle<(PathBuf, u64, Option<String>)>>,
+    writer: Option<JoinHandle<TraceOutput>>,
 }
 
 impl TraceWriter {
@@ -142,42 +145,48 @@ impl TraceWriter {
         let (recycle, recycled) = sync_channel::<TraceRecord>(QUEUE_LENGTH);
         let writer = std::thread::spawn(move || {
             let mut segment = Some(first_segment);
-            let mut last_published = directory.clone();
+            let mut segments = Vec::new();
             let mut written = 0_u64;
             for record in queue {
                 let mut current = match segment.take() {
                     Some(segment) => segment,
                     None => match TraceSegment::open(&directory) {
                         Ok(next) => next,
-                        Err(error) => return (last_published, written, Some(error.to_string())),
+                        Err(error) => return (segments, written, Some(error.to_string())),
                     },
                 };
                 let result = serde_json::to_writer(&mut current.output, &record)
                     .map_err(std::io::Error::from)
                     .and_then(|()| current.output.write_all(b"\n"));
                 if let Err(error) = result {
-                    return (current.pending_path, written, Some(error.to_string()));
+                    segments.push(current.pending_path);
+                    return (segments, written, Some(error.to_string()));
                 }
                 written += 1;
                 if written.is_multiple_of(records_per_segment) {
                     let (path, error) = current.publish();
+                    segments.push(path);
                     if error.is_some() {
-                        return (path, written, error);
+                        return (segments, written, error);
                     }
-                    last_published = path;
                 } else {
                     if written.is_multiple_of(FLUSH_EVERY)
                         && let Err(error) = current.output.flush()
                     {
-                        return (current.pending_path, written, Some(error.to_string()));
+                        segments.push(current.pending_path);
+                        return (segments, written, Some(error.to_string()));
                     }
                     segment = Some(current);
                 }
                 // CONSTRAINT: A full return queue only costs the loop an allocation.
                 let _ = recycle.try_send(record);
             }
-            let (path, error) = segment.map_or((last_published, None), TraceSegment::publish);
-            (path, written, error)
+            let error = segment.and_then(|segment| {
+                let (path, error) = segment.publish();
+                segments.push(path);
+                error
+            });
+            (segments, written, error)
         });
         Ok(Self {
             sender: Some(sender),
@@ -204,20 +213,15 @@ impl TraceWriter {
     #[must_use]
     pub(crate) fn finish(mut self) -> TraceSummary {
         drop(self.sender.take());
-        let (path, written, error) =
-            self.writer
-                .take()
-                .map_or((PathBuf::new(), 0, None), |writer| {
-                    writer.join().unwrap_or_else(|_| {
-                        (
-                            PathBuf::new(),
-                            0,
-                            Some("The trace writer panicked".to_owned()),
-                        )
-                    })
-                });
+        let (segments, written, error) =
+            self.writer.take().map_or((Vec::new(), 0, None), |writer| {
+                writer.join().unwrap_or_else(|_| {
+                    (Vec::new(), 0, Some("The trace writer panicked".to_owned()))
+                })
+            });
         TraceSummary {
-            path,
+            path: segments.last().cloned().unwrap_or_default(),
+            segments,
             written,
             dropped: self.dropped.load(Ordering::Relaxed),
             error,
@@ -298,6 +302,10 @@ mod tests {
         let summary = writer.finish();
         assert!(summary.error.is_none());
         assert_eq!(summary.written, 3);
+        assert_eq!(
+            summary.segments,
+            [completed[0].clone(), summary.path.clone()]
+        );
         assert_eq!(
             std::fs::read_to_string(summary.path)
                 .unwrap()
