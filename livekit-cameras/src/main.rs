@@ -141,11 +141,11 @@ fn run_with_runtime() -> Result<ExitCode, PublisherError> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(MediaArguments::parse().command))
+        .block_on(run())
 }
 
-async fn run(command: MediaCommand) -> Result<ExitCode, PublisherError> {
-    match command {
+async fn run() -> Result<ExitCode, PublisherError> {
+    match MediaArguments::parse().command {
         MediaCommand::CameraDevices => list_camera_devices()?,
         MediaCommand::Livekit { arguments } => {
             let publisher_arguments =

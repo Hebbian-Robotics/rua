@@ -94,7 +94,7 @@ rua camera devices
 rua camera livekit --help
 ```
 
-Set `LIVEKIT_URL` and `LIVEKIT_TOKEN` to the room URL and a publishing token
+Set `LIVEKIT_URL` and `LIVEKIT_TOKEN` to the LiveKit server URL and a publishing token
 issued for that room. Then run `rua camera livekit --name wrist --device DEVICE`
 with the identifier returned by `rua camera devices`. Keep the publishing token
 private and prefer the environment variable over passing it on the command line.
