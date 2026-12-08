@@ -38,6 +38,7 @@ impl Robot {
         joints
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn server_fixed_joint_origins(
         config: &crate::config::ControllerConfig,
         robot: Option<&Self>,
@@ -118,15 +119,23 @@ pub(crate) fn interpolate_path_sample(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PathCheck {
     Clear,
-    StartRefused { reason: String },
-    StopsAt { last_safe: Vec<f64>, reason: String },
+    #[cfg(any(test, feature = "host"))]
+    StartRefused {
+        reason: String,
+    },
+    StopsAt {
+        last_safe: Vec<f64>,
+        reason: String,
+    },
 }
 
 impl PathCheck {
     pub(crate) fn refusal(self) -> Option<String> {
         match self {
             Self::Clear => None,
-            Self::StartRefused { reason } | Self::StopsAt { reason, .. } => Some(reason),
+            #[cfg(any(test, feature = "host"))]
+            Self::StartRefused { reason } => Some(reason),
+            Self::StopsAt { reason, .. } => Some(reason),
         }
     }
 }

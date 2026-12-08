@@ -6,6 +6,7 @@ mod runner;
 mod tool_pose;
 
 #[cfg(test)]
+#[cfg(feature = "host")]
 mod tests;
 
 use group::{ActiveGroup, confirm_group_writes, form_groups, settle_groups, step_groups};
@@ -64,11 +65,17 @@ impl Report {
     }
 }
 
+#[cfg(feature = "host")]
 fn host_load_averages() -> Option<[f64; 3]> {
     let mut averages = [0.0_f64; 3];
     // SAFETY: getloadavg writes at most 3 doubles into the buffer it is given.
     let written = unsafe { libc::getloadavg(averages.as_mut_ptr(), 3) };
     (written == 3).then_some(averages)
+}
+
+#[cfg(not(feature = "host"))]
+fn host_load_averages() -> Option<[f64; 3]> {
+    None
 }
 
 fn deadline_missed_message(cycle: Duration, load: Option<[f64; 3]>) -> String {
@@ -500,6 +507,7 @@ mod deadline_message_tests {
             deadline_missed_message(Duration::from_millis(221), None),
             "Loop deadline missed: 221ms"
         );
+        #[cfg(feature = "host")]
         assert!(host_load_averages().is_some());
     }
 }

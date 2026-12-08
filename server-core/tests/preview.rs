@@ -1,3 +1,4 @@
+#![cfg(feature = "host")]
 #![allow(
     clippy::disallowed_methods,
     reason = "Preview tests command only local simulated plants."

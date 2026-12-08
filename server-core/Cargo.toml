@@ -8,41 +8,63 @@ license = "MIT"
 description = "Robot control, profile resolution, and server HTTP services."
 publish = false
 
+[features]
+default = ["host"]
+host = [
+    "dep:recordings",
+    "dep:async-compression",
+    "dep:axum",
+    "hebbian-so101/local-arm-discovery-and-commissioning",
+    "dep:nix",
+    "dep:ort",
+    "dep:serialport",
+    "dep:sha2",
+    "dep:tokio-stream",
+    "dep:tokio-util",
+    "dep:toml",
+    "dep:uuid",
+    "dep:rusqlite",
+    "dep:sqlx-core",
+    "dep:sqlx-postgres",
+    "dep:tokio",
+]
+
 [dependencies]
-recordings = { path = "../recordings" }
+recordings = { optional = true, path = "../recordings" }
 tracing.workspace = true
 hebbian-robot-geometry = { path = "../robot-geometry" }
-hebbian-so101 = { git = "https://github.com/Hebbian-Robotics/so101", rev = "085102141021118480958f835227b46c9062af7f", features = ["schema"] }
+hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "043ac67eb99bcf50bef677ad8cf2d376b729ccdc", features = ["schema"] }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts" }
 anyhow = "1.0.105"
-async-compression = { version = "0.4.52", features = ["tokio", "gzip"] }
-axum = "0.8.9"
+async-compression = { optional = true, version = "0.4.52", features = ["tokio", "gzip"] }
+axum = { version = "0.8.9", optional = true }
 hdrhistogram = { version = "7.6.0", default-features = false }
 libc = "0.2"
-nix = { version = "0.31", features = ["fs", "process", "signal"] }
+nix = { optional = true, version = "0.31", features = ["fs", "process", "signal"] }
 nalgebra = "0.35.0"
+portable-atomic = "1.15.0"
 # The experimental policy loads its ONNX runtime only when selected. Ordinary
 # servers do not need the runtime or its platform-specific native libraries.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-31"] }
+ort = { optional = true, version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-31"] }
 rsruckig = "3.3.0"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 # WHY: Motion targets must retain their exact joint-limit values across JSON boundaries.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-serialport = { version = "4.10.1", default-features = false }
-sha2 = "0.10.9"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
-tokio-stream = "0.1.19"
-tokio-util = { version = "0.7.20", features = ["io"] }
-toml = "0.9.12"
+serialport = { optional = true, version = "4.10.1", default-features = false }
+sha2 = { version = "0.10.9", optional = true }
+tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
+tokio-stream = { version = "0.1.19", optional = true }
+tokio-util = { optional = true, version = "0.7.20", features = ["io"] }
+toml = { version = "0.9.12", optional = true }
 urdf-rs = "0.10.0"
-uuid = { version = "1", features = ["serde", "v4"] }
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+uuid = { optional = true, version = "1", features = ["serde", "v4"] }
+rusqlite = { optional = true, version = "0.43.0", default-features = false, features = ["bundled"] }
 # Depend on the Postgres driver directly so the SQLx SQLite driver cannot
 # introduce another version of the native SQLite library. Its TLS handshake uses
 # the rustls backend enabled on sqlx-core below.
-sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
-sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json", "uuid"] }
+sqlx-core = { optional = true, version = "0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
+sqlx-postgres = { optional = true, version = "0.8.6", default-features = false, features = ["json", "uuid"] }
 
 [dev-dependencies]
 tempfile = "3"

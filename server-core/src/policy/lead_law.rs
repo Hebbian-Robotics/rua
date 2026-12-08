@@ -1,3 +1,4 @@
+#[cfg(feature = "host")]
 use anyhow::ensure;
 
 // CONSTRAINT: How far ahead of a measured joint a policy may set its target: the tracking
@@ -29,6 +30,7 @@ impl TargetLeadLaw {
 
     // ROBOT-SAFETY: A model learned to move under its training law; under any other the
     // controller's clip and guard would not be the plant it was trained on.
+    #[cfg(feature = "host")]
     pub(crate) fn require_trained_under(&self, controller_law: &Self) -> anyhow::Result<()> {
         let matches = |left: f64, right: f64| (left - right).abs() <= 1e-9;
         ensure!(

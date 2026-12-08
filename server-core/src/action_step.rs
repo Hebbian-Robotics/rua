@@ -1,5 +1,7 @@
+#[cfg(feature = "host")]
+use hebbian_contracts::Command;
 use hebbian_contracts::{
-    Command, CornerPlan, JawAngle, JointSpeed, PathLimited, PoseLimited, PoseOrientation,
+    CornerPlan, JawAngle, JointSpeed, PathLimited, PoseLimited, PoseOrientation,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +47,7 @@ impl PreparedArmAction {
         }
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn move_and_gripper(
         arm: String,
         movement: PreparedMovement,
@@ -164,6 +167,7 @@ pub struct PreparedGripper {
 }
 
 impl PreparedMovement {
+    #[cfg(feature = "host")]
     pub(crate) fn into_command(self) -> Command {
         match self {
             Self::Trajectory {
@@ -193,6 +197,7 @@ impl PreparedMovement {
 }
 
 impl PreparedGripper {
+    #[cfg(feature = "host")]
     pub(crate) fn into_command(self) -> Command {
         Command::SetGripper {
             angle: self.angle,

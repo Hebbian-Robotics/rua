@@ -50,12 +50,14 @@ pub(crate) struct ControlTiming {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg(feature = "host")]
 pub(crate) struct GuardTiming {
     pub heartbeat_timeout: Duration,
     pub poll: Duration,
     pub hold_limit: Duration,
 }
 
+#[cfg(feature = "host")]
 impl TryFrom<&GuardConfig> for GuardTiming {
     type Error = anyhow::Error;
 
@@ -78,12 +80,13 @@ pub struct ControllerConfig {
     #[serde(skip)]
     recovery_limits: JointRecoveryLimits,
     #[serde(skip)]
-    pub(crate) jaw_yaw_roll_index: Option<usize>,
+    jaw_yaw_roll_index: Option<usize>,
     #[serde(skip)]
     simulator_timeouts: Option<SimTimeouts>,
     #[serde(skip)]
     pub(crate) control_timing: ControlTiming,
     #[serde(skip)]
+    #[cfg(feature = "host")]
     pub(crate) guard_timing: Option<GuardTiming>,
 }
 
@@ -133,6 +136,12 @@ impl TryFrom<ControllerConfigInput> for ControllerConfig {
                 "Stream goal timeout",
             )?,
         };
+        #[cfg(not(feature = "host"))]
+        anyhow::ensure!(
+            input.guard.is_none(),
+            "The independent safety guard is unavailable in this build"
+        );
+        #[cfg(feature = "host")]
         let guard_timing = input
             .guard
             .as_ref()
@@ -149,6 +158,7 @@ impl TryFrom<ControllerConfigInput> for ControllerConfig {
             jaw_yaw_roll_index,
             simulator_timeouts,
             control_timing,
+            #[cfg(feature = "host")]
             guard_timing,
         })
     }
@@ -190,11 +200,17 @@ impl ControllerConfig {
     }
 
     #[must_use]
+    pub fn jaw_yaw_roll_index(&self) -> Option<usize> {
+        self.jaw_yaw_roll_index
+    }
+
+    #[must_use]
     pub fn simulator_timeouts(&self) -> Option<SimTimeouts> {
         self.simulator_timeouts
     }
 
     #[must_use]
+    #[cfg(feature = "host")]
     pub(crate) fn server_joint_names(&self) -> &[String] {
         self.server.as_ref().map_or_else(
             || {
@@ -307,6 +323,12 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
             bail!("The gripper's range is empty or not finite");
         }
     }
+    #[cfg(not(feature = "host"))]
+    anyhow::ensure!(
+        input.policy.is_none(),
+        "Learned policy inference is unavailable in this build"
+    );
+    #[cfg(feature = "host")]
     if let Some(policy) = &input.policy {
         crate::policy::definition(policy.kind).validate_arm(&crate::policy::ArmLayout {
             joint_count: input.joint_count,
@@ -416,17 +438,37 @@ mod tests {
                 .contains("Control period")
         );
 
-        let mut invalid_guard = input;
-        invalid_guard.guard = Some(GuardConfig {
-            heartbeat_timeout_seconds: 1e30,
+        #[cfg(feature = "host")]
+        {
+            let mut invalid_guard = input;
+            invalid_guard.guard = Some(GuardConfig {
+                heartbeat_timeout_seconds: 1e30,
+                poll_seconds: 0.05,
+                hold_limit_seconds: 30.0,
+            });
+            assert!(
+                ControllerConfig::try_from(invalid_guard)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Guard heartbeat timeout")
+            );
+        }
+    }
+
+    #[cfg(not(feature = "host"))]
+    #[test]
+    fn controller_only_build_rejects_a_configured_independent_guard() {
+        let mut input: ControllerConfigInput = serde_json::from_str(TEST_CONFIG).unwrap();
+        input.guard = Some(GuardConfig {
+            heartbeat_timeout_seconds: 0.2,
             poll_seconds: 0.05,
             hold_limit_seconds: 30.0,
         });
+        let error = ControllerConfig::try_from(input).unwrap_err();
         assert!(
-            ControllerConfig::try_from(invalid_guard)
-                .unwrap_err()
+            error
                 .to_string()
-                .contains("Guard heartbeat timeout")
+                .contains("The independent safety guard is unavailable in this build")
         );
     }
 
