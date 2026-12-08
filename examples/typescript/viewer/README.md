@@ -57,7 +57,8 @@ From the checkout root:
 
 ```sh
 docker build -f deploy/container/viewer.Dockerfile -t rua-viewer:local .
-docker run --rm --init \
+docker network create rua-viewer-local
+docker run --rm --init --network rua-viewer-local \
   --publish 127.0.0.1:8793:8793 \
   --env AGENT_HOST=0.0.0.0 \
   --env HEBBIAN_RUA_SERVER_URL=https://your-rua-server.example/ \
@@ -69,10 +70,12 @@ Open <http://127.0.0.1:8793/viewer/>. For a server on the same host, use
 reachable by the container. The viewer defaults to loopback. With port
 publishing, the explicit `AGENT_HOST` override makes it reachable through
 Docker, and the `127.0.0.1:` prefix keeps the published port local to your
-computer. Keep that prefix because the viewer can control the arm.
+computer. Containers on the same bridge can also reach the viewer and control
+the arm. Use the dedicated network above and keep untrusted containers off it.
 
-On Linux, use `--network host` in place of both `--publish` and the
-`AGENT_HOST` override to reach a loopback-only server on the same host.
+On Linux, use `--network host` in place of `--network rua-viewer-local`.
+Omit both `--publish` and the `AGENT_HOST` override so the viewer listens
+on host loopback. This also reaches a loopback-only server on the same host.
 Use the same build command after editing the example to test your changes.
 The release workflow publishes Linux x86-64 builds to
 `ghcr.io/hebbian-robotics/rua-viewer:<release-tag>`.

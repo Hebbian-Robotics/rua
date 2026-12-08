@@ -20,6 +20,7 @@ jobs:
     if: github.repository == 'Hebbian-Robotics/rua' && github.event_name == 'release'
     needs: build
     runs-on: ubuntu-24.04
+    environment: sdk-release
     permissions:
       contents: read
       packages: write
