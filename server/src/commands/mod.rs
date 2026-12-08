@@ -207,6 +207,7 @@ impl WebArguments {
 
         WebSettings {
             local_cameras_only: self.local_cameras_only,
+            camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
             recordings_directory: self.recordings_directory,
             recording_archive: None,
             enable_recording: !self.local_cameras_only && !self.no_recording,

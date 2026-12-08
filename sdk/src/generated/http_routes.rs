@@ -368,7 +368,7 @@ impl RuaClient {
         Ok(())
     }
 
-    /// Issue short-lived camera-only access to the arm’s room from a loopback connection.
+    /// Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].

@@ -288,7 +288,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
-    /** Issue short-lived camera-only access to the arm’s room from a loopback connection. */
+    /** Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway. */
     cameraPublishToken(
       body: z.input<typeof schemas.cameraPublishRequestSchema>,
     ) {

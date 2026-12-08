@@ -515,7 +515,7 @@ fn routes() -> Vec<Route> {
             "camera_publish_token",
             "post",
             "/media/camera-publish-token",
-            "Issue short-lived camera-only access to the arm’s room from a loopback connection.",
+            "Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway.",
             Some(schema_of::<CameraPublishRequest>),
             Reply::Json(schema_of::<RoomAccess>),
             true,

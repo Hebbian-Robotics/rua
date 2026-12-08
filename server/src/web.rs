@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, ensure};
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -19,6 +19,7 @@ use crate::recording::{RecordingConfiguration, RecordingManager};
 use hebbian_contracts::{CameraPublishRequest, PhoneInvite, PhoneInviteRequest};
 use hebbian_rua_core::control_link::LinkHandle;
 use server_access::{CameraLifetime, Credentials, WatcherRole, new_room_name};
+use subtle::ConstantTimeEq;
 
 pub const DEFAULT_PHONE_PAGE_URL: &str = "https://hebbian-robotics.github.io/livekit-cameras/";
 
@@ -36,9 +37,16 @@ pub fn local_http_url(address: SocketAddr) -> String {
     format!("http://{}", connectable_local_address(address))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum CameraPublishIssuerPolicy {
+    AllowLocal,
+    RequireGateway,
+}
+
 #[derive(Debug, Clone)]
 pub struct WebSettings {
     pub local_cameras_only: bool,
+    pub camera_publish_issuer: CameraPublishIssuerPolicy,
     pub recordings_directory: PathBuf,
     pub recording_archive: Option<recordings::RecordingArchive>,
     pub enable_recording: bool,
@@ -89,7 +97,14 @@ impl MediaCapabilities {
     }
 }
 
+enum CameraPublisherAccess {
+    Local,
+    Gateway(uuid::Uuid),
+    Disabled,
+}
+
 struct Access {
+    publisher: CameraPublisherAccess,
     cameras: MediaCapabilities,
     room: String,
     phone_page_url: String,
@@ -119,13 +134,51 @@ async fn create_token(State(access): State<Arc<Access>>) -> Result<Response, Ref
 async fn create_camera_publish_token(
     State(access): State<Arc<Access>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(request): Json<CameraPublishRequest>,
 ) -> Result<Response, Refusal> {
-    if !peer.ip().to_canonical().is_loopback() {
-        return Err(refusal(
-            StatusCode::FORBIDDEN,
-            "Request camera publishing access from the server itself or through its hosted gateway",
-        ));
+    match &access.publisher {
+        CameraPublisherAccess::Disabled => {
+            return Err(refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Camera publishing issuer is not configured",
+            ));
+        }
+        CameraPublisherAccess::Gateway(expected) => {
+            let actual = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .and_then(|value| uuid::Uuid::parse_str(value).ok());
+            if !actual
+                .is_some_and(|actual| bool::from(expected.as_bytes().ct_eq(actual.as_bytes())))
+            {
+                return Err(refusal(
+                    StatusCode::UNAUTHORIZED,
+                    "Invalid camera publishing issuer credential",
+                ));
+            }
+        }
+        CameraPublisherAccess::Local => {
+            let local_host = headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|host| host.parse::<Authority>().ok())
+                .is_some_and(|authority| {
+                    let host = authority.host();
+                    host.eq_ignore_ascii_case("localhost")
+                        || host
+                            .trim_matches(['[', ']'])
+                            .parse::<IpAddr>()
+                            .is_ok_and(|address| address.to_canonical().is_loopback())
+                });
+            if !peer.ip().to_canonical().is_loopback() || !local_host {
+                return Err(refusal(
+                    StatusCode::FORBIDDEN,
+                    "Request camera publishing access over local loopback",
+                ));
+            }
+        }
     }
     let granted = credentials(&access)?
         .camera_access(
@@ -279,7 +332,23 @@ pub fn mount_at_url(
     let recording_library = recording_library
         .with_active_recording(move || recording_manager.active_recording())
         .with_archive_upload_guard(move |name| upload_manager.archive_upload_pending(name));
+    let publisher = match std::env::var("RUA_CAMERA_PUBLISH_ISSUER_TOKEN") {
+        Ok(credential) => uuid::Uuid::parse_str(&credential).map_or(
+            CameraPublisherAccess::Disabled,
+            CameraPublisherAccess::Gateway,
+        ),
+        Err(std::env::VarError::NotPresent)
+            if matches!(
+                settings.camera_publish_issuer,
+                CameraPublishIssuerPolicy::AllowLocal
+            ) =>
+        {
+            CameraPublisherAccess::Local
+        }
+        Err(_) => CameraPublisherAccess::Disabled,
+    };
     let access = Arc::new(Access {
+        publisher,
         cameras: capabilities,
         room,
         phone_page_url: settings.phone_page_url,
@@ -332,10 +401,50 @@ pub fn mount_at_url(
 mod tests {
     use super::*;
 
+    fn local_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8792"));
+        headers
+    }
+
+    #[tokio::test]
+    async fn hosted_camera_publishing_refuses_loopback_without_the_issuer_credential()
+    -> anyhow::Result<()> {
+        let issuer = uuid::Uuid::new_v4();
+        let access = Arc::new(Access {
+            publisher: CameraPublisherAccess::Gateway(issuer),
+            cameras: MediaCapabilities::LocalOnly,
+            room: "test-room".to_owned(),
+            phone_page_url: String::new(),
+        });
+        let mut authenticated_headers = local_headers();
+        authenticated_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {issuer}"))?,
+        );
+        for (headers, expected_status) in [
+            (local_headers(), StatusCode::UNAUTHORIZED),
+            (authenticated_headers, StatusCode::CONFLICT),
+        ] {
+            let result = create_camera_publish_token(
+                State(Arc::clone(&access)),
+                ConnectInfo("127.0.0.1:1234".parse()?),
+                headers,
+                Json(CameraPublishRequest {
+                    name: hebbian_contracts::CameraName::try_from("wrist")?,
+                }),
+            )
+            .await;
+            assert_eq!(result.into_response().status(), expected_status);
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn loopback_camera_publisher_receives_non_cacheable_access() -> anyhow::Result<()> {
         let livekit_url = "wss://camera.example";
         let access = Arc::new(Access {
+            publisher: CameraPublisherAccess::Local,
             cameras: MediaCapabilities::LiveKit {
                 credentials: Credentials::from_values([
                     Some(livekit_url.to_owned()),
@@ -350,6 +459,7 @@ mod tests {
         let response = create_camera_publish_token(
             State(access),
             ConnectInfo("127.0.0.1:1234".parse()?),
+            local_headers(),
             Json(CameraPublishRequest {
                 name: hebbian_contracts::CameraName::try_from("wrist")?,
             }),
@@ -361,13 +471,14 @@ mod tests {
         let body = axum::body::to_bytes(response.into_body(), 8192).await?;
         let access: hebbian_contracts::RoomAccess = serde_json::from_slice(&body)?;
         assert_eq!(access.server_url, livekit_url);
-        assert!(!access.token.is_empty());
+        assert_eq!(access.token.split('.').count(), 3);
         Ok(())
     }
 
     #[tokio::test]
     async fn camera_publish_credentials_require_loopback_and_livekit() -> anyhow::Result<()> {
         let access = Arc::new(Access {
+            publisher: CameraPublisherAccess::Local,
             cameras: MediaCapabilities::LocalOnly,
             room: "test-room".to_owned(),
             phone_page_url: String::new(),
@@ -379,6 +490,7 @@ mod tests {
             let result = create_camera_publish_token(
                 State(Arc::clone(&access)),
                 ConnectInfo(peer.parse()?),
+                local_headers(),
                 Json(CameraPublishRequest {
                     name: hebbian_contracts::CameraName::try_from("wrist")?,
                 }),
