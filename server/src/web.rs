@@ -40,6 +40,7 @@ pub fn local_http_url(address: SocketAddr) -> String {
 pub struct WebSettings {
     pub local_cameras_only: bool,
     pub recordings_directory: PathBuf,
+    pub recording_archive: Option<recordings::RecordingArchive>,
     pub enable_recording: bool,
     pub media_address: Option<SocketAddr>,
     pub disable_camera_forwarding: bool,
@@ -227,7 +228,8 @@ pub fn mount_at_url(
 ) -> (Router, Mounted) {
     let room = settings.room.unwrap_or_else(new_room_name);
     let recording_library =
-        recordings::RecordingLibrary::new(settings.recordings_directory.clone());
+        recordings::RecordingLibrary::new(settings.recordings_directory.clone())
+            .with_archive(settings.recording_archive.clone());
     let recording = match &capabilities {
         MediaCapabilities::LiveKit {
             credentials,
@@ -237,6 +239,7 @@ pub fn mount_at_url(
             room: room.clone(),
             directory: settings.recordings_directory,
             executable: settings.media_executable,
+            archive: settings.recording_archive,
         }),
         _ => None,
     };

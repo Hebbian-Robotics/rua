@@ -26,6 +26,7 @@ fn recording_manager(
             room: "test".into(),
             directory: root.join("recordings"),
             executable,
+            archive: None,
         }),
         "http://127.0.0.1:1".into(),
         controller_available,

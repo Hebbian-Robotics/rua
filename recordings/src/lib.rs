@@ -1,5 +1,7 @@
+mod archive;
 mod library;
 mod routes;
+pub use archive::RecordingArchive;
 pub use hebbian_contracts::{Recording, Recordings};
 pub use library::RecordingLibrary;
 pub use routes::router;
@@ -10,6 +12,18 @@ pub enum Error {
     NotFound,
     #[error("Recording is still in progress")]
     RecordingInProgress,
+    #[error("Archived recordings are managed by the storage administrator")]
+    ArchivedRecording,
+    #[error("Invalid recording archive location")]
+    InvalidArchiveLocation,
+    #[error("The recording archive is not complete")]
+    IncompleteArchive,
+    #[error("Uploading the recording archive timed out")]
+    ArchiveTimedOut,
+    #[error("Reading the recording archive timed out")]
+    ArchiveReadTimedOut,
+    #[error(transparent)]
+    Archive(#[from] object_store::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]

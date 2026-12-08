@@ -37,6 +37,7 @@ fn server(media_address: SocketAddr, disable_camera_forwarding: bool) -> HttpSer
                 WebSettings {
                     local_cameras_only: true,
                     recordings_directory: std::env::temp_dir(),
+                    recording_archive: None,
                     enable_recording: false,
                     media_address: Some(media_address),
                     disable_camera_forwarding,
