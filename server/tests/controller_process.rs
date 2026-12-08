@@ -728,7 +728,16 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
         let _output = tokio::spawn(async move {
             while output.next_line().await.is_ok_and(|line| line.is_some()) {}
         });
-        let client = RuaClient::connect(&address).await?;
+        // WHY: The HTTP listener binds before the first event snapshot is available.
+        let client = loop {
+            match RuaClient::connect(&address).await {
+                Ok(client) => break client,
+                Err(hebbian_rua::Error::Connection(_)) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         let initial = loop {
             let state = client.get_state().await?;
             if let Some(arm) = state
