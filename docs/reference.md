@@ -14,6 +14,9 @@ running server. See [serve options](../server/src/commands/mod.rs) or run
 `uv run cargo run -p hebbian-rua-server -- serve --help` for flags
 and defaults.
 
+On Linux, the server and its supervised controller use mimalloc for Rust heap
+allocations. The separate media companion uses its own allocator.
+
 The server supervises the controller and the media companion. A media
 restart interrupts snapshots and live publishing while control and state
 remain available. `GET /media/status` reports service and camera errors. The
