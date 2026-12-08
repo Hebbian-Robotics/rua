@@ -137,6 +137,40 @@ jobs:
           path: dist/repaired/*.whl
           if-no-files-found: error
 
+  server-image:
+    if: github.repository == 'Hebbian-Robotics/rua' && github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: sdk-release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.6"
+          python-version: "3.14"
+          enable-cache: false
+      - name: Install Linux build tools
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y pkg-config mold libudev-dev libglib2.0-dev clang-21 libclang-21-dev ffmpeg protobuf-compiler
+      - name: Build and publish the server image
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/hebbian-robotics/rua-server:${RELEASE_TAG}"
+          deploy/container/build-image.sh "$image"
+          docker run --rm "$image" --help
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+
   installed-wheel:
     name: installed-wheel (${{ matrix.os }})
     needs: build
