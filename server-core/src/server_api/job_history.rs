@@ -138,10 +138,12 @@ impl JobHistory {
     ) -> Result<bool> {
         if let HistoryStorage::Postgres(history) = &self.storage {
             let run_id = id.canonical_string();
+            let attempt_id = uuid::Uuid::new_v4();
             let reservation = postgres::with_deadline(history.persist_reservation(
                 &run_id,
                 &server_instance_id,
                 submission.clone(),
+                attempt_id,
                 postgres::ReservationState::Pending,
             ))
             .await;
@@ -152,6 +154,7 @@ impl JobHistory {
                         &run_id,
                         &server_instance_id,
                         submission,
+                        attempt_id,
                         postgres::ReservationState::Unconfirmed,
                     ))
                     .await;
@@ -735,11 +738,36 @@ mod tests {
         let instance = uuid::Uuid::new_v4().to_string();
         let group = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
         let history = JobHistory::open_postgres(&url, group, || None)?;
-        let committed_id = reserve_job(&history, &instance).await?;
+        let committed_id = uuid::Uuid::new_v4().to_string();
+        let attempt_id = uuid::Uuid::new_v4();
         let rolled_back_id = uuid::Uuid::new_v4().to_string();
         let HistoryStorage::Postgres(backend) = &history.storage else {
             anyhow::bail!("Expected the Postgres history backend");
         };
+
+        backend
+            .persist_reservation(
+                &committed_id,
+                &instance,
+                sample_submission(),
+                attempt_id,
+                ReservationState::Pending,
+            )
+            .await?;
+        backend
+            .persist_reservation(
+                &committed_id,
+                &instance,
+                sample_submission(),
+                uuid::Uuid::new_v4(),
+                ReservationState::Unconfirmed,
+            )
+            .await?;
+        let trace = history
+            .execution_trace(committed_id.clone(), instance.clone())
+            .await?
+            .expect("admitted trace");
+        assert!(trace.rejection.is_none());
 
         for id in [committed_id, rolled_back_id] {
             backend
@@ -747,6 +775,7 @@ mod tests {
                     &id,
                     &instance,
                     sample_submission(),
+                    attempt_id,
                     ReservationState::Unconfirmed,
                 )
                 .await?;

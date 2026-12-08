@@ -62,6 +62,7 @@ impl PostgresHistory {
         id: &str,
         instance: &str,
         submission: JobSubmissionRecord,
+        attempt_id: Uuid,
         state: ReservationState,
     ) -> Result<bool> {
         let instance = Uuid::parse_str(instance)?;
@@ -80,21 +81,31 @@ impl PostgresHistory {
         .rows_affected()
             == 1;
         if inserted {
-            self.insert_event(
-                &mut transaction,
-                id,
-                JobEvent::Submitted(Box::new(submission)),
+            query(
+                "INSERT INTO rua_history.job_events (api_group, run_id, received_unix_nano, kind, payload)
+                 VALUES ($1, $2, $3, 'submitted', $4 || jsonb_build_object('_reservationAttempt', $5::uuid))",
             )
+            .bind(self.group.as_ref())
+            .bind(id)
+            .bind(now()?)
+            .bind(serde_json::to_value(submission)?)
+            .bind(attempt_id)
+            .execute(&mut *transaction)
             .await?;
         }
         if state == ReservationState::Unconfirmed {
             // INVARIANT: The conflicting insert waits out an earlier in-flight commit.
-            // An unconfirmed reservation never reached the dispatch path.
+            // INVARIANT: Only the attempt that inserted the submission can reject it.
             query(
                 "INSERT INTO rua_history.job_events (api_group, run_id, received_unix_nano, kind, payload)
                  SELECT api_group, run_id, $4, 'rejected', to_jsonb($5::text)
                  FROM rua_history.job_submissions AS submission
                  WHERE api_group = $1 AND run_id = $2 AND server_instance_id = $3
+                 AND EXISTS (
+                     SELECT 1 FROM rua_history.job_events AS event
+                     WHERE event.api_group = submission.api_group AND event.run_id = submission.run_id
+                       AND event.kind = 'submitted' AND event.payload->>'_reservationAttempt' = $6
+                 )
                  AND NOT EXISTS (
                      SELECT 1 FROM rua_history.job_events AS event
                      WHERE event.api_group = submission.api_group AND event.run_id = submission.run_id
@@ -106,6 +117,7 @@ impl PostgresHistory {
             .bind(instance)
             .bind(now()?)
             .bind("Job history did not confirm admission. No job step was dispatched.")
+            .bind(attempt_id.to_string())
             .execute(&mut *transaction)
             .await?;
         }
