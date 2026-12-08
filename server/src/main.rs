@@ -15,6 +15,10 @@ use clap::Parser;
 
 use crate::commands::{Arguments, Command};
 
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> anyhow::Result<()> {
     // WHY: Tonic's server builder needs a default when both AWS-LC and ring are enabled.
     rustls::crypto::aws_lc_rs::default_provider()
