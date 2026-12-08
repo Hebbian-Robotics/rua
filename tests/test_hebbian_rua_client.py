@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -79,9 +80,12 @@ def test_enable_move_and_stop_round_trip(server_binary: Path) -> None:
 
 def test_an_unreachable_server_fails_on_the_first_call() -> None:
     async def exercise() -> None:
-        async with RuaClient("http://127.0.0.1:9") as client:
-            with pytest.raises(ConnectionError, match=r"127\.0\.0\.1:9"):
-                await client.state()
+        with socket.socket() as unavailable_listener:
+            unavailable_listener.bind(("127.0.0.1", 0))
+            port = unavailable_listener.getsockname()[1]
+            async with RuaClient(f"http://127.0.0.1:{port}") as client:
+                with pytest.raises(ConnectionError, match=rf"127\.0\.0\.1:{port}\b"):
+                    await client.state()
 
     asyncio.run(exercise())
 

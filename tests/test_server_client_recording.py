@@ -234,6 +234,10 @@ def test_previous_holder_cannot_stop_recording_after_the_lease_is_taken(
                 assert status.state == "recording"
                 assert status.name == recording
                 await second_lease.stop_recording()
+                stopped = (await second.recording_status()).root
+                assert stopped.state != "recording"
+                assert stopped.state != "idle"
+                assert stopped.name == recording
 
     asyncio.run(asyncio.wait_for(handover(), timeout=30))
 

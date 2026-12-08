@@ -8,7 +8,9 @@ class CargoBuildDirectories(BaseModel):
     target_directory: Path
 
 
-def build_server() -> Path:
+def build_native_binary(
+    package: str, binary: str, *, working_directory: Path | None = None
+) -> Path:
     subprocess.run(
         [
             "cargo",
@@ -16,14 +18,16 @@ def build_server() -> Path:
             "--locked",
             "--quiet",
             "--package",
-            "hebbian-rua-server",
+            package,
             "--bin",
-            "hebbian-rua-server",
+            binary,
         ],
+        cwd=working_directory,
         check=True,
     )
     metadata = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        cwd=working_directory,
         capture_output=True,
         text=True,
         check=True,
@@ -31,4 +35,8 @@ def build_server() -> Path:
     target_directory = CargoBuildDirectories.model_validate_json(
         metadata.stdout
     ).target_directory
-    return target_directory / "debug/hebbian-rua-server"
+    return target_directory / "debug" / binary
+
+
+def build_server() -> Path:
+    return build_native_binary("hebbian-rua-server", "hebbian-rua-server")

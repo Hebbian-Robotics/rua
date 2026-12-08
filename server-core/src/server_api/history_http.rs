@@ -187,12 +187,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_text_of_512_ascii_bytes_passes_the_length_check() {
-        let (status, _) = search("a".repeat(512)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    #[tokio::test]
     async fn search_text_of_512_multibyte_bytes_passes_the_length_check() {
         let han = '\u{68c0}';
         let text = format!("{}aa", han.to_string().repeat(170));

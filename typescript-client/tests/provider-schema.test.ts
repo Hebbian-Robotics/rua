@@ -1,16 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { robotToolSpecifications } from "../src/generated/robot-tools.js";
 import { createRobotToolCatalog } from "../src/tool-catalog.js";
 
 describe("provider tool schema", () => {
   it("describes the actions and scope available to the model", () => {
-    expect(
-      createRobotToolCatalog().tools.find((tool) => tool.name === "run_job")
-        ?.description,
-    ).toBe(
-      robotToolSpecifications.find((tool) => tool.name === "run_job")
-        ?.description,
-    );
+    const defaultJob = createRobotToolCatalog().tools.find(
+      (tool) => tool.name === "run_job",
+    )?.description;
+    expect(defaultJob).toContain("without stopping");
+    expect(defaultJob).toContain("gripper_opening");
+
     const motion = createRobotToolCatalog({
       jobActions: ["pose"],
     }).tools.find((tool) => tool.name === "run_job")?.description;

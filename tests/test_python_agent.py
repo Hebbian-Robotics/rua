@@ -60,27 +60,16 @@ def test_python_agent_records_a_task_that_cannot_acquire_control(
 
 
 @pytest.mark.parametrize(
-    ("arguments", "required_flag"),
+    ("model_options", "expected_error"),
     [
         (["--model", "gpt-6.2-astra"], "--provider"),
         (["--provider", "openai"], "--model"),
+        (["--provider", "openai", "--model", "gpt-6.2-astra"], "Set OPENAI_API_KEY"),
     ],
 )
-def test_agent_cli_requires_provider_and_model(
-    arguments: list[str], required_flag: str
+def test_agent_cli_requires_explicit_model_selection_and_credentials(
+    tmp_path: Path, model_options: list[str], expected_error: str
 ) -> None:
-    script = Path(__file__).resolve().parents[1] / "examples/python/agent_quickstart.py"
-    result = subprocess.run(
-        [sys.executable, str(script), "Describe the server", *arguments],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert result.returncode != 0
-    assert required_flag in result.stderr
-
-
-def test_agent_cli_requires_provider_key_before_connecting(tmp_path: Path) -> None:
     quickstart = (
         Path(__file__).resolve().parents[1] / "examples/python/agent_quickstart.py"
     )
@@ -89,10 +78,7 @@ def test_agent_cli_requires_provider_key_before_connecting(tmp_path: Path) -> No
             sys.executable,
             str(quickstart),
             "Describe the robot state.",
-            "--provider",
-            "openai",
-            "--model",
-            "gpt-6.2-astra",
+            *model_options,
         ],
         cwd=tmp_path,
         env={
@@ -112,7 +98,7 @@ def test_agent_cli_requires_provider_key_before_connecting(tmp_path: Path) -> No
         check=False,
     )
     assert result.returncode == 2, result.stderr
-    assert "Set OPENAI_API_KEY" in result.stderr
+    assert expected_error in result.stderr
 
 
 @pytest.mark.server

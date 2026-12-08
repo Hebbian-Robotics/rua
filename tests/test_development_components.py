@@ -28,13 +28,14 @@ def test_default_sdk_targets_follow_included_components(
 def test_missing_sdk_is_rejected_before_generating_any_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: SdkTarget
 ) -> None:
-    output = tmp_path / "hebbian_rua/client/contract.py"
+    output = tmp_path / "hebbian_rua/client/contract/server_api.py"
     output.parent.mkdir(parents=True)
     output.write_text("existing client contract\n")
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="components present in this checkout"):
         generate_contracts(frozenset({SdkTarget.PYTHON, target}))
-    assert output.read_text() == "existing client contract\n"
-    assert sorted(
-        path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*.py")
-    ) == ["hebbian_rua/client/contract.py"]
+    assert {
+        path.relative_to(tmp_path).as_posix(): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    } == {"hebbian_rua/client/contract/server_api.py": b"existing client contract\n"}

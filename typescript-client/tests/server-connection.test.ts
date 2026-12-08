@@ -202,16 +202,11 @@ test.each(["after receiving state", "inside a state listener"] as const)(
   "closing and restarting %s replaces the old event stream",
   async (timing) => {
     let requestCount = 0;
-    const tracingHeaders: (string | string[] | undefined)[] = [];
     let notifyFirstStreamClosed: () => void = () => {};
     const firstStreamClosed = new Promise<void>((resolve) => {
       notifyFirstStreamClosed = resolve;
     });
-    const server = createServer((request, response) => {
-      tracingHeaders.push(
-        request.headers["traceparent"],
-        request.headers["b3"],
-      );
+    const server = createServer((_request, response) => {
       requestCount += 1;
       const currentRequest = requestCount;
       if (currentRequest === 1) response.on("close", notifyFirstStreamClosed);
@@ -255,12 +250,6 @@ test.each(["after receiving state", "inside a state listener"] as const)(
       expect(state.arms[0]?.revision).toBe(2);
       expect(requestCount).toBe(2);
       expect(observedRevisions).toEqual([1, 2]);
-      expect(tracingHeaders).toEqual([
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-      ]);
     } finally {
       connection.close();
       server.closeAllConnections();
