@@ -5,7 +5,8 @@ use hebbian_robot_geometry::self_collision::CollisionWorkspace;
 use nalgebra::Isometry3;
 
 use super::{
-    Calls, FollowWrites, ScriptedPlant, at, config, count, powered_runner, runner, test_link,
+    Calls, FollowWrites, ScriptedPlant, at, config, count, powered_runner, request_enable, runner,
+    test_link,
 };
 use crate::arm::{GroupMembership, Now, ShortOfTarget};
 use crate::control_loop::{InterArmGuard, Runner, run_runner_cycles};
@@ -195,6 +196,71 @@ fn run(runners: &mut [Runner<'_, ScriptedPlant>], guard: &mut InterArmGuard) {
         None,
         Some(guard),
     );
+}
+
+#[test]
+fn inter_arm_uses_fresh_feedback_while_a_sibling_enables() {
+    verify_enabling_sibling(false);
+}
+
+#[test]
+fn inter_arm_holds_if_a_sibling_enable_observation_fails() {
+    verify_enabling_sibling(true);
+}
+
+fn verify_enabling_sibling(fail_read: bool) {
+    let config = config(if fail_read {
+        "enable-read-failure"
+    } else {
+        "enable-fresh"
+    });
+    let left_link = test_link(&config);
+    let right_link = test_link(&config);
+    let left_calls = Calls::default();
+    let right_calls = Calls::default();
+    let mut left_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &left_calls);
+    let mut right_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &right_calls);
+    left_plant.follow_writes = Some(FollowWrites::default());
+    let mut left = powered_runner(&mut left_plant, &config, &left_link);
+    let mut right = runner(&mut right_plant, &config, &right_link);
+    let left_model = models();
+    let mut right_model = left_model.clone();
+    right_model.base = Isometry3::translation(1.0, 1.0, 0.0);
+    attach(&mut left, "left", &left_model);
+    attach(&mut right, "right", &right_model);
+
+    let enable_id = request_enable(&mut right);
+    right.begin_cycle(config.control_timing.period, None);
+    assert!(right.startup_hold.is_some());
+    assert!(right.state.core.record(&enable_id).unwrap().is_pending());
+    right.plant.unanswered_reads = u32::from(fail_read);
+    let stream_id = left
+        .state
+        .core
+        .submit(stream(None), Now::current())
+        .unwrap()
+        .command_id;
+    let mut runners = vec![left, right];
+    let mut guard = InterArmGuard::new(Duration::from_secs(1));
+    run(&mut runners, &mut guard);
+
+    let enable = runners[1].state.core.record(&enable_id).unwrap();
+    let motion = runners[0].state.core.record(&stream_id).unwrap();
+    let writes = left_calls.joint_write_log.lock().unwrap();
+    assert!(!writes.is_empty());
+    assert!(writes.iter().all(|write| write.accepted));
+    if fail_read {
+        assert_eq!(enable.outcome(), Some(CommandOutcome::Failed));
+        assert_eq!(motion.outcome(), Some(CommandOutcome::Tripped));
+        assert!(motion.detail().unwrap().contains("feedback unavailable"));
+        assert_eq!(guard.misses.feedback_pairs, 1);
+        assert!(writes.iter().all(|write| write.target == write.measured));
+    } else {
+        assert_eq!(enable.outcome(), Some(CommandOutcome::Completed));
+        assert!(runners[0].report.trip.is_none());
+        assert_eq!(guard.misses.feedback_pairs, 0);
+        assert!((writes.last().unwrap().target[0] - 0.8).abs() < 1e-9);
+    }
 }
 
 #[derive(Clone, Copy)]
