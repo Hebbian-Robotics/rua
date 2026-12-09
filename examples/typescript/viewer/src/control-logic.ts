@@ -52,7 +52,7 @@ export function manualControlBlockedReason(
 
 export function describeHolder(lease: LeaseStatus): string {
   return match(lease.holder)
-    .with("agent", () => `Agent "${lease.label}"`)
+    .with("agent", () => "Agent")
     .with("manual", () => `Manual control (${lease.label})`)
     .exhaustive();
 }
