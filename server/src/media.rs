@@ -59,6 +59,8 @@ pub(crate) struct MediaPlan {
     pub executable: PathBuf,
     pub address: SocketAddr,
     pub room: String,
+    pub shared_cameras:
+        BTreeMap<hebbian_contracts::CameraName, hebbian_rua_server::web::SharedCameraRoom>,
     pub cameras: BTreeMap<String, String>,
     pub usb_cameras: BTreeMap<String, String>,
     pub simulator_camera_socket: Option<PathBuf>,
@@ -83,6 +85,15 @@ impl MediaPlan {
                 "--server-url".to_owned(),
                 server_url.to_owned(),
             ]);
+            for (name, camera) in &self.shared_cameras {
+                arguments.extend(["--subscribe-room".to_owned(), camera.room.clone()]);
+                if camera.can_publish {
+                    arguments.extend([
+                        "--publish-room".to_owned(),
+                        format!("{}={}", name.as_str(), camera.room),
+                    ]);
+                }
+            }
         }
         for (name, device) in &self.cameras {
             arguments.extend(["--camera".to_owned(), format!("{name}={device}")]);

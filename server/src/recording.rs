@@ -29,6 +29,7 @@ use tokio::{
 pub struct RecordingConfiguration {
     pub credentials: server_access::Credentials,
     pub room: String,
+    pub camera_rooms: Vec<String>,
     pub directory: PathBuf,
     pub executable: PathBuf,
     pub archive: Option<recordings::RecordingArchive>,
@@ -525,6 +526,12 @@ impl RecordingManager {
             Command::new(&configuration.executable)
                 .args(["record", "--room", &configuration.room, "--directory"])
                 .arg(configuration.directory.join(name))
+                .args(
+                    configuration
+                        .camera_rooms
+                        .iter()
+                        .flat_map(|room| ["--camera-room", room.as_str()]),
+                )
                 .args(["--server-url", server_url.as_str()])
                 .args(["--server-pid", &std::process::id().to_string()])
                 .stdin(Stdio::null())

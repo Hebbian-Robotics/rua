@@ -50,6 +50,7 @@ fn simulated_web_settings(media_address: Option<std::net::SocketAddr>) -> WebSet
         disable_camera_forwarding: false,
         media_executable: "unused".into(),
         room: None,
+        shared_cameras: std::collections::BTreeMap::new(),
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
         media_status: MediaStatus::default(),
     }

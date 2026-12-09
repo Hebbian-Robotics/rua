@@ -24,6 +24,7 @@ fn recording_manager(
         Some(RecordingConfiguration {
             credentials,
             room: "test".into(),
+            camera_rooms: Vec::new(),
             directory: root.join("recordings"),
             executable,
             archive: None,

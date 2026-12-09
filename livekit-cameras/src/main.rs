@@ -41,6 +41,7 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
     // WHY: Capture subprocesses handle native permissions so HTTP can start while
     // macOS is still waiting for camera access.
     let cameras = arguments.cameras()?;
+    let publish_rooms = arguments.publish_rooms()?;
     let mut termination =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(arguments.address).await?;
@@ -69,12 +70,21 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
             .map(|camera| hebbian_contracts::CameraName::try_from(camera.name()))
             .collect::<Result<_, _>>()?,
         arguments.camera_socket,
-        arguments.room,
+        arguments.room.into_iter().chain(arguments.subscribe_rooms),
     );
     for camera in cameras {
+        let publication =
+            if let (Some(default), Some(camera_room)) = (&room, publish_rooms.get(camera.name())) {
+                Some(Arc::new(camera_worker::RoomPublication {
+                    room: camera_room.clone(),
+                    credentials: default.credentials.clone(),
+                }))
+            } else {
+                room.clone()
+            };
         publishing_tasks.spawn(camera_worker::supervise(
             camera,
-            room.clone(),
+            publication,
             snapshots.clone(),
             stopped.clone(),
         ));

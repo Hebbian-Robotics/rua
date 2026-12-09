@@ -65,6 +65,7 @@ fn the_openapi_document_matches_the_routers() {
         disable_camera_forwarding: false,
         media_executable: scratch.path().join("hebbian-rua-media"),
         room: None,
+        shared_cameras: std::collections::BTreeMap::new(),
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
         media_status: hebbian_rua_server::media_status::MediaStatus::default(),
     };

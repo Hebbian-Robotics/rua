@@ -5,7 +5,6 @@ import {
 } from "hebbian-rua";
 import {
   ConnectionState,
-  type RemoteParticipant,
   type RemoteTrack,
   Room,
   RoomEvent,
@@ -73,8 +72,9 @@ export function useCameraRoom(): CameraRoomState {
 
   useEffect(() => {
     let active = true;
-    let room: Room | null = null;
-    const feeds = new Map<string, RemoteTrack>();
+    const feeds = new Map<string, { room: Room; track: RemoteTrack }>();
+    const sharedRooms = new Map<string, () => void>();
+    type CameraAccess = { server_url: string; token: string };
 
     function updateFeeds(): void {
       if (!active) return;
@@ -85,120 +85,174 @@ export function useCameraRoom(): CameraRoomState {
               Number(second.startsWith("phone_")) ||
             first.localeCompare(second),
         )
-        .map(([name, track]) => ({ name, kind: "room" as const, track }));
-      setState((previous) => ({
-        ...previous,
-        feeds: orderedFeeds,
-      }));
+        .map(([name, { track }]) => ({ name, kind: "room" as const, track }));
+      setState((previous) => ({ ...previous, feeds: orderedFeeds }));
     }
 
-    async function connect(): Promise<void> {
-      const connecting = new Room({ adaptiveStream: true });
-      room = connecting;
-      connecting
-        .on(RoomEvent.ConnectionStateChanged, (connectionState) => {
-          if (!active) return;
-          if (connectionState === ConnectionState.Connected) {
-            setState((previous) => ({ ...previous, connection: "connected" }));
-          } else if (
-            connectionState === ConnectionState.Reconnecting ||
-            connectionState === ConnectionState.SignalReconnecting
-          ) {
-            setState((previous) => ({
-              ...previous,
-              connection: "reconnecting",
-            }));
+    async function loadAccess() {
+      return roomAccessSchema.parse(
+        await serverJson("/api/media/access-token"),
+      );
+    }
+
+    function watchRoom(
+      accessForConnection: () => Promise<CameraAccess>,
+      sharedName?: string,
+    ): () => void {
+      const primary = sharedName === undefined;
+      let room: Room | undefined;
+      let closed = false;
+
+      function removeRoom(connecting: Room): void {
+        connecting.removeAllListeners();
+        for (const [name, feed] of feeds)
+          if (feed.room === connecting) feeds.delete(name);
+        updateFeeds();
+      }
+
+      async function connect(): Promise<void> {
+        const connecting = new Room({ adaptiveStream: true });
+        room = connecting;
+        connecting
+          .on(RoomEvent.ConnectionStateChanged, (connectionState) => {
+            if (!active || closed || !primary) return;
+            if (connectionState === ConnectionState.Connected)
+              setState((previous) => ({
+                ...previous,
+                connection: "connected",
+              }));
+            else if (
+              connectionState === ConnectionState.Reconnecting ||
+              connectionState === ConnectionState.SignalReconnecting
+            )
+              setState((previous) => ({
+                ...previous,
+                connection: "reconnecting",
+              }));
+          })
+          .on(RoomEvent.TrackSubscribed, (track, _publication, participant) => {
+            if (!active || closed || track.kind !== Track.Kind.Video) return;
+            const name = participant.identity;
+            if (primary ? sharedRooms.has(name) : name !== sharedName) return;
+            feeds.set(name, { room: connecting, track });
+            updateFeeds();
+          })
+          .on(
+            RoomEvent.TrackUnsubscribed,
+            (track, _publication, participant) => {
+              const name = participant.identity;
+              const feed = feeds.get(name);
+              if (feed?.room !== connecting || feed.track !== track) return;
+              feeds.delete(name);
+              updateFeeds();
+            },
+          )
+          .on(RoomEvent.RoomMetadataChanged, () => {
+            if (active && !closed && primary)
+              setState((previous) => ({
+                ...previous,
+                roomMetadata: connecting.metadata,
+              }));
+          });
+        try {
+          const access = await accessForConnection();
+          if (!active || closed) return;
+          await connecting.connect(access.server_url, access.token);
+          if (!active || closed) {
+            await connecting.disconnect();
+            return;
           }
-        })
-        .on(
-          RoomEvent.TrackSubscribed,
-          (
-            track: RemoteTrack,
-            _publication: unknown,
-            participant: RemoteParticipant,
-          ) => {
-            if (!active || track.kind !== Track.Kind.Video) return;
-            feeds.set(participant.identity, track);
-            updateFeeds();
-          },
-        )
-        .on(
-          RoomEvent.TrackUnsubscribed,
-          (
-            track: RemoteTrack,
-            _publication: unknown,
-            participant: RemoteParticipant,
-          ) => {
-            if (feeds.get(participant.identity) !== track) return;
-            feeds.delete(participant.identity);
-            updateFeeds();
-          },
-        )
-        .on(RoomEvent.RoomMetadataChanged, () => {
-          if (active)
+          actor.send({ type: "CONNECTED" });
+          if (primary)
             setState((previous) => ({
               ...previous,
               roomMetadata: connecting.metadata,
             }));
-        });
-      try {
-        const access = roomAccessSchema.parse(
-          await serverJson("/api/media/access-token"),
-        );
-        if (!active) return;
-        await connecting.connect(access.server_url, access.token);
-        if (!active) {
-          await connecting.disconnect();
-          return;
-        }
-        cameraActor.send({ type: "CONNECTED" });
-        updateFeeds();
-        setState((previous) => ({
-          ...previous,
-          roomMetadata: connecting.metadata,
-        }));
-        connecting.on(RoomEvent.Disconnected, () => {
-          if (!active) return;
-          connecting.removeAllListeners();
-          feeds.clear();
-          setState({
-            connection: "reconnecting",
-            feeds: [],
-            roomMetadata: undefined,
+          connecting.on(RoomEvent.Disconnected, () => {
+            if (!active || closed) return;
+            removeRoom(connecting);
+            if (primary)
+              setState((previous) => ({
+                ...previous,
+                connection: "reconnecting",
+                roomMetadata: undefined,
+              }));
+            actor.send({ type: "DISCONNECTED" });
           });
-          cameraActor.send({ type: "DISCONNECTED" });
-        });
-      } catch (error: unknown) {
-        connecting.removeAllListeners();
-        await connecting.disconnect();
-        if (!active) return;
-        feeds.clear();
-        if (error instanceof RuaHttpError && error.status === 409) {
-          setState((previous) => ({
-            ...previous,
-            feeds: [],
-            connection: "local",
-          }));
-          cameraActor.stop();
-          return;
+        } catch (error: unknown) {
+          removeRoom(connecting);
+          await connecting.disconnect();
+          if (!active || closed) return;
+          if (
+            primary &&
+            error instanceof RuaHttpError &&
+            error.status === 409
+          ) {
+            for (const dispose of sharedRooms.values()) dispose();
+            sharedRooms.clear();
+            setState({
+              feeds: [],
+              connection: "local",
+              roomMetadata: undefined,
+            });
+            actor.stop();
+            return;
+          }
+          if (primary)
+            setState((previous) => ({
+              ...previous,
+              connection: { error: errorMessage(error, "Unknown error.") },
+              roomMetadata: undefined,
+            }));
+          actor.send({ type: "FAILED" });
         }
-        setState({
-          connection: { error: errorMessage(error, "Unknown error.") },
-          feeds: [],
-          roomMetadata: undefined,
-        });
-        cameraActor.send({ type: "FAILED" });
       }
+
+      const actor = createActor(createCameraConnectionMachine(connect));
+      actor.start();
+      return () => {
+        closed = true;
+        actor.stop();
+        if (room) {
+          removeRoom(room);
+          void room.disconnect();
+        }
+      };
     }
 
-    const cameraMachine = createCameraConnectionMachine(connect);
-    const cameraActor = createActor(cameraMachine);
-    cameraActor.start();
+    const disposePrimary = watchRoom(async () => {
+      const access = await loadAccess();
+      if (!active) return access;
+      const sources = access.shared_cameras ?? [];
+      const authorized = new Set(sources.map(({ name }) => name));
+      for (const [name, dispose] of sharedRooms) {
+        if (authorized.has(name)) continue;
+        dispose();
+        sharedRooms.delete(name);
+      }
+      for (const source of sources) {
+        if (sharedRooms.has(source.name)) continue;
+        let initialGrant: CameraAccess | undefined = source;
+        const dispose = watchRoom(async () => {
+          if (initialGrant) {
+            const grant = initialGrant;
+            initialGrant = undefined;
+            return grant;
+          }
+          const refreshed = (await loadAccess()).shared_cameras?.find(
+            (camera) => camera.name === source.name,
+          );
+          if (!refreshed) throw new Error("Camera access is unavailable");
+          return refreshed;
+        }, source.name);
+        sharedRooms.set(source.name, dispose);
+      }
+      return access;
+    });
     return () => {
       active = false;
-      cameraActor.stop();
-      room?.removeAllListeners();
-      void room?.disconnect();
+      disposePrimary();
+      for (const dispose of sharedRooms.values()) dispose();
     };
   }, []);
   const { connection, ...roomState } = state;

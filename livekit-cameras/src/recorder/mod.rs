@@ -29,10 +29,12 @@ pub async fn follow_server(url: &str, stopped: CancellationToken) -> Result<(), 
 }
 
 #[derive(Parser)]
-#[command(about = "Record every camera in a LiveKit room, with server telemetry, to one MCAP")]
+#[command(about = "Record cameras and server telemetry to one MCAP")]
 pub struct Arguments {
     #[arg(long)]
     room: String,
+    #[arg(long = "camera-room")]
+    camera_rooms: Vec<String>,
     #[arg(long)]
     directory: PathBuf,
     #[arg(long, default_value = "http://127.0.0.1:8792")]
@@ -95,7 +97,26 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         state_stopped.cancel();
         result
     });
-    let result = record_cameras(&arguments.room, &archive, hardware, stopped.clone()).await;
+    let mut camera_tasks = tokio::task::JoinSet::new();
+    for room in std::iter::once(arguments.room).chain(arguments.camera_rooms) {
+        let camera_archive = archive.clone();
+        let camera_stopped = stopped.clone();
+        camera_tasks.spawn(async move {
+            record_cameras(&room, &camera_archive, hardware, camera_stopped).await
+        });
+    }
+    let mut result = Ok(());
+    while let Some(completed) = camera_tasks.join_next().await {
+        if let Err(error) = completed
+            .map_err(RecorderError::from)
+            .and_then(|result| result)
+        {
+            stopped.cancel();
+            if result.is_ok() {
+                result = Err(error);
+            }
+        }
+    }
     stopped.cancel();
     let state_result = state_task.await;
     signal_task.abort();
