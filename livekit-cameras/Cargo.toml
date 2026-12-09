@@ -1,6 +1,6 @@
 [package]
 name = "livekit-cameras"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -28,7 +28,7 @@ hebbian-mcap = { git = "https://github.com/Hebbian-Robotics/mcap-tools", rev = "
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts" }
 axum = "0.8.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
