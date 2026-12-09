@@ -15,8 +15,11 @@ import type { z } from "zod";
 import {
   type AgentHistoryEventSchemaType,
   type AgentHistoryPageSchemaType,
+  type ArmDescriptorSchemaType,
+  type ArmStateSchemaType,
   type CompilationOutcomeSchemaType,
   type CompiledJobSchemaType,
+  type ControllerDescriptorSchemaType,
   commandSubmissionRequestSchema,
   compiledJobSchema,
   continueJobRequestSchema,
@@ -330,6 +333,9 @@ export interface RuaClient {
   inspectCompiledJob(compilationId: string): Promise<CompiledJobSchemaType>;
   inspectRun(jobRunId: string): Promise<JobRun>;
   describeRobot(): Promise<RobotDescriptionSchemaType>;
+  listArms(): Promise<ArmDescriptorSchemaType[]>;
+  listControllers(): Promise<ControllerDescriptorSchemaType[]>;
+  getArmState(armId: string): Promise<ArmStateSchemaType>;
   inspectExecutionTrace(runId: string): Promise<ExecutionTraceSchemaType>;
   getJobCameraHistory?(
     executionId: string,
@@ -1817,6 +1823,11 @@ export function createRuaClient(
     inspectCompiledJob: (id) =>
       runServerEffect(api.inspectCompiledJob(id), requestSignal()),
     describeRobot: () => runServerEffect(api.describeRobot(), requestSignal()),
+    listArms: () => runServerEffect(api.listArms(), requestSignal()),
+    listControllers: () =>
+      runServerEffect(api.listControllers(), requestSignal()),
+    getArmState: (armId) =>
+      runServerEffect(api.getArmState(armId), requestSignal()),
     inspectExecutionTrace: (runId) =>
       runServerEffect(api.inspectExecutionTrace(runId), requestSignal()),
     previewPoses: (body, signal) =>

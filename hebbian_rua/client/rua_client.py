@@ -21,6 +21,7 @@ from hebbian_rua.client.contract.arm_commands import (
 from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
     AgentHistoryPage,
+    ArmDescriptor,
     ArmRecord,
     ArmState,
     CameraListing,
@@ -29,6 +30,7 @@ from hebbian_rua.client.contract.server_api import (
     CommandRefused,
     CompilationOutcome,
     CompiledJob,
+    ControllerDescriptor,
     ExecutionTrace,
     GraspOrientation,
     HistoryMatches,
@@ -105,6 +107,8 @@ log = logging.getLogger(__name__)
 type RunUpdate = RunEventRecord | RunSpanRecord | RunResync | RunMessage
 _run_update = TypeAdapter(RunUpdate)
 _arm_records = TypeAdapter(list[ArmRecord])
+_arm_inventory = TypeAdapter(list[ArmDescriptor])
+_controller_inventory = TypeAdapter(list[ControllerDescriptor])
 
 
 def _job_trace_payload(explicit: JobTraceContext | None) -> dict[str, object] | None:
@@ -529,6 +533,20 @@ class RuaClient:
 
     async def state(self) -> RobotState:
         return RobotState.model_validate(await self._native.state())
+
+    async def list_arms(self) -> list[ArmDescriptor]:
+        """List arms and their controllers at the server API root."""
+        return _arm_inventory.validate_python(await self._native.list_arms())
+
+    async def list_controllers(self) -> list[ControllerDescriptor]:
+        """List controllers and their arm membership at the server API root."""
+        return _controller_inventory.validate_python(
+            await self._native.list_controllers()
+        )
+
+    async def get_arm_state(self, arm_id: str) -> ArmState:
+        """Read the state of one arm by its API ID."""
+        return ArmState.model_validate(await self._native.get_arm_state(arm_id))
 
     async def describe_robot(self) -> RobotDescription:
         """Report configured robot capabilities."""

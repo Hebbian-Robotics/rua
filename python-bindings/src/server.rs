@@ -96,6 +96,20 @@ impl NativeRuaClient {
         self.operation(py, move |server| async move { server.revoke_lease().await })
     }
 
+    fn list_arms<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, |server| async move { server.list_arms().await })
+    }
+
+    fn list_controllers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, |server| async move { server.list_controllers().await })
+    }
+
+    fn get_arm_state<'py>(&self, py: Python<'py>, arm_id: String) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move {
+            server.get_arm_state(&arm_id).await
+        })
+    }
+
     fn describe_robot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.operation(
             py,
