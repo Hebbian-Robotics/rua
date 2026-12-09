@@ -92,6 +92,7 @@ pub(super) struct Runner<'a, P: Plant> {
     pub(super) inbox: ArmInbox,
     pub(super) samples: SampleRecycler,
     pub(super) feedback: Feedback,
+    pub(super) fresh_feedback: bool,
     // INVARIANT: Reused read buffer; failed reads never replace the retained trusted sample.
     pub(super) feedback_scratch: Feedback,
     pub(super) config: &'a ControllerConfig,
@@ -161,6 +162,7 @@ pub(super) fn runner_for<'a, P: Plant>(
         samples: loop_end.samples,
         feedback,
         feedback_scratch: Feedback::default(),
+        fresh_feedback: false,
         config,
         state,
         trace,
@@ -578,6 +580,7 @@ impl<P: Plant> Runner<'_, P> {
         cycle: Duration,
         deadline_missed: Option<String>,
     ) -> Begun {
+        self.fresh_feedback = false;
         let mut feedback = std::mem::take(&mut self.feedback_scratch);
         match self.begin_cycle_with(&mut feedback, cycle, deadline_missed) {
             CycleReading::Trusted(begun) => {
@@ -645,6 +648,7 @@ impl<P: Plant> Runner<'_, P> {
                 return CycleReading::Unavailable(self.finished_or_continue());
             }
         };
+        self.fresh_feedback = true;
         let read_time = self.started.elapsed().as_secs_f64();
         self.observe_feedback(feedback, now);
 
@@ -736,8 +740,17 @@ impl<P: Plant> Runner<'_, P> {
         pending: PendingCycle,
         group: Option<Result<&GroupReference, &Trip>>,
     ) -> FinishedCycle {
+        self.finish_cycle_checked(pending, group, |_, _, _| Ok(()))
+    }
+
+    pub(super) fn finish_cycle_checked(
+        &mut self,
+        pending: PendingCycle,
+        group: Option<Result<&GroupReference, &Trip>>,
+        check: impl FnOnce(&str, &Loop<'_>, &Feedback) -> Result<(), Trip>,
+    ) -> FinishedCycle {
         let feedback = std::mem::take(&mut self.feedback);
-        let finished = self.finish_cycle_with(&feedback, pending, group);
+        let finished = self.finish_cycle_with(&feedback, pending, group, check);
         self.feedback = feedback;
         finished
     }
@@ -747,6 +760,7 @@ impl<P: Plant> Runner<'_, P> {
         feedback: &Feedback,
         pending: PendingCycle,
         group: Option<Result<&GroupReference, &Trip>>,
+        check: impl FnOnce(&str, &Loop<'_>, &Feedback) -> Result<(), Trip>,
     ) -> FinishedCycle {
         let PendingCycle {
             cycle_began,
@@ -771,7 +785,9 @@ impl<P: Plant> Runner<'_, P> {
             trip,
         } = self
             .state
-            .finish_cycle_plan(motion, gripper, feedback, interval);
+            .finish_cycle_plan(motion, gripper, feedback, interval, |state| {
+                check(&self.name, state, feedback)
+            });
         self.timings.command_compute_seconds = computation_began.elapsed().as_secs_f64();
         self.timings.policy_inference_seconds = self
             .state

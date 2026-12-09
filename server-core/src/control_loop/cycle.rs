@@ -77,9 +77,11 @@ impl Loop<'_> {
         }: GripperPlan,
         feedback: &Feedback,
         interval: f64,
+        check: impl FnOnce(&Self) -> Result<(), Trip>,
     ) -> CycleOutputs {
         let motion = match motion.and_then(|effects| {
             self.guard_setpoint(&effects, interval, feedback)?;
+            check(self)?;
             Ok(effects)
         }) {
             Ok(effects) => effects,

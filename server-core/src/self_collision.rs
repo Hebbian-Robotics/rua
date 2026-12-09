@@ -4,6 +4,8 @@ use crate::robot::{Robot, interpolate_path_sample, path_sample_fractions};
 use hebbian_robot_geometry::self_collision::{CollisionWorkspace, SelfCollisionModel};
 use std::sync::Arc;
 
+pub(crate) const INTER_ARM_PENETRATION_METERS: f64 = 0.003;
+
 pub struct SelfCollisionGuard {
     robot: Arc<Robot>,
     model: SelfCollisionModel,

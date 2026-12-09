@@ -42,6 +42,22 @@ or refuse a path from a colliding start. Check the model and calibration before 
 [profile settings](../server-core/src/profile/mod.rs) for overlap and excluded
 link pairs.
 
+### Same-controller arm clearance
+
+For arms with collision geometry and configured base poses, the
+[control loop](../server-core/src/control_loop/inter_arm.rs) checks the next
+joint target against sibling arms' poses measured in the same cycle. It ends
+the affected move and writes a hold at the measured joint position when
+modeled penetration exceeds 3 mm. A synchronized move uses the existing
+group stop behavior.
+
+The checks share one tenth of the nominal cycle period. If a sibling's pose
+is unavailable or stale, the loop skips that pair. When the check budget is
+spent, it skips the rest for that cycle. Normal writes continue in both
+cases, and the loop logs feedback and budget misses separately. The check
+uses measured jaw positions where the geometry includes them and checks
+joint targets against measured poses only.
+
 ### Table surface guard
 
 Set the table height relative to the arm base. Verify that plane against the

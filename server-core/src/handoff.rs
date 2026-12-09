@@ -570,7 +570,7 @@ fn clearance_members(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<Vec<Cl
 fn check_group_clearance(members: &[ClearanceMember]) -> anyhow::Result<()> {
     use hebbian_robot_geometry::self_collision::CollisionWorkspace;
 
-    const INTER_ARM_PENETRATION_METERS: f64 = 0.003;
+    use crate::self_collision::INTER_ARM_PENETRATION_METERS;
     let start = members
         .iter()
         .flat_map(|member| member.start.iter().copied())

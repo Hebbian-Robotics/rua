@@ -9,6 +9,8 @@ use crate::config::{ControllerConfig, EnableChecks};
 use crate::control_link::Link;
 use crate::plant::{Feedback, Plant, PlantWritePermit, RecoveryObservation};
 use hebbian_contracts::{ArmMode, Command};
+#[path = "inter_arm_tests.rs"]
+mod inter_arm_tests;
 
 #[derive(Default, Clone)]
 struct Calls {
@@ -18,10 +20,18 @@ struct Calls {
     recovery_hold: Arc<AtomicU32>,
     position_writes: Arc<AtomicU32>,
     gripper_writes: Arc<AtomicU32>,
+    joint_write_log: Arc<std::sync::Mutex<Vec<inter_arm_tests::ObservedWrite>>>,
 }
 
 fn count(counter: &Arc<AtomicU32>) -> u32 {
     counter.load(Ordering::SeqCst)
+}
+
+#[derive(Default)]
+struct FollowWrites {
+    delay_target_one_write: bool,
+    fail_first_advanced_hold: bool,
+    queued_target: Option<Vec<f64>>,
 }
 
 struct ScriptedPlant {
@@ -29,6 +39,7 @@ struct ScriptedPlant {
     last: Feedback,
     heartbeat_fails: bool,
     position_write_fails: bool,
+    follow_writes: Option<FollowWrites>,
     release_fails: bool,
     unanswered_reads: u32,
     recovery_unanswered_reads: u32,
@@ -43,6 +54,7 @@ impl ScriptedPlant {
             readings: readings.into(),
             heartbeat_fails: false,
             position_write_fails: false,
+            follow_writes: None,
             release_fails: false,
             unanswered_reads: 0,
             recovery_unanswered_reads: 0,
@@ -81,10 +93,37 @@ impl Plant for ScriptedPlant {
     fn command(
         &mut self,
         _permit: &PlantWritePermit,
-        _positions: &[f64],
+        positions: &[f64],
         _seconds: f64,
     ) -> anyhow::Result<()> {
         self.calls.position_writes.fetch_add(1, Ordering::SeqCst);
+        if let Some(follow) = &mut self.follow_writes {
+            let injected_failure = follow.fail_first_advanced_hold
+                && positions == self.last.positions
+                && positions[0] > 0.4;
+            self.calls
+                .joint_write_log
+                .lock()
+                .unwrap()
+                .push(inter_arm_tests::ObservedWrite {
+                    measured: self.last.positions.clone(),
+                    target: positions.to_owned(),
+                    accepted: !injected_failure && !self.position_write_fails,
+                });
+            if injected_failure {
+                follow.fail_first_advanced_hold = false;
+                anyhow::bail!("injected failure of a measured hold write");
+            }
+            if !self.position_write_fails {
+                if follow.delay_target_one_write {
+                    if let Some(previous) = follow.queued_target.replace(positions.to_owned()) {
+                        self.last.positions = previous;
+                    }
+                } else {
+                    self.last.positions.clone_from_slice(positions);
+                }
+            }
+        }
         anyhow::ensure!(!self.position_write_fails, "position write failed");
         Ok(())
     }

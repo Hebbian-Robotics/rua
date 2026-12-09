@@ -437,7 +437,56 @@ pub struct CollisionWorkspace {
     placements: Vec<Vec<HullPlacement>>,
 }
 
+pub enum InterBodyCheck<'a> {
+    Clear,
+    Overlap([&'a str; 2]),
+    Missed,
+}
+
 impl CollisionWorkspace {
+    // CONSTRAINT: Each placement or hull query runs to completion before the next budget check.
+    pub fn inter_body_overlap<'a>(
+        &mut self,
+        bodies: &[CollisionBody<'a>; 2],
+        tolerance: f64,
+        spent: impl Fn() -> bool,
+    ) -> anyhow::Result<InterBodyCheck<'a>> {
+        ensure!(
+            tolerance.is_finite() && tolerance >= 0.0,
+            "Invalid penetration tolerance"
+        );
+        if spent() {
+            return Ok(InterBodyCheck::Missed);
+        }
+        if self.placements.len() < 2 {
+            self.placements.resize_with(2, Vec::new);
+        }
+        for (body, placements) in bodies.iter().zip(&mut self.placements) {
+            if spent() {
+                return Ok(InterBodyCheck::Missed);
+            }
+            body.place_hulls(placements)?;
+        }
+        for first in bodies[0].model.hulls.iter().zip(&self.placements[0]) {
+            for second in bodies[1].model.hulls.iter().zip(&self.placements[1]) {
+                if spent() {
+                    return Ok(InterBodyCheck::Missed);
+                }
+                if penetrates(first, second, tolerance)? {
+                    return Ok(InterBodyCheck::Overlap([
+                        bodies[0].model.robot.link_name(first.0.link),
+                        bodies[1].model.robot.link_name(second.0.link),
+                    ]));
+                }
+            }
+        }
+        Ok(if spent() {
+            InterBodyCheck::Missed
+        } else {
+            InterBodyCheck::Clear
+        })
+    }
+
     pub fn scene_collision<'a>(
         &mut self,
         bodies: &[CollisionBody<'a>],

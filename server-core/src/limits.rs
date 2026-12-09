@@ -13,6 +13,7 @@ pub enum Trip {
     InvalidSetpoint,
     SurfaceGuard(String),
     SelfCollision(String),
+    InterArm(String),
     ReferenceFilter(String),
     Trajectory(String),
     Policy(String),
@@ -28,6 +29,7 @@ impl Trip {
             | Self::Deadline(detail)
             | Self::SurfaceGuard(detail)
             | Self::SelfCollision(detail)
+            | Self::InterArm(detail)
             | Self::ReferenceFilter(detail)
             | Self::Trajectory(detail)
             | Self::Policy(detail)

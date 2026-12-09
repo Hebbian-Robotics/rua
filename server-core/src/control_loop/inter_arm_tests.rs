@@ -1,0 +1,379 @@
+use std::sync::atomic::AtomicBool;
+
+use hebbian_contracts::{CommandId, CommandOutcome, RejectionReason};
+use hebbian_robot_geometry::self_collision::CollisionWorkspace;
+use nalgebra::Isometry3;
+
+use super::{
+    Calls, FollowWrites, ScriptedPlant, at, config, count, powered_runner, runner, test_link,
+};
+use crate::arm::{GroupMembership, Now, ShortOfTarget};
+use crate::control_loop::{InterArmGuard, Runner, run_runner_cycles};
+use crate::self_collision::{GroupCollisionArm, SelfCollisionGuard};
+use hebbian_contracts::{ArmMode, Command, CornerPlan, JointSpeed, Segment};
+
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub(super) struct ObservedWrite {
+    pub(super) measured: Vec<f64>,
+    pub(super) target: Vec<f64>,
+    pub(super) accepted: bool,
+}
+
+fn models() -> GroupCollisionArm {
+    let urdf = r#"<robot name="inter-arm">
+        <link name="base"/><link name="arm"/>
+        <link name="tip"><collision><origin xyz="0.3 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision></link>
+        <joint name="a" type="revolute"><parent link="base"/><child link="arm"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+        <joint name="b" type="revolute"><parent link="arm"/><child link="tip"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+    </robot>"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inter-arm.urdf");
+    std::fs::write(&path, urdf).unwrap();
+    let robot = crate::robot::Robot::load(&path, &["a".into(), "b".into()]).unwrap();
+    GroupCollisionArm {
+        guard: Arc::new(SelfCollisionGuard::new(Arc::new(robot), 0.003, &[]).unwrap()),
+        base: Isometry3::identity(),
+        gripper_angle: None,
+    }
+}
+
+fn attach(runner: &mut Runner<'_, ScriptedPlant>, name: &str, model: &GroupCollisionArm) {
+    runner.name = name.to_owned();
+    runner.state.core.group_collision = Some(model.clone());
+    runner.state.self_collision = Some(model.guard.clone());
+}
+
+fn overlaps(arm: &GroupCollisionArm, target: &[f64], sibling: &GroupCollisionArm) -> bool {
+    let mut workspace = CollisionWorkspace::default();
+    workspace
+        .scene_collision(&[arm.body(target), sibling.body(&[0.0, 0.0])], 0.003)
+        .unwrap()
+        .is_some_and(|hit| hit.bodies == [0, 1])
+}
+
+fn stream(id: Option<CommandId>) -> Command {
+    Command::StreamJoints {
+        gripper_angle: None,
+        positions: vec![0.8, 0.0],
+        joint_speed: None,
+        stream_command_id: id,
+    }
+}
+
+fn run(runners: &mut [Runner<'_, ScriptedPlant>], guard: &mut InterArmGuard) {
+    run_runner_cycles(
+        runners,
+        Some(Duration::from_millis(1800)),
+        &AtomicBool::new(false),
+        Some(guard),
+    );
+}
+
+#[derive(Clone, Copy)]
+enum Scenario {
+    Clear,
+    Clash,
+    FailedHold,
+    ExpiredBudget,
+    ReadFailure,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the matched controller inputs and write assertions together."
+)]
+fn verify_stream(case: Scenario) {
+    let tag = match case {
+        Scenario::Clear => "clear",
+        Scenario::Clash => "blocked",
+        Scenario::FailedHold => "failed-hold",
+        Scenario::ExpiredBudget => "expired-budget",
+        Scenario::ReadFailure => "missing-read",
+    };
+    let config = config(tag);
+    let left_link = test_link(&config);
+    let right_link = test_link(&config);
+    let left_calls = Calls::default();
+    let right_calls = Calls::default();
+    let mut left_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &left_calls);
+    let mut right_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &right_calls);
+    left_plant.follow_writes = Some(FollowWrites {
+        delay_target_one_write: matches!(case, Scenario::Clear | Scenario::Clash),
+        fail_first_advanced_hold: matches!(case, Scenario::FailedHold),
+        ..FollowWrites::default()
+    });
+    let mut left = powered_runner(&mut left_plant, &config, &left_link);
+    let mut right = runner(&mut right_plant, &config, &right_link);
+    assert_eq!(right.state.core.mode(), ArmMode::Disabled);
+    let left_model = models();
+    let mut right_model = left_model.clone();
+    right_model.base = if matches!(case, Scenario::Clear) {
+        Isometry3::translation(1.0, 1.0, 0.0)
+    } else {
+        Isometry3::translation(-0.091, 0.215, 0.0)
+    };
+    assert!(!overlaps(&left_model, &[0.0, 0.0], &right_model));
+    if !matches!(case, Scenario::Clear) {
+        assert!(overlaps(&left_model, &[0.55, 0.0], &right_model));
+    }
+    attach(&mut left, "left", &left_model);
+    attach(&mut right, "right", &right_model);
+    let stale_link = test_link(&config);
+    let stale_calls = Calls::default();
+    let mut stale_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &stale_calls);
+    let mut stale = runner(&mut stale_plant, &config, &stale_link);
+    let mut stale_model = left_model.clone();
+    stale_model.base = Isometry3::translation(2.0, 2.0, 0.0);
+    attach(&mut stale, "stale", &stale_model);
+    stale.plant.unanswered_reads = u32::MAX;
+    let stream_id = left
+        .state
+        .core
+        .submit(stream(None), Now::current())
+        .unwrap()
+        .command_id;
+    let mut runners = vec![left];
+    if matches!(case, Scenario::ReadFailure) {
+        runners.push(stale);
+    }
+    runners.push(right);
+    let mut guard = if matches!(case, Scenario::ExpiredBudget) {
+        InterArmGuard::new(Duration::ZERO)
+    } else {
+        InterArmGuard::for_runners(&runners).unwrap()
+    };
+    run(&mut runners, &mut guard);
+    assert_eq!(guard.misses.geometry_pairs, 0);
+    assert_eq!(runners.last().unwrap().state.core.mode(), ArmMode::Disabled);
+    let left = &mut runners[0];
+    assert_eq!(count(&right_calls.position_writes), 0);
+    assert_eq!(count(&right_calls.gripper_writes), 0);
+    let writes = left_calls.joint_write_log.lock().unwrap();
+    assert!(writes.iter().any(|write| write.target[0] > 0.4));
+
+    if matches!(case, Scenario::Clear | Scenario::ExpiredBudget) {
+        assert!(left.report.trip.is_none(), "{:?}", left.report.trip);
+        assert!(writes.iter().all(|write| write.accepted));
+        let final_target = writes.last().unwrap().target[0];
+        assert!(
+            (final_target - 0.8).abs() < 1e-9,
+            "last target {final_target}"
+        );
+        let wrote_overlap = writes
+            .iter()
+            .any(|write| overlaps(&left_model, &write.target, &right_model));
+        assert_eq!(wrote_overlap, matches!(case, Scenario::ExpiredBudget));
+        assert_eq!(
+            guard.misses.budget_cycles > 0,
+            matches!(case, Scenario::ExpiredBudget)
+        );
+        assert_eq!(guard.misses.feedback_pairs, 0);
+        eprintln!(
+            "{tag}: target={final_target:.6}, modeled overlap={wrote_overlap}, missed budget={}",
+            guard.misses.budget_cycles
+        );
+        return;
+    }
+
+    assert_eq!(guard.misses.budget_cycles, 0);
+    assert_eq!(
+        guard.misses.feedback_pairs > 0,
+        matches!(case, Scenario::ReadFailure)
+    );
+    let receipt = left.state.core.record(&stream_id).unwrap();
+    assert_eq!(receipt.outcome(), Some(CommandOutcome::Tripped));
+    let detail = receipt.detail().unwrap();
+    let candidate_json = detail
+        .strip_prefix("Inter-arm overlap between left:tip and right:tip at ")
+        .unwrap();
+    let rejected: Vec<f64> = serde_json::from_str(candidate_json).unwrap();
+    assert!(overlaps(&left_model, &rejected, &right_model));
+    assert!(
+        writes
+            .iter()
+            .all(|write| !overlaps(&left_model, &write.target, &right_model))
+    );
+    let trip_write_index = writes
+        .iter()
+        .position(|write| write.measured == write.target && write.target[0] > 0.4)
+        .unwrap();
+    let trip_write = &writes[trip_write_index];
+    assert!(writes.len() > trip_write_index + 6);
+    assert_eq!(trip_write.accepted, !matches!(case, Scenario::FailedHold));
+    assert!(
+        writes[trip_write_index + 1..]
+            .iter()
+            .all(|write| { write.accepted && write.target == trip_write.measured })
+    );
+    let old_update = left
+        .state
+        .core
+        .submit(stream(Some(stream_id)), Now::current())
+        .unwrap_err();
+    assert_eq!(old_update.reason, RejectionReason::StreamEnded);
+    eprintln!(
+        "{tag}: rejected={rejected:?}, hold={:?}, first hold accepted={}, later holds={}, old stream={:?}, missed feedback={}",
+        trip_write.measured,
+        trip_write.accepted,
+        writes.len() - trip_write_index - 1,
+        old_update.reason,
+        guard.misses.feedback_pairs,
+    );
+
+    let held = trip_write.measured.clone();
+    let write_count = writes.len();
+    drop(writes);
+    run_runner_cycles(
+        &mut runners,
+        Some(Duration::from_millis(90)),
+        &AtomicBool::new(false),
+        Some(&mut guard),
+    );
+    let writes = left_calls.joint_write_log.lock().unwrap();
+    assert!(writes.len() > write_count);
+    assert!(
+        writes[write_count..]
+            .iter()
+            .all(|write| write.accepted && write.target == held)
+    );
+    eprintln!(
+        "{tag}: {} further hold writes after the rejected stream update",
+        writes.len() - write_count
+    );
+}
+
+fn group_move(arm: &mut Runner<'_, ScriptedPlant>, membership: &GroupMembership) -> CommandId {
+    arm.state
+        .core
+        .submit_move(
+            "group move",
+            CornerPlan {
+                peak_speed: 0.8,
+                trajectory_limits: None,
+                segments: vec![Segment {
+                    final_gripper_angle: None,
+                    pass_through: None,
+                    label: "target".to_owned(),
+                    corners: vec![vec![0.0, 0.0], vec![0.7, 0.0]],
+                    minimum_duration_seconds: None,
+                    destination_position: None,
+                    destination_quaternion: None,
+                }],
+            },
+            JointSpeed::new(0.8).unwrap(),
+            ShortOfTarget::default(),
+            Some(membership.clone()),
+            Now::current(),
+        )
+        .unwrap()
+        .command_id
+}
+
+#[test]
+fn inter_arm_blocks_a_stream_and_keeps_the_clear_control() {
+    verify_stream(Scenario::Clash);
+    verify_stream(Scenario::Clear);
+}
+
+#[test]
+fn inter_arm_retries_the_hold_after_a_write_failure() {
+    verify_stream(Scenario::FailedHold);
+}
+
+#[test]
+fn inter_arm_records_an_expired_budget_and_keeps_writing() {
+    verify_stream(Scenario::ExpiredBudget);
+}
+
+#[test]
+fn inter_arm_counts_missing_feedback_separately() {
+    verify_stream(Scenario::ReadFailure);
+}
+
+#[test]
+fn inter_arm_coordinated_peer_brakes_after_the_clash_cycle() {
+    let config = config("group-inter-arm");
+    let left_link = test_link(&config);
+    let right_link = test_link(&config);
+    let obstacle_link = test_link(&config);
+    let left_calls = Calls::default();
+    let right_calls = Calls::default();
+    let obstacle_calls = Calls::default();
+    let mut left_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &left_calls);
+    let mut right_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &right_calls);
+    let mut obstacle_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &obstacle_calls);
+    left_plant.follow_writes = Some(FollowWrites::default());
+    right_plant.follow_writes = Some(FollowWrites::default());
+    let mut left = powered_runner(&mut left_plant, &config, &left_link);
+    let mut right = powered_runner(&mut right_plant, &config, &right_link);
+    let mut obstacle = runner(&mut obstacle_plant, &config, &obstacle_link);
+    let left_model = models();
+    let mut right_model = left_model.clone();
+    let mut obstacle_model = left_model.clone();
+    right_model.base = Isometry3::translation(1.0, 1.0, 0.0);
+    obstacle_model.base = Isometry3::translation(-0.091, 0.215, 0.0);
+    attach(&mut left, "left", &left_model);
+    attach(&mut right, "right", &right_model);
+    attach(&mut obstacle, "obstacle", &obstacle_model);
+    let membership = GroupMembership {
+        id: "guard".into(),
+        arms: vec!["left".to_owned(), "right".to_owned()],
+    };
+    let left_id = group_move(&mut left, &membership);
+    let right_id = group_move(&mut right, &membership);
+    let mut runners = vec![left, right, obstacle];
+    let mut guard = InterArmGuard::for_runners(&runners).unwrap();
+    run(&mut runners, &mut guard);
+    assert_eq!(guard.misses.geometry_pairs, 0);
+
+    let left = runners[0].state.core.record(&left_id).unwrap();
+    let right = runners[1].state.core.record(&right_id).unwrap();
+    assert_eq!(left.outcome(), Some(CommandOutcome::Tripped));
+    assert_eq!(right.outcome(), Some(CommandOutcome::Stopped));
+    assert!(left.detail().unwrap().contains("left:tip and obstacle:tip"));
+    assert!(
+        right
+            .detail()
+            .unwrap()
+            .contains("left:tip and obstacle:tip")
+    );
+    assert_eq!(count(&obstacle_calls.position_writes), 0);
+    assert_eq!(guard.misses.budget_cycles, 0);
+    assert_eq!(guard.misses.feedback_pairs, 0);
+
+    let left_writes = left_calls.joint_write_log.lock().unwrap();
+    let right_writes = right_calls.joint_write_log.lock().unwrap();
+    assert!(
+        left_writes
+            .iter()
+            .all(|write| !overlaps(&left_model, &write.target, &obstacle_model))
+    );
+    let clash = left_writes
+        .iter()
+        .position(|write| write.target == write.measured && write.target[0] > 0.4)
+        .unwrap();
+    assert!(
+        left_writes[clash..]
+            .iter()
+            .all(|write| write.target == left_writes[clash].target)
+    );
+    assert_eq!(left_writes.len(), right_writes.len());
+    assert!(right_writes.len() > clash + 6);
+    assert!(right_writes[clash].target[0] > right_writes[clash - 1].target[0]);
+    assert!(right_writes[clash + 1].target[0] > right_writes[clash].target[0]);
+    let rest = right_writes.last().unwrap().target[0];
+    assert!(rest < 0.7);
+    assert!(
+        right_writes[right_writes.len() - 6..]
+            .iter()
+            .all(|write| (write.target[0] - rest).abs() < 1e-9)
+    );
+    eprintln!(
+        "group: clash peer target {:.6}, next brake target {:.6}, eventual peer hold {rest:.6}; affected member held from the clash cycle",
+        right_writes[clash].target[0],
+        right_writes[clash + 1].target[0]
+    );
+}
