@@ -1,12 +1,14 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use clap::Parser;
 use hebbian_rua::contracts::{CameraName, CameraPublishRequest, RoomAccess};
 use hebbian_rua::{ConnectOptions, Error, RuaClient};
 use reqwest::Url;
+use serde::Deserialize;
 
 use crate::hosted_session;
 
@@ -47,32 +49,53 @@ async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
             .map_err(|_| Error::Connection("invalid local server URL".into()))?;
         vec![request_access(url, None, &arguments.name).await?]
     } else {
-        let mut unique_arms = HashSet::new();
-        for arm in &arguments.arms {
-            if arm.is_empty()
-                || !arm
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-            {
-                return Err(Error::Connection("invalid hosted arm ID".into()));
-            }
-            if !unique_arms.insert(arm) {
-                return Err(Error::Connection(format!("duplicate hosted arm ID: {arm}")));
-            }
-        }
+        validate_arm_ids(&arguments.arms)?;
         let (origin, bearer) = hosted_session::resolve_saved_account(None).await?;
-        let mut destinations = Vec::with_capacity(arguments.arms.len());
-        for arm in arguments.arms {
-            let mut url = origin.clone();
-            url.path_segments_mut()
-                .map_err(|()| Error::Connection("invalid hosted API URL".into()))?
-                .pop_if_empty()
-                .extend(["v1", "arms", &arm]);
-            destinations.push(request_access(url, Some(&bearer), &arguments.name).await?);
-        }
-        destinations
+        request_hosted_access(&origin, &bearer, &arguments.arms, &arguments.name).await?
     };
-    launch_publisher(&destinations, &arguments.name, arguments.device)
+    let media = std::env::var_os("HEBBIAN_MEDIA")
+        .map_or_else(|| PathBuf::from("hebbian-rua-media"), PathBuf::from);
+    launch_publisher(publisher_command(
+        &media,
+        &destinations,
+        &arguments.name,
+        arguments.device,
+    )?)
+}
+
+fn validate_arm_ids(arms: &[String]) -> Result<(), Error> {
+    let mut unique_arms = HashSet::new();
+    for arm in arms {
+        if arm.is_empty()
+            || !arm
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err(Error::Connection("invalid hosted arm ID".into()));
+        }
+        if !unique_arms.insert(arm) {
+            return Err(Error::Connection(format!("duplicate hosted arm ID: {arm}")));
+        }
+    }
+    Ok(())
+}
+
+async fn request_hosted_access(
+    origin: &Url,
+    bearer: &str,
+    arms: &[String],
+    name: &CameraName,
+) -> Result<Vec<RoomAccess>, Error> {
+    let mut destinations = Vec::with_capacity(arms.len());
+    for arm in arms {
+        let mut url = origin.clone();
+        url.path_segments_mut()
+            .map_err(|()| Error::Connection("invalid hosted API URL".into()))?
+            .pop_if_empty()
+            .extend(["v1", "arms", arm]);
+        destinations.push(request_access(url, Some(bearer), name).await?);
+    }
+    Ok(destinations)
 }
 
 async fn request_access(
@@ -92,11 +115,12 @@ async fn request_access(
         .await
 }
 
-fn launch_publisher(
+fn publisher_command(
+    media: &Path,
     destinations: &[RoomAccess],
     name: &CameraName,
     device: OsString,
-) -> Result<ExitCode, Error> {
+) -> Result<Command, Error> {
     let first = destinations
         .first()
         .ok_or_else(|| Error::Connection("no camera destinations".into()))?;
@@ -108,13 +132,19 @@ fn launch_publisher(
             "shared camera destinations must use the same LiveKit server".into(),
         ));
     }
-    let tokens = destinations
-        .iter()
-        .map(|access| access.token.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    let media = std::env::var_os("HEBBIAN_MEDIA")
-        .map_or_else(|| PathBuf::from("hebbian-rua-media"), PathBuf::from);
+    let tokens = if destinations.len() == 1 {
+        first.token.clone()
+    } else {
+        let mut rooms = HashSet::new();
+        let mut tokens = Vec::new();
+        for access in destinations {
+            // WHY: LiveKit uses the camera name as the participant identity in each room.
+            if rooms.insert(publishing_room(&access.token)?) {
+                tokens.push(access.token.as_str());
+            }
+        }
+        tokens.join(",")
+    };
     let mut publisher = Command::new(media);
     publisher
         .arg("livekit")
@@ -122,6 +152,34 @@ fn launch_publisher(
         .arg(device)
         .env("LIVEKIT_URL", &first.server_url)
         .env("LIVEKIT_TOKEN", tokens);
+    Ok(publisher)
+}
+
+fn publishing_room(token: &str) -> Result<String, Error> {
+    #[derive(Deserialize)]
+    struct Claims {
+        video: VideoGrant,
+    }
+
+    #[derive(Deserialize)]
+    struct VideoGrant {
+        room: String,
+    }
+
+    // CONSTRAINT: Read the room for deduplication only. LiveKit validates the signed grant.
+    let claims = token
+        .split('.')
+        .nth(1)
+        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
+        .and_then(|payload| serde_json::from_slice::<Claims>(&payload).ok())
+        .filter(|claims| !claims.video.room.is_empty())
+        .ok_or_else(|| {
+            Error::Connection("camera publishing grant is missing a LiveKit room".into())
+        })?;
+    Ok(claims.video.room)
+}
+
+fn launch_publisher(mut publisher: Command) -> Result<ExitCode, Error> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -141,5 +199,120 @@ fn launch_publisher(
         } else {
             ExitCode::FAILURE
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use axum::{Json, Router, extract::Path as RoutePath, http::HeaderMap, routing::post};
+
+    use super::*;
+
+    const LIVEKIT_SERVER: &str = "wss://cameras.example.com";
+
+    fn grant(room: &str, tag: &str) -> RoomAccess {
+        let payload = serde_json::json!({"video": {"room": room}, "tag": tag});
+        let payload = URL_SAFE_NO_PAD.encode(payload.to_string());
+        RoomAccess {
+            server_url: LIVEKIT_SERVER.into(),
+            token: format!("e30.{payload}.signature"),
+        }
+    }
+
+    fn publisher_tokens(command: &Command) -> Option<&OsStr> {
+        command
+            .get_envs()
+            .find_map(|(key, value)| (key == "LIVEKIT_TOKEN").then_some(value).flatten())
+    }
+
+    #[tokio::test]
+    async fn repeated_arms_request_and_forward_each_rooms_grant()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let arguments = Arguments::try_parse_from([
+            "rua", "--arm", "left", "--arm", "right", "--name", "overview", "--device", "camera",
+        ])?;
+        validate_arm_ids(&arguments.arms)?;
+        let app = Router::new().route(
+            "/v1/arms/{arm}/media/camera-publish-token",
+            post(
+                |RoutePath(arm): RoutePath<String>,
+                 headers: HeaderMap,
+                 Json(request): Json<CameraPublishRequest>| async move {
+                    assert_eq!(request.name.as_str(), "overview");
+                    assert_eq!(
+                        headers
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok()),
+                        Some("Bearer account-token")
+                    );
+                    Json(grant(&arm, "issued"))
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin = Url::parse(&format!("http://{}", listener.local_addr()?))?;
+        let gateway = tokio::spawn(async move { axum::serve(listener, app).await });
+        let destinations =
+            request_hosted_access(&origin, "account-token", &arguments.arms, &arguments.name).await;
+        gateway.abort();
+        let command = publisher_command(
+            Path::new("hebbian-rua-media"),
+            &destinations?,
+            &arguments.name,
+            arguments.device,
+        )?;
+        let expected = format!(
+            "{},{}",
+            grant("left", "issued").token,
+            grant("right", "issued").token
+        );
+        assert_eq!(publisher_tokens(&command), Some(OsStr::new(&expected)));
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_arm_ids_are_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let arguments = Arguments::try_parse_from([
+            "rua", "--arm", "left", "--arm", "left", "--name", "overview", "--device", "camera",
+        ])?;
+        assert!(
+            matches!(validate_arm_ids(&arguments.arms), Err(Error::Connection(message))
+            if message.contains("duplicate hosted arm ID"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn shared_room_is_published_once() -> Result<(), Box<dyn std::error::Error>> {
+        let first = grant("shared", "first-arm");
+        let other_room = grant("separate", "third-arm");
+        let expected = format!("{},{}", first.token, other_room.token);
+        let command = publisher_command(
+            Path::new("hebbian-rua-media"),
+            &[first, grant("shared", "second-arm"), other_room],
+            &CameraName::try_from("overview")?,
+            "camera".into(),
+        )?;
+        assert_eq!(publisher_tokens(&command), Some(OsStr::new(&expected)));
+        Ok(())
+    }
+
+    #[test]
+    fn different_livekit_servers_cannot_share_one_publisher()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut remote = grant("separate", "second-arm");
+        remote.server_url = "wss://another.example.com".into();
+        assert!(matches!(
+            publisher_command(
+                Path::new("hebbian-rua-media"),
+                &[grant("shared", "first-arm"), remote],
+                &CameraName::try_from("overview")?,
+                "camera".into(),
+            ),
+            Err(Error::Connection(message)) if message.contains("same LiveKit server")
+        ));
+        Ok(())
     }
 }
