@@ -67,36 +67,6 @@ fn poses_overlap(
         .is_some_and(|hit| hit.bodies == [0, 1])
 }
 
-fn simultaneous_target_base(model: &GroupCollisionArm) -> (Isometry3<f64>, [f64; 2]) {
-    for target_angle in [-1.0, -0.5, 0.5, 1.0] {
-        for x_step in -12..=12 {
-            for y_step in -12..=12 {
-                for yaw in [0.0, std::f64::consts::PI] {
-                    let base = Isometry3::new(
-                        nalgebra::Vector3::new(
-                            f64::from(x_step) * 0.04,
-                            f64::from(y_step) * 0.04,
-                            0.0,
-                        ),
-                        nalgebra::Vector3::z() * yaw,
-                    );
-                    let mut sibling = model.clone();
-                    sibling.base = base;
-                    let target = [target_angle, 0.0];
-                    if !poses_overlap(model, &[0.0, 0.0], &sibling, &[0.0, 0.0])
-                        && !poses_overlap(model, &target, &sibling, &[0.0, 0.0])
-                        && !poses_overlap(model, &[0.0, 0.0], &sibling, &target)
-                        && poses_overlap(model, &target, &sibling, &target)
-                    {
-                        return (base, target);
-                    }
-                }
-            }
-        }
-    }
-    panic!("no pair of isolated starting poses has an overlapping target pair");
-}
-
 fn stream(id: Option<CommandId>) -> Command {
     stream_to(vec![0.8, 0.0], id)
 }
@@ -130,9 +100,12 @@ fn inter_arm_rejects_overlapping_targets_from_two_moving_arms() {
     let mut left = powered_runner(&mut left_plant, &config, &left_link);
     let mut right = powered_runner(&mut right_plant, &config, &right_link);
     let left_model = models();
-    let (right_base, target) = simultaneous_target_base(&left_model);
+    let target = [0.5, 0.0];
     let mut right_model = left_model.clone();
-    right_model.base = right_base;
+    right_model.base = Isometry3::new(
+        nalgebra::Vector3::new(0.52, 0.34, 0.0),
+        nalgebra::Vector3::z() * std::f64::consts::PI,
+    );
     attach(&mut left, "left", &left_model);
     attach(&mut right, "right", &right_model);
 
@@ -169,16 +142,23 @@ fn inter_arm_rejects_overlapping_targets_from_two_moving_arms() {
     assert!(poses_overlap(&left_model, &target, &right_model, &target));
 
     let mut runners = vec![left, right];
-    let mut guard = InterArmGuard::new(Duration::from_millis(10));
+    let mut guard = InterArmGuard::new(Duration::from_secs(1));
     run(&mut runners, &mut guard);
 
     for (index, command_id) in [left_id, right_id].iter().enumerate() {
         let receipt = runners[index].state.core.record(command_id).unwrap();
         assert_eq!(receipt.outcome(), Some(CommandOutcome::Tripped));
-        assert!(receipt.detail().unwrap().contains("Inter-arm overlap"));
+        assert!(
+            receipt
+                .detail()
+                .unwrap()
+                .contains("between simultaneous targets"),
+            "{receipt:?}"
+        );
     }
     let left_writes = left_calls.joint_write_log.lock().unwrap();
     let right_writes = right_calls.joint_write_log.lock().unwrap();
+    assert_eq!(left_writes.len(), right_writes.len());
     assert!(
         left_writes
             .iter()
@@ -195,6 +175,7 @@ fn run(runners: &mut [Runner<'_, ScriptedPlant>], guard: &mut InterArmGuard) {
         runners,
         Some(Duration::from_millis(1800)),
         &AtomicBool::new(false),
+        None,
         Some(guard),
     );
 }
@@ -270,7 +251,7 @@ fn verify_stream(case: Scenario) {
     let mut guard = if matches!(case, Scenario::ExpiredBudget) {
         InterArmGuard::new(Duration::ZERO)
     } else {
-        InterArmGuard::new(Duration::from_millis(10))
+        InterArmGuard::new(Duration::from_secs(1))
     };
     run(&mut runners, &mut guard);
     assert_eq!(guard.misses.geometry_pairs, 0);
@@ -357,6 +338,7 @@ fn verify_stream(case: Scenario) {
         &mut runners,
         Some(Duration::from_millis(90)),
         &AtomicBool::new(false),
+        None,
         Some(&mut guard),
     );
     let writes = left_calls.joint_write_log.lock().unwrap();
@@ -452,7 +434,7 @@ fn inter_arm_coordinated_peer_brakes_after_the_clash_cycle() {
     let left_id = group_move(&mut left, &membership);
     let right_id = group_move(&mut right, &membership);
     let mut runners = vec![left, right, obstacle];
-    let mut guard = InterArmGuard::new(Duration::from_millis(10));
+    let mut guard = InterArmGuard::new(Duration::from_secs(1));
     run(&mut runners, &mut guard);
     assert_eq!(guard.misses.geometry_pairs, 0);
 

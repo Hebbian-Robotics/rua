@@ -1527,6 +1527,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hebbian-rua-controller-cloud"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "h2",
+ "hebbian-rua-core",
+ "prost",
+ "ring",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "urdf-rs",
+ "uuid",
+]
+
+[[package]]
 name = "hebbian-rua-core"
 version = "0.1.12"
 dependencies = [
@@ -1595,10 +1615,10 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dotenvy",
- "h2",
  "hdrhistogram",
  "hebbian-rua",
  "hebbian-rua-contracts",
+ "hebbian-rua-controller-cloud",
  "hebbian-rua-core",
  "hebbian-rua-schema",
  "mcap",
@@ -1619,8 +1639,6 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
- "tonic-prost",
- "tonic-prost-build",
  "tracing",
  "tracing-subscriber",
  "urdf-rs",
@@ -3299,7 +3317,7 @@ dependencies = [
  "nix 0.31.4",
  "parking_lot",
  "percent-encoding",
- "quick-xml 0.41.0",
+ "quick-xml",
  "rand 0.10.4",
  "reqwest 0.13.5",
  "rustls-pki-types",
@@ -3821,16 +3839,6 @@ name = "qrcode"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
-
-[[package]]
-name = "quick-xml"
-version = "0.39.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdcc8dd4e2f670d309a5f0e83fe36dfdc05af317008fea29144da1a2ac858e5e"
-dependencies = [
- "memchr",
- "serde",
-]
 
 [[package]]
 name = "quick-xml"
@@ -5499,11 +5507,10 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 [[package]]
 name = "urdf-rs"
 version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6e901ddacf794dc788aae1e2949f9cd8481147399914f11efd5e5ab9c9c1f16"
+source = "git+https://github.com/Hebbian-Robotics/urdf-rs?rev=eb275f2ede290276b49d9193aa2807464e139038#eb275f2ede290276b49d9193aa2807464e139038"
 dependencies = [
  "RustyXML",
- "quick-xml 0.39.4",
+ "quick-xml",
  "regex",
  "serde",
  "serde-xml-rs",

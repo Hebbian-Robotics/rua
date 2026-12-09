@@ -67,8 +67,8 @@ pnpm build
 Run `pnpm start:viewer` to serve
 the built viewer and run the example agent backend. See the
 [viewer setup](../examples/typescript/viewer/README.md).
-The viewer and TypeScript agent use the published TypeScript SDK pinned in
-`package.json`, not the SDK in this checkout. See
+The viewer and TypeScript agent use the
+[TypeScript SDK in this workspace](../typescript-client/README.md). See
 [package builds](../typescript-client/README.md#package-builds) to validate the
 distributable SDK.
 For the published setup, see [Getting started](getting-started.md).
@@ -90,8 +90,9 @@ Run commands from the repository root. After pulling dependency changes, run
 | Rust SDK or PyO3 bindings | Run `uv sync` and restart the Python process to load the rebuilt extension. | The next Python process imports the new native module. |
 | Python examples | Rerun the example command | Example changes load on the next process start. |
 
-The examples pin the published SDKs, so SDK changes in this checkout reach them
-after the next release. Run `pnpm test:package` to
+The Python examples pin the published wheel. The TypeScript examples use the
+workspace SDK and pick up checkout changes when restarted or rebuilt. Run
+`pnpm test:package` to
 build and validate the TypeScript SDK from your checkout.
 `pnpm build` builds the static viewer in
 `dist/viewer` without building Rust binaries or restarting services.

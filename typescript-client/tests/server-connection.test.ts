@@ -823,13 +823,45 @@ test.each(["reconnection", "close", "close before submission"] as const)(
   },
 );
 
+test("a planned stream rotation resumes the cursor and keeps the lease", async () => {
+  let eventStream: ServerResponse | undefined;
+  let reportResume: (cursor: string | string[] | undefined) => void = () => {};
+  const resumed = new Promise<string | string[] | undefined>((resolve) => {
+    reportResume = resolve;
+  });
+  const { connection, close } = await startLeaseServer(
+    15,
+    (_request, response) => response.writeHead(204).end(),
+    (request, response) => {
+      if (eventStream) reportResume(request.headers["last-event-id"]);
+      eventStream = response;
+    },
+  );
+  try {
+    connection.start();
+    await connection.waitUntilConnected();
+    const lease = await connection.acquireLease("test");
+    const onLeaseLost = vi.fn();
+    connection.onLeaseLost(onLeaseLost);
+    assert(eventStream);
+    eventStream.end("event: rua_stream_rotate\ndata: {}\n\n");
+    expect(await resumed).toBe("11111111-1111-4111-8111-111111111111:1");
+    expect(onLeaseLost).not.toHaveBeenCalled();
+    await lease.return();
+  } finally {
+    await close();
+  }
+});
+
 async function startLeaseServer(
   leaseSeconds: number,
   handleRequest: (request: IncomingMessage, response: ServerResponse) => void,
+  onEventStream?: (request: IncomingMessage, response: ServerResponse) => void,
 ) {
   const instance = "11111111-1111-4111-8111-111111111111";
   const server = createServer((request, response) => {
     if (request.url === "/events") {
+      onEventStream?.(request, response);
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       response.write(
         `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,

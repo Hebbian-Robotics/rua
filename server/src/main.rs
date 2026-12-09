@@ -21,7 +21,7 @@ use crate::commands::{Arguments, Command};
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> anyhow::Result<()> {
-    // WHY: Tonic's server builder needs a default when both AWS-LC and ring are enabled.
+    // WHY: Tonic needs a default when AWS-LC and ring are both enabled.
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("A rustls crypto provider is already installed"))?;

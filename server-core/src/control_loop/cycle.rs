@@ -15,12 +15,6 @@ pub(super) struct CycleOutputs {
     pub(super) trip: Option<String>,
 }
 
-impl CycleOutputs {
-    pub(super) fn has_candidate_motion(&self) -> bool {
-        !matches!(&self.motion, MotionOutput::None)
-    }
-}
-
 pub(super) struct GripperWrite {
     pub(super) angle: f64,
     pub(super) completed: Option<GripperResult>,

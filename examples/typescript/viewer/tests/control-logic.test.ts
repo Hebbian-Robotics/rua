@@ -47,7 +47,11 @@ test("manual motion requires both the local token and current server ownership",
     for (const hasToken of [true, false]) {
       const blocked = manualControlView(holder, hasToken, ownLabel);
       expect(blocked).toEqual({ kind: "elsewhere", heldBy: holder });
-      expect(manualControlBlockedReason(blocked)).toContain(holder.label);
+      expect(manualControlBlockedReason(blocked)).toBe(
+        holder.holder === "agent"
+          ? "Agent holds control."
+          : `Manual control (${holder.label}) holds control.`,
+      );
     }
   }
 });

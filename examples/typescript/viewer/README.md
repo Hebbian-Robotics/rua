@@ -7,12 +7,10 @@ The example Node server hosts the React viewer and agent loop. Run `pnpm build` 
 `HEBBIAN_RUA_SERVER_URL` to connect to a server other than the local default.
 The server URL can include a path prefix such as `/rua`. Follow the
 [viewer build instructions](../../../docs/install-from-source.md#optional-viewer)
-and start a server with [a real arm connected](../../../docs/getting-started.md)
+and start a [server from the same checkout](../../../docs/install-from-source.md#start-the-server)
 whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware.
-The viewer and reference agent use the published TypeScript SDK pinned in their
-package manifests. Use a server that implements the pinned SDK's API. To try
-SDK changes from source, see [Package builds](../../../typescript-client/README.md#package-builds).
+The viewer and reference agent use the TypeScript SDK from this workspace.
 Each browser tab opens a session on the viewer backend. The backend connects
 to the server through the TypeScript SDK, streams state to the tab, and
 releases its manual lease when the session ends. The browser renders the robot
@@ -109,7 +107,7 @@ use the native viewer for this credential-command setup.
 
 ## Model API keys
 
-Choose a provider in Agent Run. Follow **Set key** to save its API key in
+Choose a provider in Agent Run. Open **Settings** to save its API key in
 this browser profile. Settings also lets you replace or remove a browser key.
 The Node backend receives the selected key for that run. For shared devices,
 anyone using the same browser profile can use its saved keys.

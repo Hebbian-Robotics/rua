@@ -7,16 +7,12 @@ or the [simulator interface](simulators.md) for other engines.
 
 ## Prepare the checkout
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and use a
-[checkout that pins the examples to RUA 0.1.11](getting-started.md#check-out-the-examples).
-Build the server from this checkout for the JSON server configuration below.
-The simulator fixture and Python client use their pinned wheel. From the
-repository root, install the example dependencies:
-
-```sh
-uv sync --project examples/mujoco_sim --locked
-uv sync --project examples/python --locked
-```
+Follow [source setup](install-from-source.md#prepare-the-checkout) from the
+repository root and [build the media companion](cameras.md#rua-configuration)
+for camera snapshots. Run the simulator and client examples through the root
+environment so their Python SDK and the server come from the same checkout.
+The root development dependencies include MuJoCo and the model providers used
+by the Python examples.
 
 ## 1. Run the server with a simulated robot
 
@@ -32,7 +28,7 @@ When the server logs `Simulator plant sockets are ready`, start MuJoCo in a
 second terminal:
 
 ```sh
-uv run --project examples/mujoco_sim --locked python examples/mujoco_sim/run.py \
+uv run --locked python examples/mujoco_sim/run.py \
   --socket-directory /tmp/hebbian-server
 ```
 
@@ -43,11 +39,11 @@ server command.
 ## 2. Run hello_robot
 
 Wait for populated `measured_joints` in [server state](http://127.0.0.1:8792/state)
-or run `uv run --project examples/mujoco_sim --locked hebbian-rua --raw state`. Then run the
+or run `uv run --locked rua client --raw state`. Then run the
 [Python example](../examples/python/hello_robot.py) in a third terminal:
 
 ```sh
-uv run --project examples/python --locked python examples/python/hello_robot.py
+uv run --locked python examples/python/hello_robot.py
 ```
 
 The example enables the arm, previews a target 160 mm above the table, moves
@@ -99,13 +95,12 @@ model.
 
 ## Camera snapshots
 
-The published wheel includes the [media companion](cameras.md#rua-configuration).
 For headless rendering on Linux, install OSMesa (`libosmesa6` on
 Ubuntu) or set `MUJOCO_GL` to a backend supported by your system.
 
 ```sh
-uv run --project examples/mujoco_sim --locked hebbian-rua camera list
-uv run --project examples/mujoco_sim --locked hebbian-rua camera snapshot sim_overview --out overview.jpg
+uv run --locked rua client camera list
+uv run --locked rua client camera snapshot sim_overview --out overview.jpg
 ```
 
 Use `sim_wrist` for a single-arm wrist view or `sim_left_wrist` and
@@ -122,7 +117,7 @@ example supplies the model with robot tools and captures images
 if you pass a camera name:
 
 ```sh
-uv run --project examples/python --locked python examples/python/agent_quickstart.py \
+uv run --locked python examples/python/agent_quickstart.py \
   --provider openai --model gpt-6.2-astra "Wave hello" --camera sim_overview
 ```
 

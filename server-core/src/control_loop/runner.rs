@@ -106,7 +106,7 @@ pub(super) struct Runner<'a, P: Plant> {
     pub(super) feedback_scratch: Feedback,
     pub(super) config: &'a ControllerConfig,
     pub(super) state: Loop<'a>,
-    pub(super) trace: TraceWriter,
+    pub(super) trace: Option<TraceWriter>,
     pub(super) timings: crate::trace::CycleTimings,
     pub(super) report: Report,
     pub(super) started: Instant,
@@ -123,11 +123,11 @@ pub(super) fn runner_for<'a, P: Plant>(
     plant: &'a mut P,
     endpoint: &mut Option<ControllerEndpoint>,
     config: &'a ControllerConfig,
-    trace_directory: &Path,
+    trace_directory: Option<&Path>,
     trajectory_tracking: TrajectoryTracking,
 ) -> Result<Runner<'a, P>, Box<Report>> {
     let mut report = Report::empty();
-    let trace = match TraceWriter::open(trace_directory) {
+    let trace = match trace_directory.map(TraceWriter::open).transpose() {
         Ok(trace) => trace,
         Err(reason) => {
             report.trip = Some(format!("{reason:#}"));
@@ -884,27 +884,29 @@ impl<P: Plant> Runner<'_, P> {
                 interval,
             }),
         };
-        let mut record = self.trace.checkout();
-        record.cycle = self.cycle_number;
-        record.timings = self.timings;
-        record.seconds = cycle_began;
-        record.integration_step_seconds = interval;
-        record.command.clone_from(&self.state.next_command);
-        record.positions.clone_from(&feedback.positions);
-        record.velocities.clone_from(&feedback.velocities);
-        record.efforts.clone_from(&feedback.efforts);
-        record
-            .temperatures_celsius
-            .clone_from(&feedback.temperatures_celsius);
-        record.voltages_volts.clone_from(&feedback.voltages_volts);
-        record.feedback_fault.clone_from(&feedback.fault);
-        record
-            .environment_confirmations
-            .clone_from(&feedback.environment_confirmations);
-        record.read_time = read_time;
-        record.command_start_time = command_start_time;
-        record.write_time = write_time;
-        self.trace.record(record);
+        if let Some(trace) = &self.trace {
+            let mut record = trace.checkout();
+            record.cycle = self.cycle_number;
+            record.timings = self.timings;
+            record.seconds = cycle_began;
+            record.integration_step_seconds = interval;
+            record.command.clone_from(&self.state.next_command);
+            record.positions.clone_from(&feedback.positions);
+            record.velocities.clone_from(&feedback.velocities);
+            record.efforts.clone_from(&feedback.efforts);
+            record
+                .temperatures_celsius
+                .clone_from(&feedback.temperatures_celsius);
+            record.voltages_volts.clone_from(&feedback.voltages_volts);
+            record.feedback_fault.clone_from(&feedback.fault);
+            record
+                .environment_confirmations
+                .clone_from(&feedback.environment_confirmations);
+            record.read_time = read_time;
+            record.command_start_time = command_start_time;
+            record.write_time = write_time;
+            trace.record(record);
+        }
         self.failed_cycles = 0;
         self.accept_joint_setpoint(interval);
         if group_write.is_none() {

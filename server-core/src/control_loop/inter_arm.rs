@@ -154,7 +154,7 @@ impl InterArmGuard {
             let Some(left) = prepared[left_index].as_ref() else {
                 continue;
             };
-            if details[left_index].is_some() || !left.outputs.has_candidate_motion() {
+            if details[left_index].is_some() || !has_candidate(&runners[left_index].state, left) {
                 continue;
             }
             let Some(left_geometry) = runners[left_index].state.core.group_collision.as_ref()
@@ -165,7 +165,9 @@ impl InterArmGuard {
                 let Some(right) = prepared[right_index].as_ref() else {
                     continue;
                 };
-                if details[right_index].is_some() || !right.outputs.has_candidate_motion() {
+                if details[right_index].is_some()
+                    || !has_candidate(&runners[right_index].state, right)
+                {
                     continue;
                 }
                 let Some(right_geometry) = runners[right_index].state.core.group_collision.as_ref()
@@ -207,10 +209,11 @@ impl InterArmGuard {
                 match result {
                     Ok(InterBodyCheck::Overlap([left_link, right_link])) => {
                         let detail = format!(
-                            "Inter-arm overlap between {}:{left_link} and {}:{right_link} at {:?}",
+                            "Inter-arm overlap between simultaneous targets for {}:{left_link} at {:?} and {}:{right_link} at {:?}",
                             runners[left_index].name,
-                            runners[right_index].name,
                             runners[left_index].state.next_command,
+                            runners[right_index].name,
+                            runners[right_index].state.next_command,
                         );
                         details[left_index] = Some(detail.clone());
                         details[right_index] = Some(detail);
@@ -255,6 +258,12 @@ impl InterArmGuard {
         self.misses.budget_cycles += 1;
         self.exhausted = true;
     }
+}
+
+fn has_candidate(state: &Loop<'_>, cycle: &PreparedCycle) -> bool {
+    cycle.outputs.trip.is_none()
+        && (!matches!(state.activity, Activity::Idle)
+            || state.next_command != state.previous_command)
 }
 
 fn complete_pose(geometry: &GroupCollisionArm, feedback: &Feedback) -> bool {
