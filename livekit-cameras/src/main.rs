@@ -193,15 +193,43 @@ fn list_camera_devices() -> Result<(), PublisherError> {
 }
 
 async fn probe_livekit() -> Result<(), PublisherError> {
-    use hebbian_contracts::RoomAccess;
-    use livekit::{Room, RoomOptions, track::TrackKind};
-
-    // INVARIANT: Read the short-lived room token from stdin to keep it out of process arguments.
-    let access: RoomAccess = serde_json::from_reader(io::stdin().lock())
+    // INVARIANT: Read short-lived room tokens from stdin to keep them out of process arguments.
+    let access: hebbian_contracts::RoomAccess = serde_json::from_reader(io::stdin().lock())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid room access input"))?;
+    let mut probes = tokio::task::JoinSet::new();
+    probes.spawn(room_has_video(access.server_url, access.token));
+    for camera in access.shared_cameras {
+        probes.spawn(room_has_video(camera.server_url, camera.token));
+    }
+    let mut joined = false;
+    let mut first_error = None;
+    while let Some(result) = probes.join_next().await {
+        match result
+            .map_err(io::Error::other)
+            .and_then(|result| result.map_err(io::Error::other))
+        {
+            Ok(true) => {
+                println!("true");
+                return Ok(());
+            }
+            Ok(false) => joined = true,
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if !joined && let Some(error) = first_error {
+        return Err(error.into());
+    }
+    println!("false");
+    Ok(())
+}
+
+async fn room_has_video(server_url: String, token: String) -> Result<bool, livekit::RoomError> {
+    use livekit::{Room, RoomOptions, track::TrackKind};
     let mut options = RoomOptions::default();
     options.auto_subscribe = false;
-    let (room, _events) = Room::connect(&access.server_url, &access.token, options).await?;
+    let (room, _events) = Room::connect(&server_url, &token, options).await?;
     let has_video = room.remote_participants().values().any(|participant| {
         participant
             .track_publications()
@@ -209,6 +237,5 @@ async fn probe_livekit() -> Result<(), PublisherError> {
             .any(|publication| publication.kind() == TrackKind::Video && !publication.is_muted())
     });
     room.close().await?;
-    println!("{has_video}");
-    Ok(())
+    Ok(has_video)
 }

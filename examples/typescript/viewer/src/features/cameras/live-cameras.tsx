@@ -63,9 +63,11 @@ export function useCameraRoom(): CameraRoomState {
   const [state, setState] = useState<
     Omit<CameraRoomState, "status" | "localCamerasOnly"> & {
       connection: CameraConnection;
+      sharedConnections: ReadonlyMap<string, CameraConnection>;
     }
   >({
     connection: "connecting",
+    sharedConnections: new Map(),
     feeds: [],
     roomMetadata: undefined,
   });
@@ -110,25 +112,32 @@ export function useCameraRoom(): CameraRoomState {
         updateFeeds();
       }
 
+      function updateConnection(connection: CameraConnection): void {
+        if (primary) {
+          setState((previous) => ({ ...previous, connection }));
+        } else {
+          setState((previous) => {
+            const sharedConnections = new Map(previous.sharedConnections);
+            sharedConnections.set(sharedName, connection);
+            return { ...previous, sharedConnections };
+          });
+        }
+      }
+
       async function connect(): Promise<void> {
+        updateConnection("connecting");
         const connecting = new Room({ adaptiveStream: true });
         room = connecting;
         connecting
           .on(RoomEvent.ConnectionStateChanged, (connectionState) => {
-            if (!active || closed || !primary) return;
+            if (!active || closed) return;
             if (connectionState === ConnectionState.Connected)
-              setState((previous) => ({
-                ...previous,
-                connection: "connected",
-              }));
+              updateConnection("connected");
             else if (
               connectionState === ConnectionState.Reconnecting ||
               connectionState === ConnectionState.SignalReconnecting
             )
-              setState((previous) => ({
-                ...previous,
-                connection: "reconnecting",
-              }));
+              updateConnection("reconnecting");
           })
           .on(RoomEvent.TrackSubscribed, (track, _publication, participant) => {
             if (!active || closed || track.kind !== Track.Kind.Video) return;
@@ -171,10 +180,10 @@ export function useCameraRoom(): CameraRoomState {
           connecting.on(RoomEvent.Disconnected, () => {
             if (!active || closed) return;
             removeRoom(connecting);
+            updateConnection("reconnecting");
             if (primary)
               setState((previous) => ({
                 ...previous,
-                connection: "reconnecting",
                 roomMetadata: undefined,
               }));
             actor.send({ type: "DISCONNECTED" });
@@ -193,17 +202,15 @@ export function useCameraRoom(): CameraRoomState {
             setState({
               feeds: [],
               connection: "local",
+              sharedConnections: new Map(),
               roomMetadata: undefined,
             });
             actor.stop();
             return;
           }
+          updateConnection({ error: errorMessage(error, "Unknown error.") });
           if (primary)
-            setState((previous) => ({
-              ...previous,
-              connection: { error: errorMessage(error, "Unknown error.") },
-              roomMetadata: undefined,
-            }));
+            setState((previous) => ({ ...previous, roomMetadata: undefined }));
           actor.send({ type: "FAILED" });
         }
       }
@@ -213,6 +220,12 @@ export function useCameraRoom(): CameraRoomState {
       return () => {
         closed = true;
         actor.stop();
+        if (active && !primary)
+          setState((previous) => {
+            const sharedConnections = new Map(previous.sharedConnections);
+            sharedConnections.delete(sharedName);
+            return { ...previous, sharedConnections };
+          });
         if (room) {
           removeRoom(room);
           void room.disconnect();
@@ -255,7 +268,7 @@ export function useCameraRoom(): CameraRoomState {
       for (const dispose of sharedRooms.values()) dispose();
     };
   }, []);
-  const { connection, ...roomState } = state;
+  const { connection, sharedConnections, ...roomState } = state;
   const localCamerasOnly = connection === "local";
   const localCameras = useQuery({
     queryKey: ["local-cameras"],
@@ -278,7 +291,15 @@ export function useCameraRoom(): CameraRoomState {
     status:
       localCamerasOnly && localCameras.isError
         ? "Local camera service unavailable."
-        : connectionMessage(connection, feeds.length > 0),
+        : [
+            connectionMessage(connection, feeds.length > 0),
+            ...Array.from(sharedConnections, ([name, status]) => {
+              const hasVideo = feeds.some((feed) => feed.name === name);
+              return status === "connected" && hasVideo
+                ? null
+                : `${cameraTitle(name)}: ${connectionMessage(status, hasVideo)}`;
+            }).filter((message) => message !== null),
+          ].join(" "),
   };
 }
 
