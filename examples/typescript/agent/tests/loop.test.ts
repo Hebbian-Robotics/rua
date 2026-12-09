@@ -174,6 +174,21 @@ function resultsOf(received: Received | undefined) {
   return received;
 }
 
+test("task_progress updates one field at a time and an empty call reads both back", async () => {
+  const plan = { steps: [{ text: "touch", status: "active" }] };
+  const { conversation } = await runLoop([
+    turn(["task_progress", { plan, notes: ["Red block"] }]),
+    turn(["task_progress", { notes: ["Block moved"] }]),
+    turn(["task_progress", {}]),
+    turn(["finish", { outcome: "succeeded", reason: "done" }]),
+  ]);
+  const readBack = resultsOf(conversation.received[2]).texts[0] ?? "";
+  expect(JSON.parse(readBack)).toEqual({ plan, notes: ["Block moved"] });
+  const updates = server.eventsOfType("plan_update");
+  expect(updates).toHaveLength(1);
+  expect(server.eventsOfType("notes_update")).toHaveLength(2);
+});
+
 test("a plan, a motion and a finish run end to end and are reported to the server", async () => {
   const plan = { steps: [{ text: "touch", status: "active" }] };
   const notes = { notes: ["Red block"] };

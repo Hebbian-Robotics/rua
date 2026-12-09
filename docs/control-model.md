@@ -190,12 +190,16 @@ saved speed cap, or the arm profile default when the field is blank.
 ## Coordinated arm clearance
 
 Before admitting a step with two or more arms, the server checks the
-synchronized joint paths of its participating arms. Each needs a configured
+synchronized joint paths of its participating arms off the motor control
+thread. Admission verifies that the checked paths still match the current hold
+poses and modeled jaw angles. Each arm needs a configured
 base pose, collision geometry and jaw feedback if it has a modeled gripper.
 Use planned trajectories for multi-arm steps and move each jaw in a separate
 step from the arm trajectories and other jaws. The check allows up to 3 mm of
 modeled overlap. Verify clearance from arms outside the step and objects in the
 workspace.
+
+See [geometry guards](control-invariants.md#geometry-guards) for the scope and timing of collision checks.
 
 ## Compile before running
 

@@ -1,49 +1,34 @@
 # Development reference
 
-See [Contributing](../CONTRIBUTING.md) for local checks and
-[updating a checkout](install-from-source.md#updating-a-checkout) for build and
-restart instructions.
+Follow [source setup](install-from-source.md#prepare-the-checkout) for prerequisites
+and [updating a checkout](install-from-source.md#updating-a-checkout) for restart
+instructions.
 
 ## Validation details
 
-The [Check workflow](../.github/workflows/check.yml) runs on Namespace. Pull
-requests and pushes to `main` select checks by changed path. Scheduled and
-manual runs execute the full suite, as do runs with an unavailable change
-range. Pull requests can reuse
-[Cache Volumes](https://namespace.so/docs/solutions/github-actions/caching), and
-only `main` can persist cache updates. The required `integration` check waits for
-the selected server, generated-contract, and installed-wheel jobs. A
-viewer-only change runs the live viewer tests against a simulated server.
-The server and wheel jobs maintain separate cache volumes so either can
-persist updates when it runs alone.
+### Static checks
 
-Server tests exercise the packed TypeScript SDK against a deterministic
-server and camera. The wheel check verifies the assembled distribution's
-installed commands, assets, SDK, and simulator socket. The check workflow uses
-the fast Python extension settings and disables release link-time optimization
-for the CI wheel. Publishing uses the production profiles.
+See [Contributing](../CONTRIBUTING.md#code-quality) for routine local checks.
+Use `uv run rua-dev check-architecture` to check Rust dependency boundaries.
+For compiler feedback on a control-loop or server HTTP edit, run
+`cargo check --locked -p hebbian-rua-core`. The
+[generated contract check](#generated-contracts-and-sdks) compares generated
+artifacts with the committed files.
+
+### Behavioral tests
 
 Run `cargo test --locked -p hebbian-rua` for SDK unit, HTTP, and event-stream
 tests. The tests that exercise the SDK and CLI against a real simulated
 server live in the server's `sdk` test target. Run
-`cargo test --locked -p hebbian-rua-server --test sdk` after asset setup. Changes
-limited to the Rust SDK or Python bindings run these focused Rust checks on
-both CI platforms.
+`cargo test --locked -p hebbian-rua-server --test sdk` after asset setup.
+Property tests generate sequences of
+[lease interruptions](../server-core/src/lease.rs) and
+[arm commands and recovery events](../server-core/src/arm/tests.rs).
 
-For a control-loop or server HTTP edit inside `server-core`, use
-`cargo check --locked -p hebbian-rua-core` for compiler feedback. To measure
-the edit-to-runnable-server cycle, warm the build, make a representative edit,
-and run `cargo build --locked -p hebbian-rua-server --timings`. Open
-`target/cargo-timings/cargo-timing.html` to see which crates recompiled and
-where their compilation overlapped.
-
-The server and full validation lanes build the server once and run their Python
-server tests with four workers. The full lane includes TypeScript integration
-tests and requires `pnpm install --frozen-lockfile`. For direct parallel pytest
-runs, build the server first and set `HEBBIAN_RUA_SERVER` to its absolute path
-so workers use the same binary; then run `uv run --no-sync pytest -m server -n 4`.
-Rust tests default to eight threads; set `RUST_TEST_THREADS` to override that
-default for constrained machines.
+Server integration tests also run the packed TypeScript SDK against a
+deterministic server and camera. The installed-wheel check exercises the
+assembled distribution's commands, assets, SDK, and simulator socket.
+Use it when validating packaging or launch changes.
 
 The optional SO-101 policy preview tests exercise the real model through ONNX
 Runtime. Set `ORT_DYLIB_PATH` to a compatible runtime and place the private
@@ -52,6 +37,25 @@ checkpoint at `.cache/so101-policy-assets/policy.onnx`, then run:
 ```sh
 cargo test --locked -p hebbian-rua-core --test preview -- --include-ignored
 ```
+
+### CI and local feedback
+
+The [Check workflow](../.github/workflows/check.yml) and
+[lane classifier](../.github/scripts/check_lanes.py) define CI coverage.
+Changes limited to the Rust SDK or Python bindings run focused Rust checks on
+both CI platforms. See `uv run rua-dev validate --help` for local lanes.
+
+The server and full lanes build the server once and run Python server tests
+with four workers. The full lane includes TypeScript integration tests and
+requires `pnpm install --frozen-lockfile`. To run server tests directly, build
+the server, set `HEBBIAN_RUA_SERVER` to its absolute path, and run
+`uv run --no-sync pytest -m server -n 4`. Rust tests default to eight threads.
+Set `RUST_TEST_THREADS` for constrained machines.
+
+To measure build feedback, warm the build, make a representative edit, and run
+`cargo build --locked -p hebbian-rua-server --timings`. Open
+`target/cargo-timings/cargo-timing.html` to see which crates recompiled and
+where their compilation overlapped.
 
 ## Generated contracts and SDKs
 
@@ -77,7 +81,8 @@ output paths.
 ## Dependency refreshes
 
 Refresh only the affected lockfiles. Preserve exact pins, compatibility bounds,
-and the three-day release delay in uv and pnpm.
+and the release-age settings in [uv](../pyproject.toml) and
+[pnpm](../pnpm-workspace.yaml).
 
 ```sh
 uv lock --upgrade
@@ -87,12 +92,13 @@ pnpm update --recursive --include-workspace-root --lockfile-only
 cargo update
 ```
 
-Change exact manifest versions or Git revisions before refreshing their locks.
-See [Contributing](../CONTRIBUTING.md#making-a-change) for dependencies we maintain.
+For dependencies we maintain, make and validate generic fixes upstream before
+changing manifest versions or Git revisions and refreshing the corresponding locks.
+Keep private calibration, credentials, configuration, and recordings local.
 
 ### SO-101 dependency
 
 Update the [hardware runtime pin](../server-core/Cargo.toml), refresh `Cargo.lock`,
 and run the affected server tests. To update robot models, change the revision
-and checksums in [the asset manifest](../robots/so101-assets.toml), run
+and checksums in [the asset manifest](../robots/so101/assets.toml), run
 `uv run rua-dev setup`, and check the affected profiles and geometry.

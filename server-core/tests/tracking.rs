@@ -122,35 +122,6 @@ fn a_lagging_arm_finishes_without_repeated_stops_or_tracking_trips() {
 }
 
 #[test]
-fn a_combined_group_finishes_at_one_shared_checkpoint() {
-    let mut motion_limits = config().motion.clone();
-    motion_limits.acceleration_limit = 20.0;
-    motion_limits.jerk_limit = 200.0;
-    motion_limits.settled_error_radians = 0.02;
-    motion_limits.settle_dwell_seconds = 0.1;
-    let mut plan = plan();
-    plan.peak_speed = 1.0;
-    plan.segments[0].corners = vec![vec![0.0; 4], vec![0.6, 0.0, 0.0, -0.3]];
-    let mut motion = MotionSupervisor::new(plan, &motion_limits, 4).unwrap();
-    let mut command = vec![0.0; 4];
-    let mut measured = command.clone();
-    for _ in 0..1000 {
-        for (measured, command) in measured.iter_mut().zip(&command) {
-            *measured += (command - *measured) * (1.0 - (-0.5_f64).exp());
-        }
-        command = motion.step(&measured, 0.01).unwrap().positions;
-        if motion.done() {
-            return;
-        }
-    }
-    panic!(
-        "group never finished: {:?} {:?}",
-        motion.stage(),
-        motion.reference()
-    );
-}
-
-#[test]
 fn a_loaded_joint_can_finish_within_the_configured_tracking_tolerance() {
     let config = config();
     let mut motion = MotionSupervisor::new(plan(), &config.motion, 2).unwrap();

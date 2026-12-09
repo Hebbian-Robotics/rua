@@ -3,6 +3,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from rua_dev.native_build import build_native_binary
+
 from tests.fixture_server import (
     REPOSITORY_ROOT,
     server_process,
@@ -13,6 +15,9 @@ from tests.fixture_server import (
 def test_cli_pulls_same_named_traces_by_id_and_with_pull_all(
     tmp_path: Path, server_binary: Path
 ) -> None:
+    cli_binary = build_native_binary(
+        "hebbian-rua", "hebbian-rua", working_directory=REPOSITORY_ROOT
+    )
     trace_directory = tmp_path / "traces"
     trace_name = "shared.jsonl"
     expected_payloads = {"left": b'{"arm":"left"}\n', "right": b'{"arm":"right"}\n'}
@@ -34,15 +39,7 @@ def test_cli_pulls_same_named_traces_by_id_and_with_pull_all(
         def run_trace_command(*arguments: str) -> str:
             result = subprocess.run(
                 [
-                    "cargo",
-                    "run",
-                    "--locked",
-                    "--quiet",
-                    "--package",
-                    "hebbian-rua",
-                    "--bin",
-                    "hebbian-rua",
-                    "--",
+                    str(cli_binary),
                     "--server",
                     server,
                     "traces",
@@ -52,7 +49,7 @@ def test_cli_pulls_same_named_traces_by_id_and_with_pull_all(
                 check=True,
                 stdout=subprocess.PIPE,
                 text=True,
-                timeout=180,
+                timeout=10,
             )
             return result.stdout
 

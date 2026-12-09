@@ -17,12 +17,12 @@ use hebbian_rua_core::lease::{LEASE, Lease};
 use hebbian_rua_core::plant::NoPhysicsStandIn;
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::media_status::MediaStatus;
-use hebbian_rua_server::web::{self, CameraForwarding, WebSettings};
+use hebbian_rua_server::web::{self, WebSettings};
 use reqwest::{Client, StatusCode};
 use serde_json::json;
 use tokio::sync::Semaphore;
 
-fn server(media_address: SocketAddr, camera_forwarding: CameraForwarding) -> HttpServer {
+fn server(media_address: SocketAddr, disable_camera_forwarding: bool) -> HttpServer {
     let media_status = MediaStatus::default();
     media_status.set(MediaState::Running);
     HttpServer::start(
@@ -36,10 +36,13 @@ fn server(media_address: SocketAddr, camera_forwarding: CameraForwarding) -> Htt
                 address,
                 WebSettings {
                     local_cameras_only: true,
+                    camera_publish_issuer:
+                        hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
                     recordings_directory: std::env::temp_dir(),
+                    recording_archive: None,
                     enable_recording: false,
                     media_address: Some(media_address),
-                    camera_forwarding,
+                    disable_camera_forwarding,
                     media_executable: "unused".into(),
                     room: None,
                     phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
@@ -55,12 +58,33 @@ fn server(media_address: SocketAddr, camera_forwarding: CameraForwarding) -> Htt
 }
 
 #[test]
+fn disabled_camera_routes_return_not_found() {
+    let media_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let robot_server = server(media_listener.local_addr().unwrap(), true);
+    let base_url = format!("http://{}", robot_server.local_address());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = Client::new();
+            for path in ["/cameras", "/cameras/wrist", "/media/local-cameras"] {
+                let response = client
+                    .get(format!("{base_url}{path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+            }
+        });
+}
+
+#[test]
 fn stalled_snapshots_shed_load_and_leave_control_responsive() {
     let media_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     media_listener.set_nonblocking(true).unwrap();
     let media_address = media_listener.local_addr().unwrap();
-    let forwarding = server(media_address, CameraForwarding::Enabled);
-    let direct_only = server(media_address, CameraForwarding::DirectOnly);
+    let forwarding = server(media_address, false);
     let base = format!("http://{}", forwarding.local_address());
     let config = ControllerConfig::parse(include_str!(
         "../../server-core/tests/support/two_joint_config.json"
@@ -127,13 +151,7 @@ fn stalled_snapshots_shed_load_and_leave_control_responsive() {
         .block_on(async {
             let listener = tokio::net::TcpListener::from_std(media_listener).unwrap();
             let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
-            assert_forwarding(
-                &base,
-                upstream_requests,
-                media_address,
-                direct_only.local_address(),
-            )
-            .await;
+            assert_forwarding(&base, upstream_requests, media_address).await;
             media_task.abort();
             let _ = media_task.await;
             let response = Client::new()
@@ -159,7 +177,6 @@ async fn assert_forwarding(
     base: &str,
     upstream_requests: Arc<Semaphore>,
     media_address: SocketAddr,
-    direct_only_address: SocketAddr,
 ) {
     let client = Client::builder()
         .no_proxy()
@@ -274,15 +291,6 @@ async fn assert_forwarding(
         StatusCode::OK
     );
 
-    assert_eq!(
-        client
-            .get(format!("http://{direct_only_address}/cameras"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
     assert_eq!(
         client
             .get(format!("http://{media_address}/cameras"))

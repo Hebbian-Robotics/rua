@@ -5,20 +5,22 @@ import pytest
 
 from hebbian_rua.client.environment import load_environment
 
-VARIABLE = "HEBBIAN_TEST_CREDENTIAL"
 
-
-@pytest.fixture(autouse=True)
-def clean_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(VARIABLE, raising=False)
-
-
-def test_the_file_is_found_from_a_subdirectory_of_the_working_directory(
+def test_parent_environment_file_supplies_only_values_not_already_exported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / ".env").write_text(f"{VARIABLE}=from-parent\n")
+    exported_variable = "HEBBIAN_TEST_EXPORTED_CREDENTIAL"
+    file_only_variable = "HEBBIAN_TEST_FILE_CREDENTIAL"
+    monkeypatch.setenv(exported_variable, "exported")
+    # WHY: Register restoration before dotenv sets the initially absent variable.
+    monkeypatch.setenv(file_only_variable, "")
+    monkeypatch.delenv(file_only_variable)
+    (tmp_path / ".env").write_text(
+        f"{exported_variable}=from-parent\n{file_only_variable}=from-parent\n"
+    )
     nested = tmp_path / "work" / "run"
     nested.mkdir(parents=True)
     monkeypatch.chdir(nested)
     assert load_environment() == tmp_path / ".env"
-    assert os.environ[VARIABLE] == "from-parent"
+    assert os.environ[exported_variable] == "exported"
+    assert os.environ[file_only_variable] == "from-parent"

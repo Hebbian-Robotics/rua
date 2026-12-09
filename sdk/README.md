@@ -28,6 +28,9 @@ controller, server, `LiveKit` or axum. Wire types are re-exported as
 Use the [motion unit converters](../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
 
+HTTPS uses the platform certificate verifier. If a private CA issues the
+server or proxy certificate, trust that CA on the machine running the SDK.
+
 ```rust
 use hebbian_rua::{LeaseRequest, RuaClient, contracts::LeaseHolder};
 
@@ -95,8 +98,7 @@ after reconnecting.
   `stop_arm(arm)` use HTTP and are refused as `lease_held_elsewhere` once the lease
   changed; `stop_recording()` is an HTTP route carrying the token. `RuaClient::ensure_recording`
   starts or joins a recording.
-- `camera_names`, `camera_jpeg` (use the server URL by default, or set
-  `ConnectOptions.media_server` for direct access),
+- `camera_names`, `camera_jpeg`,
   `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and
   `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.
 
@@ -109,8 +111,7 @@ against the simulated SO-101.
 
 Pass the token to `RuaClient::connect_with_token` and use the gateway's HTTPS URL. The SDK
 sends the token with HTTP and event-stream requests to the server origin,
-including reconnects. Requests carrying the token reject redirects. A
-`media_server` on another origin receives no server token.
+including reconnects. Requests carrying the token reject redirects.
 
 ```rust,no_run
 # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -128,6 +129,25 @@ let state = client.state().await?;
 # Ok(())
 # }
 ```
+
+## Optional history tool
+
+Register the experimental history tool by passing its definition alongside the
+robot tool definitions to your provider. Route matching calls to its executor.
+
+```rust
+use hebbian_rua::HistoryTool;
+
+let history = HistoryTool::new(client.clone());
+let history_definition = history.definition();
+// Register history_definition with your provider.
+if call.name == history_definition.name {
+    let result = history.execute(call).await;
+    // Send result.data() back to the model.
+}
+```
+
+See [history query examples](../docs/write-your-own-loop.md#let-a-model-query-saved-history).
 
 ## Model-facing tools
 

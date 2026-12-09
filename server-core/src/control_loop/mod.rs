@@ -6,6 +6,7 @@ mod runner;
 mod tool_pose;
 
 #[cfg(test)]
+#[cfg(feature = "host")]
 mod tests;
 
 use group::{ActiveGroup, confirm_group_writes, form_groups, settle_groups, step_groups};
@@ -24,7 +25,9 @@ use crate::arm::{ArmCore, Now};
 use crate::config::ControllerConfig;
 use crate::controller_endpoint::ControllerEndpoint;
 use crate::cycle::CycleTimer;
-use crate::handoff::{ArmRequest, MAXIMUM_REQUESTS_PER_CYCLE};
+use crate::handoff::{
+    ArmRequest, GroupClearanceWorker, MAXIMUM_REQUESTS_PER_CYCLE, SingleArmRequest,
+};
 use crate::plant::{Pacing, Plant};
 use crate::trace::TraceSummary;
 use hebbian_contracts::Command;
@@ -62,11 +65,17 @@ impl Report {
     }
 }
 
+#[cfg(feature = "host")]
 fn host_load_averages() -> Option<[f64; 3]> {
     let mut averages = [0.0_f64; 3];
     // SAFETY: getloadavg writes at most 3 doubles into the buffer it is given.
     let written = unsafe { libc::getloadavg(averages.as_mut_ptr(), 3) };
     (written == 3).then_some(averages)
+}
+
+#[cfg(not(feature = "host"))]
+fn host_load_averages() -> Option<[f64; 3]> {
+    None
 }
 
 fn deadline_missed_message(cycle: Duration, load: Option<[f64; 3]>) -> String {
@@ -94,12 +103,34 @@ pub fn run(
         plant,
         endpoint,
         config,
-        Path::new(&config.trace_directory),
+        Some(Path::new(&config.trace_directory)),
         TrajectoryTracking::default(),
     ) {
-        Ok(runner) => run_runners(vec![runner], run_for, shutdown_requested)
+        Ok(runner) => run_runners(vec![runner], run_for, shutdown_requested, None)
             .pop()
             .expect("one arm, one report"),
+        Err(report) => *report,
+    }
+}
+
+// ROBOT-SAFETY: Run one connected arm with no local trace spool. A lost connection ends the
+// loop without commanding a return to rest.
+pub(crate) fn run_connected_arm(
+    arm: &mut ArmSetup<impl Plant>,
+    shutdown_requested: &AtomicBool,
+    disconnected: &AtomicBool,
+) -> Report {
+    match runner_for(
+        &arm.name,
+        &mut arm.plant,
+        &mut arm.endpoint,
+        &arm.config,
+        None,
+        arm.trajectory_tracking,
+    ) {
+        Ok(runner) => run_runners(vec![runner], None, shutdown_requested, Some(disconnected))
+            .pop()
+            .unwrap_or_else(Report::empty),
         Err(report) => *report,
     }
 }
@@ -250,7 +281,7 @@ pub fn run_arms<P: Plant>(
             &mut arm.plant,
             &mut arm.endpoint,
             &arm.config,
-            &trace_directory,
+            Some(&trace_directory),
             arm.trajectory_tracking,
         ) {
             Ok(runner) => runners.push(runner),
@@ -265,7 +296,22 @@ pub fn run_arms<P: Plant>(
     }
     names
         .into_iter()
-        .zip(run_runners(runners, run_for, shutdown_requested))
+        .zip(run_runners(runners, run_for, shutdown_requested, None))
+        .collect()
+}
+
+fn admission_cores<'a, P: Plant>(
+    runners: &'a mut [Runner<'_, P>],
+) -> BTreeMap<&'a str, &'a mut ArmCore> {
+    runners
+        .iter_mut()
+        .map(|runner| {
+            let core = runner.state.arm();
+            if let Some(collision) = &mut core.group_collision {
+                collision.gripper_angle = runner.feedback.gripper_angle;
+            }
+            (runner.name.as_str(), core)
+        })
         .collect()
 }
 
@@ -278,42 +324,42 @@ fn serve_requests<P: Plant>(
     runners: &mut [Runner<'_, P>],
     budget: Duration,
     next_request_arm: &mut usize,
+    clearance: &mut GroupClearanceWorker,
 ) {
     let began = Instant::now();
     let mut consecutive_empty_inboxes = 0;
-    for _ in 0..MAXIMUM_REQUESTS_PER_CYCLE {
+    'requests: for _ in 0..MAXIMUM_REQUESTS_PER_CYCLE {
         for _ in 0..runners.len() {
             let index = *next_request_arm;
             *next_request_arm = (index + 1) % runners.len();
             let Some(request) = runners[index].inbox.next() else {
                 consecutive_empty_inboxes += 1;
                 if consecutive_empty_inboxes == runners.len() {
-                    return;
+                    break 'requests;
                 }
                 continue;
             };
             consecutive_empty_inboxes = 0;
             match request {
-                ArmRequest::Single(request) => request.apply(runners[index].state.arm()),
+                ArmRequest::Single(SingleArmRequest::ControlHandoffReadiness { reply })
+                    if clearance.pending_for(&runners[index].name) =>
+                {
+                    let _ = reply.send(Ok(false));
+                }
+                ArmRequest::Single(request) => {
+                    clearance.invalidate(Some(&runners[index].name));
+                    request.apply(runners[index].state.arm());
+                }
                 ArmRequest::Group(request) => {
-                    let cores: BTreeMap<&str, &mut ArmCore> = runners
-                        .iter_mut()
-                        .map(|runner| {
-                            let core = runner.state.arm();
-                            if let Some(collision) = &mut core.group_collision {
-                                collision.gripper_angle = runner.feedback.gripper_angle;
-                            }
-                            (runner.name.as_str(), core)
-                        })
-                        .collect();
-                    request.apply(cores);
+                    clearance.apply(request, admission_cores(runners));
                 }
             }
             if began.elapsed() >= budget {
-                return;
+                break 'requests;
             }
         }
     }
+    clearance.finish(|| admission_cores(runners));
 }
 
 fn shutdown_every_arm<P: Plant>(runners: &mut [Runner<'_, P>]) {
@@ -330,6 +376,7 @@ fn run_runners<P: Plant>(
     mut runners: Vec<Runner<'_, P>>,
     run_for: Option<Duration>,
     shutdown_requested: &AtomicBool,
+    disconnected: Option<&AtomicBool>,
 ) -> Vec<Report> {
     let Some(first) = runners.first() else {
         return Vec::new();
@@ -347,6 +394,7 @@ fn run_runners<P: Plant>(
     let mut timer = CycleTimer::start(nominal_cycle, deadline);
     let mut groups: Vec<ActiveGroup> = Vec::new();
     let mut next_request_arm = 0;
+    let mut clearance = GroupClearanceWorker::new();
     let mut ended = vec![false; runners.len()];
     // WHY: Kept across cycles so a cycle allocates nothing for them.
     let mut begun: Vec<Option<PendingCycle>> = Vec::with_capacity(runners.len());
@@ -362,16 +410,23 @@ fn run_runners<P: Plant>(
     let mut signal_deadline: Option<Instant> = None;
     while run_for.is_none_or(|duration| started.elapsed() < duration)
         && signal_deadline.is_none_or(|limit| Instant::now() < limit)
+        && disconnected.is_none_or(|flag| !flag.load(Ordering::Acquire))
         && ended.contains(&false)
     {
-        let requests_began = Instant::now();
-        // WHY: Reserve the bulk of the cycle for feedback, safety checks and writes.
-        serve_requests(&mut runners, nominal_cycle / 10, &mut next_request_arm);
-        let requests_seconds = requests_began.elapsed().as_secs_f64();
         if signal_deadline.is_none() && shutdown_requested.load(Ordering::Relaxed) {
             signal_deadline = Some(Instant::now() + SHUTDOWN_TIMEOUT);
+            clearance.invalidate(None);
             shutdown_every_arm(&mut runners);
         }
+        let requests_began = Instant::now();
+        // WHY: Reserve the bulk of the cycle for feedback, safety checks and writes.
+        serve_requests(
+            &mut runners,
+            nominal_cycle / 10,
+            &mut next_request_arm,
+            &mut clearance,
+        );
+        let requests_seconds = requests_began.elapsed().as_secs_f64();
         let timer_wait_began = Instant::now();
         let (cycle, deadline_missed) = if pacing.is_set_by_replies() {
             if pacing == Pacing::RepliesAtClockSpeed {
@@ -455,7 +510,15 @@ fn run_runners<P: Plant>(
                     Now::current(),
                 );
             }
-            runner.report.trace = Some(runner.trace.finish());
+            if disconnected.is_some()
+                && shutdown_requested.load(Ordering::Acquire)
+                && !runner.state.core.shutdown_finished()
+            {
+                runner.report.trip.get_or_insert_with(|| {
+                    "Controller shutdown incomplete: torque release was not confirmed".into()
+                });
+            }
+            runner.report.trace = runner.trace.map(crate::trace::TraceWriter::finish);
             runner.report
         })
         .collect()
@@ -476,6 +539,28 @@ mod deadline_message_tests {
             deadline_missed_message(Duration::from_millis(221), None),
             "Loop deadline missed: 221ms"
         );
+        #[cfg(feature = "host")]
         assert!(host_load_averages().is_some());
+    }
+}
+
+#[cfg(test)]
+mod connected_shutdown_tests {
+    use super::*;
+    use crate::plant::NoPhysicsStandIn;
+
+    #[test]
+    fn a_lost_cloud_link_cannot_report_an_unfinished_shutdown_as_successful() {
+        let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let plant = NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02);
+        let (_returned, samples) = std::sync::mpsc::channel();
+        let (_handle, endpoint) = ControllerEndpoint::channel(samples, |_| {}, |_| {});
+        let mut arm = ArmSetup::new("arm".into(), config, plant, endpoint);
+
+        let report = run_connected_arm(&mut arm, &AtomicBool::new(true), &AtomicBool::new(true));
+        assert_eq!(
+            report.trip.as_deref(),
+            Some("Controller shutdown incomplete: torque release was not confirmed")
+        );
     }
 }

@@ -45,6 +45,7 @@ pub(crate) fn print_timing(arm: &str, report: &Report, bus: Option<serde_json::V
             "trace".to_owned(),
             serde_json::json!({
                 "path": trace.path,
+                "segments": trace.segments,
                 "written": trace.written,
                 "dropped": trace.dropped,
                 "error": trace.error,

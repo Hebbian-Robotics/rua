@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type RecordingStatusSchemaType,
+  recordingStatusSchema,
+} from "hebbian-rua";
 import { CircleIcon } from "lucide-react";
 import { useRef } from "react";
 import { z } from "zod";
 import { Alert } from "@/components/ui/alert.js";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
-import {
-  recordingStatusSchema,
-  type RecordingStatus as ServerRecordingStatus,
-} from "../../../shared/recording-status-schema.js";
 import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 import type { Run } from "../../run-logic.js";
@@ -26,7 +26,7 @@ export function useControlRecording(recordWithControl: boolean) {
     }).data ?? false;
   const status = useQuery({
     queryKey: recordingStatusKey,
-    queryFn: async (): Promise<ServerRecordingStatus> =>
+    queryFn: async (): Promise<RecordingStatusSchemaType> =>
       recordingStatusSchema.parse(await serverJson("/api/recording/status")),
     refetchInterval: 3000,
     refetchIntervalInBackground: true,
@@ -108,10 +108,15 @@ export function RecordingControls({
     /recording .* failed:/i.test(line),
   );
   const error = (recording.enabled && recording.error) || runFailure;
+  if (!recording.enabled && !error && !recording.controllerInterrupted)
+    return null;
 
   return (
-    <section className="grid gap-2" aria-labelledby="recording-heading">
-      <h3 id="recording-heading">Recording</h3>
+    <section
+      className="grid gap-2 border-t border-border p-4"
+      aria-labelledby="recording-heading"
+    >
+      <h3 id="recording-heading">Session recording</h3>
       <div className="empty:hidden" role="status">
         {error ? (
           <Alert role="presentation" variant="destructive">

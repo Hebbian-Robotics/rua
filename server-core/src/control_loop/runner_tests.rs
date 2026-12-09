@@ -217,7 +217,7 @@ fn runner<'a>(
         plant,
         &mut link.endpoint.borrow_mut(),
         config,
-        std::path::Path::new(&config.trace_directory),
+        Some(std::path::Path::new(&config.trace_directory)),
         super::super::TrajectoryTracking::default(),
     ) else {
         panic!("the runner starts");
@@ -744,10 +744,12 @@ fn the_loop_answers_a_bounded_number_of_requests_each_cycle_and_the_rest_next_cy
             .count()
     };
 
+    let mut clearance = crate::handoff::GroupClearanceWorker::new();
     crate::control_loop::serve_requests(
         std::slice::from_mut(&mut runner),
         Duration::from_millis(10),
         &mut 0,
+        &mut clearance,
     );
     assert_eq!(
         answered(&answers),
@@ -757,6 +759,7 @@ fn the_loop_answers_a_bounded_number_of_requests_each_cycle_and_the_rest_next_cy
         std::slice::from_mut(&mut runner),
         Duration::from_millis(10),
         &mut 0,
+        &mut clearance,
     );
     assert_eq!(answered(&answers), excess);
 }
@@ -1027,7 +1030,7 @@ fn a_stream_reports_stopped_only_after_its_braking_write_succeeds() {
 }
 
 #[test]
-fn a_group_retries_partial_writes_without_tripping_or_publishing_completion_early() {
+fn a_partial_group_write_stops_the_group_without_publishing_completion() {
     use crate::arm::GroupMembership;
     use crate::control_loop::activity::MotionStatus;
     use crate::control_loop::group::{confirm_group_writes, form_groups, step_groups};
@@ -1058,8 +1061,7 @@ fn a_group_retries_partial_writes_without_tripping_or_publishing_completion_earl
     let mut groups = Vec::new();
     let mut steps = Vec::new();
     let mut measured = Vec::new();
-    let mut moving_write_failures = 0;
-    let mut terminal_write_failed = false;
+    let mut write_failed = false;
     for _ in 0..100 {
         let begun: Vec<_> = runners
             .iter_mut()
@@ -1073,17 +1075,9 @@ fn a_group_retries_partial_writes_without_tripping_or_publishing_completion_earl
             .collect();
         form_groups(&mut runners, &mut groups);
         step_groups(&mut runners, &mut groups, &begun, &mut steps, &mut measured);
-        let share = groups[0].member_reference(0);
-        let terminal = share.status == MotionStatus::Reached;
-        let fail_moving_write = if moving_write_failures == 0 {
-            !terminal
-                && (share.reference.positions[0] - runners[0].plant.last.positions[0]).abs()
-                    > left_config.tracking_static_margin_radians
-        } else {
-            moving_write_failures == 1
-        };
-        let fail_terminal_write = terminal && !terminal_write_failed;
-        runners[1].plant.position_write_fails = fail_moving_write || fail_terminal_write;
+        let fail_write =
+            !write_failed && groups[0].member_reference(0).status == MotionStatus::Reached;
+        runners[1].plant.position_write_fails = fail_write;
         let mut writes = begun
             .into_iter()
             .zip(&mut runners)
@@ -1097,32 +1091,28 @@ fn a_group_retries_partial_writes_without_tripping_or_publishing_completion_earl
             })
             .collect::<Vec<_>>();
         confirm_group_writes(&mut runners, &mut groups, &mut writes);
-        if fail_moving_write {
-            moving_write_failures += 1;
-        } else {
-            let left = &mut runners[0];
-            left.plant
-                .last
-                .positions
-                .clone_from(&left.state.previous_command);
-        }
+        let left = &mut runners[0];
+        left.plant
+            .last
+            .positions
+            .clone_from(&left.state.previous_command);
+        let mut stopped = true;
         for (runner, command_id) in runners.iter().zip(&command_ids) {
             let record = runner.state.core.record(command_id).unwrap();
-            if terminal && terminal_write_failed {
-                assert_eq!(record.outcome(), Some(CommandOutcome::Completed));
-                assert_eq!(record.checkpoints.len(), 1);
+            assert!(record.checkpoints.is_empty(), "{record:?}");
+            if record.is_pending() {
+                stopped = false;
             } else {
-                assert!(record.is_pending(), "{record:?}");
-                assert!(record.checkpoints.is_empty(), "{record:?}");
+                assert_eq!(record.outcome(), Some(CommandOutcome::Stopped));
             }
         }
-        if terminal && terminal_write_failed {
-            assert_eq!(moving_write_failures, 2);
+        if stopped {
+            assert!(write_failed);
             return;
         }
-        terminal_write_failed |= fail_terminal_write;
+        write_failed |= fail_write;
     }
-    panic!("the group did not retry the terminal write");
+    panic!("the group did not stop after a partial write");
 }
 
 #[test]
@@ -1219,7 +1209,7 @@ fn startup_refuses_missing_required_gripper_feedback() {
         &mut plant,
         &mut link.endpoint.borrow_mut(),
         &config,
-        std::path::Path::new(&config.trace_directory),
+        Some(std::path::Path::new(&config.trace_directory)),
         super::super::TrajectoryTracking::default(),
     ) else {
         panic!("Startup must require a valid sample");
@@ -1240,7 +1230,7 @@ fn startup_refuses_missing_required_gripper_feedback() {
         &mut recovered_plant,
         &mut link.endpoint.borrow_mut(),
         &config,
-        std::path::Path::new(&config.trace_directory),
+        Some(std::path::Path::new(&config.trace_directory)),
         super::super::TrajectoryTracking::default(),
     );
     assert!(recovered.is_ok(), "corrected feedback must permit a retry");

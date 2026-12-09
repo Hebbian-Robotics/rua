@@ -477,7 +477,9 @@ fn model_arguments<T: JsonSchema>() -> Value {
     adapt_model_schema(schema_for!(T))
 }
 
-fn adapt_model_schema(schema: Schema) -> Value {
+/// Adapt an argument schema for model providers and apply model input conventions.
+#[must_use]
+pub fn adapt_model_schema(schema: Schema) -> Value {
     let mut schema = schema.to_value();
     if let Some(object) = schema.as_object_mut() {
         object.remove("$schema");

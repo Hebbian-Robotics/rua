@@ -61,7 +61,7 @@ FILE_LANES = {
     | {"contracts"},
     "scripts/build-client.ts": TYPESCRIPT_SDK_LANES,
     "scripts/check-client-package.ts": TYPESCRIPT_SDK_LANES,
-    "scripts/inline-schema-refs.ts": TYPESCRIPT_LANES | {"contracts"},
+    "kubb.config.ts": TYPESCRIPT_LANES | {"contracts"},
     "vite.config.ts": TYPESCRIPT_LANES,
     "hebbian_rua/simulator/contract.py": WIRE_CONTRACT_LANES,
 }
@@ -84,6 +84,7 @@ DIRECTORY_LANES = (
     ("server", SERVER_LANES),
     ("server-core/tests", RUST_TEST_LANES),
     ("server-core", SERVER_LANES),
+    ("controller-cloud", SERVER_LANES),
     ("server-access", SERVER_LANES),
     ("robot-geometry", SERVER_LANES),
     ("recordings", SERVER_LANES),

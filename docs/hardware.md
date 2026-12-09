@@ -24,13 +24,7 @@ The shared controller limits the policy's joint targets, derives tracking
 allowances from measured joint speeds, decides when a reach is complete, and
 runs the safety checks before writing to the arm.
 
-Profiles that set `controller = "policy"` must now name `[policy].kind`;
-add `kind = "so101_pose_v1"` to an existing `[policy]` table. Profiles that
-extend the bundled `so101-policy-settings` fragment already include it.
-Regenerate any saved controller JSON from the updated profile so its
-`policy.kind` is populated.
-
-Use the [policy settings profile](../profiles/so101-policy-settings.toml) as a
+Use the [policy settings profile](../robots/so101/profiles/so101-policy-settings.toml) as a
 starting point and check the policy's behavior on your setup before powered
 operation.
 
@@ -54,8 +48,7 @@ If you already calibrated your SO-101 with LeRobot, point a local RUA profile
 at its calibration ID and serial port. For a new arm, follow the
 [SO-101 calibration guide](so101-calibration.md).
 
-The profile below works with RUA 0.1.11. Use the hardware guide from the matching
-checkout if you are running an earlier release.
+See `rua serve --help` for the configuration options in your installed release.
 
 Every physical arm needs its own serial port, LeRobot calibration and verified
 model mapping. The bundled profile provides starting values, not a calibration
@@ -108,9 +101,6 @@ and keep a physical power cutoff accessible.
    uv run cargo run -p hebbian-rua-server -- serve --config "$HOME/.config/rua/server.json"
    ```
 
-   With an installed wheel, follow the
-   [published robot setup](getting-started.md#2-verify-manual-control) and use
-   `uv run rua serve` with the same `--config` argument.
    Before enabling, move each joint gently with
    torque off and compare SDK measured joints and tool poses to the physical
    arm and bundled model. Verify signs, offsets, calibrated endpoints and gripper

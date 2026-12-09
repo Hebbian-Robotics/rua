@@ -12,12 +12,11 @@ to prepare direct SDK requests in your preferred units.
 
 Use Node.js 24 and the pnpm version pinned in the root `package.json`.
 From the checkout root, install dependencies with `pnpm install --frozen-lockfile`.
-The snippet and runnable TypeScript examples use the published SDK pinned in
-their package manifests. See [Package builds](#package-builds) to try SDK changes
-from this checkout.
+The snippet and runnable TypeScript examples use the SDK from this workspace.
+Start a server from the same checkout.
 
 To read state without moving the robot, start a server
-([MuJoCo quickstart](../docs/simulation.md) or [hardware setup](../docs/getting-started.md)).
+([MuJoCo quickstart](../docs/simulation.md) or [hardware setup from source](../docs/install-from-source.md#start-the-server)).
 Save the following as `read-state.ts` in the checkout root:
 
 ```ts
@@ -189,10 +188,9 @@ telemetry, and attempts to release its lease. Call `start()` to reopen it.
   once the lease changes.
 - `onRunRecord` delivers a model loop's run events, spans and resyncs, each
   record once; `recordRunEvent` and `recordRunSpans` report them.
-- `createRuaHttpClient({ serverUrl, mediaUrl })` lists cameras, fetches
+- `createRuaHttpClient({ serverUrl })` lists cameras, fetches
   snapshots, creates phone invites and lists or downloads traces (gzip bytes as served).
-  Direct camera requests use the server URL unless `mediaUrl` is set.
-  Both URLs may carry a path prefix (`https://host/rua`), which the SDK keeps
+  The server URL may carry a path prefix (`https://host/rua`), which the SDK keeps
   on every route, including the event stream.
   `createRobotTools` uses the server’s observation route and retrieves
   job image history from the server by execution ID. See
@@ -203,14 +201,12 @@ message the server could not act on), `LeaseHeldElsewhereError` and
 `RuaHttpError` (`status`, `body`). A refused or unfinished command is reported
 in the answer's records, not thrown. Timeouts: 10 s to connect, 30 s for a reply, an
 awaited state and every HTTP request. The server defaults to `http://127.0.0.1:8792`.
-The direct media address defaults to `http://127.0.0.1:8781`.
 
 ### Connect through an authenticated gateway
 
 Use the gateway's HTTPS URL and pass its token as `bearerToken`. The SDK
 sends it to the server's origin on HTTP requests and event-stream reconnects.
-Requests carrying the token reject redirects. A direct `mediaUrl` on another
-origin receives no server token.
+Requests carrying the token reject redirects.
 
 ```ts
 import { createRuaClient, createRuaHttpClient } from "hebbian-rua";
@@ -224,6 +220,26 @@ const cameras = createRuaHttpClient({ serverUrl, ...auth });
 
 Pass the same options to `createRecordingClient(serverUrl, auth)` when the
 gateway permits recording requests.
+
+## Optional history tool
+
+Register the experimental history tool alongside the robot tool definitions in
+your custom loop, and route its calls to `history.execute`.
+
+```ts
+import { createHistoryTool, type RobotToolCall } from "hebbian-rua";
+
+const history = createHistoryTool(connection);
+const toolSpecs = [...robot.tools, history.spec];
+
+async function executeCall(call: RobotToolCall) {
+  if (call.name === history.spec.name) return history.execute(call);
+  const [result] = await robot.execute([call], observation.revisions);
+  return result;
+}
+```
+
+See [history query examples](../docs/write-your-own-loop.md#let-a-model-query-saved-history).
 
 ## Write a model loop
 
@@ -308,6 +324,17 @@ const taskView = robot.withOutputFormatter((output) =>
 The transforms return updated outputs in SI units. The renderer converts units
 once and returns text and images. For custom payload selection, the package also
 exports `conciseOutput`, `modelResponse` and `conciseResponse`.
+
+## Validate wire data
+
+Import the named Zod validator and its inferred type from `hebbian-rua`.
+For example, use `robotStateSchema.parse(payload)` to validate a state snapshot
+and `RobotStateSchemaType` for its parsed type. The SDK's `RobotState` type
+also describes parsed snapshots.
+
+When upgrading from the aggregate schema export, replace
+`apiSchemas.shape.RobotState` with `robotStateSchema` and
+`ApiSchemas["RobotState"]` with `RobotStateSchemaType`.
 
 ## Package builds
 

@@ -31,7 +31,6 @@ class OpenApiOperation(BaseModel):
     operation_id: str = Field(alias="operationId")
     summary: str
     sdk: bool = Field(alias="x-sdk")
-    direct_media: bool = Field(False, alias="x-direct-media")
     responses: dict[str, OpenApiResponse]
     request_body: OpenApiRequest | None = Field(None, alias="requestBody")
 
@@ -88,7 +87,6 @@ class Operation:
     name: str
     method: str
     path: str
-    direct_media: bool
     summary: str
     body: RequestBody | None
     reply: Reply
@@ -176,7 +174,6 @@ def parse_operations(document: object) -> list[Operation]:
                     operation.operation_id,
                     method.upper(),
                     path,
-                    operation.direct_media,
                     operation.summary,
                     body,
                     reply,
@@ -249,10 +246,9 @@ def generate_rust(operations: list[Operation]) -> str:
                 returns = rust_type(schema)
             case _:
                 assert_never(reply)
-        base = "&self.media_server" if operation.direct_media else "&self.server"
         body = "Some(body)" if operation.body else "None::<&()>"
         call = (
-            f"self.request(Method::{operation.method}, {base}, "
+            f"self.request(Method::{operation.method}, "
             f"&[{rust_segments(operation)}], {body}).await"
         )
         # WHY: Lease routes and the retrying history writer have dedicated SDK entry points.
@@ -283,10 +279,14 @@ def generate_rust(operations: list[Operation]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def typescript_component(name: str) -> str:
+    return f"schemas.{name[0].lower()}{name[1:]}Schema"
+
+
 def typescript_parser(schema: RouteSchema) -> str:
     match schema:
         case SchemaReference(name):
-            return f"apiSchemas.shape.{name}"
+            return typescript_component(name)
         case NullableSchema(inner):
             return f"{typescript_parser(inner)}.nullable()"
         case ScalarSchema.STRING:
@@ -303,11 +303,11 @@ def generate_typescript(operations: list[Operation]) -> str:
         f"// {HEADER}",
         'import { z } from "zod";',
         "",
-        'import { type ApiSchemas, apiSchemas } from "./api-schemas.js";',
+        'import * as schemas from "./api-schemas.js";',
         'import { serverBinaryEffect, serverParsedJsonEffect, serverRouteUrl, serverVoidEffect } from "../server-request.js";',
         "",
         "/** Effect-native server routes; the caller supplies the HTTP client service. */",
-        "export function createServerEffectApi(serverUrl: string | URL, mediaUrl: string | URL) {",
+        "export function createServerEffectApi(serverUrl: string | URL) {",
         "  return {",
     ]
     for operation in operations:
@@ -315,15 +315,16 @@ def generate_typescript(operations: list[Operation]) -> str:
             f"{snake_to_camel(name)}: string" for name in operation.path_parameters
         ]
         if operation.body is not None:
-            parameters.append(f'body: ApiSchemas["{operation.body.schema.name}"]')
+            parameters.append(
+                f"body: z.input<typeof {typescript_component(operation.body.schema.name)}>"
+            )
         path = "/".join(
             f"${{encodeURIComponent({snake_to_camel(segment[1:-1])})}}"
             if segment.startswith("{")
             else segment
             for segment in operation.segments
         )
-        base = "mediaUrl" if operation.direct_media else "serverUrl"
-        url = f"() => serverRouteUrl({base}, `/{path}`)"
+        url = f"() => serverRouteUrl(serverUrl, `/{path}`)"
         body = ", body" if operation.body else ""
         lines += [
             f"    /** {operation.summary} */",

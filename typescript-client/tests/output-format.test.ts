@@ -1,21 +1,23 @@
 import { expect, test, vi } from "vitest";
 import {
-  apiSchemas,
+  commandRecordSchema,
   createRobotTools,
   createRuaClient,
   defaultFormatter,
   fullFormatter,
   type OutputFormatter,
+  observationAnswerSchema,
   type RobotOutput,
   type RobotToolCall,
   renderOutput,
+  robotStateSchema,
   selectOutputCameras,
   summarizeOutput,
 } from "../src/index.js";
 import { commandRecord, fakeLease, stateMessage } from "./server-fakes.js";
 
 test("formatting views retain full history and measured progress from a failed motion", async () => {
-  const record = apiSchemas.shape.CommandRecord.parse({
+  const record = commandRecordSchema.parse({
     ...commandRecord("move"),
     command: {
       kind: "move",
@@ -163,13 +165,13 @@ test("output transforms compose before rendering without changing the source dat
 
 test("observation views select presentation while retaining complete server data", async () => {
   const connection = createRuaClient("http://server", "agent");
-  const state = apiSchemas.shape.RobotState.parse(stateMessage([{}]).state);
+  const state = robotStateSchema.parse(stateMessage([{}]).state);
   const arm = state.arms[0];
   if (!arm) throw new Error("Missing fixture arm");
   arm.measured_joints = [0.123456789];
   arm.measured_joint_velocities = [0.5];
   const stateSpy = vi.spyOn(connection, "captureObservation").mockResolvedValue(
-    apiSchemas.shape.ObservationAnswer.parse({
+    observationAnswerSchema.parse({
       status: "observation_captured",
       state,
       cameras: {},

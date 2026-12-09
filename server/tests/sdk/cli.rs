@@ -34,7 +34,7 @@ impl TestServer {
         // WHY: Build the client before the simulated server's clock starts.
         let _ = cli_binary();
         SimulatedServer::start(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../profiles"),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"),
             &[ARM],
             || NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(0.0),
             axum::Router::new(),

@@ -15,7 +15,7 @@ def setup() -> None:
     from rua_dev.robot_assets import prepare_robot_assets
 
     assets = prepare_robot_assets(Path.cwd())
-    print(f"Prepared {len(assets)} SO-101 assets in {assets[0].parent}")
+    print(f"Prepared {len(assets)} pinned robot assets")
 
 
 def contracts(
@@ -57,6 +57,12 @@ def check_release_versions(*, tag: str | None = None) -> None:
     verify_versions(Path.cwd(), tag=tag)
 
 
+def check_example_pins() -> None:
+    from rua_dev.versions import check_example_pins as verify_pins
+
+    verify_pins(Path.cwd())
+
+
 def package_rua() -> None:
     from rua_dev.bundle import build_rua_bundle
 
@@ -76,6 +82,9 @@ def create_app() -> App:
     app.command(check_architecture, help="Check Rust production dependency boundaries.")
     app.command(
         check_release_versions, help="Verify package versions and the release tag."
+    )
+    app.command(
+        check_example_pins, help="Verify the Python examples pin the same release."
     )
     app.command(
         contracts,

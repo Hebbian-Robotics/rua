@@ -104,7 +104,7 @@ class BasePose(BaseModel):
         frozen=True,
     )
     position_meters: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
-    yaw_radians: StrictFloat = 0.0
+    yaw_radians: StrictFloat
 
 
 class CameraListing(BaseModel):
@@ -147,6 +147,20 @@ class CameraPublication4(BaseModel):
     )
     detail: str | None = None
     state: Literal["reconnecting"] = "reconnecting"
+
+
+class CameraPublishRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    name: Annotated[
+        str,
+        Field(
+            description="A camera participant and recording-path name.",
+            pattern="^[a-z0-9_]{1,40}$",
+        ),
+    ]
 
 
 class CameraStatus1(BaseModel):
@@ -222,10 +236,10 @@ class Checkpoint(BaseModel):
     )
     destination_position: Annotated[
         list[StrictFloat] | None, Field(max_length=3, min_length=3)
-    ] = None
+    ]
     destination_quaternion: Annotated[
         list[StrictFloat] | None, Field(max_length=4, min_length=4)
-    ] = None
+    ]
     label: str
     measured_joints: list[StrictFloat]
 
@@ -532,72 +546,6 @@ class EffectiveMotionLimits(BaseModel):
     max_joint_speed: StrictFloat
 
 
-class State(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    active_command: Annotated[
-        str | None, Field(description="The command being carried out, when one is.")
-    ] = None
-    active_trip: Annotated[
-        str | None,
-        Field(
-            description="The protective check currently preventing new motion, if any."
-        ),
-    ] = None
-    commanded_positions: Annotated[
-        list[StrictFloat] | None,
-        Field(description="Joint setpoint successfully sent this cycle, if any."),
-    ] = None
-    cycle: Annotated[int, Field(ge=0)]
-    cycle_seconds: StrictFloat
-    efforts: Annotated[
-        list[StrictFloat],
-        Field(
-            description="Each arm joint's load, in percent of the servo's rated load."
-        ),
-    ]
-    fault: Annotated[
-        str | None,
-        Field(description="A fault the hardware reports this cycle, tripped or not."),
-    ] = None
-    gripper_angle: StrictFloat | None = None
-    hold_pose: Annotated[
-        list[StrictFloat] | None,
-        Field(
-            description="Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled."
-        ),
-    ] = None
-    mode: ArmMode
-    positions: list[StrictFloat]
-    recovery_issue: ArmRecoveryIssue | None = None
-    rest_pose: Annotated[
-        list[StrictFloat] | None,
-        Field(
-            description="Where the arm rested unpowered when it was enabled; shutdown returns there."
-        ),
-    ] = None
-    segment: Annotated[
-        str | None,
-        Field(description="The segment of the active motion being followed."),
-    ] = None
-    temperatures_celsius: Annotated[
-        list[StrictFloat],
-        Field(
-            description="The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows."
-        ),
-    ]
-    velocities: list[StrictFloat]
-    voltages_volts: Annotated[
-        list[StrictFloat],
-        Field(
-            description="The supply voltage each driven motor last reported, as the temperatures."
-        ),
-    ]
-    kind: Literal["state"] = "state"
-
-
 class Resync(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -614,7 +562,7 @@ class Mode(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    fault: Annotated[str | None, Field(description="Why, after a fault.")] = None
+    fault: Annotated[str | None, Field(description="Why, after a fault.")]
     kind: Literal["mode"] = "mode"
     mode: ArmMode
 
@@ -800,7 +748,7 @@ class JawYawRange(BaseModel):
     )
     from_radians: Annotated[StrictFloat, Field(ge=0.0, le=6.283185307179586)]
     reachable: bool
-    reason: str | None = None
+    reason: str | None
     to_radians: Annotated[StrictFloat, Field(ge=0.0, le=6.283185307179586)]
 
 
@@ -1219,19 +1167,19 @@ class RecordedMove(BaseModel):
     destination_joints: list[StrictFloat]
     destination_position: Annotated[
         list[StrictFloat] | None, Field(max_length=3, min_length=3)
-    ] = None
+    ]
     destination_quaternion: Annotated[
         list[StrictFloat] | None, Field(max_length=4, min_length=4)
-    ] = None
+    ]
     effective_motion_limits: Annotated[
         EffectiveMotionLimits | None,
         Field(description="The effective trajectory caps at admission."),
     ] = None
-    group_id: str | None = None
+    group_id: str | None
     joint_speed: StrictFloat
     kind: Literal["move"] = "move"
-    path_limited: PathLimited | None = None
-    pose_limited: PoseLimited | None = None
+    path_limited: PathLimited | None
+    pose_limited: PoseLimited | None
 
 
 class RecordedPolicyReach(BaseModel):
@@ -1274,7 +1222,7 @@ class RecordedGripper(BaseModel):
         Field(
             description="The motion or joint stream that owns this jaw command, if any."
         ),
-    ] = None
+    ]
     target_angle_radians: StrictFloat
 
 
@@ -1547,17 +1495,17 @@ class Sample(BaseModel):
     )
     active_command: Annotated[
         str | None, Field(description="The command being carried out, when one is.")
-    ] = None
+    ]
     active_trip: Annotated[
         str | None,
         Field(
             description="The protective check currently preventing new motion, if any."
         ),
-    ] = None
+    ]
     commanded_positions: Annotated[
         list[StrictFloat] | None,
         Field(description="Joint setpoint successfully sent this cycle, if any."),
-    ] = None
+    ]
     cycle: Annotated[int, Field(ge=0)]
     cycle_seconds: StrictFloat
     efforts: Annotated[
@@ -1569,27 +1517,27 @@ class Sample(BaseModel):
     fault: Annotated[
         str | None,
         Field(description="A fault the hardware reports this cycle, tripped or not."),
-    ] = None
-    gripper_angle: StrictFloat | None = None
+    ]
+    gripper_angle: StrictFloat | None
     hold_pose: Annotated[
         list[StrictFloat] | None,
         Field(
             description="Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled."
         ),
-    ] = None
+    ]
     mode: ArmMode
     positions: list[StrictFloat]
-    recovery_issue: ArmRecoveryIssue | None = None
+    recovery_issue: ArmRecoveryIssue | None
     rest_pose: Annotated[
         list[StrictFloat] | None,
         Field(
             description="Where the arm rested unpowered when it was enabled; shutdown returns there."
         ),
-    ] = None
+    ]
     segment: Annotated[
         str | None,
         Field(description="The segment of the active motion being followed."),
-    ] = None
+    ]
     temperatures_celsius: Annotated[
         list[StrictFloat],
         Field(
@@ -1626,7 +1574,7 @@ class JobAccepted(BaseModel):
     )
     job_run_id: str
     kind: Literal["job_accepted"] = "job_accepted"
-    request_id: str | None = None
+    request_id: str | None
 
 
 class ServerHello(BaseModel):
@@ -1664,7 +1612,7 @@ class Refused(BaseModel):
     )
     detail: str
     kind: Literal["refused"] = "refused"
-    request_id: str | None = None
+    request_id: str | None
 
 
 class SpanStatusCode(StrEnum):
@@ -1863,14 +1811,14 @@ class CommandCompletion(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    detail: str | None = None
+    detail: str | None
     finished_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
     gripper: Annotated[
         GripperResult1 | GripperResult2 | None,
         Field(
             description="How a gripper command ended, when jaw feedback was available."
         ),
-    ] = None
+    ]
     outcome: KnownCommandOutcome
 
 
@@ -1879,7 +1827,7 @@ class CommandNotStarted(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    detail: str | None = None
+    detail: str | None
     finished_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
     kind: Literal["not_started"] = "not_started"
     outcome: NotStartedOutcome
@@ -1890,7 +1838,7 @@ class CommandOutcomeUnknown(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    detail: str | None = None
+    detail: str | None
     finished_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
     kind: Literal["outcome_unknown"] = "outcome_unknown"
 
@@ -1906,6 +1854,14 @@ class CompilationTarget(BaseModel):
     joint_count: Annotated[int, Field(ge=0)]
     supports_joints: bool
     supports_pose: bool
+
+
+class State(Sample):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["state"] = "state"
 
 
 class PreparationFailure(BaseModel):
@@ -2123,7 +2079,7 @@ class OrientationSummary(BaseModel):
         frozen=True,
     )
     approach: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
-    goal: GoalComparison | None = None
+    goal: GoalComparison | None
     jaw_yaw_radians: Annotated[StrictFloat, Field(ge=0.0, lt=6.283185307179586)]
     jaw_yaw_reference: JawYawReference
     radians_from_down: Annotated[StrictFloat, Field(ge=0.0, le=3.141592653589793)]
@@ -2225,7 +2181,7 @@ class ProjectedPose(BaseModel):
             description="From the requested orientation; none when the solver chose it.",
             ge=0.0,
         ),
-    ] = None
+    ]
     position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
     position_error_meters: Annotated[StrictFloat, Field(ge=0.0)]
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
@@ -2243,7 +2199,7 @@ class ProjectedPoseOutcome(BaseModel):
         Field(
             description="Why the target was not met; none when it was met within tolerance."
         ),
-    ] = None
+    ]
     within_tolerance: Annotated[
         bool,
         Field(
@@ -2348,8 +2304,8 @@ class RunMemory(BaseModel):
         frozen=True,
     )
     notes: list[str]
-    plan: list[PlanStep] | None = None
-    task: str | None = None
+    plan: list[PlanStep] | None
+    task: str | None
 
 
 class SpanStatus(BaseModel):
@@ -2396,19 +2352,19 @@ class Achieved(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    joint_error_radians: Annotated[StrictFloat | None, Field(ge=0.0)] = None
+    joint_error_radians: Annotated[StrictFloat | None, Field(ge=0.0)]
     joint_errors_radians: Annotated[
         list[StrictFloat] | None,
         Field(description="Each joint's absolute distance from the target joints."),
-    ] = None
+    ]
     joints: list[StrictFloat]
     orientation: Annotated[
         OrientationSummary | None,
         Field(
             description="The tool orientation in grasp terms, against the target's when there is one."
         ),
-    ] = None
-    orientation_error_radians: Annotated[StrictFloat | None, Field(ge=0.0)] = None
+    ]
+    orientation_error_radians: Annotated[StrictFloat | None, Field(ge=0.0)]
     position: Annotated[
         list[StrictFloat] | None,
         Field(
@@ -2416,11 +2372,9 @@ class Achieved(BaseModel):
             max_length=3,
             min_length=3,
         ),
-    ] = None
-    position_error_meters: Annotated[StrictFloat | None, Field(ge=0.0)] = None
-    quaternion: Annotated[
-        list[StrictFloat] | None, Field(max_length=4, min_length=4)
-    ] = None
+    ]
+    position_error_meters: Annotated[StrictFloat | None, Field(ge=0.0)]
+    quaternion: Annotated[list[StrictFloat] | None, Field(max_length=4, min_length=4)]
     sampled_at: StrictFloat
 
 
@@ -2513,7 +2467,7 @@ class FinishedCommand(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    achieved: Achieved | None = None
+    achieved: Achieved | None
     completion: CommandCompletion
     kind: Literal["finished"] = "finished"
 
@@ -2550,7 +2504,7 @@ class CommandRecord(BaseModel):
         PendingCommand | CommandNotStarted | FinishedCommand | CommandOutcomeUnknown,
         Field(description="Evidence of how an accepted command ended."),
     ]
-    trace_context: TraceContext | None = None
+    trace_context: TraceContext | None
 
 
 class CommandSubmissionRequest(BaseModel):
@@ -2649,7 +2603,7 @@ class Record(BaseModel):
         PendingCommand | CommandNotStarted | FinishedCommand | CommandOutcomeUnknown,
         Field(description="Evidence of how an accepted command ended."),
     ]
-    trace_context: TraceContext | None = None
+    trace_context: TraceContext | None
 
 
 class HistoryJobMatch(BaseModel):
@@ -2765,24 +2719,13 @@ class LeaseAcquireRequest(BaseModel):
     take: bool = False
 
 
-class LeaseGranted(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    lease_seconds: StrictFloat
-    lease_token: str
-    status: LeaseStatus
-    kind: Literal["granted"] = "granted"
-
-
 class LeaseHeld(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
     kind: Literal["holder"] = "holder"
-    status: LeaseStatus | None = None
+    status: LeaseStatus | None
 
 
 class LeaseGrant(BaseModel):
@@ -2822,7 +2765,7 @@ class LiveRun(BaseModel):
     memory: RunMemory
     revision: Annotated[int, Field(ge=0)]
     spans: list[TraceSpan]
-    usage: RunUsage | None = None
+    usage: RunUsage | None
 
 
 class MoveArmsCommand(BaseModel):
@@ -2878,7 +2821,7 @@ class PoseProjection(BaseModel):
         Field(
             description="None for a position-only target the solver chose the orientation for."
         ),
-    ] = None
+    ]
 
 
 class PreviewProjected(BaseModel):
@@ -2898,19 +2841,6 @@ class RunSpansRequest(BaseModel):
     spans: list[TraceSpan]
 
 
-class LeaseReply(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    answer: Annotated[
-        LeaseGranted | LeaseHeld,
-        Field(description="What a request about the lease answers."),
-    ]
-    kind: Literal["lease"] = "lease"
-    request_id: str | None = None
-
-
 class PreviewAnswerMessage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2921,7 +2851,7 @@ class PreviewAnswerMessage(BaseModel):
         Field(description="How a preview was answered."),
     ]
     kind: Literal["preview_answer"] = "preview_answer"
-    request_id: str | None = None
+    request_id: str | None
 
 
 class RunEventRecord(BaseModel):
@@ -3021,31 +2951,31 @@ class ArmState(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    active_command: CommandRecord | None = None
+    active_command: CommandRecord | None
     active_trip: Annotated[
         str | None,
         Field(
             description="The protective check currently preventing new motion, if any."
         ),
-    ] = None
+    ]
     arm: str
     base_pose: Annotated[
         BasePose | None,
         Field(
             description="The arm's URDF root in the server world frame. None means the world origin."
         ),
-    ] = None
+    ]
     commanded_joints: Annotated[
         list[StrictFloat] | None,
         Field(
             description="Joint setpoint sent in the latest sample, if the arm was commanded."
         ),
-    ] = None
+    ]
     controller: Annotated[
         ControllerKind,
         Field(description="Which controller turns commands into motion."),
     ]
-    fault: str | None = None
+    fault: str | None
     fixed_joint_origins: Annotated[
         list[FixedJointOrigin],
         Field(
@@ -3057,7 +2987,7 @@ class ArmState(BaseModel):
         Field(
             description="Measured jaw opening relative to the calibrated endpoints (0 closed, 1 open).\nFeedback beyond either endpoint can fall outside that range."
         ),
-    ] = None
+    ]
     interlocks: Annotated[
         list[
             ArmDisconnectedInterlock
@@ -3066,7 +2996,7 @@ class ArmState(BaseModel):
         ],
         Field(description="Conditions refusing motion on this arm until they clear."),
     ]
-    last_command: CommandRecord | None = None
+    last_command: CommandRecord | None
     measured_joint_efforts: Annotated[
         list[StrictFloat],
         Field(
@@ -3081,13 +3011,13 @@ class ArmState(BaseModel):
     ]
     measured_joints: list[StrictFloat]
     mode: ArmMode
-    recovery_issue: ArmRecoveryIssue | None = None
+    recovery_issue: ArmRecoveryIssue | None
     rest_pose: Annotated[
         list[StrictFloat] | None,
         Field(
             description="The pose the arm was enabled at; shutdown returns there first."
         ),
-    ] = None
+    ]
     revision: Annotated[
         int,
         Field(
@@ -3100,14 +3030,14 @@ class ArmState(BaseModel):
         Field(
             description="Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample."
         ),
-    ] = None
-    segment: str | None = None
+    ]
+    segment: str | None
     tool: Annotated[
         PoseDescription | None,
         Field(
             description="The tool's pose at the measured joints, its orientation in grasp terms,\nand the joint origins a viewer sketches the arm through."
         ),
-    ] = None
+    ]
 
 
 class MoveArms(BaseModel):
@@ -3232,6 +3162,14 @@ class JobStep(BaseModel):
     arms: dict[str, JobRehome | JobJointStream | JobMove | JobGripper]
 
 
+class LeaseGranted(LeaseGrant):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["granted"] = "granted"
+
+
 class OperationCompletion(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3330,7 +3268,7 @@ class RobotState(BaseModel):
         Field(
             description="What a model is told about this robot: layout, frames, reach."
         ),
-    ] = None
+    ]
     jaw_closing_axis: Annotated[
         JawClosingAxis, Field(description="The tool-frame axis the jaws close along.")
     ]
@@ -3338,18 +3276,31 @@ class RobotState(BaseModel):
     lease: Annotated[
         LeaseStatus | None,
         Field(description="None while no one holds the lease: anyone may command."),
-    ] = None
+    ]
     max_joint_speed: StrictFloat
     robot: Annotated[
         str | None,
         Field(
             description="The profile name, absent for a bare controller configuration."
         ),
-    ] = None
+    ]
     surface_guard: Annotated[
         SurfaceGuardConfig | None,
         Field(description="None when the profile turns the table guard off."),
-    ] = None
+    ]
+
+
+class LeaseReply(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    answer: Annotated[
+        LeaseGranted | LeaseHeld,
+        Field(description="What a request about the lease answers."),
+    ]
+    kind: Literal["lease"] = "lease"
+    request_id: str | None
 
 
 class CommandAnswerMessage(BaseModel):
@@ -3364,7 +3315,7 @@ class CommandAnswerMessage(BaseModel):
         ),
     ]
     kind: Literal["command_answer"] = "command_answer"
-    request_id: str | None = None
+    request_id: str | None
 
 
 class StateMessage(BaseModel):
@@ -3397,7 +3348,9 @@ class Job(BaseModel):
             description="Revisions fence every participating arm throughout the job."
         ),
     ] = {}
-    steps: list[JobStep]
+    steps: Annotated[
+        list[JobStep], Field(description="The compiler accepts at most 1024 steps.")
+    ]
 
 
 class JobRun(BaseModel):
@@ -3407,7 +3360,7 @@ class JobRun(BaseModel):
     )
     arms: list[str]
     compilation_id: str
-    continuation: JobContinuation | None = None
+    continuation: JobContinuation | None
     id: str
     phase: Annotated[
         JobRunRunning | JobRunCompleted | JobRunStopped,
@@ -3496,7 +3449,7 @@ class JobRunState(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    job_run: JobRun | None = None
+    job_run: JobRun | None
     kind: Literal["job_run_state"] = "job_run_state"
 
 
@@ -3682,7 +3635,7 @@ class SnapshotTaken(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    fault: str | None = None
+    fault: str | None
     kind: Literal["snapshot"] = "snapshot"
     log: Annotated[list[Frame], Field(description="The retained log, oldest first.")]
     mode: ArmMode
@@ -3692,7 +3645,7 @@ class SnapshotTaken(BaseModel):
             description="The commands the arm still remembers, oldest first, as they stand."
         ),
     ]
-    sample: Sample | None = None
+    sample: Sample | None
     seq: Annotated[
         int,
         Field(
@@ -3732,7 +3685,7 @@ class Frame(BaseModel):
             description="Present on log events only; numbers rise by one with no gaps.",
             ge=0,
         ),
-    ] = None
+    ]
 
 
 class ArmFrame(BaseModel):

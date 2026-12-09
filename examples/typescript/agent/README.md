@@ -15,8 +15,8 @@ outside the example's scope.
 
 ## Run the agent
 
-Start a server with [a real arm connected](../../../docs/getting-started.md)
-whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
+Start a [server from this checkout](../../../docs/install-from-source.md#start-the-server)
+with a real arm whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware. Use the Node.js version in the repository's `.nvmrc`
 and the pnpm version in `package.json`.
 

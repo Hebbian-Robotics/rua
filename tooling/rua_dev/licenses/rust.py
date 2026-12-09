@@ -145,6 +145,12 @@ def collect_rust_licenses(
                 ("license", "licence", "copying", "notice")
             )
         ]
+        # WHY: REUSE packages store SPDX-named license texts in LICENSES/.
+        reuse_license_directory = package_directory / "LICENSES"
+        if reuse_license_directory.is_dir():
+            license_files.extend(
+                path for path in reuse_license_directory.iterdir() if path.is_file()
+            )
         declared_license_file = package.license_file
         if declared_license_file:
             license_path = package_directory / declared_license_file

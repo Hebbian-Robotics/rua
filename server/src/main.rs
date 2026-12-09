@@ -3,6 +3,7 @@ mod companion;
 mod controller_backend;
 mod controller_connection;
 mod controller_setup;
+mod controller_trace_shipping;
 mod media;
 mod run;
 mod serve;
@@ -15,7 +16,15 @@ use clap::Parser;
 
 use crate::commands::{Arguments, Command};
 
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> anyhow::Result<()> {
+    // WHY: Tonic needs a default when AWS-LC and ring are both enabled.
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("A rustls crypto provider is already installed"))?;
     let _ = dotenvy::dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -32,9 +41,16 @@ fn main() -> anyhow::Result<()> {
         Command::Client { arguments } => companion::run_client("rua client", &arguments),
         Command::Auth { arguments } => companion::run_client("rua auth", &arguments),
         Command::Arms { arguments } => companion::run_client("rua arms", &arguments),
+        Command::Camera(commands::CameraCommand::Devices) => media::list_camera_devices(None),
+        Command::Camera(commands::CameraCommand::Publish { arguments }) => {
+            companion::run_camera_publish(&arguments)
+        }
+        Command::Camera(commands::CameraCommand::Livekit { arguments }) => {
+            companion::run_camera_publisher(&arguments)
+        }
         Command::So101 { arguments } => companion::run_so101(&arguments),
         Command::Serve { arguments, web } => serve::serve(*arguments, web.settings()),
-        Command::Controller(arguments) => controller_connection::run_controller(arguments),
+        Command::Controller(arguments) => run::run_controller(arguments),
         Command::PairingCode { file } => {
             println!(
                 "{}",
@@ -47,15 +63,15 @@ fn main() -> anyhow::Result<()> {
         } => so101::print_discovered(so101_config_directory.as_deref()),
         Command::Status {
             server,
-            media_server,
             camera,
+            require_livekit_video,
         } => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(status::check(
                 &server,
-                media_server.as_ref(),
                 camera.as_deref(),
+                require_livekit_video,
             )),
         Command::CameraDevices { media_executable } => media::list_camera_devices(media_executable),
         Command::CheckArm { config } => tools::check_arm(&config),

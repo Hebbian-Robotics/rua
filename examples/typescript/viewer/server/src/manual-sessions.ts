@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  type BearerToken,
   type CommandAnswer,
   createRuaClient,
   type Job,
@@ -95,13 +96,17 @@ function manualJobCommand(
   }
 }
 
-export function manualSessions(serverUrl: string) {
+export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
   const sessions = new Map<string, ManualSession>();
   const app = new Hono();
   app.get("/events", (context) =>
     streamSSE(context, async (stream) => {
       const id = randomUUID();
-      const connection = createRuaClient(serverUrl, "manual");
+      const connection = createRuaClient(
+        serverUrl,
+        "manual",
+        bearerToken === undefined ? {} : { bearerToken },
+      );
       const session: ManualSession = {
         connection,
         grant: null,
@@ -192,7 +197,9 @@ export function manualSessions(serverUrl: string) {
         );
       case "acquire": {
         try {
-          const lease = await connection.acquireLease(request.label);
+          const lease = await (request.take
+            ? connection.takeLease(request.label)
+            : connection.acquireLease(request.label));
           if (!sessions.has(sessionId) || !lease.isHeld()) {
             if (lease.isHeld()) await lease.return();
             return context.json(

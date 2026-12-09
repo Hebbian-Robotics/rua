@@ -37,7 +37,7 @@ pub enum RecordingStatus {
 }
 
 /// One recording directory. Its data, video included, is `recording.mcap`.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Recording {
     pub name: String,

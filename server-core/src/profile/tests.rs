@@ -7,7 +7,7 @@ fn bundled_profiles() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("profiles")
+        .join("robots")
 }
 
 #[test]
@@ -77,20 +77,25 @@ calibration_ids = { left = "left", right = "right" }
 }
 
 fn profiles_with(name: &str, text: &str) -> PathBuf {
-    let directory = scratch_directory().join("profiles");
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = scratch_directory().join("robots");
+    let profiles = directory.join("so101/profiles");
+    std::fs::create_dir_all(&profiles).unwrap();
     for base in ["so101-description", "so101-common", "so101"] {
+        let filename = format!("{base}.toml");
         std::fs::copy(
-            bundled_profiles().join(format!("{base}.toml")),
-            directory.join(format!("{base}.toml")),
+            bundled_profiles().join("so101/profiles").join(&filename),
+            profiles.join(filename),
         )
         .unwrap();
     }
-    let manifest_path = Path::new("robots/so101/robot-assemblies.toml");
-    let manifest = directory.join("..").join(manifest_path);
-    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-    std::fs::copy(bundled_profiles().join("..").join(manifest_path), manifest).unwrap();
-    std::fs::write(directory.join(format!("{name}.toml")), text).unwrap();
+    let manifest_path = Path::new("so101/model/robot-assemblies.toml");
+    std::fs::create_dir_all(directory.join("so101/model")).unwrap();
+    std::fs::copy(
+        bundled_profiles().join(manifest_path),
+        directory.join(manifest_path),
+    )
+    .unwrap();
+    std::fs::write(profiles.join(format!("{name}.toml")), text).unwrap();
     directory
 }
 
@@ -116,28 +121,35 @@ fn write_calibration(root: &Path, calibration_id: &str) {
 }
 
 #[test]
-fn bundled_profiles_offer_only_hardware_and_simulator_presets() {
+fn bundled_profiles_resolve_by_name_and_so101_offers_only_hardware_and_simulator_presets() {
     let directory = bundled_profiles();
-    let mut runnable = Vec::new();
-    for entry in std::fs::read_dir(&directory).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_file()
-            && path
-                .extension()
-                .is_some_and(|extension| extension == "toml")
-        {
+    let mut runnable_so101_profiles = Vec::new();
+    for model in std::fs::read_dir(&directory).unwrap() {
+        let model = model.unwrap();
+        let profile_directory = model.path().join("profiles");
+        if !profile_directory.is_dir() {
+            continue;
+        }
+        for profile in std::fs::read_dir(profile_directory).unwrap() {
+            let path = profile.unwrap().path();
+            if !path.is_file() || path.extension().is_none_or(|extension| extension != "toml") {
+                continue;
+            }
             let name = path.file_stem().unwrap().to_str().unwrap();
-            let tables = profile_tables(&directory, name, 0).unwrap();
+            let tables = profile_tables(&directory, name, 0)
+                .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
             if tables.contains_key("name") {
                 load_robot_profile(&directory, name)
-                    .unwrap_or_else(|error| panic!("{name}: {error:#}"));
-                runnable.push(name.to_owned());
+                    .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
+                if model.file_name() == "so101" {
+                    runnable_so101_profiles.push(name.to_owned());
+                }
             }
         }
     }
-    runnable.sort();
+    runnable_so101_profiles.sort();
     assert_eq!(
-        runnable,
+        runnable_so101_profiles,
         ["so101", "so101-sim-only-no-real-arm"],
         "Put scenario combinations in their owning example or local configuration"
     );
@@ -166,6 +178,14 @@ fn the_policy_controller_runs_at_its_own_rate_and_speed() {
     )
     .unwrap();
     let policy = profile.policy.as_ref().unwrap();
+    assert_eq!(
+        policy.onnx.as_deref(),
+        Some(
+            bundled_profiles()
+                .join("so101/profiles/../../../.cache/so101-policy-assets/policy.onnx")
+                .as_path()
+        )
+    );
     assert_eq!(policy.kind, PolicyKind::So101PoseV1);
     assert!((profile.control.frequency_hertz - 50.0).abs() < 1e-12);
     assert!((profile.motion.max_joint_speed - policy.max_joint_speed).abs() < 1e-12);
@@ -444,4 +464,19 @@ unit = "{unit}"
             );
         }
     }
+}
+
+#[test]
+fn duplicate_profile_names_in_robot_directories_are_refused() {
+    let catalog = scratch_directory();
+    for model in ["first", "second"] {
+        let profiles = catalog.join(model).join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        std::fs::write(profiles.join("shared.toml"), "").unwrap();
+    }
+    let error = load_robot_profile(&catalog, "shared").unwrap_err();
+    assert!(
+        format!("{error:#}").contains("defined under more than one robot model"),
+        "{error:#}"
+    );
 }

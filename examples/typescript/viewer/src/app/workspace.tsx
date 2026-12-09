@@ -300,6 +300,10 @@ export function WorkspaceApp({
       stopFollowing();
       void manualLease.returnLease();
     }
+    rememberControlMode(value);
+  }
+
+  function rememberControlMode(value: ControlMode): void {
     setControlMode(value);
     try {
       sessionStorage.setItem(CONTROL_MODE_KEY, value);
@@ -388,6 +392,7 @@ export function WorkspaceApp({
           }
           manualSelected={controlMode === "manual"}
           onManualControlStarted={onManualControlStarted}
+          onControlTaken={() => rememberControlMode("manual")}
           onStopFollowing={stopFollowing}
           onPowerTransition={setChangingArmPower}
           stopRehomeRef={stopRehomeRef}

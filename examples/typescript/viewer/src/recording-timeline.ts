@@ -8,7 +8,14 @@ import {
   McapStreamReader,
 } from "@mcap/core";
 import { decompress } from "fzstd";
-import { apiSchemas, commandPlan, commandWasLimited } from "hebbian-rua";
+import {
+  armStateSchema,
+  commandPlan,
+  commandRecordSchema,
+  commandWasLimited,
+  traceSpanSchema,
+  unixNanosSchema,
+} from "hebbian-rua";
 import * as z from "zod";
 import type { ArmTrack, StateTrack } from "./features/telemetry/state-track.js";
 import type { TraceSpan } from "./span-time.js";
@@ -31,10 +38,10 @@ const recordedSpanSchema = z
     spanId: z.string(),
     parentSpanId: z.string().nullish(),
     name: z.string(),
-    startTimeUnixNano: apiSchemas.shape.UnixNanos,
-    endTimeUnixNano: apiSchemas.shape.UnixNanos,
+    startTimeUnixNano: unixNanosSchema,
+    endTimeUnixNano: unixNanosSchema,
     attributes: z.record(z.string(), z.unknown()).default({}),
-    status: apiSchemas.shape.TraceSpan.shape.status,
+    status: traceSpanSchema.shape.status,
   })
   .transform(
     (span): TraceSpan => ({
@@ -51,11 +58,11 @@ const recordedSpanSchema = z
 
 const armSampleSchema = z.object({
   arm: z.string(),
-  base_pose: apiSchemas.shape.ArmState.shape.base_pose,
+  base_pose: armStateSchema.shape.base_pose.default(null),
   measured_joints: z.array(z.number()),
   commanded_joints: z.array(z.number()).nullish(),
   gripper_opening: z.number().nullish(),
-  active_command: apiSchemas.shape.CommandRecord.nullish(),
+  active_command: commandRecordSchema.nullish(),
 });
 const serverSampleSchema = z.object({
   joint_names: z.array(z.string()),

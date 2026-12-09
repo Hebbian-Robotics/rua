@@ -1,0 +1,23 @@
+# ONNX policy settings for a single SO-101 with the TPU gripper and wrist camera.
+# Supply a compatible ONNX model at the configured path.
+controller = "policy"
+
+[policy]
+# The policy implementation, which defines the joint layout, control rate and model format.
+kind = "so101_pose_v1"
+# Operating choices for this policy, not defaults for other arms/controllers.
+reach_deadline_seconds = 8.0
+settle_dwell_seconds = 0.1
+settled_velocity_radians_per_second = 0.15
+preview_lag_seconds = 0.05
+# A free joint passes the settle speed within 0.1 s of a full lead (simulation at the
+# follower's measured 4-cycle servo delay; one clean start in the server traces: 0.09 s).
+# A target held at the full lead longer than this, the joint barely moving, is a stall.
+stall_seconds = 0.25
+# A model leads its targets by at most the [tracking] allowance at the joint's measured
+# speed (static_margin_radians + following_lag_seconds x speed, speed capped at
+# max_joint_speed), and must have been trained under exactly that law.
+onnx = "../../../.cache/so101-policy-assets/policy.onnx"
+max_joint_speed = 2.5
+position_tolerance_meters = 0.02
+orientation_tolerance_radians = 0.1

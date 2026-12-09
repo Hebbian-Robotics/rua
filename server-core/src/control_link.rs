@@ -1,15 +1,17 @@
 // INVARIANT: The control loop hands output to one writer thread. Samples may be dropped under backpressure, but log events retain sequence order; slow clients disconnect and resume from the retained log.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use portable_atomic::AtomicU64;
+
 use crate::arm::{PoseGoalSettings, ReachGoal};
 use crate::config::ControllerConfig;
-use crate::controller_endpoint::{ControllerEndpoint, SampleRecycler};
+use crate::controller_endpoint::ControllerEndpoint;
 use crate::handoff::{ArmHandle, arm_channel};
 use crate::lease::{
     AcquireError, AcquireMode, ArmGate, CommandAuthority, GenerationTicket, Lease, LeaseAdmission,
@@ -741,23 +743,21 @@ impl Link {
             Arc::clone(&shared.interlocks),
             shared.controller_group.clone(),
         );
-        let endpoint = ControllerEndpoint {
+        let endpoint = ControllerEndpoint::new(
             inbox,
-            samples: SampleRecycler {
-                returned: returned_samples,
-            },
-            publish_sample: {
+            returned_samples,
+            {
                 let sender = shared.outgoing.clone();
                 let pending = Arc::clone(&pending_samples);
-                Box::new(move |sample| publish_sample(&sender, &pending, sample))
+                move |sample| publish_sample(&sender, &pending, sample)
             },
-            publish_log: {
+            {
                 let sender = shared.outgoing.clone();
-                Arc::new(move |event| {
+                move |event| {
                     let _ = sender.send(Outgoing::Log(event));
-                })
+                }
             },
-        };
+        );
         (
             Self {
                 shared,
@@ -1156,6 +1156,7 @@ mod tests {
         assert_eq!(received.try_recv().unwrap().positions, vec![0.3, 0.4]);
     }
 
+    #[cfg(feature = "host")]
     #[tokio::test]
     async fn server_feedback_timestamp_only_changes_with_a_new_sample() {
         use crate::server_api::server_state;

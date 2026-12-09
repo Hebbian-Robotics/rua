@@ -16,6 +16,7 @@ pub struct ServerArm {
 }
 
 impl ServerArm {
+    #[cfg(any(test, feature = "host"))]
     pub(crate) fn new(inbox: ArmInbox) -> Self {
         Self { inbox }
     }
@@ -440,9 +441,13 @@ mod tests {
     #[test]
     fn an_admitted_command_reaches_the_loop_and_its_record_returns_to_the_server() {
         let (server_handle, server_inbox) = arm_channel();
-        let (loop_handle, loop_inbox) = arm_channel();
+        let (_recycle_samples, returned_samples) = std::sync::mpsc::channel();
+        let (loop_arm, endpoint) = crate::controller_endpoint::ControllerEndpoint::channel(
+            returned_samples,
+            |_| {},
+            |_| {},
+        );
         let server_arm = ServerArm::new(server_inbox);
-        let loop_arm = LoopArm::new(loop_handle);
         let waiting = server_handle
             .submit_unawaited(Command::Enable, None)
             .unwrap();
@@ -450,7 +455,7 @@ mod tests {
         let loop_answer = loop_arm.submit(request).unwrap();
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
         let mut core = ArmCore::new(crate::arm::Limits::from(&config), |_| {});
-        apply_single_request(loop_inbox.next().unwrap(), &mut core);
+        apply_single_request(endpoint.inbox.next().unwrap(), &mut core);
         server_answer.answer(loop_answer.wait().unwrap());
         assert_eq!(waiting.recv().unwrap().unwrap().label, "enable");
     }

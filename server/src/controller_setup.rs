@@ -13,7 +13,6 @@ pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
     ControllerConfig::parse(&text).with_context(|| format!("Invalid config {}", path.display()))
 }
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use anyhow::{bail, ensure};
@@ -21,7 +20,6 @@ use hebbian_rua_core::config::{ControllerConfigInput, FeetechConfig};
 use hebbian_rua_core::so101::discovery::{
     ControllerMatch, ControllerSerial, default_arm_config_directory, discover,
 };
-use hebbian_rua_server::controller_bootstrap::{mesh_paths, relative_asset};
 use hebbian_rua_server::controller_grpc::{fetch_controller_configuration, wire::AssignedArm};
 
 pub(crate) struct DownloadedArms {
@@ -73,45 +71,11 @@ fn install_arm(
     directory: &Path,
     wait_for_usb: Option<&AtomicBool>,
 ) -> anyhow::Result<PathBuf> {
-    let directory = directory.join(arm.name);
-    let assets_directory = directory.join("assets");
-    std::fs::create_dir_all(&assets_directory)?;
-    let mut paths = BTreeSet::new();
-    for asset in arm.assets {
-        let path = relative_asset(&asset.path)?;
-        ensure!(paths.insert(path.to_owned()), "Duplicate controller asset");
-        let destination = assets_directory.join(path);
-        if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(destination, asset.content)?;
-    }
-    let mut input: ControllerConfigInput = serde_json::from_slice(&arm.config_json)?;
-    ensure!(
-        input.urdf == "model.urdf" && paths.contains(Path::new("model.urdf")),
-        "Assigned arm is missing its URDF"
-    );
-    let urdf = assets_directory.join("model.urdf");
-    let model = urdf_rs::read_file(&urdf)?;
-    for mesh in mesh_paths(&model) {
-        ensure!(
-            paths.contains(relative_asset(mesh)?),
-            "Assigned arm is missing a URDF mesh"
-        );
-    }
-    input.urdf = urdf.to_string_lossy().into_owned();
-    if let Some(policy) = &mut input.policy {
-        ensure!(
-            policy.onnx == "policy.onnx" && paths.contains(Path::new("policy.onnx")),
-            "Assigned arm is missing its policy model"
-        );
-        policy.onnx = assets_directory
-            .join("policy.onnx")
-            .to_string_lossy()
-            .into_owned();
-    }
+    let directory = directory.join(&arm.name);
+    let usb_serial = arm.usb_serial.clone();
+    let mut input = hebbian_rua_controller_cloud::assets::install_assets(arm, &directory)?;
     input.trace_directory = hebbian_rua_core::config::default_trace_directory();
-    resolve_usb(&mut input, arm.usb_serial.as_deref(), wait_for_usb)?;
+    resolve_usb(&mut input, usb_serial.as_deref(), wait_for_usb)?;
     let config_path = directory.join("arm.json");
     std::fs::write(&config_path, serde_json::to_vec(&input)?)?;
     Ok(config_path)
@@ -214,10 +178,11 @@ mod tests {
         profile::{JointLimitSource, controller_config_input, load_robot_profile},
         so101::discovery::UsbController,
     };
+    use hebbian_rua_server::controller_bootstrap::mesh_paths;
     use hebbian_rua_server::controller_grpc::wire::ModelAsset;
 
     fn bundle() -> anyhow::Result<AssignedArm> {
-        let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../profiles");
+        let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
         let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
         let mut config =
             controller_config_input(&profile, "arm", JointLimitSource::Urdf, &profiles)?;
@@ -226,12 +191,12 @@ mod tests {
         let model_directory = urdf.parent().context("URDF has no model directory")?;
         let mut assets = vec![ModelAsset {
             path: "model.urdf".into(),
-            content: std::fs::read(urdf)?,
+            content: std::fs::read(urdf)?.into(),
         }];
         for mesh in mesh_paths(&model) {
             assets.push(ModelAsset {
                 path: mesh.into(),
-                content: std::fs::read(model_directory.join(mesh))?,
+                content: std::fs::read(model_directory.join(mesh))?.into(),
             });
         }
         config.urdf = "model.urdf".into();
@@ -277,7 +242,7 @@ mod tests {
         let content = b"policy bytes";
         assigned.assets.push(ModelAsset {
             path: "policy.onnx".into(),
-            content: content.to_vec(),
+            content: content.as_slice().into(),
         });
         let installed = install_arm(assigned, destination.path(), None)?;
         let local: ControllerConfigInput = serde_json::from_slice(&std::fs::read(installed)?)?;

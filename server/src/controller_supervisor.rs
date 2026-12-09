@@ -290,6 +290,8 @@ pub struct RemoteControllerListener {
     pub usb_serials: BTreeMap<String, String>,
     pub pairing_code_file: Option<std::path::PathBuf>,
     pub pairing_issuer: Option<PairingIssuer>,
+    pub trace_directories: BTreeMap<String, std::path::PathBuf>,
+    pub trace_archive: Option<recordings::TraceArchive>,
 }
 
 pub fn start_remote(
@@ -319,16 +321,17 @@ pub fn start_remote(
     };
     let (ingress, accepted) = ControllerIngress::new(
         configuration.credential.to_string(),
-        ControllerAssignment::Provisioned,
+        ControllerAssignment::Provisioned(
+            crate::controller_bootstrap::PublishedConfiguration::load(
+                arms,
+                &configuration.usb_serials,
+            )?,
+        ),
         links.keys().cloned().collect(),
     );
     let ingress = ingress
         .with_pairing_code_file(configuration.pairing_code_file)
-        .with_configuration(crate::controller_bootstrap::PublishedConfiguration {
-            arms,
-            usb_serials: configuration.usb_serials,
-            id: uuid::Uuid::new_v4(),
-        });
+        .with_trace_directories(configuration.trace_directories, configuration.trace_archive);
     let mut server =
         Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
     let (wake_worker, _) = mpsc::channel();
@@ -490,7 +493,7 @@ fn run(
             Err(error) => {
                 tracing::warn!(error = %format_args!("{error:#}"), "Cannot start controller");
                 supervisor.set_phase(ControllerPhase::Unavailable {
-                    reason: format!("Cannot start controller: {error:#}"),
+                    reason: format!("Controller startup failed: {error:#}"),
                     guard_released: true,
                     reports: Vec::new(),
                 });

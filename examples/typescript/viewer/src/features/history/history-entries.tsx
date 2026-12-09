@@ -1,5 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ApiSchemas, apiSchemas } from "hebbian-rua";
+import {
+  type AgentHistoryEventSchemaType,
+  executionTraceSchema,
+} from "hebbian-rua";
 import { useState } from "react";
 import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
@@ -21,7 +24,7 @@ function Payload({ label, value }: { label: string; value: unknown }) {
 export function HistoryEvent({
   entry,
 }: {
-  entry: ApiSchemas["AgentHistoryEvent"];
+  entry: AgentHistoryEventSchemaType;
 }) {
   const { event } = entry;
   switch (event.kind) {
@@ -75,7 +78,7 @@ export function HistoryJob({
   const job = useQuery({
     queryKey: ["history", "job", runId],
     queryFn: async ({ signal }) =>
-      apiSchemas.shape.ExecutionTrace.parse(
+      executionTraceSchema.parse(
         await serverJson(`/api/job-runs/${encodeURIComponent(runId)}/trace`, {
           signal,
         }),

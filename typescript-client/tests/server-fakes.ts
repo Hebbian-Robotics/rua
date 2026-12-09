@@ -1,9 +1,13 @@
 import { vi } from "vitest";
-import type { ApiSchemas, CommandRecord, Lease } from "../src/index.js";
+import type {
+  CommandOutcomeSchemaType,
+  CommandRecord,
+  Lease,
+} from "../src/index.js";
 export function commandRecord(
   commandId: string,
   finishedAt: number | null = null,
-  outcome: ApiSchemas["CommandOutcome"] = "completed",
+  outcome: CommandOutcomeSchemaType = "completed",
 ): CommandRecord {
   return {
     command_id: commandId,
@@ -48,7 +52,9 @@ function armState(options: ArmOptions) {
     active_command: options.activeCommandId
       ? commandRecord(options.activeCommandId)
       : null,
+    active_trip: null,
     arm: options.arm ?? "follower",
+    base_pose: null,
     commanded_joints: null,
     controller: "ik",
     fault: null,

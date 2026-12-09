@@ -1,4 +1,4 @@
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use hebbian_contracts::{ArmState, RobotState, RoomAccess, SnapshotName};
@@ -10,10 +10,28 @@ const FEEDBACK_WINDOW: Duration = Duration::from_secs(2);
 const FEEDBACK_INTERVAL: Duration = Duration::from_millis(200);
 const ROOM_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
+enum LiveKitStatus {
+    Off(String),
+    WaitingForVideo,
+    VideoPublished,
+}
+
+impl LiveKitStatus {
+    fn report(self, require_video: bool) -> Result<String> {
+        let detail = match self {
+            Self::VideoPublished => return Ok("connected, video published".to_owned()),
+            Self::WaitingForVideo => "connected, waiting for cameras".to_owned(),
+            Self::Off(reason) => format!("off. {reason}"),
+        };
+        ensure!(!require_video, "Video publication required: {detail}");
+        Ok(detail)
+    }
+}
+
 pub(crate) async fn check(
     server: &Url,
-    media_server: Option<&Url>,
     camera: Option<&str>,
+    require_livekit_video: bool,
 ) -> Result<()> {
     let camera = camera
         .map(|name| SnapshotName::try_from(name.to_owned()))
@@ -32,8 +50,7 @@ pub(crate) async fn check(
         check_arm_feedback(&client, &state_url, &initial_state),
         async {
             let camera = camera?;
-            let result =
-                check_camera(&client, server, media_server.unwrap_or(server), &camera).await;
+            let result = check_camera(&client, server, &camera).await;
             Some((camera, result))
         },
         check_livekit(&client, server),
@@ -41,7 +58,10 @@ pub(crate) async fn check(
     let arms_ready = report("Arm feedback", arms);
     let camera_ready = snapshot
         .is_none_or(|(camera, result)| report(&format!("Camera {}", camera.as_str()), result));
-    let livekit_ready = report("LiveKit", livekit);
+    let livekit_ready = report(
+        "LiveKit",
+        livekit.and_then(|status| status.report(require_livekit_video)),
+    );
     ensure!(
         arms_ready && camera_ready && livekit_ready,
         "Server checks failed"
@@ -121,13 +141,8 @@ fn feedback_advanced(initial: &ArmState, current: &ArmState) -> bool {
         })
 }
 
-async fn check_camera(
-    client: &Client,
-    server: &Url,
-    media: &Url,
-    name: &SnapshotName,
-) -> Result<String> {
-    let url = endpoint(media, &["cameras", name.as_str()])?;
+async fn check_camera(client: &Client, server: &Url, name: &SnapshotName) -> Result<String> {
+    let url = endpoint(server, &["cameras", name.as_str()])?;
     let response = client.get(url).send().await?;
     if response.status() == StatusCode::NOT_FOUND {
         if let Some(detail) = camera_problem(client, server, name).await {
@@ -164,16 +179,22 @@ async fn camera_problem(client: &Client, server: &Url, name: &SnapshotName) -> O
     status.cameras.get(name.as_str())?.snapshot_problem()
 }
 
-async fn check_livekit(client: &Client, server: &Url) -> Result<String> {
+async fn check_livekit(client: &Client, server: &Url) -> Result<LiveKitStatus> {
     let response = client
         .get(endpoint(server, &["media", "access-token"])?)
         .send()
         .await?;
+    if response.status() == StatusCode::CONFLICT {
+        let refusal: hebbian_rua_server::lease_routes::RefusalBody =
+            response.json().await.context("Could not get room access")?;
+        return Ok(LiveKitStatus::Off(refusal.detail));
+    }
     if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+        // WHY: Older servers reported disabled remote cameras through a legacy detail string.
         let refusal: hebbian_rua_server::lease_routes::RefusalBody =
             response.json().await.context("Could not get room access")?;
         if let Some(reason) = refusal.detail.strip_prefix("Cameras are off: ") {
-            return Ok(format!("off. {reason}"));
+            return Ok(LiveKitStatus::Off(reason.to_owned()));
         }
         anyhow::bail!("Room access is unavailable");
     }
@@ -182,15 +203,14 @@ async fn check_livekit(client: &Client, server: &Url) -> Result<String> {
         .await
         .context("Room join timed out")??;
     Ok(if has_video {
-        "connected, video published"
+        LiveKitStatus::VideoPublished
     } else {
-        "connected, waiting for cameras"
-    }
-    .to_owned())
+        LiveKitStatus::WaitingForVideo
+    })
 }
 
 async fn probe_room(access: &RoomAccess) -> Result<bool> {
-    let executable = crate::media::find_media(std::env::var_os("HEBBIAN_MEDIA").map(PathBuf::from));
+    let executable = crate::media::find_media(None);
     let mut probe = Command::new(&executable)
         .arg("probe-livekit")
         .stdin(Stdio::piped())

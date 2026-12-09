@@ -530,20 +530,6 @@ fn shutdown_refuses_new_commands_and_stops_what_is_running() {
 }
 
 #[test]
-fn retained_records_are_bounded_and_the_newest_survive() {
-    let (mut core, _) = enabled_core();
-    for index in 0..(RETAINED_RECORDS + 20) {
-        let record = core
-            .submit(
-                Command::Stop,
-                at(2.0 + f64::from(u16::try_from(index).unwrap())),
-            )
-            .unwrap();
-        assert!(core.record(&record.command_id).is_some());
-    }
-    assert!(core.records.len() <= RETAINED_RECORDS);
-}
-#[test]
 fn a_combined_stream_is_rejected_before_either_target_changes() {
     let (mut core, _) = enabled_core();
     let refused = core.submit(
@@ -866,7 +852,7 @@ fn only_the_measured_start_may_use_the_joint_recovery_tolerance() {
 }
 
 #[test]
-fn a_running_stream_survives_completed_record_history_eviction() {
+fn history_evicts_old_completed_records_and_keeps_the_running_stream() {
     let (mut core, _) = enabled_core();
     let stream = core
         .submit(
@@ -881,16 +867,23 @@ fn a_running_stream_survives_completed_record_history_eviction() {
         .unwrap();
     core.next_job().unwrap();
     core.begin_moving();
-    for _ in 0..(RETAINED_RECORDS + 20) {
-        core.submit(
-            Command::SetGripper {
-                angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
-                joint_speed: None,
-            },
-            at(2.1),
-        )
-        .unwrap();
+    let mut gripper_ids = Vec::new();
+    for _ in 0..=RETAINED_RECORDS {
+        let gripper = core
+            .submit(
+                Command::SetGripper {
+                    angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
+                    joint_speed: None,
+                },
+                at(2.1),
+            )
+            .unwrap();
+        gripper_ids.push(gripper.command_id);
     }
+    // WHY: The active stream also occupies a history slot.
+    let (evicted, retained) = gripper_ids.split_at(2);
+    assert!(evicted.iter().all(|id| core.record(id).is_none()));
+    assert!(retained.iter().all(|id| core.record(id).is_some()));
     let updated = core
         .submit(
             Command::StreamJoints {

@@ -1,7 +1,9 @@
+use std::io;
+use std::time::Duration;
 // INVARIANT: Bind each connection to one controller instance. Never replay requests after disconnect: resolve outstanding work as interrupted or unknown so old commands cannot execute on a replacement.
 
 #[cfg(test)]
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 
 use crate::action_step::PreparedArmAction;
 use hebbian_contracts::{ArmRecord, Command, CommandRecord, Event, RejectionReason, TraceContext};
@@ -66,7 +68,8 @@ pub struct ControllerEvent {
 }
 
 impl ControllerEvent {
-    pub(crate) fn new(arm: String, event: Event) -> Self {
+    #[must_use]
+    pub fn new(arm: String, event: Event) -> Self {
         let rest_gripper_angle = if let Event::State(sample) = &event {
             sample.rest_gripper_angle
         } else {
@@ -82,9 +85,9 @@ impl ControllerEvent {
 
 #[cfg(test)]
 #[derive(Deserialize, Serialize)]
-struct ControllerEnvelope {
+struct ControllerEnvelope<Message> {
     instance: ControllerInstanceId,
-    message: ControllerMessage,
+    message: Message,
 }
 
 // CONSTRAINT: Bound allocations even when a peer sends an invalid or corrupt length.
@@ -108,7 +111,7 @@ impl<Stream> ControllerTransport<Stream> {
 
 #[cfg(test)]
 impl<Stream: Write> ControllerTransport<Stream> {
-    pub fn send(&mut self, message: ControllerMessage) -> io::Result<()> {
+    pub fn send(&mut self, message: &ControllerMessage) -> io::Result<()> {
         let body = serde_json::to_vec(&ControllerEnvelope {
             instance: self.instance,
             message,
@@ -141,7 +144,7 @@ impl<Stream: Read> ControllerTransport<Stream> {
         }
         let mut body = vec![0; length];
         self.stream.read_exact(&mut body)?;
-        let envelope: ControllerEnvelope = serde_json::from_slice(&body)?;
+        let envelope: ControllerEnvelope<ControllerMessage> = serde_json::from_slice(&body)?;
         if envelope.instance != self.instance {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -150,6 +153,22 @@ impl<Stream: Read> ControllerTransport<Stream> {
         }
         Ok(envelope.message)
     }
+}
+
+// CONSTRAINT: Clones share one blocking connection. Closing any clone must wake
+// a reader blocked on another clone. The caller authenticates the connected peer.
+pub trait ControllerConnection: Send + 'static {
+    fn send_message(
+        &mut self,
+        instance: ControllerInstanceId,
+        message: &ControllerMessage,
+    ) -> io::Result<()>;
+    fn receive_message(&mut self, instance: ControllerInstanceId) -> io::Result<ControllerMessage>;
+    fn duplicate(&self) -> io::Result<Self>
+    where
+        Self: Sized;
+    fn set_controller_write_timeout(&self, timeout: Duration) -> io::Result<()>;
+    fn close(&self) -> io::Result<()>;
 }
 
 #[cfg(test)]
@@ -163,7 +182,7 @@ mod tests {
         let mut server = ControllerTransport::new(server, ControllerInstanceId([1; 16]));
         let mut controller = ControllerTransport::new(controller, ControllerInstanceId([1; 16]));
         server
-            .send(ControllerMessage::Request {
+            .send(&ControllerMessage::Request {
                 request_id: ControllerRequestId(3),
                 arm: "left".into(),
                 request: ControllerRequest::Submit {
@@ -234,7 +253,7 @@ mod tests {
         let mut new_controller =
             ControllerTransport::new(new_controller, ControllerInstanceId([2; 16]));
         old_server
-            .send(ControllerMessage::Request {
+            .send(&ControllerMessage::Request {
                 request_id: ControllerRequestId(1),
                 arm: "left".into(),
                 request: ControllerRequest::ControlHandoffReadiness,

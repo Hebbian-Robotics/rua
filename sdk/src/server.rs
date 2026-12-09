@@ -39,8 +39,6 @@ const DISCONNECT_PATIENCE: Duration = Duration::from_secs(30);
 pub struct ConnectOptions {
     /// The server's HTTP base URL.
     pub server: String,
-    /// Direct media URL for camera snapshots. An empty string uses the server URL.
-    pub media_server: String,
     /// Resume the run telemetry stream after this sequence number; `Some(0)`
     /// replays everything retained, `None` starts at the newest record.
     pub run_after: Option<u64>,
@@ -50,7 +48,6 @@ impl Default for ConnectOptions {
     fn default() -> Self {
         Self {
             server: DEFAULT_SERVER.to_owned(),
-            media_server: String::new(),
             run_after: None,
         }
     }
@@ -116,7 +113,6 @@ pub struct RuaClient {
     reader: Arc<EventReader>,
     http: reqwest::Client,
     server: String,
-    media_server: String,
 }
 
 /// Optional metadata for a source job submission.
@@ -145,26 +141,35 @@ impl JobRunHandle {
         &self.instance_id
     }
 
-    fn reference(&self) -> String {
-        format!("{}~{}", self.instance_id, self.job_run_id)
-    }
-
     /// # Errors
     /// The server changed or no longer retains this execution.
     pub async fn status(&self) -> Result<JobRun> {
-        self.server.inspect_run(&self.reference()).await
+        self.server
+            .inspect_instance_run(&self.instance_id, &self.job_run_id)
+            .await
     }
 
     /// # Errors
     /// The server changed or cannot report completion.
     pub async fn wait(&self) -> Result<JobRun> {
-        self.server.wait_for_job_run(&self.reference()).await
+        loop {
+            if let Some(record) = retry_operation_request(|| {
+                self.server
+                    .wait_instance_job_run_completion(&self.instance_id, &self.job_run_id)
+            })
+            .await?
+            {
+                return Ok(record);
+            }
+        }
     }
 
     /// # Errors
     /// The server changed or cannot cancel the execution.
     pub async fn cancel(&self) -> Result<()> {
-        self.server.cancel_job_run_http(&self.reference()).await
+        self.server
+            .cancel_instance_job_run(&self.instance_id, &self.job_run_id)
+            .await
     }
 }
 
@@ -273,11 +278,6 @@ impl RuaClient {
     ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
         let mut server = options.server;
         server.truncate(server.trim_end_matches('/').len());
-        let media_server = if options.media_server.is_empty() {
-            server.clone()
-        } else {
-            options.media_server.trim_end_matches('/').to_owned()
-        };
         let http = authentication
             .configure(reqwest::Client::builder().timeout(REPLY_TIMEOUT))
             .build()?;
@@ -298,7 +298,6 @@ impl RuaClient {
             }),
             http,
             server,
-            media_server,
         };
         Ok((server, run_updates))
     }

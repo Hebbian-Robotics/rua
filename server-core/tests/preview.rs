@@ -1,3 +1,4 @@
+#![cfg(feature = "host")]
 #![allow(
     clippy::disallowed_methods,
     reason = "Preview tests command only local simulated plants."
@@ -50,7 +51,7 @@ fn bundled_urdf() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("robots/so101/robot-soft-gripper-camera.urdf")
+        .join("robots/so101/model/robot-soft-gripper-camera.urdf")
 }
 
 fn policy_assets() -> PathBuf {

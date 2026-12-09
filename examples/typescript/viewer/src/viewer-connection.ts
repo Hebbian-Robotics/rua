@@ -1,6 +1,5 @@
 import {
   type ArmCommandOptions,
-  apiSchemas,
   type JobRun,
   type Lease,
   LeaseHeldElsewhereError,
@@ -9,6 +8,7 @@ import {
   type PreviewPose,
   type RobotCommand,
   type RobotState,
+  serverMessageSchema,
 } from "hebbian-rua";
 import {
   type ManualRequest,
@@ -60,7 +60,7 @@ async function request(
   const data: unknown = await response.json();
   if (!response.ok) {
     if (body.kind === "acquire" && response.status === 409) {
-      const parsed = apiSchemas.shape.ServerMessage.safeParse({
+      const parsed = serverMessageSchema.safeParse({
         kind: "lease",
         request_id: null,
         answer: data,
@@ -81,7 +81,7 @@ async function request(
   return data;
 }
 function commandAnswer(answer: unknown) {
-  const message = apiSchemas.shape.ServerMessage.parse({
+  const message = serverMessageSchema.parse({
     kind: "command_answer",
     request_id: null,
     answer,
@@ -189,10 +189,17 @@ export interface ViewerLease
     options: ManualMotionOptions,
   ): ReturnType<Lease["sendCommand"]>;
 }
-async function acquireLease(label: string): Promise<ViewerLease> {
+async function acquireLease(
+  label: string,
+  mode: "acquire" | "take" = "acquire",
+): Promise<ViewerLease> {
   const acquiringSession = sessionId;
   const { leaseId, leaseSeconds } = manualGrant.parse(
-    await leaseRequest({ kind: "acquire", label }),
+    await leaseRequest({
+      kind: "acquire",
+      label,
+      ...(mode === "take" ? { take: true } : {}),
+    }),
   );
   if (sessionId !== acquiringSession || lastLostLeaseId === leaseId)
     throw new Error("Manual lease ended during acquisition");
@@ -275,7 +282,7 @@ export const serverConnection = {
   },
   async preview(arm: string, pose: PreviewPose) {
     const answer = await request({ kind: "preview", arm, pose });
-    const message = apiSchemas.shape.ServerMessage.parse({
+    const message = serverMessageSchema.parse({
       kind: "preview_answer",
       request_id: null,
       answer,

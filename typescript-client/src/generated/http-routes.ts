@@ -6,16 +6,16 @@ import {
   serverRouteUrl,
   serverVoidEffect,
 } from "../server-request.js";
-import { type ApiSchemas, apiSchemas } from "./api-schemas.js";
+import * as schemas from "./api-schemas.js";
 
 /** Effect-native server routes; the caller supplies the HTTP client service. */
-export function createServerEffectApi(
-  serverUrl: string | URL,
-  mediaUrl: string | URL,
-) {
+export function createServerEffectApi(serverUrl: string | URL) {
   return {
     /** Stop one arm while holding the lease. */
-    stopLeasedArmHttp(arm: string, body: ApiSchemas["LeaseToken"]) {
+    stopLeasedArmHttp(
+      arm: string,
+      body: z.input<typeof schemas.leaseTokenSchema>,
+    ) {
       return serverVoidEffect(
         () =>
           serverRouteUrl(serverUrl, `/arms/${encodeURIComponent(arm)}/stop`),
@@ -26,38 +26,44 @@ export function createServerEffectApi(
     /** The cameras the media service knows. */
     listCameras() {
       return serverParsedJsonEffect(
-        () => serverRouteUrl(mediaUrl, `/cameras`),
+        () => serverRouteUrl(serverUrl, `/cameras`),
         "GET",
-        (payload) => z.array(apiSchemas.shape.CameraListing).parse(payload),
+        (payload) => z.array(schemas.cameraListingSchema).parse(payload),
       );
     },
     /** The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known. */
     getCamera(name: string) {
       return serverBinaryEffect(
-        () => serverRouteUrl(mediaUrl, `/cameras/${encodeURIComponent(name)}`),
+        () => serverRouteUrl(serverUrl, `/cameras/${encodeURIComponent(name)}`),
         "GET",
       );
     },
     /** Submit an individual arm command. */
-    submitCommandHttp(body: ApiSchemas["CommandSubmissionRequest"]) {
+    submitCommandHttp(
+      body: z.input<typeof schemas.commandSubmissionRequestSchema>,
+    ) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/commands`),
         "POST",
-        (payload) => apiSchemas.shape.CommandAnswer.parse(payload),
+        (payload) => schemas.commandAnswerSchema.parse(payload),
         body,
       );
     },
     /** Submit a coordinated arm command. */
-    submitGroupCommandHttp(body: ApiSchemas["GroupCommandSubmissionRequest"]) {
+    submitGroupCommandHttp(
+      body: z.input<typeof schemas.groupCommandSubmissionRequestSchema>,
+    ) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/group_commands`),
         "POST",
-        (payload) => apiSchemas.shape.CommandAnswer.parse(payload),
+        (payload) => schemas.commandAnswerSchema.parse(payload),
         body,
       );
     },
     /** Record an agent history event idempotently. */
-    recordAgentHistoryEventHttp(body: ApiSchemas["AgentHistoryEvent"]) {
+    recordAgentHistoryEventHttp(
+      body: z.input<typeof schemas.agentHistoryEventSchema>,
+    ) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/history/events`),
         "POST",
@@ -65,11 +71,11 @@ export function createServerEffectApi(
       );
     },
     /** Search saved tasks and job runs by text, task, model, operator, or failure. */
-    searchHistory(body: ApiSchemas["HistoryQuery"]) {
+    searchHistory(body: z.input<typeof schemas.historyQuerySchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/history/search`),
         "POST",
-        (payload) => apiSchemas.shape.HistoryMatches.parse(payload),
+        (payload) => schemas.historyMatchesSchema.parse(payload),
         body,
       );
     },
@@ -82,7 +88,7 @@ export function createServerEffectApi(
             `/history/tasks/${encodeURIComponent(id)}/events/${encodeURIComponent(after)}`,
           ),
         "GET",
-        (payload) => apiSchemas.shape.AgentHistoryPage.parse(payload),
+        (payload) => schemas.agentHistoryPageSchema.parse(payload),
       );
     },
     /** Identify the current server process. */
@@ -90,7 +96,7 @@ export function createServerEffectApi(
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/instance`),
         "GET",
-        (payload) => apiSchemas.shape.ServerInstance.parse(payload),
+        (payload) => schemas.serverInstanceSchema.parse(payload),
       );
     },
     /** A running or recently finished job by identifier. */
@@ -98,7 +104,7 @@ export function createServerEffectApi(
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/job-runs/${encodeURIComponent(id)}`),
         "GET",
-        (payload) => apiSchemas.shape.JobRun.parse(payload),
+        (payload) => schemas.jobRunSchema.parse(payload),
       );
     },
     /** Cancel a job. */
@@ -121,7 +127,7 @@ export function createServerEffectApi(
             `/job-runs/${encodeURIComponent(id)}/completion`,
           ),
         "GET",
-        (payload) => apiSchemas.shape.JobRun.nullable().parse(payload),
+        (payload) => schemas.jobRunSchema.nullable().parse(payload),
       );
     },
     /** Read the server's retained camera images for one execution. */
@@ -133,8 +139,7 @@ export function createServerEffectApi(
             `/job-runs/${encodeURIComponent(id)}/images`,
           ),
         "GET",
-        (payload) =>
-          apiSchemas.shape.JobCameraHistory.nullable().parse(payload),
+        (payload) => schemas.jobCameraHistorySchema.nullable().parse(payload),
       );
     },
     /** Inspect a saved job submission, compilation, outcome, and recording references. */
@@ -146,11 +151,46 @@ export function createServerEffectApi(
             `/job-runs/${encodeURIComponent(id)}/trace`,
           ),
         "GET",
-        (payload) => apiSchemas.shape.ExecutionTrace.parse(payload),
+        (payload) => schemas.executionTraceSchema.parse(payload),
+      );
+    },
+    /** Access a job on its original server instance. An instance mismatch returns HTTP 409. */
+    inspectInstanceRun(serverInstanceId: string, id: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(serverInstanceId)}/${encodeURIComponent(id)}`,
+          ),
+        "GET",
+        (payload) => schemas.jobRunSchema.parse(payload),
+      );
+    },
+    /** Access a job on its original server instance. An instance mismatch returns HTTP 409. */
+    cancelInstanceJobRun(serverInstanceId: string, id: string) {
+      return serverVoidEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(serverInstanceId)}/${encodeURIComponent(id)}/cancel`,
+          ),
+        "POST",
+      );
+    },
+    /** Access a job on its original server instance. An instance mismatch returns HTTP 409. */
+    waitInstanceJobRunCompletion(serverInstanceId: string, id: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(serverInstanceId)}/${encodeURIComponent(id)}/completion`,
+          ),
+        "GET",
+        (payload) => schemas.jobRunSchema.nullable().parse(payload),
       );
     },
     /** Start a job under a lease. */
-    startJobHttp(body: ApiSchemas["StartJobRequest"]) {
+    startJobHttp(body: z.input<typeof schemas.startJobRequestSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/jobs`),
         "POST",
@@ -159,25 +199,27 @@ export function createServerEffectApi(
       );
     },
     /** Compile a job without acquiring control or moving hardware. */
-    compileJob(body: ApiSchemas["Job"]) {
+    compileJob(body: z.input<typeof schemas.jobSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/jobs/compile`),
         "POST",
-        (payload) => apiSchemas.shape.CompilationOutcome.parse(payload),
+        (payload) => schemas.compilationOutcomeSchema.parse(payload),
         body,
       );
     },
     /** Load an exported compilation by recompiling its source against this server. */
-    importCompiledJob(body: ApiSchemas["CompiledJob"]) {
+    importCompiledJob(body: z.input<typeof schemas.compiledJobSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/jobs/compiled/import`),
         "POST",
-        (payload) => apiSchemas.shape.CompilationOutcome.parse(payload),
+        (payload) => schemas.compilationOutcomeSchema.parse(payload),
         body,
       );
     },
     /** Run a retained compilation under a current lease. */
-    runCompiledJobHttp(body: ApiSchemas["RunCompiledJobRequest"]) {
+    runCompiledJobHttp(
+      body: z.input<typeof schemas.runCompiledJobRequestSchema>,
+    ) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/jobs/compiled/run`),
         "POST",
@@ -191,11 +233,11 @@ export function createServerEffectApi(
         () =>
           serverRouteUrl(serverUrl, `/jobs/compiled/${encodeURIComponent(id)}`),
         "GET",
-        (payload) => apiSchemas.shape.CompiledJob.parse(payload),
+        (payload) => schemas.compiledJobSchema.parse(payload),
       );
     },
     /** Continue a retained execution with replacement steps for its unattempted suffix. */
-    continueJobHttp(body: ApiSchemas["ContinueJobRequest"]) {
+    continueJobHttp(body: z.input<typeof schemas.continueJobRequestSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/jobs/continue`),
         "POST",
@@ -204,16 +246,18 @@ export function createServerEffectApi(
       );
     },
     /** Acquire or take the server lease. */
-    acquireLeaseHttp(body: ApiSchemas["LeaseAcquireRequest"]) {
+    acquireLeaseHttp(body: z.input<typeof schemas.leaseAcquireRequestSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/leases`),
         "POST",
-        (payload) => apiSchemas.shape.LeaseGrant.parse(payload),
+        (payload) => schemas.leaseGrantSchema.parse(payload),
         body,
       );
     },
     /** Report a required camera's availability. */
-    reportLeaseCameraHttp(body: ApiSchemas["LeaseCameraReport"]) {
+    reportLeaseCameraHttp(
+      body: z.input<typeof schemas.leaseCameraReportSchema>,
+    ) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/leases/camera`),
         "POST",
@@ -221,7 +265,7 @@ export function createServerEffectApi(
       );
     },
     /** Release a current server lease. */
-    releaseLeaseHttp(body: ApiSchemas["LeaseToken"]) {
+    releaseLeaseHttp(body: z.input<typeof schemas.leaseTokenSchema>) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/leases/release`),
         "POST",
@@ -229,7 +273,7 @@ export function createServerEffectApi(
       );
     },
     /** Renew a current server lease. */
-    renewLeaseHttp(body: ApiSchemas["LeaseToken"]) {
+    renewLeaseHttp(body: z.input<typeof schemas.leaseTokenSchema>) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/leases/renew`),
         "POST",
@@ -237,28 +281,41 @@ export function createServerEffectApi(
       );
     },
     /** Stop the current lease holder and revoke the server lease. */
-    revokeLeaseHttp(body: ApiSchemas["LeaseRevokeRequest"]) {
+    revokeLeaseHttp(body: z.input<typeof schemas.leaseRevokeRequestSchema>) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/leases/revoke`),
         "POST",
         body,
       );
     },
+    /** Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway. */
+    cameraPublishToken(
+      body: z.input<typeof schemas.cameraPublishRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/media/camera-publish-token`),
+        "POST",
+        (payload) => schemas.roomAccessSchema.parse(payload),
+        body,
+      );
+    },
     /** Create an invite from a loopback connection to stream a phone as camera `phone_<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address a phone can reach. */
-    phoneInvite(body: ApiSchemas["PhoneInviteRequest"]) {
+    phoneInvite(body: z.input<typeof schemas.phoneInviteRequestSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/media/phone-invites`),
         "POST",
-        (payload) => apiSchemas.shape.PhoneInvite.parse(payload),
+        (payload) => schemas.phoneInviteSchema.parse(payload),
         body,
       );
     },
     /** Capture selected arm state and camera frames under the same observation revisions. */
-    captureObservationHttp(body: ApiSchemas["ObservationRequest"]) {
+    captureObservationHttp(
+      body: z.input<typeof schemas.observationRequestSchema>,
+    ) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/observations`),
         "POST",
-        (payload) => apiSchemas.shape.ObservationAnswer.parse(payload),
+        (payload) => schemas.observationAnswerSchema.parse(payload),
         body,
       );
     },
@@ -268,13 +325,13 @@ export function createServerEffectApi(
         () =>
           serverRouteUrl(serverUrl, `/operations/${encodeURIComponent(id)}`),
         "GET",
-        (payload) => apiSchemas.shape.OperationStatus.parse(payload),
+        (payload) => schemas.operationStatusSchema.parse(payload),
       );
     },
     /** Cancel an operation while holding its lease. */
     cancelOperationHttp(
       id: string,
-      body: ApiSchemas["CommandCancellationRequest"],
+      body: z.input<typeof schemas.commandCancellationRequestSchema>,
     ) {
       return serverVoidEffect(
         () =>
@@ -287,7 +344,10 @@ export function createServerEffectApi(
       );
     },
     /** Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting. */
-    waitOperationHttp(id: string, body: ApiSchemas["ServerInstance"]) {
+    waitOperationHttp(
+      id: string,
+      body: z.input<typeof schemas.serverInstanceSchema>,
+    ) {
       return serverParsedJsonEffect(
         () =>
           serverRouteUrl(
@@ -296,12 +356,15 @@ export function createServerEffectApi(
           ),
         "POST",
         (payload) =>
-          apiSchemas.shape.OperationCompletion.nullable().parse(payload),
+          schemas.operationCompletionSchema.nullable().parse(payload),
         body,
       );
     },
     /** Release a live job stream and hold at the braked position. */
-    finishStreamHttp(id: string, body: ApiSchemas["FinishStreamRequest"]) {
+    finishStreamHttp(
+      id: string,
+      body: z.input<typeof schemas.finishStreamRequestSchema>,
+    ) {
       return serverParsedJsonEffect(
         () =>
           serverRouteUrl(
@@ -309,14 +372,14 @@ export function createServerEffectApi(
             `/operations/${encodeURIComponent(id)}/finish-stream`,
           ),
         "POST",
-        (payload) => apiSchemas.shape.CommandAnswer.parse(payload),
+        (payload) => schemas.commandAnswerSchema.parse(payload),
         body,
       );
     },
     /** Update a live stream using its operation identifier and a newer goal sequence. */
     updateStreamGoalHttp(
       id: string,
-      body: ApiSchemas["StreamGoalUpdateRequest"],
+      body: z.input<typeof schemas.streamGoalUpdateRequestSchema>,
     ) {
       return serverParsedJsonEffect(
         () =>
@@ -325,16 +388,16 @@ export function createServerEffectApi(
             `/operations/${encodeURIComponent(id)}/goal`,
           ),
         "POST",
-        (payload) => apiSchemas.shape.CommandAnswer.parse(payload),
+        (payload) => schemas.commandAnswerSchema.parse(payload),
         body,
       );
     },
     /** Preview independent pose candidates for one arm in input order. */
-    previewPoses(body: ApiSchemas["PosePreviewBatchRequest"]) {
+    previewPoses(body: z.input<typeof schemas.posePreviewBatchRequestSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/pose_previews`),
         "POST",
-        (payload) => apiSchemas.shape.PosePreviewBatchResponse.parse(payload),
+        (payload) => schemas.posePreviewBatchResponseSchema.parse(payload),
         body,
       );
     },
@@ -359,7 +422,7 @@ export function createServerEffectApi(
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/recording/status`),
         "GET",
-        (payload) => apiSchemas.shape.RecordingStatus.parse(payload),
+        (payload) => schemas.recordingStatusSchema.parse(payload),
       );
     },
     /** Stop recording. */
@@ -370,7 +433,7 @@ export function createServerEffectApi(
       );
     },
     /** Stop recording only while the token still holds the lease. */
-    stopRecordingForLease(body: ApiSchemas["LeaseToken"]) {
+    stopRecordingForLease(body: z.input<typeof schemas.leaseTokenSchema>) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/recording/stop-for-lease`),
         "POST",
@@ -382,11 +445,11 @@ export function createServerEffectApi(
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/robot`),
         "GET",
-        (payload) => apiSchemas.shape.RobotDescription.parse(payload),
+        (payload) => schemas.robotDescriptionSchema.parse(payload),
       );
     },
     /** Record a model-loop event. */
-    recordRunEventHttp(body: ApiSchemas["RunEvent"]) {
+    recordRunEventHttp(body: z.input<typeof schemas.runEventSchema>) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/run/events`),
         "POST",
@@ -394,7 +457,7 @@ export function createServerEffectApi(
       );
     },
     /** Record model-loop span updates. */
-    recordRunSpansHttp(body: ApiSchemas["RunSpansRequest"]) {
+    recordRunSpansHttp(body: z.input<typeof schemas.runSpansRequestSchema>) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/run/spans`),
         "POST",
@@ -406,7 +469,7 @@ export function createServerEffectApi(
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/state`),
         "GET",
-        (payload) => apiSchemas.shape.RobotState.parse(payload),
+        (payload) => schemas.robotStateSchema.parse(payload),
       );
     },
     /** The controller's trace files, newest first. */
@@ -414,7 +477,7 @@ export function createServerEffectApi(
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/traces`),
         "GET",
-        (payload) => z.array(apiSchemas.shape.TraceFile).parse(payload),
+        (payload) => z.array(schemas.traceFileSchema).parse(payload),
       );
     },
     /** Download a trace by its listed ID as gzip-compressed bytes. */

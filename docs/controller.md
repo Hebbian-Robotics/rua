@@ -1,7 +1,7 @@
 # Motor controller
 
 The controller runs the motor cycle separately from the server and its clients.
-It is a soft-real-time loop on a general-purpose OS. Serial I/O, scheduling,
+The Unix controller runs a soft-real-time loop on a general-purpose OS. Serial I/O, scheduling,
 torque changes and synchronous policy inference can all delay a cycle.
 Measure on the deployed host under representative load.
 
@@ -47,6 +47,16 @@ For a separately launched controller, use `remote` with `address`,
 its own listen address and random UUID credential. Set `credential_env` to
 the name of the server environment variable holding that credential.
 
+Updated server and controller processes prefer hybrid `X25519MLKEM768` key
+exchange over TLS 1.3. Classical key exchange remains available for older
+peers. You can keep your current certificate and private key.
+
+For newly issued certificates, P-384 and RSA-3072 are classical options.
+For private PKI, consider ML-DSA after verifying that every TLS peer,
+including any proxy that terminates the connection, accepts the certificate
+chain and supports the leaf key. Keep a classical certificate while older
+controllers still need to connect.
+
 ### Serving independent arms from one process
 
 When each arm has its own controller group, add an `api_groups` object to
@@ -77,6 +87,14 @@ checkout and uses the same serial for USB matching on the controller. Set
 `so101_config_directory` on the arm if the checkout is outside the default
 registry path. An explicit profile can also use the remote deployment's
 `usb_serials` map when its model and calibration are already configured.
+
+For an explicit Feetech profile, set `calibration_directory` on the arm to
+select its LeRobot calibration root. Paths are resolved from the server
+configuration directory. Place the file at
+`robots/so_follower/<calibration-id>.json` inside that root, where the ID comes
+from the profile’s `calibration_ids`. The server validates the file while
+building the configuration and includes the resulting limits in the controller
+bundle. Restart with the arm disabled to apply a new calibration.
 
 Set `pairing_code_file` in the group's remote deployment to a file in a
 private directory accessible to the operator issuing codes. Create the
@@ -119,13 +137,76 @@ for the previous guard to release. For systemd, set `KillMode=process`
 and `SendSIGKILL=no` so the service manager signals the RUA supervisor
 and leaves the independent arm guard to finish.
 
-Controllers can also authenticate using `RUA_CONTROLLER_CREDENTIAL` and
-`rua controller --server-endpoint URL`. Keep the model meshes under the
-URDF directory. The transfer supports self-contained ONNX policy files and
-is limited to 32 MiB per group.
+### Launch a Unix controller with a provisioned credential
+
+Provision a distinct random UUID v4 for the group and set
+`RUA_CONTROLLER_CREDENTIAL` on the server and arm computer. Keep this credential
+separate from participant API keys. Use a TLS certificate the arm computer trusts.
+
+```json
+{
+  "arms": { "arm": { "profile": "so101.toml", "profile_arm": "arm" } },
+  "controllers": {
+    "main": {
+      "arms": ["arm"],
+      "deployment": {
+        "mode": "remote",
+        "address": "0.0.0.0:8793",
+        "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+        "tls_certificate": "fullchain.pem",
+        "tls_key": "private-key.pem",
+        "usb_serials": { "arm": "ARM_A" }
+      }
+    }
+  }
+}
+```
+
+```sh
+hebbian-rua-server serve --config /path/to/server.json --work-directory /path/to/work
+```
+
+Replace `ARM_A` with the USB servo adapter's serial. On the arm computer,
+set the group credential and start the controller.
+
+```sh
+hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
+```
+
+The controller downloads its configuration and model assets, then matches the
+USB adapter by serial. See [server configuration](#configuring-the-server)
+for manual setup and supported model files.
+
+The controller initiates the connection, so it needs outbound TCP access to the
+TLS listener. With the explicit `--server-endpoint` launch above, the controller
+exits if it loses the server connection. Follow the arm recovery procedure
+before restarting it. A controller started from a saved enrollment also ends
+its motor session on disconnect, and its supervisor retries transient failures.
+The server waits for fresh disabled feedback and ends the control lease when
+no controller group remains online.
+
+Keep model meshes under the URDF directory. The assignment transfer supports
+self-contained ONNX policy files. The Unix client uses the
+[shared configuration size limit](../controller-cloud/src/lib.rs).
+
+### Run a remote controller on ESP32-S3
+
+The [ESP32-S3 firmware guide](../firmware/esp32/README.md) covers flashing,
+wiring, and pairing one SO-101 arm. The firmware accepts assignments up to
+6 MiB and runs the shared motion loop and in-loop protective checks.
+Unix controllers support learned policy inference, an independent guard,
+and local trace spooling. After connection loss, the firmware stops sending
+setpoints and powered servos can hold their last goal.
+
+### Remote controller configuration and status
 
 For manual setup and other hardware backends, pass the assigned arm names and
 local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.
+The controller and server derive the configuration ID from the assigned
+configuration and assets. Both must use the same configuration to attach.
+For a remote listener with an assigned USB serial, let the controller fetch
+its configuration so the serial assignment is included. Restart the server
+and controller to apply a configuration change.
 
 Set `cameras` and `usb_cameras` at the top level to configure named camera
 sources. An arm entry can set `policy_onnx` to a local ONNX file. For a simulated
@@ -148,6 +229,7 @@ post `{"supported": true}` to `/controllers/{group}/reconnect`.
 
 ## Adding an arm backend
 
+Start with the [robot integration layout](../robots/README.md#adding-a-model).
 Register the backend in [`controller_backend.rs`](../server/src/controller_backend.rs).
 The registry owns backend-specific validation, and startup validates each arm
 before opening a device.
@@ -283,13 +365,26 @@ operating hardware.
 ## The cycle trace
 
 The [trace writer](../server-core/src/trace.rs) defines the JSONL fields, queue
-capacity and drop accounting. From the checkout root, use the CLI to list
-traces and download gzip-compressed files:
+capacity and drop accounting. The writer publishes a trace segment after 6,000 records or when it closes
+successfully. The local trace API also exposes the current segment. If the
+controller exits before closing the trace, the
+hidden partial file remains in its trace directory for recovery. From the
+checkout root, use the CLI to list traces and download gzip-compressed files:
 
 ```sh
 cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces list
 cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces pull --output ./traces
 ```
+
+A controller connected over HTTPS queues completed segments for its assigned
+arm and uploads them in the background with its controller credential. Segments
+stay in the controller's trace directory until the server confirms the content
+digest. The controller retries queued files when it reconnects using the same
+enrollment. Local controllers keep their traces in the configured directory.
+When Azure recording storage is configured, the server puts remote controller
+traces in the same private container under a distinct prefix. It acknowledges
+a trace after the archive upload completes. The server can list and download
+those traces after its local disk is replaced.
 
 The listing shows each trace's original name and its opaque ID. Pass one or more
 listed IDs to `traces pull` to select specific traces. Each download is saved as
@@ -297,8 +392,7 @@ listed IDs to `traces pull` to select specific traces. Each download is saved as
 Trace IDs remain stable across server restarts while the files stay at the same
 paths.
 
-Upgrade the server and its CLI and SDK clients together. Trace downloads now
-take the ID from the listing, including in `GET /traces/{id}`.
+Trace downloads use the ID from the listing, including in `GET /traces/{id}`.
 The [release wheel](../cli/README.md) provides the same commands through
 `hebbian-rua`.
 

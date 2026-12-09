@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRobotTools, createRuaClient } from "hebbian-rua";
+import {
+  commandRecordSchema,
+  createHistoryTool,
+  createRobotTools,
+  createRuaClient,
+  executionTraceSchema,
+  historyMatchesSchema,
+} from "hebbian-rua";
 
 const examples = JSON.parse(
   readFileSync(
@@ -148,7 +155,9 @@ try {
     },
   ]);
   assert.equal(gripper?.isError, false);
-  assert.ok(gripper?.data && typeof gripper.data === "object");
+  const gripperRecord = commandRecordSchema.parse(gripper?.data);
+  assert.equal(gripperRecord.command.kind, "gripper");
+  assert.equal(gripperRecord.phase.kind, "finished");
   assert.equal(
     (gripper.modelData as { joint_speed_degrees_per_second: number })
       .joint_speed_degrees_per_second,
@@ -179,6 +188,38 @@ try {
     },
   ]);
   assert.equal(goal?.isError, false);
+  const history = createHistoryTool(connection);
+  const queryHistory = (argumentsValue: unknown) =>
+    history.execute({
+      id: "lookup",
+      name: history.spec.name,
+      arguments: argumentsValue,
+    });
+  assert.equal(Object.hasOwn(history.spec.parameters, "$schema"), false);
+  assert.doesNotMatch(JSON.stringify(history.spec.parameters), /"type":\[/);
+  const search = await queryHistory({ search: { text: "commanded motion" } });
+  assert.equal(search.isError, false, search.text);
+  const [matchingJob] = historyMatchesSchema.parse(
+    JSON.parse(search.text),
+  ).jobs;
+  assert.ok(matchingJob);
+  const trace = await queryHistory({ run_id: matchingJob.run_id });
+  assert.equal(trace.isError, false, trace.text);
+  const saved = executionTraceSchema.parse(JSON.parse(trace.text));
+  assert.equal(saved.submission?.purpose, "Check the commanded motion");
+  assert.equal(saved.run?.phase.state, "completed");
+  for (const argumentsValue of [
+    {},
+    { search: {}, run_id: matchingJob.run_id },
+    { run_id: "" },
+  ]) {
+    const invalid = await queryHistory(argumentsValue);
+    assert.equal(invalid.isError, true);
+    assert.match(invalid.text, /run_id/);
+  }
+  const missing = await queryHistory({ run_id: "missing-run" });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /404/);
   const beforeRehome = (await connection.state()).arms.find(
     (arm) => arm.arm === "arm",
   );

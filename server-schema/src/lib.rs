@@ -1,15 +1,16 @@
 use hebbian_contracts::{
-    CameraListing, ClientMessage, CommandAnswer, CommandCancellationRequest,
-    CommandSubmissionRequest, CompilationOutcome, CompiledJob, ControllerPairingCode,
-    ControllerStatus, GroupCommandSubmissionRequest, Job, JobCameraHistory, JobRun,
-    LeaseAcquireRequest, LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest,
-    LeaseToken, MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion,
-    OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
+    CameraListing, CameraPublishRequest, ClientMessage, CommandAnswer, CommandCancellationRequest,
+    CommandRecord, CommandSubmissionRequest, CompilationOutcome, CompiledJob,
+    ControllerPairingCode, ControllerStatus, GroupCommandSubmissionRequest, Job, JobCameraHistory,
+    JobRun, LeaseAcquireRequest, LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest,
+    LeaseToken, LiveRun, MediaStatusReport, ObservationAnswer, ObservationRequest,
+    OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
     PosePreviewBatchResponse, ReconnectRequest, RecordingStatus, Recordings, RobotState,
     RoomAccess, RunCompiledJobRequest, RunEvent, RunSpansRequest, ServerInstance, ServerMessage,
     SimPlantContract, StartJobRequest, StreamGoalUpdateRequest, TraceFile,
 };
 use schemars::generate::SchemaSettings;
+use schemars::transform::RemoveRefSiblings;
 use schemars::{JsonSchema, SchemaGenerator};
 use serde_json::{Map, Value, json};
 
@@ -37,11 +38,10 @@ enum Reply {
     NoContent,
 }
 
-pub struct Route {
-    pub operation: &'static str,
-    pub method: &'static str,
-    pub path: &'static str,
-    pub direct_media: bool,
+struct Route {
+    operation: &'static str,
+    method: &'static str,
+    path: &'static str,
     summary: &'static str,
     request: Option<SchemaOf>,
     reply: Reply,
@@ -62,7 +62,6 @@ const fn route(
         operation,
         method,
         path,
-        direct_media: false,
         summary,
         request,
         reply,
@@ -78,8 +77,8 @@ const fn with_lease_refusals(mut route: Route) -> Route {
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn routes() -> Vec<Route> {
-    let table = [
+fn routes() -> Vec<Route> {
+    vec![
         route(
             "stop_leased_arm_http",
             "post",
@@ -351,6 +350,33 @@ pub fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            "inspect_instance_run",
+            "get",
+            "/job-runs/{server_instance_id}/{id}",
+            "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
+            None,
+            Reply::Json(schema_of::<JobRun>),
+            true,
+        ),
+        route(
+            "cancel_instance_job_run",
+            "post",
+            "/job-runs/{server_instance_id}/{id}/cancel",
+            "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
+            None,
+            Reply::NoContent,
+            true,
+        ),
+        route(
+            "wait_instance_job_run_completion",
+            "get",
+            "/job-runs/{server_instance_id}/{id}/completion",
+            "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
+            None,
+            Reply::Json(schema_of::<Option<JobRun>>),
+            true,
+        ),
+        route(
             "get_job_camera_history",
             "get",
             "/job-runs/{id}/images",
@@ -476,18 +502,24 @@ pub fn routes() -> Vec<Route> {
             Reply::Json(schema_of::<RoomAccess>),
             false,
         ),
-        Route {
-            direct_media: true,
-            ..route(
-                "list_local_preview_cameras",
-                "get",
-                "/media/local-cameras",
-                "List USB cameras available for local preview in local-only mode. Fetch frames from `/cameras/{name}`.",
-                None,
-                Reply::Json(schema_of::<Vec<CameraListing>>),
-                false,
-            )
-        },
+        route(
+            "list_local_preview_cameras",
+            "get",
+            "/media/local-cameras",
+            "List USB cameras available for local preview in local-only mode. Fetch frames from `/cameras/{name}`.",
+            None,
+            Reply::Json(schema_of::<Vec<CameraListing>>),
+            false,
+        ),
+        route(
+            "camera_publish_token",
+            "post",
+            "/media/camera-publish-token",
+            "Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway.",
+            Some(schema_of::<CameraPublishRequest>),
+            Reply::Json(schema_of::<RoomAccess>),
+            true,
+        ),
         route(
             "phone_invite",
             "post",
@@ -533,18 +565,15 @@ pub fn routes() -> Vec<Route> {
             Reply::Json(schema_of::<ControllerStatus>),
             false,
         ),
-        Route {
-            direct_media: true,
-            ..route(
-                "get_media_status",
-                "get",
-                "/media/status",
-                "The media service and the current state of each configured camera.",
-                None,
-                Reply::Json(schema_of::<MediaStatusReport>),
-                false,
-            )
-        },
+        route(
+            "get_media_status",
+            "get",
+            "/media/status",
+            "The media service and the current state of each configured camera.",
+            None,
+            Reply::Json(schema_of::<MediaStatusReport>),
+            false,
+        ),
         route(
             "start_recording",
             "post",
@@ -617,37 +646,25 @@ pub fn routes() -> Vec<Route> {
             Reply::NoContent,
             false,
         ),
-    ];
-    let mut routes: Vec<Route> = table.into_iter().collect();
-    for media in [
-        Route {
-            direct_media: true,
-            ..route(
-                "list_cameras",
-                "get",
-                "/cameras",
-                "The cameras the media service knows.",
-                None,
-                Reply::Json(schema_of::<Vec<CameraListing>>),
-                true,
-            )
-        },
-        Route {
-            direct_media: true,
-            ..route(
-                "get_camera",
-                "get",
-                "/cameras/{name}",
-                "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
-                None,
-                Reply::File(&["image/jpeg"]),
-                true,
-            )
-        },
-    ] {
-        routes.push(media);
-    }
-    routes
+        route(
+            "list_cameras",
+            "get",
+            "/cameras",
+            "The cameras the media service knows.",
+            None,
+            Reply::Json(schema_of::<Vec<CameraListing>>),
+            true,
+        ),
+        route(
+            "get_camera",
+            "get",
+            "/cameras/{name}",
+            "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
+            None,
+            Reply::File(&["image/jpeg"]),
+            true,
+        ),
+    ]
 }
 
 fn path_parameters(path: &str) -> Vec<Value> {
@@ -656,8 +673,8 @@ fn path_parameters(path: &str) -> Vec<Value> {
         .map(|name| {
             let schema = if path == "/cameras/{name}" {
                 json!({"type": "string", "pattern": hebbian_contracts::SnapshotName::PATTERN})
-            } else if matches!(path, "/job-runs/{id}" | "/job-runs/{id}/completion" | "/job-runs/{id}/cancel") {
-                json!({"type": "string", "description": "Execution ID or {server_instance_id}~{job_run_id}. A mismatched server instance returns HTTP 409."})
+            } else if path.starts_with("/job-runs/{server_instance_id}/") {
+                json!({"type": "string", "format": "uuid"})
             } else {
                 json!({"type":"string"})
             };
@@ -689,24 +706,31 @@ fn response(reply: &Reply, generator: &mut SchemaGenerator) -> Value {
 
 #[must_use]
 pub fn openapi_json(server_version: &str) -> String {
-    let mut generator = SchemaSettings::draft2020_12()
+    let settings = SchemaSettings::draft2020_12()
         .with(|settings| settings.definitions_path = "/components/schemas".into())
-        .into_generator();
-    // WHY: These shared message types also drive SDK convenience APIs and SSE parsing.
+        // CONSTRAINT: Kubb reads tagged reference fields through allOf.
+        .with_transform(RemoveRefSiblings::default());
+    let mut generator = settings.clone().into_generator();
+    let routes = routes();
+    // WHY: Shared request and response components must still describe accepted inputs.
     let _ = generator.subschema_for::<ClientMessage>();
+    for request in routes.iter().filter_map(|route| route.request) {
+        request(&mut generator);
+    }
+    let request_schemas: std::collections::BTreeSet<_> =
+        generator.definitions().keys().cloned().collect();
+
+    // WHY: These shared message types also drive SDK convenience APIs and SSE parsing.
     let _ = generator.subschema_for::<ServerMessage>();
     let _ = generator.subschema_for::<hebbian_contracts::CommandOutcome>();
     let mut paths: Map<String, Value> = Map::new();
-    for route in routes() {
+    for route in routes {
         let mut operation = json!({
             "operationId": route.operation,
             "summary": route.summary,
             "x-sdk": route.sdk,
             "x-server": "server",
         });
-        if route.direct_media {
-            operation["x-direct-media"] = json!(true);
-        }
         let parameters = path_parameters(route.path);
         if !parameters.is_empty() {
             operation["parameters"] = Value::Array(parameters);
@@ -743,6 +767,20 @@ pub fn openapi_json(server_version: &str) -> String {
             .entry(route.path.to_owned())
             .or_insert_with(|| json!({}))[route.method] = operation;
     }
+    let mut serialized = settings.for_serialize().into_generator();
+    let _ = serialized.subschema_for::<ServerMessage>();
+    let _ = serialized.subschema_for::<JobRun>();
+    let _ = serialized.subschema_for::<RobotState>();
+    let _ = serialized.subschema_for::<CommandRecord>();
+    let _ = serialized.subschema_for::<LiveRun>();
+    let mut schemas = generator.take_definitions(true);
+    // CONSTRAINT: Serialization describes fields that are always emitted, including explicit nulls.
+    let serialized_schemas = serialized
+        .take_definitions(true)
+        .into_iter()
+        .filter(|(name, _)| schemas.contains_key(name) && !request_schemas.contains(name))
+        .collect::<Vec<_>>();
+    schemas.extend(serialized_schemas);
     let document = json!({
         "openapi": "3.1.0",
         "info": {
@@ -751,7 +789,7 @@ pub fn openapi_json(server_version: &str) -> String {
             "description": "Generated by `hebbian-rua-server schema --openapi`.",
         },
         "paths": paths,
-        "components": {"schemas": Value::Object(generator.take_definitions(true))},
+        "components": {"schemas": Value::Object(schemas)},
     });
     #[expect(
         clippy::expect_used,

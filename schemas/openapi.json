@@ -89,7 +89,14 @@
         },
         "required": [
           "sampled_at",
-          "joints"
+          "joints",
+          "position",
+          "quaternion",
+          "joint_error_radians",
+          "joint_errors_radians",
+          "position_error_meters",
+          "orientation_error_radians",
+          "orientation"
         ],
         "type": "object"
       },
@@ -565,7 +572,11 @@
             ]
           },
           "controller": {
-            "$ref": "#/components/schemas/ControllerKind",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ControllerKind"
+              }
+            ],
             "description": "Which controller turns commands into motion."
           },
           "fault": {
@@ -690,12 +701,24 @@
         },
         "required": [
           "arm",
+          "base_pose",
           "fixed_joint_origins",
           "mode",
+          "sampled_unix_nano",
           "measured_joints",
           "measured_joint_velocities",
           "measured_joint_efforts",
+          "commanded_joints",
+          "tool",
           "controller",
+          "rest_pose",
+          "segment",
+          "active_command",
+          "last_command",
+          "fault",
+          "active_trip",
+          "recovery_issue",
+          "gripper_opening",
           "interlocks",
           "revision"
         ],
@@ -721,7 +744,8 @@
           }
         },
         "required": [
-          "position_meters"
+          "position_meters",
+          "yaw_radians"
         ],
         "type": "object"
       },
@@ -799,6 +823,20 @@
             "type": "object"
           }
         ]
+      },
+      "CameraPublishRequest": {
+        "description": "`POST /media/camera-publish-token`.",
+        "properties": {
+          "name": {
+            "description": "A camera participant and recording-path name.",
+            "pattern": "^[a-z0-9_]{1,40}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
       },
       "CameraStatus": {
         "description": "The current lifecycle of a configured camera.",
@@ -937,7 +975,9 @@
         },
         "required": [
           "label",
-          "measured_joints"
+          "measured_joints",
+          "destination_position",
+          "destination_quaternion"
         ],
         "type": "object"
       },
@@ -1043,7 +1083,11 @@
                 "type": "string"
               },
               "on_interruption": {
-                "$ref": "#/components/schemas/OnInterruption",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/OnInterruption"
+                  }
+                ],
                 "default": "wait_for_approval"
               },
               "request_id": {
@@ -1087,7 +1131,11 @@
                 "type": "string"
               },
               "on_interruption": {
-                "$ref": "#/components/schemas/OnInterruption",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/OnInterruption"
+                  }
+                ],
                 "default": "wait_for_approval"
               },
               "request_id": {
@@ -1454,7 +1502,9 @@
         },
         "required": [
           "finished_unix_nano",
-          "outcome"
+          "outcome",
+          "detail",
+          "gripper"
         ],
         "type": "object"
       },
@@ -1514,7 +1564,8 @@
             "required": [
               "kind",
               "finished_unix_nano",
-              "outcome"
+              "outcome",
+              "detail"
             ],
             "title": "CommandNotStarted",
             "type": "object"
@@ -1542,7 +1593,8 @@
             },
             "required": [
               "kind",
-              "completion"
+              "completion",
+              "achieved"
             ],
             "title": "FinishedCommand",
             "type": "object"
@@ -1567,7 +1619,8 @@
             },
             "required": [
               "kind",
-              "finished_unix_nano"
+              "finished_unix_nano",
+              "detail"
             ],
             "title": "CommandOutcomeUnknown",
             "type": "object"
@@ -1647,7 +1700,8 @@
           "accepted_unix_nano",
           "command",
           "phase",
-          "checkpoints"
+          "checkpoints",
+          "trace_context"
         ],
         "type": "object"
       },
@@ -2167,7 +2221,11 @@
             "type": "string"
           },
           "remaining": {
-            "$ref": "#/components/schemas/Job",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Job"
+              }
+            ],
             "description": "Replacement steps and fresh revision fences. The server supplies the attempted prefix."
           },
           "request_id": {
@@ -2358,7 +2416,11 @@
         "description": "Controller to client.",
         "oneOf": [
           {
-            "$ref": "#/components/schemas/Sample",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Sample"
+              }
+            ],
             "properties": {
               "kind": {
                 "const": "state",
@@ -2421,7 +2483,9 @@
             "required": [
               "kind",
               "seq",
+              "sample",
               "mode",
+              "fault",
               "records",
               "log"
             ],
@@ -2509,7 +2573,8 @@
               "accepted_unix_nano",
               "command",
               "phase",
-              "checkpoints"
+              "checkpoints",
+              "trace_context"
             ],
             "title": "Record",
             "type": "object"
@@ -2534,7 +2599,8 @@
             },
             "required": [
               "kind",
-              "mode"
+              "mode",
+              "fault"
             ],
             "title": "Mode",
             "type": "object"
@@ -2906,7 +2972,11 @@
         "description": "One line from the controller: a sequenced log event or an unsequenced feedback frame.",
         "properties": {
           "emitted_unix_nano": {
-            "$ref": "#/components/schemas/UnixNanos",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UnixNanos"
+              }
+            ],
             "description": "When the controller's writer made the frame; a replayed log event keeps\nthe time it was first emitted."
           },
           "event": {
@@ -2923,6 +2993,7 @@
           }
         },
         "required": [
+          "seq",
           "emitted_unix_nano",
           "event"
         ],
@@ -3320,7 +3391,8 @@
         "required": [
           "from_radians",
           "to_radians",
-          "reachable"
+          "reachable",
+          "reason"
         ],
         "type": "object"
       },
@@ -3347,6 +3419,7 @@
             "type": "object"
           },
           "steps": {
+            "description": "The compiler accepts at most 1024 steps.",
             "items": {
               "$ref": "#/components/schemas/JobStep"
             },
@@ -3594,6 +3667,7 @@
           }
         },
         "required": [
+          "continuation",
           "id",
           "compilation_id",
           "arms",
@@ -3919,7 +3993,11 @@
         "description": "What a request about the lease answers.",
         "oneOf": [
           {
-            "$ref": "#/components/schemas/LeaseGrant",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LeaseGrant"
+              }
+            ],
             "description": "The lease is yours.",
             "properties": {
               "kind": {
@@ -3952,7 +4030,8 @@
               }
             },
             "required": [
-              "kind"
+              "kind",
+              "status"
             ],
             "title": "LeaseHeld",
             "type": "object"
@@ -4087,7 +4166,11 @@
             "type": "string"
           },
           "on_interruption": {
-            "$ref": "#/components/schemas/OnInterruption",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OnInterruption"
+              }
+            ],
             "default": "wait_for_approval"
           },
           "required_cameras": {
@@ -4203,6 +4286,7 @@
         "required": [
           "revision",
           "spans",
+          "usage",
           "memory"
         ],
         "type": "object"
@@ -4738,7 +4822,8 @@
           "approach",
           "radians_from_down",
           "jaw_yaw_radians",
-          "jaw_yaw_reference"
+          "jaw_yaw_reference",
+          "goal"
         ],
         "type": "object"
       },
@@ -5077,6 +5162,7 @@
         },
         "required": [
           "outcome",
+          "requested",
           "jaw_yaw_ranges",
           "calculation_milliseconds"
         ],
@@ -5236,7 +5322,8 @@
           "position",
           "quaternion",
           "orientation",
-          "position_error_meters"
+          "position_error_meters",
+          "orientation_error_radians"
         ],
         "type": "object"
       },
@@ -5268,7 +5355,8 @@
             "required": [
               "kind",
               "pose",
-              "within_tolerance"
+              "within_tolerance",
+              "reason"
             ],
             "title": "ProjectedPoseOutcome",
             "type": "object"
@@ -5391,7 +5479,12 @@
             "required": [
               "kind",
               "destination_joints",
-              "joint_speed"
+              "destination_position",
+              "destination_quaternion",
+              "joint_speed",
+              "path_limited",
+              "pose_limited",
+              "group_id"
             ],
             "title": "RecordedMove",
             "type": "object"
@@ -5485,7 +5578,8 @@
             "required": [
               "kind",
               "target_angle_radians",
-              "joint_speed"
+              "joint_speed",
+              "stream_command_id"
             ],
             "title": "RecordedGripper",
             "type": "object"
@@ -6142,7 +6236,11 @@
             ]
           },
           "jaw_closing_axis": {
-            "$ref": "#/components/schemas/JawClosingAxis",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JawClosingAxis"
+              }
+            ],
             "description": "The tool-frame axis the jaws close along."
           },
           "joint_names": {
@@ -6186,10 +6284,14 @@
           }
         },
         "required": [
+          "robot",
+          "description",
           "joint_names",
+          "surface_guard",
           "jaw_closing_axis",
           "max_joint_speed",
-          "arms"
+          "arms",
+          "lease"
         ],
         "type": "object"
       },
@@ -6303,6 +6405,8 @@
           }
         },
         "required": [
+          "task",
+          "plan",
           "notes"
         ],
         "type": "object"
@@ -6501,11 +6605,20 @@
         "required": [
           "cycle",
           "mode",
+          "active_command",
+          "segment",
+          "hold_pose",
+          "rest_pose",
           "positions",
+          "commanded_positions",
           "velocities",
           "efforts",
           "temperatures_celsius",
           "voltages_volts",
+          "gripper_angle",
+          "fault",
+          "active_trip",
+          "recovery_issue",
           "cycle_seconds"
         ],
         "type": "object"
@@ -6550,6 +6663,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "job_run_id"
             ],
             "title": "JobAccepted",
@@ -6617,6 +6731,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "answer"
             ],
             "title": "LeaseReply",
@@ -6641,6 +6756,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "answer"
             ],
             "title": "CommandAnswerMessage",
@@ -6665,6 +6781,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "answer"
             ],
             "title": "PreviewAnswerMessage",
@@ -6725,7 +6842,8 @@
               }
             },
             "required": [
-              "kind"
+              "kind",
+              "job_run"
             ],
             "title": "JobRunState",
             "type": "object"
@@ -6849,6 +6967,7 @@
             },
             "required": [
               "kind",
+              "request_id",
               "detail"
             ],
             "title": "Refused",
@@ -6859,7 +6978,11 @@
       "SpanStatus": {
         "properties": {
           "code": {
-            "$ref": "#/components/schemas/SpanStatusCode",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpanStatusCode"
+              }
+            ],
             "default": "STATUS_CODE_UNSET"
           },
           "message": {
@@ -7120,7 +7243,11 @@
             "$ref": "#/components/schemas/UnixNanos"
           },
           "status": {
-            "$ref": "#/components/schemas/SpanStatus",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpanStatus"
+              }
+            ],
             "default": {
               "code": "STATUS_CODE_UNSET",
               "message": null
@@ -7201,7 +7328,7 @@
   "info": {
     "description": "Generated by `hebbian-rua-server schema --openapi`.",
     "title": "Hebbian robot-use server",
-    "version": "0.1.11"
+    "version": "0.1.12"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7293,7 +7420,6 @@
           }
         },
         "summary": "The cameras the media service knows.",
-        "x-direct-media": true,
         "x-sdk": true,
         "x-server": "server"
       }
@@ -7344,7 +7470,6 @@
           }
         },
         "summary": "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
-        "x-direct-media": true,
         "x-sdk": true,
         "x-server": "server"
       }
@@ -7996,7 +8121,6 @@
             "name": "id",
             "required": true,
             "schema": {
-              "description": "Execution ID or {server_instance_id}~{job_run_id}. A mismatched server instance returns HTTP 409.",
               "type": "string"
             }
           }
@@ -8045,7 +8169,6 @@
             "name": "id",
             "required": true,
             "schema": {
-              "description": "Execution ID or {server_instance_id}~{job_run_id}. A mismatched server instance returns HTTP 409.",
               "type": "string"
             }
           }
@@ -8087,7 +8210,6 @@
             "name": "id",
             "required": true,
             "schema": {
-              "description": "Execution ID or {server_instance_id}~{job_run_id}. A mismatched server instance returns HTTP 409.",
               "type": "string"
             }
           }
@@ -8233,6 +8355,180 @@
           }
         },
         "summary": "Inspect a saved job submission, compilation, outcome, and recording references.",
+        "x-sdk": true,
+        "x-server": "server"
+      }
+    },
+    "/job-runs/{server_instance_id}/{id}": {
+      "get": {
+        "operationId": "inspect_instance_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_instance_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRun"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
+        "x-sdk": true,
+        "x-server": "server"
+      }
+    },
+    "/job-runs/{server_instance_id}/{id}/cancel": {
+      "post": {
+        "operationId": "cancel_instance_job_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_instance_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
+        "x-sdk": true,
+        "x-server": "server"
+      }
+    },
+    "/job-runs/{server_instance_id}/{id}/completion": {
+      "get": {
+        "operationId": "wait_instance_job_run_completion",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_instance_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/JobRun"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -8815,6 +9111,54 @@
         "x-server": "server"
       }
     },
+    "/media/camera-publish-token": {
+      "post": {
+        "operationId": "camera_publish_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CameraPublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoomAccess"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway.",
+        "x-sdk": true,
+        "x-server": "server"
+      }
+    },
     "/media/local-cameras": {
       "get": {
         "operationId": "list_local_preview_cameras",
@@ -8852,7 +9196,6 @@
           }
         },
         "summary": "List USB cameras available for local preview in local-only mode. Fetch frames from `/cameras/{name}`.",
-        "x-direct-media": true,
         "x-sdk": false,
         "x-server": "server"
       }
@@ -8939,7 +9282,6 @@
           }
         },
         "summary": "The media service and the current state of each configured camera.",
-        "x-direct-media": true,
         "x-sdk": false,
         "x-server": "server"
       }

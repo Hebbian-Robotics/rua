@@ -115,33 +115,14 @@ async fn bearer_authentication_stays_on_the_configured_origin() -> TestResult {
             ),
     )
     .await?;
-    let direct_media = start_router(Router::new().route(
-        "/cameras/wrist",
-        get(|headers: HeaderMap| async move {
-            if headers.contains_key("authorization") {
-                StatusCode::BAD_REQUEST.into_response()
-            } else {
-                [4, 5, 6].into_response()
-            }
-        }),
-    ))
-    .await?;
     let options = ConnectOptions {
         server: gateway,
         ..ConnectOptions::default()
     };
     let token = Some("test-team-token");
-    let (client, _) = RuaClient::open_with_token(options.clone(), token)?;
+    let (client, _) = RuaClient::open_with_token(options, token)?;
     assert_eq!(client.camera_jpeg("wrist").await?.jpeg, [1, 2, 3]);
     assert!(client.camera_jpeg("redirect").await.is_err());
-    let (client, _) = RuaClient::open_with_token(
-        ConnectOptions {
-            media_server: direct_media,
-            ..options
-        },
-        token,
-    )?;
-    assert_eq!(client.camera_jpeg("wrist").await?.jpeg, [4, 5, 6]);
     Ok(())
 }
 
@@ -303,32 +284,54 @@ async fn a_grant_with_an_unusable_duration_is_released() -> TestResult {
     assert_uninstalled_grant_is_released(GrantFailure::InvalidDuration).await
 }
 
+fn rotation_test_snapshot() -> Event {
+    Event::default().id("server:1").event("snapshot").data(
+        json!({
+            "server_instance_id": "server",
+            "sequence": 0,
+            "run_sequence": 0,
+            "items": [{
+                "kind": "state",
+                "state": {
+                    "robot": "test-server",
+                    "joint_names": [],
+                    "jaw_closing_axis": "y",
+                    "max_joint_speed": 1.0,
+                    "arms": []
+                }
+            }]
+        })
+        .to_string(),
+    )
+}
+
 #[tokio::test]
-async fn closing_the_event_stream_stops_renewing_a_held_lease() -> TestResult {
+async fn planned_rotation_preserves_renewal_until_the_reader_is_closed() -> TestResult {
     let (report_renewal, mut renewal_requested) = mpsc::unbounded_channel();
+    let (report_resume, mut resume_requested) = mpsc::unbounded_channel();
+    let rotate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let request_rotation = rotate.clone();
     let app = Router::new()
         .route(
             "/events",
-            get(|| async {
-                let snapshot = Event::default().event("snapshot").data(
-                    json!({
-                        "server_instance_id": "server",
-                        "sequence": 0,
-                        "run_sequence": 0,
-                        "items": [{
-                            "kind": "state",
-                            "state": {
-                                "robot": "test-server",
-                                "joint_names": [],
-                                "jaw_closing_axis": "y",
-                                "max_joint_speed": 1.0,
-                                "arms": []
-                            }
-                        }]
-                    })
-                    .to_string(),
-                );
-                Sse::new(stream::iter([Ok::<_, Infallible>(snapshot)]).chain(stream::pending()))
+            get(move |headers: HeaderMap| {
+                let rotate = rotate.clone();
+                let report_resume = report_resume.clone();
+                async move {
+                    let snapshot = rotation_test_snapshot();
+                    let next = stream::once(async move {
+                        if let Some(cursor) = headers.get("last-event-id") {
+                            let _ = report_resume.send(cursor.clone());
+                            std::future::pending().await
+                        } else {
+                            rotate.notified().await;
+                            Ok::<_, Infallible>(
+                                Event::default().event("rua_stream_rotate").data("{}"),
+                            )
+                        }
+                    });
+                    Sse::new(stream::iter([Ok::<_, Infallible>(snapshot)]).chain(next))
+                }
             }),
         )
         .route("/instance", get(|| async { Json(json!({"id": "server"})) }))
@@ -369,6 +372,19 @@ async fn closing_the_event_stream_stops_renewing_a_held_lease() -> TestResult {
             Some(()),
         );
     }
+
+    request_rotation.notify_one();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), resume_requested.recv()).await?,
+        Some("server:1".parse()?),
+    );
+    tokio::time::timeout(Duration::from_secs(2), renewal_requested.recv()).await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), lease.lost())
+            .await
+            .is_err(),
+        "the planned rotation ended the lease",
+    );
 
     server.clone().close_event_stream();
     assert!(matches!(

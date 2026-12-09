@@ -53,23 +53,12 @@ impl NativeRuaClient {
 #[pymethods]
 impl NativeRuaClient {
     #[new]
-    #[pyo3(signature = (server, media_server, run_after=None, bearer_token=None))]
-    fn new(
-        server: String,
-        media_server: String,
-        run_after: Option<u64>,
-        bearer_token: Option<&str>,
-    ) -> PyResult<Self> {
+    #[pyo3(signature = (server, run_after=None, bearer_token=None))]
+    fn new(server: String, run_after: Option<u64>, bearer_token: Option<&str>) -> PyResult<Self> {
         let _runtime = get_runtime().enter();
-        let (server, initial_telemetry) = RuaClient::open_with_token(
-            ConnectOptions {
-                server,
-                media_server,
-                run_after,
-            },
-            bearer_token,
-        )
-        .map_err(server_error)?;
+        let (server, initial_telemetry) =
+            RuaClient::open_with_token(ConnectOptions { server, run_after }, bearer_token)
+                .map_err(server_error)?;
         Ok(Self {
             server: Some(server),
             closed: watch::channel(false).0,

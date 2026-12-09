@@ -1,16 +1,18 @@
+#[cfg(feature = "host")]
+use hebbian_contracts::Command;
 use hebbian_contracts::{
-    Command, CornerPlan, JawAngle, JointSpeed, PathLimited, PoseLimited, PoseOrientation,
+    CornerPlan, JawAngle, JointSpeed, PathLimited, PoseLimited, PoseOrientation,
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedArmAction {
     arm: String,
     #[serde(flatten)]
     action: PreparedAction,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum PreparedAction {
     Move {
@@ -45,6 +47,7 @@ impl PreparedArmAction {
         }
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn move_and_gripper(
         arm: String,
         movement: PreparedMovement,
@@ -141,7 +144,7 @@ impl PreparedArmAction {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PreparedMovement {
     Trajectory {
         label: String,
@@ -157,13 +160,14 @@ pub enum PreparedMovement {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedGripper {
     pub angle: JawAngle,
     pub joint_speed: Option<JointSpeed>,
 }
 
 impl PreparedMovement {
+    #[cfg(feature = "host")]
     pub(crate) fn into_command(self) -> Command {
         match self {
             Self::Trajectory {
@@ -193,6 +197,7 @@ impl PreparedMovement {
 }
 
 impl PreparedGripper {
+    #[cfg(feature = "host")]
     pub(crate) fn into_command(self) -> Command {
         Command::SetGripper {
             angle: self.angle,

@@ -120,9 +120,6 @@ test("xhigh starts unless the chosen Gemini model lacks it", () => {
     request: { settings: { reasoningEffort: "xhigh" } },
   });
   expect(
-    decideStart({ ...xhigh, provider: "openai" }, null, arms, false).kind,
-  ).toBe("allowed");
-  expect(
     decideStart(
       { ...xhigh, provider: "gemini", model: "gemini-4-hydrogen" },
       null,

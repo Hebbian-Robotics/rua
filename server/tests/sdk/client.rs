@@ -10,8 +10,8 @@ use hebbian_rua::contracts::{
     TraceContext,
 };
 use hebbian_rua::{
-    CommandOptions, ConnectOptions, Error, LeaseRequest, RobotToolCall, RobotToolOutcome,
-    RobotTools, RuaClient, RunUpdate,
+    CommandOptions, ConnectOptions, Error, HistoryTool, LeaseRequest, RobotToolCall,
+    RobotToolOutcome, RobotTools, RuaClient, RunUpdate,
 };
 use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 use serde_json::json;
@@ -19,6 +19,75 @@ use serde_json::json;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 use super::simulated_server::{ARM, REST, SimulatedServer};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    let lease = within(client.acquire_lease(agent("save history"))).await??;
+    within(client.enable(ARM)).await??;
+    let execution = within(lease.start_job_execution(
+        Job {
+            steps: vec![JobStep::single(
+                ARM,
+                ArmCommand::Move {
+                    at_seconds: None,
+                    max_joint_speed: None,
+                    max_joint_acceleration: None,
+                    max_joint_jerk: None,
+                    goal: JobMoveGoal::Joints {
+                        joints: REST.to_vec(),
+                        max_joint_speed: None,
+                    },
+                    waypoints: Vec::new(),
+                    gripper_opening: None,
+                },
+            )],
+            expected_revisions: BTreeMap::new(),
+        },
+        Vec::new(),
+        "Inspect quartzneedle".into(),
+    ))
+    .await??;
+    let run = within(execution.wait()).await??;
+    lease.return_lease().await?;
+    let history = HistoryTool::new(client);
+    let definition = history.definition();
+    assert!(definition.parameters.get("$schema").is_none());
+    assert!(definition.parameters.get("$defs").is_none());
+    assert!(definition.parameters["properties"]["run_id"]["anyOf"].is_array());
+    let call = |arguments| RobotToolCall {
+        id: "lookup".into(),
+        name: definition.name.into(),
+        arguments,
+    };
+    let search = history
+        .execute(call(json!({"search": {"text": "quartzneedle"}})))
+        .await;
+    assert_eq!(search.data()["jobs"][0]["run_id"], run.id);
+    let trace = history.execute(call(json!({"run_id": run.id}))).await;
+    assert_eq!(trace.data()["run"]["phase"]["state"], "completed");
+    assert_eq!(
+        trace.data()["submission"]["purpose"],
+        "Inspect quartzneedle"
+    );
+    for arguments in [
+        json!({}),
+        json!({"search": {}, "run_id": run.id}),
+        json!({"run_id": ""}),
+    ] {
+        let invalid = history.execute(call(arguments)).await;
+        assert!(matches!(invalid.outcome, RobotToolOutcome::InvalidInput(_)));
+    }
+    let missing = history
+        .execute(call(json!({"run_id": "missing-run"})))
+        .await;
+    assert!(matches!(
+        missing.outcome,
+        RobotToolOutcome::Failed(Error::Http { status: 404, .. })
+    ));
+    Ok(())
+}
 
 struct ObstructedJawPlant {
     inner: NoPhysicsStandIn,
@@ -68,7 +137,6 @@ impl Plant for ObstructedJawPlant {
 
 struct TestServer {
     runtime: SimulatedServer,
-    requests: StubRequests,
     jaw_obstruction: Arc<Mutex<Option<f64>>>,
 }
 
@@ -97,23 +165,21 @@ impl TestServer {
         blocked_at: Option<f64>,
         media_address: Option<std::net::SocketAddr>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let requests = StubRequests::default();
         let jaw_obstruction = Arc::new(Mutex::new(blocked_at));
         let plant_obstruction = Arc::clone(&jaw_obstruction);
         let runtime = SimulatedServer::start(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../profiles"),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"),
             arm_names,
             move || ObstructedJawPlant {
                 inner: NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(initial_jaw_angle),
                 blocked_at: Arc::clone(&plant_obstruction),
             },
-            stub_server_routes(requests.clone()),
+            stub_server_routes(),
             media_address,
         )
         .await?;
         Ok(Self {
             runtime,
-            requests,
             jaw_obstruction,
         })
     }
@@ -848,6 +914,28 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     Ok(())
 }
 
+async fn completed_instance_job(
+    client: &RuaClient,
+    instance_id: &str,
+    job_id: &str,
+) -> Result<hebbian_rua::contracts::JobRun, Box<dyn std::error::Error>> {
+    Ok(
+        within(client.wait_instance_job_run_completion(instance_id, job_id))
+            .await??
+            .ok_or("compiled execution did not finish")?,
+    )
+}
+
+async fn assert_job_cancel_rejects_stale_instance(client: &RuaClient, job_run_id: &str) {
+    let stale_instance = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        client
+            .cancel_instance_job_run(&stale_instance, job_run_id)
+            .await,
+        Err(hebbian_rua::Error::Http { status: 409, .. })
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn compiled_submission_retries_share_one_physical_execution() -> TestResult {
     let server = TestServer::start().await?;
@@ -907,14 +995,18 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     let retry_id: String = retry?.error_for_status()?.json().await?;
     assert_eq!(first_id, submission.request_id);
     assert_eq!(first_id, retry_id);
-    let completed = within(client.wait_for_job_run(&first_id)).await??;
+    let completed =
+        completed_instance_job(&client, &submission.server_instance_id, &first_id).await?;
+    assert_job_cancel_rejects_stale_instance(&client, &first_id).await;
     assert_eq!(completed.phase, JobRunPhase::Completed);
     assert_eq!(completed.steps.len(), 1);
     let command_id = completed.steps[0][0].record.command_id.clone();
 
     let retried_id: String = submit().await?.error_for_status()?.json().await?;
     assert_eq!(retried_id, first_id);
-    let after_retry = client.inspect_run(&retried_id).await?;
+    let after_retry = client
+        .inspect_instance_run(&submission.server_instance_id, &retried_id)
+        .await?;
     assert_eq!(after_retry.steps[0][0].record.command_id, command_id);
 
     let reused_for_command = transport
@@ -1241,7 +1333,6 @@ async fn run_telemetry_resumes_after_the_last_event_sequence_number() -> TestRes
     let options = |run_after| ConnectOptions {
         server: server.url.clone(),
         run_after,
-        ..ConnectOptions::default()
     };
     let (watcher, mut updates) = RuaClient::connect_with(options(Some(0))).await?;
     let (first_seq, first) = within(next_event(&mut updates)).await??;
@@ -1262,65 +1353,24 @@ async fn run_telemetry_resumes_after_the_last_event_sequence_number() -> TestRes
     Ok(())
 }
 
-type StubRequests = Arc<std::sync::Mutex<Vec<(String, String, serde_json::Value)>>>;
-
-// WHY: Record outgoing requests while keeping media availability deterministic.
-fn stub_server_routes(requests: StubRequests) -> axum::Router {
-    async fn answer(
-        axum::extract::State(requests): axum::extract::State<StubRequests>,
-        request: axum::extract::Request,
-    ) -> axum::Json<serde_json::Value> {
-        let (parts, body) = request.into_parts();
-        let bytes = axum::body::to_bytes(body, usize::MAX)
-            .await
-            .unwrap_or_default();
-        let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
-        let (method, path) = (parts.method.to_string(), parts.uri.path().to_owned());
-        let mut log = requests.lock().expect("the stub log lock");
-        let reply = match (method.as_str(), path.as_str()) {
-            ("POST", "/recording/ensure") => "rec-1".into(),
-            ("GET", "/recording/status") => serde_json::json!({"state": "idle"}),
-            ("GET", "/media/status") => {
-                serde_json::json!({
+fn stub_server_routes() -> axum::Router {
+    axum::Router::new()
+        .route(
+            "/recording/status",
+            axum::routing::get(|| async { axum::Json(serde_json::json!({"state": "idle"})) }),
+        )
+        .route(
+            "/media/status",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
                     "service": {"state": "running"},
                     "cameras": {
                         "wrist": {"state": "disconnected"},
                         "front": {"state": "capturing", "publication": {"state": "publishing"}}
                     }
-                })
-            }
-            _ => serde_json::Value::Null,
-        };
-        log.push((method, path, body));
-        axum::Json(reply)
-    }
-    axum::Router::new()
-        .route("/recording/{*rest}", axum::routing::any(answer))
-        .route("/media/status", axum::routing::get(answer))
-        .with_state(requests)
-}
-
-fn requests_seen(server: &TestServer) -> Vec<(String, String, serde_json::Value)> {
-    server.requests.lock().expect("the stub log lock").clone()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_lease_sends_its_token_with_its_recording_route() -> TestResult {
-    let server = TestServer::start().await?;
-    let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("test"))).await??;
-    assert_eq!(within(client.ensure_recording()).await??, "rec-1");
-    within(lease.stop_recording()).await??;
-    let seen: Vec<_> = requests_seen(&server)
-        .into_iter()
-        .filter(|(_, path, _)| path.ends_with("/stop-for-lease"))
-        .collect();
-    let [(_, recording_path, recording)] = seen.as_slice() else {
-        return Err(format!("unexpected requests {seen:?}").into());
-    };
-    assert_eq!(recording_path, "/recording/stop-for-lease");
-    assert!(recording["lease_token"].is_string());
-    Ok(())
+                }))
+            }),
+        )
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1987,7 +2037,6 @@ async fn a_gripper_command_reports_whether_the_jaw_arrived_or_stopped_short() ->
 #[tokio::test(flavor = "multi_thread")]
 async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_failure() -> TestResult
 {
-    let server = TestServer::start().await?;
     let media = axum::Router::new()
         .route(
             "/cameras",
@@ -2000,11 +2049,11 @@ async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_fail
             axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let media_server = format!("http://{}", listener.local_addr()?);
+    let server =
+        TestServer::start_with_media(&[ARM], 0.0, None, Some(listener.local_addr()?)).await?;
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(hebbian_rua::ConnectOptions {
         server: server.url.clone(),
-        media_server,
         run_after: None,
     })
     .await?;
@@ -2186,12 +2235,10 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
     let media = job_camera_routes();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let media_address = listener.local_addr()?;
-    let media_server = format!("http://{media_address}");
     let server = TestServer::start_with_media(&[ARM], 0.0, None, Some(media_address)).await?;
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(ConnectOptions {
         server: server.url.clone(),
-        media_server,
         run_after: None,
     })
     .await?;

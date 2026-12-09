@@ -8,6 +8,9 @@ from zipfile import ZipFile, ZipInfo
 from packaging.utils import parse_wheel_filename
 from wheel.wheelfile import WheelFile
 
+from rua_dev.packaging import robot_model_manifests, tracked_robot_assets
+from rua_dev.robot_assets import RobotAssetSource, asset_path
+
 
 @dataclass(frozen=True)
 class NativeComponentWheels:
@@ -58,16 +61,14 @@ def assemble_bundle(
     version = project["version"]
     native_platforms = bundle_platforms(sdk_wheel, native_wheels, version)
     platform_tag = ".".join(sorted(native_platforms))
-    public_profiles = {
-        profile.relative_to(repository).as_posix()
-        for profile in (repository / "profiles").glob("*.toml")
-    }
-    robot_asset_pin = tomllib.loads(
-        (repository / "robots/so101-assets.toml").read_text()
-    )
-    robot_assets = {
-        f"robots/so101/{filename}" for filename in robot_asset_pin["files"]
-    } | {"robots/so101-assets.toml"}
+    tracked_assets = tracked_robot_assets(repository)
+    robot_assets = {asset.as_posix() for asset in tracked_assets}
+    for manifest in robot_model_manifests(tracked_assets):
+        asset_pin = RobotAssetSource.load(asset_path(repository, manifest.as_posix()))
+        robot_assets.update(
+            (manifest.parent / "model" / filename).as_posix()
+            for filename in asset_pin.files
+        )
     output.mkdir(parents=True, exist_ok=True)
     # WHY: Keep staging on the output filesystem so publication is one atomic rename.
     with tempfile.TemporaryDirectory(prefix=".rua-bundle-", dir=output) as temporary:
@@ -94,7 +95,7 @@ def assemble_bundle(
                             target = f"{distribution}.data/" + "/".join(parts[1:])
                             asset = target.split("/data/share/hebbian-rua/", 1)
                             if len(asset) == 2 and not include_bundle_asset(
-                                asset[1], public_profiles, robot_assets
+                                asset[1], robot_assets
                             ):
                                 continue
                         if target in included:
@@ -132,15 +133,11 @@ def assemble_bundle(
     return destination
 
 
-def include_bundle_asset(
-    relative_path: str, public_profiles: set[str], robot_assets: set[str]
-) -> bool:
+def include_bundle_asset(relative_path: str, robot_assets: set[str]) -> bool:
     if relative_path.startswith("dist/"):
         return False
     if relative_path.startswith("robots/"):
         return relative_path in robot_assets
-    if relative_path.startswith("profiles/"):
-        return relative_path in public_profiles
     return True
 
 

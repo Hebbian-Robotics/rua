@@ -3,11 +3,10 @@ import { expect, test, vi } from "vitest";
 import { renderOutput } from "../src/output-format.js";
 
 test("retained job images are optional and only exposed on request", async () => {
-  const { createRobotTools, createRuaClient, apiSchemas } = await import(
-    "../src/index.js"
-  );
+  const { createRobotTools, createRuaClient, jobRunSchema, robotStateSchema } =
+    await import("../src/index.js");
   const { fakeLease, stateMessage } = await import("./server-fakes.js");
-  const state = apiSchemas.shape.RobotState.parse(stateMessage([{}]).state);
+  const state = robotStateSchema.parse(stateMessage([{}]).state);
   let retainedImageBase64 = "AQID";
   const server = createServer((request, response) => {
     if (request.url === "/observations") {
@@ -62,7 +61,7 @@ test("retained job images are optional and only exposed on request", async () =>
   const stateSpy = vi
     .spyOn(connection, "waitForState")
     .mockResolvedValue(state);
-  const sequence = apiSchemas.shape.JobRun.parse({
+  const sequence = jobRunSchema.parse({
     id: "sequence",
     arms: ["follower"],
     phase: { state: "completed" },
@@ -205,12 +204,11 @@ test("retained job images are optional and only exposed on request", async () =>
 });
 
 test("a delayed sequence submission reply cannot replace newer image history", async () => {
-  const { createRobotTools, createRuaClient, apiSchemas } = await import(
-    "../src/index.js"
-  );
+  const { createRobotTools, createRuaClient, jobRunSchema, robotStateSchema } =
+    await import("../src/index.js");
   const { fakeLease, stateMessage } = await import("./server-fakes.js");
   const connection = createRuaClient("http://unused.invalid", "agent");
-  const state = apiSchemas.shape.RobotState.parse(stateMessage([{}]).state);
+  const state = robotStateSchema.parse(stateMessage([{}]).state);
   vi.spyOn(connection, "waitForState").mockResolvedValue(state);
   vi.spyOn(connection, "getJobCameraHistory").mockImplementation(
     async (id) => ({
@@ -222,7 +220,7 @@ test("a delayed sequence submission reply cannot replace newer image history", a
   );
 
   function execution(id: string) {
-    const record = apiSchemas.shape.JobRun.parse({
+    const record = jobRunSchema.parse({
       id,
       arms: ["follower"],
       phase: { state: "completed" },

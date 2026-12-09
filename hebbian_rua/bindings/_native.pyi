@@ -18,7 +18,6 @@ class NativeRuaClient:
     def __init__(
         self,
         server: str,
-        media_server: str,
         run_after: int | None = None,
         bearer_token: str | None = None,
     ) -> None: ...

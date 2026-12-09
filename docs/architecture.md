@@ -5,11 +5,11 @@ images, chooses actions through robot tools, and uses the outcomes to decide
 what to do next. Your application owns the model loop. RUA provides the SDKs,
 compiler, runtime and motor control that execute its actions on the robot.
 
-## Robot Use Compiler and Runtime
+## Job system, compiler and runtime
 
-The server compiles jobs automatically and prepares each step
-against live robot state. Scripts and other SDK clients can use the same
-commands and jobs directly.
+A job describes an ordered sequence of steps. Each step contains actions for
+one or more arms. The server owns the job lifecycle. Agents, scripts, and other
+SDK clients submit jobs over the same HTTP API.
 
 ```mermaid
 flowchart TB
@@ -33,21 +33,28 @@ flowchart TB
     SDK -.->|"Observations and tool results"| Agent
 ```
 
-Direct commands and compiled steps share the server planner. A server task
-orders their admission and cancellations, then the controller checks live
-authority and applies protective checks before driving the arms. See
-[compile before running](control-model.md#compile-before-running) to inspect
-and run a compiled artifact and the [controller guide](controller.md) for how
-commands reach the motor loop.
-
-The [server command service](../server-core/src/server_api/command_service.rs)
-coordinates command preparation, submission, cancellation, and stream updates.
-The admission task serializes reservations, controller handoff, and outcome
-publication. Preparation and controller waits run outside that task.
-Commands and jobs use one operation registry, so retries reuse the
-original reservation. Command results come from controller records, and
-job results come from runtime progress.
-The SDKs wait on the server's retained outcomes.
+1. The [job API](../server-core/src/server_api/job_http.rs) accepts source jobs
+   and compiles them automatically. Clients can also compile first and start
+   an execution from a retained compilation ID. The compiler checks structure
+   and configured capabilities, including whether the arms in a coordinated
+   step share a controller. Compilation can happen before acquiring a lease.
+2. The [runtime](../server-core/src/server_api/runtime.rs) owns each execution.
+   Under a current lease, it prepares each step from live feedback, submits
+   the step for coordinated admission, and waits for command outcomes before
+   advancing. A cancellation, failed action, or interruption can end the run
+   after earlier steps have already moved the robot.
+3. The [admission task](../server-core/src/server_api/admission.rs) serializes
+   reservations, controller handoff, and outcome publication. Jobs and direct
+   commands share the planner and operation registry so retries reuse the
+   original reservation. Preparation and controller waits run outside the
+   admission task so it remains available for cancellation and state changes.
+4. Clients use the job run ID to track or cancel an execution. The
+   [job history store](../server-core/src/server_api/job_history.rs) persists
+   execution progress and outcomes. A continuation creates a new run linked
+   to the prior run and carries its own outcomes. See the
+   [control model](control-model.md#jobs) for job semantics,
+   [artifact inspection](control-model.md#compile-before-running), and
+   [continuation](control-model.md#continue-a-finished-execution).
 
 The [history routes](../server-core/src/server_api/history_http.rs) use the
 durable history store and server instance ID to ingest agent events, search
@@ -62,13 +69,32 @@ slows an active trajectory and includes that pacing in its fault diagnostics.
 SO-101 hardware uses slowdown. Simulator and stand-in trajectories advance
 at their planned rate. All three retain tracking fault limits.
 
-The server launches each local controller and accepts one authenticated
-bidirectional gRPC stream per controller over loopback. Each launch has a fresh
-credential and an assigned arm list. The [controller session](../server-core/src/controller_service.rs)
-owns readiness, feedback deadlines, and disconnect fencing for that group.
-Local process launch and guard recovery stay with the server's supervisor.
-See [server configuration](controller.md#configuring-the-server)
-for group assignment and the server lease.
+### Controller server and client
+
+The RUA server hosts the gRPC ingress for the
+[ControllerLink protocol](../controller-cloud/controller.proto). Each motor
+controller process acts as a gRPC client and opens one authenticated,
+bidirectional `Attach` stream for its assigned arm group. The controller
+announces its identity and arms, signals readiness, and sends feedback and
+correlated replies. The server sends control requests and can signal shutdown
+on the same stream. SDK clients use the server's HTTP API.
+
+The server supervisor launches local controllers with a fresh credential and
+arm assignment for each launch. They connect over loopback. Remotely launched
+controllers use the same protocol over a TLS endpoint and authenticate with a
+credential obtained through enrollment or configured manually. The
+[controller session](../server-core/src/controller_service.rs) owns readiness,
+feedback deadlines, and disconnect fencing for the group. Local process
+supervision and guard recovery belong to the
+[server supervisor](../server/src/controller_supervisor.rs). On the client side,
+the [controller command](../server/src/run.rs) owns startup and retry.
+[Connection setup](../server/src/controller_connection.rs) resolves endpoints
+and credentials and acquires the saved-connection lock held during supervision.
+See [server configuration](controller.md#configuring-the-server) for group
+assignment and [remote enrollment](controller.md#enrolling-a-remote-so-101)
+for provisioning. The [ESP32-S3 controller firmware](../firmware/esp32/README.md)
+uses the same protocol for a single assigned SO-101 arm. Learned policy
+inference is available on the Unix controller.
 
 Local and separately launched controllers resolve each arm's hardware backend
 through the [controller registry](../server/src/controller_backend.rs). The
@@ -112,11 +138,9 @@ path. The [simulator contract](simulators.md) describes how to attach an engine.
 
 The [Python SDK](../hebbian_rua/client/README.md) uses [PyO3 bindings](../python-bindings/src/lib.rs) to the [Rust client](../sdk/README.md). Both share server transport, leases, command execution and telemetry. The [TypeScript SDK](../typescript-client/README.md) uses the same contracts and runs on browsers and Node.js, with Promises and `AbortSignal` at the public boundary.
 
-The TypeScript [server lifecycle](../typescript-client/src/server-lifecycle.ts)
-decides connection and lease transitions. The [connection adapter](../typescript-client/src/rua-client.ts)
-runs the reader and renewal in Effect scopes and publishes the resulting state.
-Rust uses [connection and lease variants](../sdk/src/connection.rs) and ties lease
-cleanup to its [acquisition and lease guards](../sdk/src/server.rs).
+The SDKs own connection and lease cleanup. See the TypeScript
+[server lifecycle](../typescript-client/src/server-lifecycle.ts) and Rust
+[lease guards](../sdk/src/server.rs) for their implementations.
 
 Provider adapters handle model-specific messages. See the
 [Python adapters](../hebbian_rua/client/llm/) and

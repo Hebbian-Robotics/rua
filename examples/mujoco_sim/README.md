@@ -2,8 +2,9 @@
 
 This fixture runs one or two virtual SO-101 arms using the same server and
 control APIs as hardware. Follow the [MuJoCo quickstart](../../docs/simulation.md)
-to start the server, launch MuJoCo, and try an example. The fixture's Python
-environment installs the published Python SDK.
+to start the server, launch MuJoCo, and try an example with the checkout SDK.
+The standalone fixture environment pins the published Python SDK for use with
+a server from the matching release.
 
 - [`profiles/`](profiles/) contains the single-arm and bimanual robot profiles.
 - [`scene.py`](scene.py) assembles the arm and table from the SO-101 model.

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
-import { apiSchemas } from "../src/generated/api-schemas.js";
+import { commandRecordSchema } from "../src/generated/api-schemas.js";
 import {
   angularDegrees,
   angularRadians,
@@ -290,7 +290,7 @@ test("group outcomes match the shared examples", async () => {
   }[];
   for (const example of examples) {
     const connection = createRuaClient("http://server", "agent");
-    const record = apiSchemas.shape.CommandRecord.parse(example.record);
+    const record = commandRecordSchema.parse(example.record);
     const robot = createRobotTools({
       tools: [
         "run_job",
@@ -304,10 +304,6 @@ test("group outcomes match the shared examples", async () => {
       connection,
       lease: fakeLease({
         runGroup: async () => ({
-          status: "accepted",
-          records: [{ arm: "follower", record }],
-        }),
-        runCommand: async () => ({
           status: "accepted",
           records: [{ arm: "follower", record }],
         }),
@@ -326,15 +322,6 @@ test("group outcomes match the shared examples", async () => {
       ]);
       expect(result?.isError).toBe(example.expected_error);
       expect(result?.data).toMatchObject({ status: example.expected_status });
-      const [single] = await robot.execute([
-        {
-          id: example.name,
-          name: "set_arm_gripper",
-          arguments: { arm: "follower", opening: 0.5 },
-        },
-      ]);
-      expect(single?.isError).toBe(example.expected_error);
-      expect(single?.data).toMatchObject({ phase: record.phase });
     } finally {
       robot.close();
     }

@@ -22,14 +22,14 @@ ASSET_CONTENTS = {
 
 
 def create_asset_source(repository: Path) -> tuple[Path, bytes]:
-    (repository / "robots").mkdir()
+    (repository / "robots/so101").mkdir(parents=True)
     archive_buffer = io.BytesIO()
     with ZipFile(archive_buffer, "w", compression=ZIP_DEFLATED) as archive:
         for name, content in ASSET_CONTENTS.items():
             archive.writestr(f"{ARCHIVE_STEM}/model/{name}", content)
         archive.writestr(f"{ARCHIVE_STEM}/unrelated/private.txt", b"not a robot asset")
     archive_content = archive_buffer.getvalue()
-    manifest = repository / "robots/so101-assets.toml"
+    manifest = repository / "robots/so101/assets.toml"
     manifest.write_text(
         'repository = "fixture/so101"\n'
         f'revision = "{REVISION}"\n'
@@ -50,16 +50,16 @@ def test_cached_commit_prepares_exact_assets_and_repairs_tampering_offline(
 ) -> None:
     create_asset_source(tmp_path)
     assets = prepare_robot_assets(tmp_path)
-    destination = tmp_path / "robots/so101"
+    destination = tmp_path / "robots/so101/model"
     assert {
         asset.relative_to(destination).as_posix(): asset.read_bytes()
         for asset in assets
     } == ASSET_CONTENTS
-    assert not (tmp_path / "robots/so101/private.txt").exists()
-    (tmp_path / "robots/so101/base.stl").write_bytes(b"unreviewed local edit")
+    assert not (tmp_path / "robots/so101/model/private.txt").exists()
+    (tmp_path / "robots/so101/model/base.stl").write_bytes(b"unreviewed local edit")
     prepare_robot_assets(tmp_path)
     assert (
-        tmp_path / "robots/so101/base.stl"
+        tmp_path / "robots/so101/model/base.stl"
     ).read_bytes() == b"fixture mesh geometry\n"
     for cached_archive in (tmp_path / ".cache/so101").iterdir():
         cached_archive.unlink()
@@ -73,7 +73,7 @@ def test_untrusted_download_does_not_replace_existing_geometry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     create_asset_source(tmp_path)
-    destination = tmp_path / "robots/so101"
+    destination = tmp_path / "robots/so101/model"
     destination.mkdir()
     (destination / "robot.urdf").write_bytes(b"previous geometry")
     for cached_archive in (tmp_path / ".cache/so101").iterdir():
@@ -93,7 +93,7 @@ def test_mismatched_asset_pin_rejects_the_entire_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manifest, archive = create_asset_source(tmp_path)
-    destination = tmp_path / "robots/so101"
+    destination = tmp_path / "robots/so101/model"
     destination.mkdir()
     (destination / "robot.urdf").write_bytes(b"previous geometry")
     manifest.write_text(
@@ -129,13 +129,13 @@ def test_asset_pin_cannot_write_outside_its_generated_directory(
     manifest.write_text(manifest.read_text() + f"'{filename}' = '{'0' * 64}'\n")
     with pytest.raises(ValueError, match="filename"):
         prepare_robot_assets(tmp_path)
-    assert not (tmp_path / "robots/so101").exists()
+    assert not (tmp_path / "robots/so101/model").exists()
     assert not (tmp_path / "robots/outside.stl").exists()
 
 
 def test_nested_mesh_symlink_cannot_redirect_asset_preparation(tmp_path: Path) -> None:
     create_asset_source(tmp_path)
-    destination = tmp_path / "robots/so101"
+    destination = tmp_path / "robots/so101/model"
     destination.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()

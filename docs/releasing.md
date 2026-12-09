@@ -4,7 +4,7 @@ A release ties the Python distribution and both SDKs to one version and one
 source commit. The Python wheels include the server, media companion,
 `hebbian-rua` CLI and the pinned SO-101 setup CLI. Linux ARM64 builds the setup
 CLI from its pinned source revision using Node.js, pnpm and Cargo. Update the
-version, revision and archive checksums in [the CLI manifest](../robots/so101-cli.toml)
+version, revision and archive checksums in [the CLI manifest](../robots/so101/cli.toml)
 when adopting a new SO-101 release.
 
 | Registry | Package | Purpose |
@@ -13,15 +13,16 @@ when adopting a new SO-101 release.
 | npm | `hebbian-rua` | TypeScript SDK |
 | crates.io | `hebbian-rua` | Rust SDK and CLI |
 | crates.io | `hebbian-rua-contracts` | Shared server wire types, installed automatically by Cargo |
+| GHCR | `ghcr.io/hebbian-robotics/rua-server` | Linux x86-64 server container |
+| GHCR | `ghcr.io/hebbian-robotics/rua-viewer` | Linux x86-64 example viewer container |
 
 ## Prepare and verify
 
-Choose a new version across all three registries. Update the release package
+Choose a new version for the wheel, SDKs, and container tags. Update the release package
 manifests, the contracts dependency version in `sdk/Cargo.toml`, and the
 lockfiles. Update documentation for changed behaviour in the same change.
-Run the version check with the planned tag, substituting the
-version you are preparing, for example
-`uv run --locked rua-dev check-release-versions --tag v0.1.8`. Regenerate and
+Run `uv run --locked rua-dev check-release-versions --tag "$release_tag"`
+with the planned tag. Regenerate and
 verify affected contracts with `uv run --locked rua-dev contracts --check` after
 committing the generated files.
 
@@ -71,10 +72,15 @@ Trusted Publishing, and
 
 Publish the GitHub release with the matching `v<version>` tag on the intended
 release commit on `main`. The GitHub release is visible before its checks complete. After the build and installation checks pass, the workflow
-publishes to all three registries using short-lived GitHub Actions credentials.
+publishes to PyPI, npm, and crates.io using short-lived GitHub Actions credentials.
 It uploads the contracts crate before the Rust SDK and publishes the tested npm
 tarball. Then it publishes the wheels to PyPI and attaches the packages and
-checksums to the GitHub release. Pushing a tag alone leaves the registries unchanged.
+checksums to the GitHub release. The container jobs run independently of
+package publication and push the server and viewer images to GHCR using the
+same release tag. See the
+[server container guide](../deploy/container/README.md) and
+[viewer container guide](../examples/typescript/viewer/README.md#run-with-docker).
+Pushing a tag alone leaves the registries unchanged.
 
 Registry writes happen independently. If a publish job fails, rerun it using
 the same release commit. The SDK job checks each registry and skips versions
@@ -82,13 +88,14 @@ that are already live.
 After publishing, install the exact release from each registry in a clean
 project and verify the SDK imports, server startup, and a simulator connection.
 
-Every example installs the published packages, so their pins can only move
-after publication. Once PyPI and npm serve the new version, the workflow opens a
-pull request that pins the Python and TypeScript examples to it and refreshes
-their lockfiles. Pull requests opened by the workflow token do not start
-checks, so close and reopen it to run them, then merge it after they pass. Keep release-age exemptions
-limited to the RUA SDK so the usual delay still applies to third-party
-dependencies.
+The [Publish workflow](../.github/workflows/publish.yml) opens a pull request
+to update the Python example pins and lockfiles after the wheel is available on
+PyPI. The Python validation lane checks that both example pins agree.
+The TypeScript examples use the checkout's [workspace SDK](../pnpm-workspace.yaml).
+Pull requests opened by the workflow token do not start
+checks, so close and reopen the pull request to run them, then merge it after
+they pass.
 
-After merging the pin update, point the [example checkout instructions](getting-started.md#check-out-the-examples)
-to that commit and update the quickstarts to use the same published version.
+The [hardware quickstart](getting-started.md#check-out-the-examples) derives the
+server package version from the viewer checkout tag. Verify that the new tag
+works with those instructions.

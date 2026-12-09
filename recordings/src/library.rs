@@ -1,20 +1,26 @@
-use crate::{Error, Recording, Recordings};
+use crate::{Error, Recording, RecordingArchive, Recordings};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
+type ArchiveUploadGuard = dyn Fn(&str) -> bool + Send + Sync;
+
 #[derive(Clone)]
 pub struct RecordingLibrary {
     pub(crate) directory: PathBuf,
+    pub(crate) archive: Option<RecordingArchive>,
     active_recording: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    archive_upload_pending: Arc<ArchiveUploadGuard>,
 }
 impl RecordingLibrary {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
+            archive: None,
             active_recording: Arc::new(|| None),
+            archive_upload_pending: Arc::new(|_| false),
         }
     }
     #[must_use]
@@ -23,6 +29,19 @@ impl RecordingLibrary {
         active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         self.active_recording = Arc::new(active_recording);
+        self
+    }
+    #[must_use]
+    pub fn with_archive_upload_guard(
+        mut self,
+        upload_pending: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.archive_upload_pending = Arc::new(upload_pending);
+        self
+    }
+    #[must_use]
+    pub fn with_archive(mut self, archive: Option<RecordingArchive>) -> Self {
+        self.archive = archive;
         self
     }
     pub(crate) fn active_recording(&self) -> Option<String> {
@@ -64,6 +83,9 @@ impl RecordingLibrary {
     pub fn delete_recording(&self, name: &str) -> Result<(), Error> {
         if self.active_recording().as_deref() == Some(name) {
             return Err(Error::RecordingInProgress);
+        }
+        if (self.archive_upload_pending)(name) {
+            return Err(Error::ArchiveUploadInProgress);
         }
         // INVARIANT: Resolve only the exact directory name returned by the listing.
         let recording = self.listed(name)?;

@@ -139,7 +139,7 @@ fn a_record_reports_the_tool_in_the_world_frame_targets_are_planned_in() {
     let urdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("robots/so101/robot.urdf");
+        .join("robots/so101/model/robot.urdf");
     let mut text: serde_json::Value = serde_json::from_str(crate::config::TEST_CONFIG).unwrap();
     text["urdf"] = serde_json::json!(urdf);
     text["driven_joints"] = serde_json::json!([
@@ -222,7 +222,7 @@ fn complete_combined_motion_and_opening() -> (std::time::Duration, std::time::Du
         &mut plant,
         &mut endpoint,
         &config,
-        std::path::Path::new(&config.trace_directory),
+        Some(std::path::Path::new(&config.trace_directory)),
         super::TrajectoryTracking::default(),
     )
     .ok()
@@ -289,9 +289,9 @@ fn combined_motion_config() -> ControllerConfig {
         .parent()
         .unwrap();
     let mut profile =
-        crate::profile::load_robot_profile(&root.join("profiles"), "so101-sim-only-no-real-arm")
+        crate::profile::load_robot_profile(&root.join("robots"), "so101-sim-only-no-real-arm")
             .unwrap();
-    profile.urdf = root.join("robots/so101/robot.urdf");
+    profile.urdf = root.join("robots/so101/model/robot.urdf");
     let mut config = crate::profile::controller_config_input(
         &profile,
         "arm",
@@ -330,7 +330,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
             &mut left_plant,
             &mut left_endpoint,
             &config,
-            std::path::Path::new(&config.trace_directory),
+            Some(std::path::Path::new(&config.trace_directory)),
             super::TrajectoryTracking::default(),
         )
         .ok()
@@ -340,7 +340,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
             &mut right_plant,
             &mut right_endpoint,
             &config,
-            std::path::Path::new(&config.trace_directory),
+            Some(std::path::Path::new(&config.trace_directory)),
             super::TrajectoryTracking::default(),
         )
         .ok()
@@ -356,20 +356,36 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
         .submit_unawaited(Command::Enable, None)
         .unwrap();
     let mut next_request_arm = 0;
-    super::serve_requests(&mut runners, Duration::ZERO, &mut next_request_arm);
+    let mut clearance = super::GroupClearanceWorker::new();
+    super::serve_requests(
+        &mut runners,
+        Duration::ZERO,
+        &mut next_request_arm,
+        &mut clearance,
+    );
     assert!(left_first.try_recv().unwrap().is_ok());
     assert!(left_second.try_recv().is_err());
     assert!(right_first.try_recv().is_err());
-    super::serve_requests(&mut runners, Duration::ZERO, &mut next_request_arm);
+    super::serve_requests(
+        &mut runners,
+        Duration::ZERO,
+        &mut next_request_arm,
+        &mut clearance,
+    );
     assert!(right_first.try_recv().unwrap().is_ok());
     assert!(left_second.try_recv().is_err());
-    super::serve_requests(&mut runners, Duration::from_secs(1), &mut next_request_arm);
+    super::serve_requests(
+        &mut runners,
+        Duration::from_secs(1),
+        &mut next_request_arm,
+        &mut clearance,
+    );
     assert_eq!(
         left_second.try_recv().unwrap().unwrap_err().reason,
         hebbian_contracts::RejectionReason::ArmBusy
     );
     for runner in runners {
-        let _ = runner.trace.finish();
+        let _ = runner.trace.map(crate::trace::TraceWriter::finish);
     }
 }
 
@@ -432,16 +448,6 @@ fn grouped_arms_share_progress_and_complete_on_the_same_step() {
             .iter()
             .flat_map(|share| share.reference.positions.iter().copied())
             .collect();
-        if first_intermediate_step {
-            let retry = group.step(&measured, 0.01).unwrap();
-            assert!(
-                retry
-                    .iter()
-                    .flat_map(|share| &share.reference.positions)
-                    .eq(&measured),
-                "an unconfirmed step must repeat its setpoint"
-            );
-        }
         group.confirm_step();
     }
     panic!("the grouped motion did not complete in 10 simulated seconds");

@@ -7,12 +7,18 @@ from pathlib import Path
 
 import pytest
 
-from hebbian_rua import HttpError
+from hebbian_rua import (
+    ExecutionTrace,
+    HistoryTool,
+    HttpError,
+    RobotToolCall,
+    RobotToolResult,
+)
 from hebbian_rua.client.contract.server_api import (
     ArmMode,
     CommandAccepted,
     DisableCommand,
-    HistoryQuery,
+    HistoryMatches,
     Job,
     JobJointsGoal,
     JobMove,
@@ -182,7 +188,18 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                 )
                 run = await execution.wait()
                 assert run.phase.state == "completed", run
-                saved = await client.inspect_execution_trace(run.id)
+                history = HistoryTool(client)
+
+                async def query_history(arguments: object) -> RobotToolResult:
+                    return await history.execute(
+                        RobotToolCall("lookup", history.spec.name, arguments)
+                    )
+
+                schema = history.spec.parameters_schema
+                assert "$defs" not in schema
+                trace = await query_history({"run_id": run.id})
+                assert not trace.is_error, trace.text
+                saved = ExecutionTrace.model_validate_json(trace.text)
                 assert saved.submission is not None
                 assert saved.submission.operator is not None
                 assert saved.submission.operator.holder is LeaseHolder.manual
@@ -194,11 +211,22 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                 )
                 assert {sample.name for sample in saved.recordings} == {name}
                 assert saved.run == run
-                matches = await client.search_history(
-                    HistoryQuery(text="inspection", operator=LeaseHolder.manual)
+                search = await query_history(
+                    {"search": {"text": "inspection", "operator": "manual"}}
                 )
+                assert not search.is_error, search.text
+                matches = HistoryMatches.model_validate_json(search.text)
                 assert [job.run_id for job in matches.jobs] == [run.id]
                 assert matches.jobs[0].demonstration_label == "recorded manual move"
+                for arguments in ({}, {"search": {}, "run_id": run.id}, {"run_id": ""}):
+                    invalid = await query_history(arguments)
+                    assert invalid.is_error
+                    assert not invalid.halt
+                    assert not invalid.interrupted
+                    assert "run_id" in invalid.text
+                missing = await query_history({"run_id": "missing-run"})
+                assert missing.is_error
+                assert "404" in missing.text
                 status = (await client.recording_status()).root
                 assert status.state == "recording"
                 assert status.name == name
@@ -234,6 +262,10 @@ def test_previous_holder_cannot_stop_recording_after_the_lease_is_taken(
                 assert status.state == "recording"
                 assert status.name == recording
                 await second_lease.stop_recording()
+                stopped = (await second.recording_status()).root
+                assert stopped.state != "recording"
+                assert stopped.state != "idle"
+                assert stopped.name == recording
 
     asyncio.run(asyncio.wait_for(handover(), timeout=30))
 

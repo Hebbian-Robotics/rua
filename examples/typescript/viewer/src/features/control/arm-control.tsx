@@ -68,6 +68,7 @@ export function ArmControl({
   runActive,
   manualSelected,
   onManualControlStarted,
+  onControlTaken,
   onStopFollowing,
   onPowerTransition,
   stopRehomeRef,
@@ -80,6 +81,7 @@ export function ArmControl({
   runActive: boolean;
   manualSelected: boolean;
   onManualControlStarted?: () => Promise<void>;
+  onControlTaken: () => void;
   onStopFollowing: () => void;
   onPowerTransition: (changing: boolean) => void;
   stopRehomeRef: React.RefObject<(() => void) | null>;
@@ -134,8 +136,10 @@ export function ArmControl({
     !runActive &&
     !["disabled", "reconnected", "disconnected"].includes(arm.mode);
 
-  async function acquireManualLease(): Promise<void> {
-    const outcome = await manualLease.acquire();
+  async function acquireManualLease(
+    mode: "acquire" | "take" = "acquire",
+  ): Promise<void> {
+    const outcome = await manualLease.acquire(mode);
     if (outcome.kind === "failed") throw new Error(outcome.message);
     if (outcome.kind === "refused")
       throw new Error(`${describeHolder(outcome.heldBy)} holds control.`);
@@ -238,15 +242,27 @@ export function ArmControl({
       onPowerTransition(false);
     }
   }
-  async function reconnectManual(): Promise<void> {
-    if (!canReconnectManual || busy || runActive) return;
+  async function startManualControl(mode: "acquire" | "take"): Promise<void> {
+    if (
+      busy ||
+      (mode === "take"
+        ? leaseView.kind !== "elsewhere"
+        : !canReconnectManual || runActive)
+    )
+      return;
     setPending(true);
     setMessage("");
     try {
-      await acquireManualLease();
+      await acquireManualLease(mode);
+      if (mode === "take") {
+        onControlTaken();
+        setMessage("You now hold manual control.");
+      }
       if (onManualControlStarted) await onManualControlStarted();
     } catch (error: unknown) {
-      setMessage(`Could not reconnect manual control: ${errorMessage(error)}`);
+      setMessage(
+        `Could not ${mode === "take" ? "take control" : "reconnect manual control"}: ${errorMessage(error)}`,
+      );
     } finally {
       setPending(false);
     }
@@ -345,15 +361,36 @@ export function ArmControl({
             place.
           </p>
         )}
-        {manualSelected && leaseView.kind === "elsewhere" && (
-          <p role="status">{describeHolder(leaseView.heldBy)} holds control.</p>
+        {leaseView.kind === "elsewhere" && (
+          <>
+            <p role="status">
+              {describeHolder(leaseView.heldBy)} holds control.
+            </p>
+            <ConfirmationDialog
+              trigger={
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-fit"
+                  disabled={busy}
+                >
+                  Take control
+                </Button>
+              }
+              title="Take manual control?"
+              description="This will interrupt the current controller and stop any active arm motion before handing control to you."
+              actionLabel="Take control"
+              actionDisabled={busy}
+              onConfirm={() => void startManualControl("take")}
+            />
+          </>
         )}
         {canReconnectManual && (
           <Button
             variant="outline"
             className="w-fit"
             disabled={busy || runActive}
-            onClick={() => void reconnectManual()}
+            onClick={() => void startManualControl("acquire")}
           >
             Reconnect manual control
           </Button>

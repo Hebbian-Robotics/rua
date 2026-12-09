@@ -99,10 +99,9 @@ def asset_path(directory: Path, filename: str) -> Path:
     path = directory
     for part in PurePosixPath(filename).parts:
         path = path / part
-        # CONSTRAINT: Nested symlinks must not redirect generated assets outside
-        # their intended directory.
+        # CONSTRAINT: A staged asset must stay within its intended directory.
         if path.is_symlink():
-            raise ValueError(f"Generated asset path must not contain a symlink: {path}")
+            raise ValueError(f"Robot asset path must not contain a symlink: {path}")
     return path
 
 
@@ -141,8 +140,18 @@ def download_archive(url: str, destination: Path) -> None:
 
 def prepare_robot_assets(repository: Path) -> tuple[Path, ...]:
     repository = repository.resolve()
-    source = RobotAssetSource.load(repository / "robots/so101-assets.toml")
-    destination = repository / "robots/so101"
+    return tuple(
+        asset
+        for manifest in sorted((repository / "robots").glob("*/assets.toml"))
+        for asset in prepare_robot_model(
+            manifest, repository / ".cache" / manifest.parent.name
+        )
+    )
+
+
+def prepare_robot_model(manifest: Path, cache: Path) -> tuple[Path, ...]:
+    source = RobotAssetSource.load(manifest)
+    destination = manifest.parent / "model"
     if destination.is_symlink():
         raise ValueError(
             f"Generated asset directory must not be a symlink: {destination}"
@@ -150,7 +159,6 @@ def prepare_robot_assets(repository: Path) -> tuple[Path, ...]:
     if source.matches(destination):
         # WHY: A complete pinned checkout does not need network access.
         return tuple(destination / filename for filename in sorted(source.files))
-    cache = repository / ".cache/so101"
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / f"{source.archive_stem}.zip"
     with tempfile.TemporaryDirectory(prefix="prepare-", dir=cache) as temporary:

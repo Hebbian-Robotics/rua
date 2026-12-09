@@ -722,7 +722,8 @@ async def run_task(
                 "describes the remaining error, which does not identify the cause on its "
                 "own. Use the outcome and observations to decide whether to revise the "
                 "target or finish. Use task_progress to keep the task plan and the run's "
-                "notes; it may accompany robot tools in the same turn. "
+                "notes; it may accompany robot tools in the same turn. Call it with no "
+                "fields to read both back if earlier turns were summarized away. "
                 "Call finish alone to report the task outcome. "
                 "Robot context: " + json.dumps(await robot.context())
             )
@@ -802,9 +803,6 @@ async def main(
     server: Annotated[
         str | None, Parameter(help="RUA server URL. Overrides HEBBIAN_RUA_SERVER_URL.")
     ] = None,
-    media_server: Annotated[
-        str | None, Parameter(help="Media URL. Overrides HEBBIAN_MEDIA_SERVER.")
-    ] = None,
 ) -> int | None:
     print(
         "Example agent. This script runs a simple agent loop. Extend the example "
@@ -839,7 +837,6 @@ async def main(
             print(f"Trace ID: {span_context.trace_id:032x}", file=sys.stderr)
         async with RuaClient(
             server,
-            media_server=media_server,
             bearer_token=os.environ.get("HEBBIAN_RUA_BEARER_TOKEN"),
         ) as client:
             try:

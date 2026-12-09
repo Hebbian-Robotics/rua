@@ -40,6 +40,9 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
+    /// Discover and publish cameras on this machine.
+    #[command(subcommand)]
+    Camera(CameraCommand),
     /// Configure and calibrate an SO-101.
     #[command(disable_help_flag = true)]
     So101 {
@@ -77,12 +80,12 @@ pub(crate) enum Command {
             default_value = "http://127.0.0.1:8792"
         )]
         server: reqwest::Url,
-        /// Direct camera service address. Defaults to the RUA server URL.
-        #[arg(long, env = "HEBBIAN_MEDIA_SERVER")]
-        media_server: Option<reqwest::Url>,
         /// Camera whose latest frame must be available.
         #[arg(long)]
         camera: Option<String>,
+        /// Fail unless the server's `LiveKit` room has a published video track.
+        #[arg(long)]
+        require_livekit_video: bool,
     },
     /// List local video capture devices and their selectors for serve --camera.
     CameraDevices {
@@ -141,8 +144,8 @@ pub(crate) enum Command {
         selection: SelectionArguments,
         #[arg(long)]
         arm: String,
-        /// Defaults to `$HEBBIAN_PROFILE_DIRECTORY`, else installed or checkout
-        /// profiles above the server binary or the working directory.
+        /// Defaults to `$HEBBIAN_PROFILE_DIRECTORY`, else the installed or checkout
+        /// robot catalog above the server binary or the working directory.
         #[arg(long)]
         profile_directory: Option<PathBuf>,
         /// Use the URDF's joint limits, as in simulation.
@@ -183,7 +186,7 @@ pub(crate) struct WebArguments {
     /// Default: beside this executable, else on `PATH`, else `target/debug`.
     #[arg(long, env = "HEBBIAN_MEDIA")]
     media_executable: Option<PathBuf>,
-    /// Serve camera snapshots only on the media companion's address.
+    /// Disable camera listings and live snapshots on the robot HTTP server.
     #[arg(long)]
     disable_camera_forwarding: bool,
     /// The `LiveKit` room every camera publishes to; a new one each start by default.
@@ -200,18 +203,16 @@ pub(crate) struct WebArguments {
 
 impl WebArguments {
     pub(crate) fn settings(self) -> hebbian_rua_server::web::WebSettings {
-        use hebbian_rua_server::web::{CameraForwarding, WebSettings};
+        use hebbian_rua_server::web::WebSettings;
 
         WebSettings {
             local_cameras_only: self.local_cameras_only,
+            camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
             recordings_directory: self.recordings_directory,
+            recording_archive: None,
             enable_recording: !self.local_cameras_only && !self.no_recording,
             media_address: None,
-            camera_forwarding: if self.disable_camera_forwarding {
-                CameraForwarding::DirectOnly
-            } else {
-                CameraForwarding::Enabled
-            },
+            disable_camera_forwarding: self.disable_camera_forwarding,
             media_executable: crate::media::find_media(self.media_executable),
             room: self.room,
             phone_page_url: self.phone_page_url,
@@ -255,4 +256,22 @@ pub(crate) struct ControllerArguments {
     #[arg(long)]
     /// Open each configured hardware backend instead of the no-physics stand-in.
     pub(crate) hardware: bool,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CameraCommand {
+    /// List local camera devices and their identifiers.
+    Devices,
+    /// Publish a local camera to a RUA arm with scoped credentials.
+    #[command(disable_help_flag = true)]
+    Publish {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
+    /// Publish a local camera with the `LiveKit` Cameras CLI.
+    #[command(disable_help_flag = true)]
+    Livekit {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
 }

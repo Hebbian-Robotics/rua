@@ -9,8 +9,6 @@ use serde::{Deserialize, Serialize};
 use tonic::transport::{ClientTlsConfig, Endpoint};
 use uuid::Uuid;
 
-use crate::{commands::ControllerArguments, run};
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RememberedController {
@@ -18,62 +16,26 @@ struct RememberedController {
     credential: Uuid,
 }
 
+#[derive(Clone)]
 pub(crate) struct ControllerTarget {
     pub endpoint: Endpoint,
     pub credential: String,
     pub instance: ControllerInstanceId,
-    pub configuration_id: Option<Uuid>,
 }
 
-pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<()> {
-    let ControllerArguments {
-        arms,
-        server_endpoint,
-        pair,
-        connection_file,
-        server_pid,
-        instance,
-        socket_directory,
-        plant_lag_seconds,
-        hardware,
-        managed_child,
-    } = arguments;
-    let connection_file = if pair || server_endpoint.is_none() {
-        Some(connection_file.map_or_else(default_connection_file, Ok)?)
-    } else {
-        connection_file
-    };
-    if let Some(path) = connection_file
-        .as_deref()
-        .filter(|_| !managed_child && (pair || server_endpoint.is_none()))
-    {
-        ensure!(
-            arms.is_empty() && server_pid.is_none() && instance.is_none(),
-            "A saved connection uses the server's arm assignment"
-        );
-        let _connection_lock = lock_connection(path)?;
-        if pair {
-            let address = server_endpoint.context("Pairing needs a controller endpoint")?;
-            pair_controller(address, path)?;
-        }
-        return run::supervise_enrolled(
+pub(crate) fn claim_saved_connection(
+    path: &Path,
+    pair: bool,
+    address: Option<String>,
+) -> anyhow::Result<std::fs::File> {
+    let connection_lock = lock_connection(path)?;
+    if pair {
+        pair_controller(
+            address.context("Pairing needs a controller endpoint")?,
             path,
-            socket_directory.as_deref(),
-            plant_lag_seconds,
-            hardware,
-        );
+        )?;
     }
-    let target = ControllerTarget::load(server_endpoint, instance, connection_file)?;
-    let result = run::run_configured(
-        &arms,
-        target,
-        server_pid,
-        socket_directory,
-        plant_lag_seconds,
-        hardware,
-        managed_child,
-    );
-    run::retry_connection(result, managed_child)
+    Ok(connection_lock)
 }
 
 impl ControllerTarget {
@@ -117,7 +79,6 @@ impl ControllerTarget {
             endpoint,
             credential,
             instance: ControllerInstanceId(*instance.unwrap_or_else(Uuid::new_v4).as_bytes()),
-            configuration_id: None,
         })
     }
 }
@@ -131,7 +92,7 @@ fn https_endpoint(address: &str) -> anyhow::Result<Endpoint> {
     Ok(endpoint.tls_config(ClientTlsConfig::new().with_native_roots())?)
 }
 
-fn default_connection_file() -> anyhow::Result<PathBuf> {
+pub(crate) fn default_connection_file() -> anyhow::Result<PathBuf> {
     let directory = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)

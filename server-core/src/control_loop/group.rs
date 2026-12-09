@@ -1,6 +1,4 @@
-use super::activity::{
-    ActiveGroupMember, Activity, GroupReference, GroupWriteAttempt, MotionStatus,
-};
+use super::activity::{ActiveGroupMember, Activity, GroupReference, MotionStatus};
 use super::runner::{GroupWrite, PendingCycle, Runner};
 use crate::arm::{GroupMembership, Now};
 use crate::config::ControllerConfig;
@@ -47,7 +45,7 @@ pub(super) struct ActiveGroup {
     joint_counts: Vec<usize>,
     supervisor: MotionSupervisor,
     checkpoints_sent: usize,
-    step_pending: bool,
+    awaiting_write_confirmation: bool,
     shares: Vec<GroupReference>,
 }
 
@@ -118,11 +116,10 @@ impl ActiveGroup {
             joint_counts: configs.iter().map(|config| config.joint_count).collect(),
             supervisor,
             checkpoints_sent: 0,
-            step_pending: false,
+            awaiting_write_confirmation: false,
             shares: configs
                 .iter()
                 .map(|config| GroupReference {
-                    attempt: GroupWriteAttempt::First,
                     reference: Reference::at_rest(&config.lower_limits, None),
                     checkpoints: Vec::new(),
                     segment: None,
@@ -138,16 +135,8 @@ impl ActiveGroup {
         measured: &[f64],
         interval: f64,
     ) -> Result<&[GroupReference], Trip> {
-        // INVARIANT: A partial batch keeps its setpoint and checkpoints until all members
-        // confirm that same step in one cycle.
-        if self.step_pending {
-            for share in &mut self.shares {
-                share.attempt = GroupWriteAttempt::Retry;
-            }
-            return Ok(&self.shares);
-        }
         self.supervisor.advance(measured, interval)?;
-        self.step_pending = true;
+        self.awaiting_write_confirmation = true;
         let checkpoints = self.supervisor.new_checkpoints(self.checkpoints_sent);
         let segment = self.supervisor.segment_label().map(|_| GROUP_SEGMENT_LABEL);
         let status = MotionStatus::of(&self.supervisor);
@@ -167,7 +156,6 @@ impl ActiveGroup {
                     destination_position: checkpoint.destination_position,
                     destination_quaternion: checkpoint.destination_quaternion,
                 }));
-            share.attempt = GroupWriteAttempt::First;
             share.segment = segment;
             share.status = status;
             share.final_pose.clear();
@@ -180,7 +168,6 @@ impl ActiveGroup {
 
     pub(super) fn confirm_step(&mut self) {
         self.checkpoints_sent += self.supervisor.new_checkpoints(self.checkpoints_sent).len();
-        self.step_pending = false;
     }
 
     pub(super) fn member_reference(&self, index: usize) -> &GroupReference {
@@ -263,9 +250,20 @@ impl ActiveGroup {
         runners: &mut [Runner<'_, P>],
         writes: &mut [Option<GroupWrite>],
     ) {
+        if !std::mem::take(&mut self.awaiting_write_confirmation) {
+            return;
+        }
         let confirmed = self.members.iter().all(|index| writes[*index].is_some());
         if confirmed {
             self.confirm_step();
+        } else {
+            let failure = self.ended_member_failure(runners);
+            let detail = failure
+                .as_deref()
+                .unwrap_or("A synchronized setpoint write was not confirmed");
+            for &index in &self.members {
+                runners[index].state.request_group_stop(detail);
+            }
         }
         for &index in &self.members {
             if let Some(write) = writes[index].take() {
@@ -274,28 +272,32 @@ impl ActiveGroup {
         }
     }
 
+    fn is_following<P: Plant>(&self, runner: &Runner<'_, P>) -> bool {
+        runner
+            .group_member()
+            .is_some_and(|member| member.group.id == self.id)
+    }
+
+    fn ended_member_failure<P: Plant>(&self, runners: &[Runner<'_, P>]) -> Option<String> {
+        self.members
+            .iter()
+            .map(|index| &runners[*index])
+            .filter(|runner| !self.is_following(runner))
+            .find_map(|runner| runner.last_group_failure(&self.id))
+    }
+
     // ROBOT-SAFETY: Stop the remaining arms if a member fails and retire the group once no arms follow it.
     fn settle<P: Plant>(&self, runners: &mut [Runner<'_, P>]) -> bool {
-        let is_following = |runner: &Runner<'_, P>| {
-            runner
-                .group_member()
-                .is_some_and(|member| member.group.id == self.id)
-        };
         if !self
             .members
             .iter()
-            .any(|index| is_following(&runners[*index]))
+            .any(|index| self.is_following(&runners[*index]))
         {
             return false;
         }
-        let ended_badly = self
-            .members
-            .iter()
-            .filter(|index| !is_following(&runners[**index]))
-            .find_map(|index| runners[*index].last_group_failure(&self.id));
-        if let Some(detail) = ended_badly {
+        if let Some(detail) = self.ended_member_failure(runners) {
             for index in &self.members {
-                if is_following(&runners[*index]) {
+                if self.is_following(&runners[*index]) {
                     runners[*index].state.request_group_stop(&detail);
                 }
             }

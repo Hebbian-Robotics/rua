@@ -1,6 +1,8 @@
 mod continuous;
 
-pub(crate) use continuous::{ContinuousPath, StopRequiredWaypoints};
+pub(crate) use continuous::ContinuousPath;
+#[cfg(feature = "host")]
+pub(crate) use continuous::StopRequiredWaypoints;
 
 use anyhow::{Context, bail, ensure};
 use rsruckig::prelude::{

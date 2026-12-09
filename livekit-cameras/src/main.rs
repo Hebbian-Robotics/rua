@@ -2,7 +2,6 @@ mod camera_lifecycle;
 mod camera_worker;
 mod config;
 mod snapshots;
-mod usb_camera;
 
 use livekit_cameras::error;
 
@@ -19,6 +18,11 @@ struct MediaArguments {
 enum MediaCommand {
     /// List local video capture devices.
     CameraDevices,
+    #[command(disable_help_flag = true)]
+    Livekit {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
     #[command(hide = true)]
     ProbeLivekit,
     Record(livekit_cameras::recorder::Arguments),
@@ -30,7 +34,7 @@ use error::PublisherError;
 use hebbian_contracts::{RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingWarning};
 use livekit_camera_publisher::capture;
 use server_access::Credentials;
-use std::{io, process::ExitCode, sync::Arc};
+use std::{ffi::OsString, io, process::ExitCode, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
@@ -106,6 +110,14 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
+    // WHY: LiveKit signaling needs an explicit default when both TLS providers are enabled.
+    if rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .is_err()
+    {
+        tracing::error!("A rustls crypto provider is already installed");
+        return ExitCode::FAILURE;
+    }
     let result = if std::env::args_os()
         .nth(1)
         .is_some_and(|argument| argument == "__capture")
@@ -135,6 +147,11 @@ fn run_with_runtime() -> Result<ExitCode, PublisherError> {
 async fn run() -> Result<ExitCode, PublisherError> {
     match MediaArguments::parse().command {
         MediaCommand::CameraDevices => list_camera_devices()?,
+        MediaCommand::Livekit { arguments } => {
+            let publisher_arguments =
+                std::iter::once(OsString::from("rua camera livekit")).chain(arguments);
+            livekit_camera_publisher::cli::run_process_from(publisher_arguments).await?;
+        }
         MediaCommand::ProbeLivekit => probe_livekit().await?,
         MediaCommand::Serve(arguments) => serve(arguments).await?,
         MediaCommand::Record(arguments) => {

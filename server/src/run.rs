@@ -24,9 +24,13 @@ use hebbian_rua_server::controller_supervisor;
 use hebbian_rua_server::run_telemetry::{self, LiveRunStore};
 use hebbian_rua_server::web::{self, WebSettings};
 use signal_hook::consts::{SIGINT, SIGTERM};
+use uuid::Uuid;
 
+use crate::commands::ControllerArguments;
 use crate::controller_backend::{ControllerPlant, backend_for};
-use crate::controller_connection::ControllerTarget;
+use crate::controller_connection::{
+    ControllerTarget, claim_saved_connection, default_connection_file,
+};
 use crate::controller_setup::load_config;
 use crate::timing::print_timing;
 
@@ -196,7 +200,7 @@ fn validate_arms(arms: &[ConfiguredArm]) -> anyhow::Result<()> {
 
 pub(crate) enum ControllerDeployment {
     Local(PlantSelection),
-    Remote(controller_supervisor::RemoteControllerListener),
+    Remote(Box<controller_supervisor::RemoteControllerListener>),
 }
 
 impl ControllerDeployment {
@@ -227,7 +231,7 @@ impl ControllerDeployment {
             )),
             Self::Remote(configuration) => controller_supervisor::start_remote(
                 group,
-                configuration,
+                *configuration,
                 arms,
                 session,
                 links,
@@ -246,6 +250,7 @@ pub(crate) struct ControllerGroup {
 
 fn start_controller_groups(
     groups: Vec<ControllerGroup>,
+    archive: Option<&recordings::RecordingArchive>,
     shutdown: &Arc<AtomicBool>,
 ) -> anyhow::Result<ControllerGroups> {
     let lease = Arc::new(Lease::for_controller_groups(
@@ -258,11 +263,25 @@ fn start_controller_groups(
         links: BTreeMap::new(),
         shutdown: Arc::clone(shutdown),
     };
-    for group in groups {
+    for mut group in groups {
         let name: Arc<str> = Arc::from(group.name.as_str());
         let mut links = BTreeMap::new();
         let mut handoffs = BTreeMap::new();
         let mut assignments = Vec::new();
+        if let ControllerDeployment::Remote(configuration) = &mut group.deployment {
+            configuration.trace_archive = archive.map(recordings::RecordingArchive::traces);
+            configuration.trace_directories = group
+                .arms
+                .iter()
+                .map(|arm| {
+                    let name = arm.name.as_str();
+                    (
+                        name.to_owned(),
+                        arm.config.arm_trace_directory(name, group.arms.len()),
+                    )
+                })
+                .collect();
+        }
         for arm in group.arms {
             let arm_name = arm.name.as_str().to_owned();
             let (link, handoff) =
@@ -333,8 +352,32 @@ struct RunningApi {
     media: crate::media::MediaPlan,
 }
 
+fn configured_recording_archive(
+    group: Option<&str>,
+) -> anyhow::Result<Option<recordings::RecordingArchive>> {
+    let Some(account) = std::env::var_os("RUA_RECORDING_AZURE_ACCOUNT") else {
+        return Ok(None);
+    };
+    let account = account
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Invalid Azure storage account"))?;
+    let container = std::env::var("RUA_RECORDING_AZURE_CONTAINER")
+        .context("Set RUA_RECORDING_AZURE_CONTAINER to archive recordings")?;
+    let namespace = std::env::var("RUA_RECORDING_NAMESPACE")
+        .context("Set RUA_RECORDING_NAMESPACE to archive recordings")?;
+    let namespace = group.map_or_else(
+        || format!("{namespace}/root"),
+        |group| format!("{namespace}/groups/{group}"),
+    );
+    Ok(Some(recordings::RecordingArchive::azure(
+        &account, &container, &namespace,
+    )?))
+}
+
 impl RunningApi {
-    fn start(deployment: ApiDeployment, shutdown: &Arc<AtomicBool>) -> anyhow::Result<Self> {
+    fn start(mut deployment: ApiDeployment, shutdown: &Arc<AtomicBool>) -> anyhow::Result<Self> {
+        deployment.web.recording_archive =
+            configured_recording_archive(deployment.group_scope.as_deref())?;
         let trace_directories = deployment
             .groups
             .iter()
@@ -352,7 +395,11 @@ impl RunningApi {
             trace_directories: server_api::trace_directories(
                 trace_directories.iter().map(PathBuf::as_path),
             ),
-            controllers: start_controller_groups(deployment.groups, shutdown)?,
+            controllers: start_controller_groups(
+                deployment.groups,
+                deployment.web.recording_archive.as_ref(),
+                shutdown,
+            )?,
             web: deployment.web,
             media: deployment.media,
         })
@@ -379,6 +426,9 @@ impl RunningApi {
             live_run.clone(),
             Arc::clone(&self.controllers.shutdown),
         );
+        if let Some(archive) = &self.web.recording_archive {
+            scope.attach_trace_archive(archive.traces());
+        }
         let availability: Vec<_> = self
             .controllers
             .supervisors
@@ -393,10 +443,33 @@ impl RunningApi {
             move || availability.iter().all(|available| available()),
         );
         let recording = mounted.recording.clone();
-        scope.attach_job_history(
-            &self.web.recordings_directory.join("history.sqlite3"),
-            move || recording.active_recording(),
-        )?;
+        let active_recording = move || recording.active_recording();
+        if let Some(database_url) = std::env::var_os("RUA_HISTORY_DATABASE_URL") {
+            let database_url = database_url
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("Invalid Postgres history connection settings"))?;
+            let namespace = std::env::var("RUA_HISTORY_NAMESPACE")
+                .context("Set RUA_HISTORY_NAMESPACE for Postgres history")?;
+            ensure!(
+                !namespace.is_empty()
+                    && namespace
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+                "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
+            );
+            let group = self.prefix.as_deref().unwrap_or("/");
+            let _runtime = runtime.enter();
+            scope.attach_postgres_job_history(
+                &database_url,
+                Arc::from(format!("{namespace}{group}")),
+                active_recording,
+            )?;
+        } else {
+            scope.attach_job_history(
+                &self.web.recordings_directory.join("history.sqlite3"),
+                active_recording,
+            )?;
+        }
         for supervisor in self.controllers.supervisors.values() {
             supervisor.attach_recording(mounted.recording.clone());
         }
@@ -476,7 +549,54 @@ pub(crate) fn run_supervised(
     Ok(())
 }
 
-pub(crate) fn supervise_enrolled(
+pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<()> {
+    let ControllerArguments {
+        arms,
+        server_endpoint,
+        pair,
+        connection_file,
+        server_pid,
+        instance,
+        socket_directory,
+        plant_lag_seconds,
+        hardware,
+        managed_child,
+    } = arguments;
+    let connection_file = if pair || server_endpoint.is_none() {
+        Some(connection_file.map_or_else(default_connection_file, Ok)?)
+    } else {
+        connection_file
+    };
+    if let Some(path) = connection_file
+        .as_deref()
+        .filter(|_| !managed_child && (pair || server_endpoint.is_none()))
+    {
+        ensure!(
+            arms.is_empty() && server_pid.is_none() && instance.is_none(),
+            "A saved connection uses the server's arm assignment"
+        );
+        let _connection_lock = claim_saved_connection(path, pair, server_endpoint)?;
+        return supervise_enrolled(
+            path,
+            socket_directory.as_deref(),
+            plant_lag_seconds,
+            hardware,
+        );
+    }
+    let target = ControllerTarget::load(server_endpoint, instance, connection_file)?;
+    let result = run_configured(
+        &arms,
+        &target,
+        server_pid,
+        socket_directory,
+        plant_lag_seconds,
+        hardware,
+        managed_child,
+    );
+    retry_connection(result, managed_child)
+}
+
+fn supervise_enrolled(
     connection_file: &Path,
     socket_directory: Option<&Path>,
     plant_lag_seconds: f64,
@@ -516,7 +636,7 @@ fn is_retryable_startup_failure(error: &anyhow::Error) -> bool {
         })
 }
 
-pub(crate) fn retry_connection(result: anyhow::Result<()>, managed: bool) -> anyhow::Result<()> {
+fn retry_connection(result: anyhow::Result<()>, managed: bool) -> anyhow::Result<()> {
     if let Err(error) = &result
         && managed
         && is_retryable_startup_failure(error)
@@ -531,6 +651,7 @@ fn run_connected(
     setups: &mut [ControllerArm],
     links: &[Link],
     target: &ControllerTarget,
+    configuration_id: Uuid,
     managed: bool,
     shutdown_requested: &Arc<AtomicBool>,
 ) -> anyhow::Result<Vec<(String, Report)>> {
@@ -549,7 +670,7 @@ fn run_connected(
         &target.credential,
         instance,
         arms.keys().cloned().collect(),
-        target.configuration_id,
+        configuration_id,
     ))?;
     let stop_socket = socket.duplicate()?;
     let shutting_down = Arc::new(AtomicBool::new(false));
@@ -575,16 +696,57 @@ fn run_connected(
             });
         }
     });
+    let mut trace_directories = Vec::new();
+    let trace_shipping = if target.endpoint.uri().scheme_str() == Some("https") {
+        let arm_count = setups.len();
+        for setup in &mut *setups {
+            let directory = crate::controller_trace_shipping::spool(
+                target,
+                Path::new(&setup.config.trace_directory),
+                &setup.name,
+            );
+            setup
+                .config
+                .set_trace_directory(directory.to_string_lossy().into_owned());
+            trace_directories.push((
+                setup.name.clone(),
+                setup.config.arm_trace_directory(&setup.name, arm_count),
+            ));
+        }
+        Some(
+            runtime.spawn(crate::controller_trace_shipping::keep_shipping(
+                target.clone(),
+                trace_directories.clone(),
+            )),
+        )
+    } else {
+        None
+    };
     let reports = run_arms(setups, None, shutdown_requested);
     shutting_down.store(true, Ordering::Release);
     let _ = stop_socket.close();
     let _ = service.join();
+    if let Some(trace_shipping) = trace_shipping {
+        trace_shipping.abort();
+        runtime.block_on(async {
+            let _ = trace_shipping.await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                hebbian_rua_server::controller_grpc::ship_controller_traces(
+                    &target.endpoint,
+                    &target.credential,
+                    &trace_directories,
+                ),
+            )
+            .await;
+        });
+    }
     Ok(reports)
 }
 
-pub(crate) fn run_configured(
+fn run_configured(
     arm_arguments: &[(String, PathBuf)],
-    mut target: ControllerTarget,
+    target: &ControllerTarget,
     server_pid: Option<u32>,
     socket_directory: Option<PathBuf>,
     plant_lag_seconds: f64,
@@ -613,7 +775,10 @@ pub(crate) fn run_configured(
     } else {
         None
     };
-    target.configuration_id = downloaded.as_ref().map(|bundle| bundle.id);
+    let configuration_id = match &downloaded {
+        Some(bundle) => bundle.id,
+        None => hebbian_rua_server::controller_bootstrap::local_configuration_id(arm_arguments)?,
+    };
     let arms = load_arms(
         downloaded
             .as_ref()
@@ -662,7 +827,14 @@ pub(crate) fn run_configured(
             .iter()
             .map(|setup| (setup.name.as_str(), setup.plant().pacing())),
     )?;
-    let reports = run_connected(&mut setups, &links, &target, managed, &shutdown_requested)?;
+    let reports = run_connected(
+        &mut setups,
+        &links,
+        target,
+        configuration_id,
+        managed,
+        &shutdown_requested,
+    )?;
     for ((setup, link), (name, report)) in setups.into_iter().zip(links).zip(&reports) {
         print_timing(name, report, setup.plant().bus_timing());
         link.close();

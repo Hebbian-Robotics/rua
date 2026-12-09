@@ -811,7 +811,7 @@ fn finish_step(
 }
 
 pub(super) struct JobStart {
-    pub id: String,
+    pub operation_id: super::submissions::OperationId,
     pub token: String,
     pub cancellation: watch::Sender<bool>,
     pub artifact: Arc<RetainedJobArtifact>,
@@ -834,7 +834,7 @@ pub(super) fn run_compiled_job(
     start: JobStart,
 ) -> Result<StartedJob, ExecutionRefusal> {
     let JobStart {
-        id,
+        operation_id,
         token,
         cancellation,
         artifact,
@@ -844,6 +844,7 @@ pub(super) fn run_compiled_job(
         history,
         trace_context,
     } = start;
+    let id = operation_id.canonical_string();
     let first_step = if let Some(continuation) = &continuation {
         let prior = executions
             .lookup(&continuation.prior_job_run_id)

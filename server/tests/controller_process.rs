@@ -6,6 +6,9 @@
     reason = "This integration-test target may abort on failed setup or unexpected outcomes."
 )]
 
+#[path = "controller_process/tls.rs"]
+mod tls;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -42,7 +45,7 @@ fn write_simulated_config(root: &Path, directory: &Path) -> PathBuf {
             "--urdf-limits",
             "--profile-directory",
         ])
-        .arg(root.join("profiles"))
+        .arg(root.join("robots"))
         .output()
         .unwrap();
     assert!(
@@ -108,7 +111,7 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
     server
         .send_message(
             instance,
-            ControllerMessage::Request {
+            &ControllerMessage::Request {
                 request_id: ControllerRequestId(0),
                 arm: "arm".into(),
                 request: ControllerRequest::Submit {
@@ -622,10 +625,15 @@ fn launch_server(
     directory: &Path,
     server_config: &Path,
 ) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
-    let server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
+    Ok(server_command(root, directory, server_config).spawn()?)
+}
+
+fn server_command(root: &Path, directory: &Path, server_config: &Path) -> tokio::process::Command {
+    let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
+    server
         .current_dir(root)
         .args(["serve", "--profile-directory"])
-        .arg(root.join("profiles"))
+        .arg(root.join("robots"))
         .arg("--config")
         .arg(server_config)
         .arg("--work-directory")
@@ -644,9 +652,8 @@ fn launch_server(
             "1",
         ])
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    Ok(server)
+        .kill_on_drop(true);
+    server
 }
 
 async fn run_grouped_test_simulator(
@@ -721,7 +728,16 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
         let _output = tokio::spawn(async move {
             while output.next_line().await.is_ok_and(|line| line.is_some()) {}
         });
-        let client = RuaClient::connect(&address).await?;
+        // WHY: The HTTP listener binds before the first event snapshot is available.
+        let client = loop {
+            match RuaClient::connect(&address).await {
+                Ok(client) => break client,
+                Err(hebbian_rua::Error::Connection(_)) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         let initial = loop {
             let state = client.get_state().await?;
             if let Some(arm) = state

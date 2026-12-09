@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -79,9 +80,12 @@ def test_enable_move_and_stop_round_trip(server_binary: Path) -> None:
 
 def test_an_unreachable_server_fails_on_the_first_call() -> None:
     async def exercise() -> None:
-        async with RuaClient("http://127.0.0.1:9") as client:
-            with pytest.raises(ConnectionError, match=r"127\.0\.0\.1:9"):
-                await client.state()
+        with socket.socket() as unavailable_listener:
+            unavailable_listener.bind(("127.0.0.1", 0))
+            port = unavailable_listener.getsockname()[1]
+            async with RuaClient(f"http://127.0.0.1:{port}") as client:
+                with pytest.raises(ConnectionError, match=rf"127\.0\.0\.1:{port}\b"):
+                    await client.state()
 
     asyncio.run(exercise())
 
@@ -106,6 +110,7 @@ def test_a_command_result_reports_how_its_record_or_refusal_ended() -> None:
         checkpoints=[],
         command=RecordedControl(action=ControlAction.enable),
         phase=PendingCommand(),
+        trace_context=None,
     )
     assert CommandResult(unfinished).outcome is ResultOutcome.UNFINISHED
     refused = CommandRefused(
@@ -123,8 +128,12 @@ def test_a_command_result_reports_how_its_record_or_refusal_ended() -> None:
             update={
                 "phase": FinishedCommand(
                     completion=CommandCompletion(
-                        finished_unix_nano="1000000000", outcome=outcome
+                        finished_unix_nano="1000000000",
+                        outcome=outcome,
+                        detail=None,
+                        gripper=None,
                     ),
+                    achieved=None,
                 )
             }
         )
@@ -150,13 +159,25 @@ def test_command_result_reports_plan_limits_independently_of_completion() -> Non
         label="move_to_pose",
         accepted_unix_nano="0",
         checkpoints=[],
-        command=RecordedMove(destination_joints=[0.2], joint_speed=1.0),
+        command=RecordedMove(
+            destination_joints=[0.2],
+            destination_position=None,
+            destination_quaternion=None,
+            joint_speed=1.0,
+            group_id=None,
+            path_limited=None,
+            pose_limited=None,
+        ),
         phase=FinishedCommand(
             completion=CommandCompletion(
                 finished_unix_nano="1000000000",
                 outcome=KnownCommandOutcome.completed,
-            )
+                detail=None,
+                gripper=None,
+            ),
+            achieved=None,
         ),
+        trace_context=None,
     )
     assert not CommandResult(completed).was_limited
     limits = [
@@ -224,7 +245,7 @@ def test_a_camera_without_a_frame_names_the_cameras_the_media_service_lists(
 ) -> None:
     async def exercise() -> None:
         # WHY: One stub plays both the server (media status) and the media service.
-        async with RuaClient(media_url, media_server=media_url) as client:
+        async with RuaClient(media_url) as client:
             with pytest.raises(CameraUnavailable) as failure:
                 await client.camera_jpeg("wrist")
             assert failure.value.name == "wrist"

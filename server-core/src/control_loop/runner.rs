@@ -2,8 +2,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::activity::{
-    Activity, GroupReference, GroupWriteAttempt, Loop, MotionEffects, MotionOutput, MotionPlan,
-    PolicyRequest, PolicySession, ShutdownReturn, initialize_loop, policy_failure,
+    Activity, GroupReference, Loop, MotionEffects, MotionOutput, MotionPlan, PolicyRequest,
+    PolicySession, ShutdownReturn, initialize_loop, policy_failure,
 };
 use super::cycle::{CycleOutputs, GripperEffect};
 use super::recovery::{RecoveryHold, assess_recovery_hold, recovery_positions};
@@ -21,6 +21,7 @@ use power::StartupHold;
 #[path = "power.rs"]
 mod power;
 #[cfg(test)]
+#[cfg(feature = "host")]
 #[path = "runner_tests.rs"]
 mod runner_tests;
 
@@ -95,7 +96,7 @@ pub(super) struct Runner<'a, P: Plant> {
     pub(super) feedback_scratch: Feedback,
     pub(super) config: &'a ControllerConfig,
     pub(super) state: Loop<'a>,
-    pub(super) trace: TraceWriter,
+    pub(super) trace: Option<TraceWriter>,
     pub(super) timings: crate::trace::CycleTimings,
     pub(super) report: Report,
     pub(super) started: Instant,
@@ -112,11 +113,11 @@ pub(super) fn runner_for<'a, P: Plant>(
     plant: &'a mut P,
     endpoint: &mut Option<ControllerEndpoint>,
     config: &'a ControllerConfig,
-    trace_directory: &Path,
+    trace_directory: Option<&Path>,
     trajectory_tracking: TrajectoryTracking,
 ) -> Result<Runner<'a, P>, Box<Report>> {
     let mut report = Report::empty();
-    let trace = match TraceWriter::open(trace_directory) {
+    let trace = match trace_directory.map(TraceWriter::open).transpose() {
         Ok(trace) => trace,
         Err(reason) => {
             report.trip = Some(format!("{reason:#}"));
@@ -794,48 +795,43 @@ impl<P: Plant> Runner<'_, P> {
             };
         }
         let write_time = self.started.elapsed().as_secs_f64();
-        let repeated_group_setpoint = matches!(
-            motion,
-            MotionOutput::Group {
-                attempt: GroupWriteAttempt::Retry,
-                ..
-            }
-        );
         let group_write = match motion {
             MotionOutput::None => None,
             MotionOutput::Arm(effects) => {
                 self.state.commit_motion_effects(effects, now);
                 None
             }
-            MotionOutput::Group { effects, .. } => Some(GroupWrite {
+            MotionOutput::Group(effects) => Some(GroupWrite {
                 effects,
                 now,
                 interval,
             }),
         };
-        let mut record = self.trace.checkout();
-        record.cycle = self.cycle_number;
-        record.timings = self.timings;
-        record.seconds = cycle_began;
-        record.integration_step_seconds = interval;
-        record.command.clone_from(&self.state.next_command);
-        record.positions.clone_from(&feedback.positions);
-        record.velocities.clone_from(&feedback.velocities);
-        record.efforts.clone_from(&feedback.efforts);
-        record
-            .temperatures_celsius
-            .clone_from(&feedback.temperatures_celsius);
-        record.voltages_volts.clone_from(&feedback.voltages_volts);
-        record.feedback_fault.clone_from(&feedback.fault);
-        record
-            .environment_confirmations
-            .clone_from(&feedback.environment_confirmations);
-        record.read_time = read_time;
-        record.command_start_time = command_start_time;
-        record.write_time = write_time;
-        self.trace.record(record);
+        if let Some(trace) = &self.trace {
+            let mut record = trace.checkout();
+            record.cycle = self.cycle_number;
+            record.timings = self.timings;
+            record.seconds = cycle_began;
+            record.integration_step_seconds = interval;
+            record.command.clone_from(&self.state.next_command);
+            record.positions.clone_from(&feedback.positions);
+            record.velocities.clone_from(&feedback.velocities);
+            record.efforts.clone_from(&feedback.efforts);
+            record
+                .temperatures_celsius
+                .clone_from(&feedback.temperatures_celsius);
+            record.voltages_volts.clone_from(&feedback.voltages_volts);
+            record.feedback_fault.clone_from(&feedback.fault);
+            record
+                .environment_confirmations
+                .clone_from(&feedback.environment_confirmations);
+            record.read_time = read_time;
+            record.command_start_time = command_start_time;
+            record.write_time = write_time;
+            trace.record(record);
+        }
         self.failed_cycles = 0;
-        self.accept_joint_setpoint(interval, repeated_group_setpoint);
+        self.accept_joint_setpoint(interval);
         if group_write.is_none() {
             self.publish(feedback, interval, true);
         }
@@ -859,12 +855,12 @@ impl<P: Plant> Runner<'_, P> {
             runtime.reset();
         }
         let joint_targets = runtime
-            .joint_goal(self.config, feedback, &request.target)
+            .joint_goal(feedback, &request.target)
             .map_err(|error| policy_failure(&error))?;
         self.state.adopt_policy_step(feedback, &joint_targets)
     }
 
-    fn accept_joint_setpoint(&mut self, interval: f64, repeated_group_setpoint: bool) {
+    fn accept_joint_setpoint(&mut self, interval: f64) {
         let leaving_policy =
             self.state.policy_command_issued && !self.state.pending_policy_command_issued;
         // INVARIANT: What was sent is what the next cycle's checks compare against; the
@@ -885,11 +881,6 @@ impl<P: Plant> Runner<'_, P> {
                 .zip(&self.state.next_command)
                 .zip(&self.state.previous_command)
             {
-                // WHY: A repeated setpoint can still be ahead of the moving joint.
-                // Keep its tracking allowance until the group can advance again.
-                if repeated_group_setpoint && next.to_bits() == previous.to_bits() {
-                    continue;
-                }
                 *velocity = if interval > 0.0 {
                     (next - previous) / interval
                 } else {

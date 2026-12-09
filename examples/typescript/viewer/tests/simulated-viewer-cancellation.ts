@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
-import { apiSchemas } from "hebbian-rua";
+import { executionTraceSchema, operationStatusSchema } from "hebbian-rua";
 import { serverConnection } from "../src/viewer-connection.js";
 
 const [viewerUrl, serverUrl] = process.argv.slice(2);
@@ -37,7 +37,7 @@ const operationUrl = new URL(`/operations/${operationId}`, serverUrl);
 async function operationStatus() {
   const response = await fetchFromNode(operationUrl);
   if (!response.ok) throw new Error(await response.text());
-  return apiSchemas.shape.OperationStatus.parse(await response.json());
+  return operationStatusSchema.parse(await response.json());
 }
 
 try {
@@ -82,9 +82,7 @@ try {
         new URL(`/job-runs/${operationId}/trace`, serverUrl),
       );
       if (!response.ok) throw new Error(await response.text());
-      const saved = apiSchemas.shape.ExecutionTrace.parse(
-        await response.json(),
-      );
+      const saved = executionTraceSchema.parse(await response.json());
       return saved.run?.phase.state === "stopped" ? saved : undefined;
     });
     assert.equal(

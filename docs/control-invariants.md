@@ -1,4 +1,4 @@
-# Control invariants and failure responses
+# Runtime invariants and failure responses
 
 The controller checks a plan's structure, admits it against the current arm
 state, and checks live feedback during execution. See the
@@ -16,14 +16,21 @@ corners must stay within the joint bounds.
 A coordinated step is admitted as a group. If any resource is refused, none of
 the step's commands are applied. The
 [control loop](../server-core/src/control_loop/mod.rs) checks live tracking and
-setpoints throughout execution.
+setpoints throughout execution. If any member’s setpoint write goes
+unconfirmed, the group stops and requires a new command.
 
 ## Geometry guards
 
-The [planner](../server-core/src/planning/mod.rs) checks paths against configured
-geometry. The motor loop applies [setpoint guards](../server-core/src/motion_guards.rs)
-before commanding the arm. Check physical clearance from objects and arms
-outside a coordinated step. See [coordinated arm clearance](control-model.md#coordinated-arm-clearance).
+Collision checks, including the table surface guard, are best effort. They
+depend on configured geometry, calibration, and available feedback.
+Modeled overlap does not measure physical contact or force. Check physical
+clearance from objects and arms outside a coordinated step.
+
+The [planner](../server-core/src/planning/mod.rs) checks paths against
+configured geometry off the motor control thread. The motor loop applies
+[setpoint guards](../server-core/src/motion_guards.rs) before commanding the
+arm. Per-cycle checks must fit within the control loop's timing budget. See
+[coordinated arm clearance](control-model.md#coordinated-arm-clearance).
 
 ### Self-contact
 
@@ -42,7 +49,7 @@ physical setup, especially on a raised mount. The
 [surface guard](../server-core/src/surface_guard.rs) checks the lowest modeled
 geometry, including the gripper and camera assembly. It blocks further
 descent below the configured boundary and allows upward recovery. See the
-[SO-101 profile](../profiles/so101-common.toml) for an example configuration.
+[SO-101 profile](../robots/so101/profiles/so101-common.toml) for an example configuration.
 
 ## Failure responses
 
@@ -52,10 +59,18 @@ descent below the configured boundary and allows upward recovery. See the
 | Protective trip with trusted feedback | Stop the affected motion and hold. |
 | Missing or malformed feedback | Preserve the last trusted sample. Reconnect and verify a hold or require operator recovery. |
 | Hard motor fault | Release torque where appropriate. An unsupported arm can fall. |
-| Controller loss | Keep the server available for inspection. The watchdog can supervise a hold and release if required. |
+| Controller loss | Keep the server available for inspection. On Unix hardware controllers, the independent guard can supervise a hold and release if required. The ESP32-S3 firmware stops sending setpoints, and powered servos can hold their last goal. |
 
 See the [runner](../server-core/src/control_loop/runner.rs),
 [recovery checks](../server-core/src/control_loop/recovery.rs), and
 [independent guard](../server-core/src/guard.rs) for the exact conditions and
 actions. Tests in the [control loop module](../server-core/src/control_loop/)
 cover failure handling at the plant boundary.
+
+## Simulation and replay
+
+[Simulation](simulation.md) runs the server against a simulated plant so
+commands and feedback exercise the control path. [Policy replay](../server/src/tools.rs)
+feeds recorded observations and targets into the ONNX policy and reports its
+actions and joint targets. [Recording playback](recording.md#export-and-playback)
+lets you inspect captured telemetry and video.

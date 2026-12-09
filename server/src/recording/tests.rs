@@ -63,6 +63,7 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
             room: "test".into(),
             directory: directory.path().to_owned(),
             executable: PathBuf::from("unused"),
+            archive: None,
         }),
         "http://127.0.0.1:1".into(),
         || true,
@@ -84,5 +85,109 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(2), shutdown).await?;
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_finalization_removes_only_successfully_uploaded_recordings()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let archive = recordings::RecordingArchive::new(store, "staging/group")?;
+    let manager = RecordingManager::new(
+        Some(RecordingConfiguration {
+            credentials: server_access::Credentials::from_values([
+                Some("http://127.0.0.1:1".into()),
+                Some("key".into()),
+                Some("secret".into()),
+            ])?,
+            room: "test".into(),
+            directory: directory.path().to_owned(),
+            executable: PathBuf::from("unused"),
+            archive: Some(archive.clone()),
+        }),
+        "http://127.0.0.1:1".into(),
+        || true,
+    );
+    let complete = directory.path().join("complete");
+    std::fs::create_dir(&complete)?;
+    let complete = complete.join("recording.mcap");
+    let mut writer = mcap::Writer::new(std::fs::File::create(&complete)?)?;
+    writer.finish()?;
+    drop(writer);
+    manager.archive_recording("complete").await?;
+    assert!(!complete.exists());
+    assert_eq!(archive.recordings().await?[0].name, "complete");
+
+    let incomplete = directory.path().join("incomplete");
+    std::fs::create_dir(&incomplete)?;
+    let incomplete = incomplete.join("recording.mcap");
+    std::fs::write(&incomplete, b"unfinished recording")?;
+    assert!(manager.archive_recording("incomplete").await.is_err());
+    assert_eq!(std::fs::read(incomplete)?, b"unfinished recording");
+    assert_eq!(archive.recordings().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_finished_capture_cannot_be_deleted_while_its_archive_is_uploading()
+-> Result<(), Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let store = object_store::azure::MicrosoftAzureBuilder::new()
+        .with_account("staging")
+        .with_container_name("recordings")
+        .with_endpoint(format!("http://{}", listener.local_addr()?))
+        .with_allow_http(true)
+        .with_bearer_token_authorization("test")
+        .build()?;
+    let archive = recordings::RecordingArchive::new(Arc::new(store), "staging/group")?;
+    let directory = tempfile::tempdir()?;
+    let capture = directory.path().join("take");
+    std::fs::create_dir(&capture)?;
+    let path = capture.join("recording.mcap");
+    let mut writer = mcap::Writer::new(std::fs::File::create(&path)?)?;
+    writer.finish()?;
+    drop(writer);
+
+    let manager = RecordingManager::new(
+        Some(RecordingConfiguration {
+            credentials: server_access::Credentials::from_values([
+                Some("http://127.0.0.1:1".into()),
+                Some("key".into()),
+                Some("secret".into()),
+            ])?,
+            room: "test".into(),
+            directory: directory.path().to_owned(),
+            executable: PathBuf::from("unused"),
+            archive: Some(archive),
+        }),
+        "http://127.0.0.1:1".into(),
+        || true,
+    );
+    let finished = manager.clone();
+    let finalizer = tokio::spawn(async move {
+        finished
+            .finish_capture(
+                "take".into(),
+                Ok(ProcessExit::Requested(std::process::ExitStatus::from_raw(
+                    0,
+                ))),
+            )
+            .await;
+    });
+    let (_connection, _) =
+        tokio::time::timeout(Duration::from_secs(3), listener.accept()).await??;
+    assert!(manager.active_recording().is_none());
+    let library = recordings::RecordingLibrary::new(directory.path())
+        .with_archive_upload_guard(move |name| manager.archive_upload_pending(name));
+    assert!(matches!(
+        library.delete_recording("take"),
+        Err(recordings::Error::ArchiveUploadInProgress)
+    ));
+    assert_eq!(
+        library.recording_file("take/recording.mcap")?,
+        path.canonicalize()?
+    );
+    finalizer.abort();
     Ok(())
 }

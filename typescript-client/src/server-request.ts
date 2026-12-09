@@ -18,32 +18,48 @@ const errorBodySchema = z.object({ detail: z.string() });
 const HTTP_TIMEOUT_MILLISECONDS = 30_000;
 const MAX_PLAIN_TEXT_ERROR_LENGTH = 500;
 
+export type BearerToken = string | (() => Promise<string>);
+
+function bearerAuthorization(bearerToken: string): string {
+  if (
+    !/^[A-Za-z0-9._~+/-]+=*$/.test(bearerToken) ||
+    bearerToken.trim() !== bearerToken
+  ) {
+    throw new TypeError("Invalid RUA bearer token");
+  }
+  return `Bearer ${bearerToken}`;
+}
+
 function authenticatedFetch(
   serverUrl: string,
-  bearerToken: string,
+  bearerToken: BearerToken,
 ): typeof fetch {
   const server = new URL(serverUrl);
   if (server.protocol !== "https:" && server.protocol !== "http:")
     throw new TypeError("Bearer authentication requires an HTTP(S) RUA URL");
-  if (
-    bearerToken.trim() !== bearerToken ||
-    !/^[A-Za-z0-9._~+/-]+=*$/.test(bearerToken)
-  )
-    throw new TypeError("Invalid RUA bearer token");
-  const authorization = `Bearer ${bearerToken}`;
-  return (input, init) => {
+  const getAuthorization =
+    typeof bearerToken === "function"
+      ? async () => bearerAuthorization(await bearerToken())
+      : (() => {
+          const authorization = bearerAuthorization(bearerToken);
+          return () => authorization;
+        })();
+  return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin !== server.origin) return globalThis.fetch(input, init);
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
-    headers.set("Authorization", authorization);
+    headers.set("Authorization", await getAuthorization());
     return globalThis.fetch(input, { ...init, headers, redirect: "error" });
   };
 }
 
 /** Provide the same HTTP transport to request effects and long-lived streams. */
-export function createServerTransport(serverUrl: string, bearerToken?: string) {
+export function createServerTransport(
+  serverUrl: string,
+  bearerToken?: BearerToken,
+) {
   const fetchWithAuthentication =
     bearerToken === undefined
       ? undefined

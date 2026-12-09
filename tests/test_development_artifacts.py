@@ -7,6 +7,69 @@ import pytest
 import tomli_w
 from rua_dev.bundle import NativeComponentWheels, assemble_bundle
 from rua_dev.generated import check_generated_files
+from rua_dev.packaging import stage_robot_assets
+from rua_dev.versions import check_example_pins
+
+
+@pytest.mark.parametrize(
+    ("simulation_pin", "error"),
+    [
+        ("hebbian-rua==0.1.11", None),
+        (None, None),
+        ("hebbian-rua==0.1.12", "pin the same hebbian-rua release"),
+        ("hebbian-rua==0.1.*", "pin hebbian-rua to one exact release"),
+        (
+            'hebbian-rua==0.1.11; python_version >= "3.13"',
+            "pin hebbian-rua to one exact release",
+        ),
+    ],
+)
+def test_python_example_pins_agree_on_an_exact_release(
+    tmp_path: Path, simulation_pin: str | None, error: str | None
+) -> None:
+    for example, dependency in (
+        ("python", "hebbian-rua==0.1.11"),
+        ("mujoco_sim", simulation_pin),
+    ):
+        if dependency is None:
+            continue
+        manifest = tmp_path / "examples" / example / "pyproject.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(tomli_w.dumps({"project": {"dependencies": [dependency]}}))
+
+    if error is None:
+        check_example_pins(tmp_path)
+    else:
+        with pytest.raises(ValueError, match=error):
+            check_example_pins(tmp_path)
+
+
+def test_release_assets_exclude_tracked_installation_profiles(tmp_path: Path) -> None:
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    subprocess.run(["git", "init", "--quiet"], cwd=repository, check=True)
+    public_profile = Path("robots/so101/profiles/so101.toml")
+    local_profile = Path("robots/so101/local/calibration/bench.toml")
+    for profile, profile_content in [
+        (public_profile, 'name = "public"\n'),
+        (local_profile, 'name = "local"\n'),
+    ]:
+        (repository / profile).parent.mkdir(parents=True)
+        (repository / profile).write_text(profile_content)
+    (repository / ".gitignore").write_text("/robots/*/local/\n")
+    subprocess.run(["git", "add", "--force", "robots"], cwd=repository, check=True)
+
+    destination = tmp_path / "release-assets"
+    stage_robot_assets(repository, destination)
+
+    assert (destination / public_profile).read_text() == 'name = "public"\n'
+    assert not (destination / "robots/so101/local").exists()
+
+    published_source = repository / public_profile
+    published_source.unlink()
+    published_source.symlink_to(repository / local_profile)
+    with pytest.raises(ValueError, match="must not contain a symlink"):
+        stage_robot_assets(repository, tmp_path / "symlink-release-assets")
 
 
 @pytest.mark.parametrize(
@@ -80,6 +143,7 @@ def test_native_bundle_requires_one_unambiguous_build_artifact(
 def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> None:
     repository = tmp_path / "source"
     repository.mkdir()
+    subprocess.run(["git", "init", "--quiet"], cwd=repository, check=True)
     (repository / "pyproject.toml").write_text(
         '[project]\nname = "hebbian-rua"\nversion = "0.1.0"\n'
     )
@@ -87,14 +151,14 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
     (repository / "hebbian_rua/__init__.py").write_text("")
     (repository / "schemas").mkdir()
     (repository / "schemas/sim-plant.schema.json").write_text("{}")
-    (repository / "robots").mkdir()
+    (repository / "robots/so101").mkdir(parents=True)
     model_assets = {
         "robot.urdf": b"stock robot geometry",
         "LICENSE.txt": b"model license",
         "README.md": b"model provenance",
         "soft-gripper-camera/finger.stl": b"soft gripper geometry",
     }
-    (repository / "robots/so101-assets.toml").write_text(
+    (repository / "robots/so101/assets.toml").write_text(
         tomli_w.dumps(
             {
                 "repository": "fixture/so101",
@@ -107,7 +171,17 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
             }
         )
     )
-    (repository / "profiles").mkdir()
+    profile_path = "robots/so101/profiles/so101.toml"
+    (repository / profile_path).parent.mkdir()
+    (repository / profile_path).write_text('name = "so101"\n')
+    public_config_path = "robots/so101/server.json"
+    (repository / public_config_path).write_text("{}")
+    installation_path = "robots/so101/local/calibration.toml"
+    (repository / installation_path).parent.mkdir()
+    (repository / installation_path).write_text('name = "local"\n')
+    subprocess.run(["git", "add", "--force", "robots"], cwd=repository, check=True)
+    untracked_profile_path = "robots/so101/profiles/untracked.toml"
+    (repository / untracked_profile_path).write_text('name = "untracked"\n')
     for filename in ("README.md", "LICENSE"):
         (repository / filename).write_text("Release fixture\n")
     server_wheel = tmp_path / "hebbian_rua_server-0.1.0-py3-none-linux_x86_64.whl"
@@ -121,9 +195,18 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
             "hebbian_rua_server-0.1.0.data/scripts/hebbian-rua-server",
             b"server executable",
         )
+        archive.writestr(
+            f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/{profile_path}",
+            (repository / profile_path).read_bytes(),
+        )
+        for path in (public_config_path, installation_path, untracked_profile_path):
+            archive.writestr(
+                f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/{path}",
+                (repository / path).read_bytes(),
+            )
         for filename, content in model_assets.items():
             archive.writestr(
-                f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/robots/so101/{filename}",
+                f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/robots/so101/model/{filename}",
                 content,
             )
     with ZipFile(media_wheel, "w") as archive:
@@ -152,7 +235,19 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
             archive.read("hebbian_rua-0.1.0.data/scripts/hebbian-rua")
             == b"cli executable"
         )
-        model_prefix = "hebbian_rua-0.1.0.data/data/share/hebbian-rua/robots/so101/"
+        assert (
+            archive.read(
+                f"hebbian_rua-0.1.0.data/data/share/hebbian-rua/{profile_path}"
+            )
+            == (repository / profile_path).read_bytes()
+        )
+        model_prefix = (
+            "hebbian_rua-0.1.0.data/data/share/hebbian-rua/robots/so101/model/"
+        )
+        asset_prefix = "hebbian_rua-0.1.0.data/data/share/hebbian-rua/"
+        assert archive.read(asset_prefix + public_config_path) == b"{}"
+        assert asset_prefix + installation_path not in archive.namelist()
+        assert asset_prefix + untracked_profile_path not in archive.namelist()
         assert archive.read(model_prefix + "robot.urdf") == b"stock robot geometry"
         assert (
             archive.read(model_prefix + "soft-gripper-camera/finger.stl")

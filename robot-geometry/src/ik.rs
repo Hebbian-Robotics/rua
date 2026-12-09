@@ -829,19 +829,11 @@ mod tests {
             quaternion: [0.0, 1.0, 0.0, 0.0],
         };
         let fixed = solver.solve(target, down, &seed).unwrap();
-        let free = solver.solve(target, OrientationGoal::Free, &seed).unwrap();
-        let free_error = match &free {
-            IkResult::Solved(pose) | IkResult::Failed { best: pose, .. } => {
-                pose.position_error_meters
-            }
-        };
-        let fixed_error = match &fixed {
-            IkResult::Solved(pose) | IkResult::Failed { best: pose, .. } => {
-                pose.position_error_meters
-            }
-        };
-        assert!(free_error < 0.005, "free error {free_error}");
-        assert!(free_error <= fixed_error + 1e-9);
+        assert!(matches!(fixed, IkResult::Failed { .. }), "{fixed:?}");
+
+        let free = solved(solver.solve(target, OrientationGoal::Free, &seed));
+        let reached_position = solver.tool_pose(&free.joints).translation.vector;
+        assert!((reached_position - Vector3::from(target)).norm() < 0.0005);
     }
 
     #[test]

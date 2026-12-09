@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { match } from "ts-pattern";
-import { apiSchemas } from "./generated/api-schemas.js";
+import { robotStateSchema } from "./generated/api-schemas.js";
 import { modelOutcomes, robotToolContext } from "./generated/robot-tools.js";
 import { type JobImageSelection, JobImages } from "./job-images.js";
 import {
@@ -383,7 +383,7 @@ function createRobotToolsCore(
             `Arm ${capture.arm} is ${capture.mode}`,
           );
         case "observation_captured": {
-          const state = apiSchemas.shape.RobotState.parse(capture.state);
+          const state = robotStateSchema.parse(capture.state);
           requireNoInterlock(armOf(state), mode === "allow_camera_interlock");
           const output: Extract<RobotOutput, { kind: "observation" }> = {
             kind: "observation",

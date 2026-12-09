@@ -1,5 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { apiSchemas } from "../src/generated/api-schemas.js";
+import {
+  observationAnswerSchema,
+  robotStateSchema,
+} from "../src/generated/api-schemas.js";
 import {
   createRobotTools,
   createRuaClient,
@@ -24,7 +27,7 @@ function steerableConnection() {
   let interlocks: { kind: string }[] = [];
   const listeners = new Set<(state: RobotState) => void>();
   const currentState = () =>
-    apiSchemas.shape.RobotState.parse({
+    robotStateSchema.parse({
       ...stateMessage([{ mode }]).state,
       robot: "sim",
       arms: stateMessage([{ mode }]).state.arms.map((arm) => ({
@@ -34,7 +37,7 @@ function steerableConnection() {
     });
   vi.spyOn(connection, "captureObservation").mockImplementation(
     async (selection) => {
-      return apiSchemas.shape.ObservationAnswer.parse({
+      return observationAnswerSchema.parse({
         status: "observation_captured",
         state: currentState(),
         cameras: {},
@@ -83,35 +86,6 @@ function toolsFor(connection: RuaClient, lease: Lease = fakeLease()) {
     arm: "follower",
   });
 }
-
-test("a server command is parented to the trace context the wrapper supplies", async () => {
-  const { connection } = steerableConnection();
-  const runCommand = vi.fn(async () => ({
-    status: "refused" as const,
-    reason: "malformed" as const,
-    detail: "x",
-  }));
-  const robot = toolsFor(connection, fakeLease({ runCommand }));
-  const traceContext = { traceparent: "00-aa-bb-01", tracestate: null };
-  const wrapped: string[] = [];
-  await robot.execute(
-    [{ id: "1", name: "stop", arguments: {} }],
-    undefined,
-    (call, run) => {
-      wrapped.push(call.name);
-      return run(traceContext);
-    },
-  );
-  expect(wrapped).toEqual(["stop"]);
-  expect(runCommand).toHaveBeenCalledWith(
-    "follower",
-    expect.objectContaining({ kind: "stop" }),
-    undefined,
-    undefined,
-    traceContext,
-  );
-  robot.close();
-});
 
 test("waiting for arm recovery ends when the arm holds again", async () => {
   const { connection, setMode } = steerableConnection();

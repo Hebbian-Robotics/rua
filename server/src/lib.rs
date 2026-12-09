@@ -6,6 +6,7 @@ pub mod controller_grpc;
 pub mod controller_pairing;
 pub mod controller_process;
 pub mod controller_supervisor;
+mod controller_trace_upload;
 pub mod lease_routes;
 pub mod media_status;
 pub mod recording;

@@ -95,7 +95,8 @@ export const AGENT_TOOLS: ToolSpec[] = [
 ];
 
 const AGENT_INSTRUCTIONS = `task_progress stores a task plan and run-local notes, and may accompany
-motion tools in the same turn. Call finish, alone in its turn, to report the task outcome.
+motion tools in the same turn. Call it with no fields to read both back if earlier
+turns were summarized away. Call finish, alone in its turn, to report the task outcome.
 Operate the configured SO-101 using Cartesian targets and gripper actions.
 Pose targets are in the server world frame. In the standard SO-101 layout,
 +X is forward, +Y is left when facing +X, and +Z is up.

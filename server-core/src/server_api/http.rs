@@ -16,7 +16,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::BufReader;
 use tokio::sync::oneshot;
@@ -74,6 +74,10 @@ impl HttpScope {
         router(Arc::clone(&self.server_state))
     }
 
+    pub fn attach_trace_archive(&self, archive: recordings::TraceArchive) {
+        let _ = self.server_state.trace_archive.set(archive);
+    }
+
     pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
         let _ = self.server_state.job_cameras.set(source);
     }
@@ -92,6 +96,22 @@ impl HttpScope {
             .job_history
             .set(super::job_history::JobHistory::open(
                 path,
+                active_recording,
+            )?)
+            .map_err(|_| anyhow::anyhow!("Job history is already attached"))
+    }
+
+    pub fn attach_postgres_job_history(
+        &self,
+        database_url: &str,
+        group: Arc<str>,
+        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> anyhow::Result<()> {
+        self.server_state
+            .job_history
+            .set(super::job_history::JobHistory::open_postgres(
+                database_url,
+                group,
                 active_recording,
             )?)
             .map_err(|_| anyhow::anyhow!("Job history is already attached"))
@@ -316,6 +336,18 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/job-runs/{id}/trace", get(read_execution_trace))
         .route("/job-runs/{id}/completion", get(wait_job_run_completion))
         .route("/job-runs/{id}/images", get(read_job_camera_history))
+        .route(
+            "/job-runs/{server_instance_id}/{id}",
+            get(read_instance_job_run),
+        )
+        .route(
+            "/job-runs/{server_instance_id}/{id}/cancel",
+            post(cancel_instance_job_run),
+        )
+        .route(
+            "/job-runs/{server_instance_id}/{id}/completion",
+            get(wait_instance_job_run_completion),
+        )
         .route("/operations/{id}", get(read_operation))
         .route("/operations/{id}/completion", post(wait_operation))
         .with_state(server_state)
@@ -381,18 +413,27 @@ async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Res
 }
 
 async fn read_latest_job_run(State(server_state): State<Arc<ServerHttpState>>) -> Response {
-    match server_state
-        .admission
-        .decide(|state| {
-            state
-                .executions
-                .current()
-                .map(|receiver| receiver.borrow().clone())
-        })
-        .await
-    {
+    match server_state.admission.latest_job_run().await {
         Ok(current) => Json(current).into_response(),
         Err(error) => admission_unavailable(error).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct InstanceJobRunPath {
+    server_instance_id: uuid::Uuid,
+    id: String,
+}
+
+impl InstanceJobRunPath {
+    fn resolve(self, state: &ServerHttpState) -> Result<String, (StatusCode, String)> {
+        state.require_server_instance(&self.server_instance_id.to_string())?;
+        OperationId::parse(&self.id)
+            .map(OperationId::canonical_string)
+            .ok_or((
+                StatusCode::BAD_REQUEST,
+                "Expected a UUID v4 job ID".to_owned(),
+            ))
     }
 }
 
@@ -400,18 +441,25 @@ async fn read_job_run(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
-    let id = match server_state.job_run_id(id) {
+    read_job_run_by_id(&server_state, server_state.job_run_id(id)).await
+}
+
+async fn read_instance_job_run(
+    State(server_state): State<Arc<ServerHttpState>>,
+    UrlPath(job_path): UrlPath<InstanceJobRunPath>,
+) -> Response {
+    read_job_run_by_id(&server_state, job_path.resolve(&server_state)).await
+}
+
+async fn read_job_run_by_id(
+    server_state: &ServerHttpState,
+    id: Result<String, (StatusCode, String)>,
+) -> Response {
+    let id = match id {
         Ok(id) => id,
         Err(error) => return error.into_response(),
     };
-    match server_state
-        .admission
-        .decide({
-            let id = id.clone();
-            move |state| state.executions.lookup(&id)
-        })
-        .await
-    {
+    match server_state.admission.find_job_run(id.clone()).await {
         Ok(Some(job_run)) => Json(job_run).into_response(),
         Ok(None) => {
             let Some(history) = server_state.job_history.get() else {
@@ -467,10 +515,24 @@ async fn wait_job_run_completion(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let id = OperationId::parse(&server_state.job_run_id(id)?);
+    wait_job_run_completion_by_id(&server_state, server_state.job_run_id(id)?).await
+}
+
+async fn wait_instance_job_run_completion(
+    State(server_state): State<Arc<ServerHttpState>>,
+    UrlPath(job_path): UrlPath<InstanceJobRunPath>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    wait_job_run_completion_by_id(&server_state, job_path.resolve(&server_state)?).await
+}
+
+async fn wait_job_run_completion_by_id(
+    server_state: &ServerHttpState,
+    id: String,
+) -> Result<impl IntoResponse + use<>, (StatusCode, String)> {
+    let id = OperationId::parse(&id);
     let mut progress = server_state
         .admission
-        .decide(move |state| id.and_then(|id| state.operations.job_completion(id)))
+        .subscribe_job_completion(id)
         .await
         .map_err(admission_unavailable)?
         .ok_or((StatusCode::NOT_FOUND, "Job is not retained".to_owned()))?;
@@ -501,7 +563,7 @@ async fn read_operation(
     let operation_id = parse_operation_id(&id)?;
     server_state
         .admission
-        .decide(move |state| state.operations.status(operation_id))
+        .operation_status(operation_id)
         .await
         .map_err(admission_unavailable)?
         .map(Json)
@@ -518,13 +580,13 @@ async fn wait_operation(
 ) -> Result<Json<Option<hebbian_contracts::OperationCompletion>>, (StatusCode, String)> {
     server_state.require_server_instance(&instance.id)?;
     let operation_id = parse_operation_id(&id)?;
-    let operations = server_state
+    let operation_completion = server_state
         .admission
-        .decide(|state| state.operations.clone())
+        .operation_completion(operation_id)
         .await
         .map_err(admission_unavailable)?;
     let completion = tokio::time::timeout(OPERATION_WAIT, async {
-        let outcome = operations.wait_for_completion(operation_id).await.ok_or((
+        let outcome = operation_completion.await.ok_or((
             StatusCode::NOT_FOUND,
             format!("Operation {id} is not retained"),
         ))?;
@@ -598,11 +660,24 @@ impl std::fmt::Display for PosePreviewBatchError {
 async fn cancel_job_run(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
-) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
-    let id = server_state.job_run_id(id)?;
+) -> Result<StatusCode, (StatusCode, String)> {
+    cancel_job_run_by_id(&server_state, server_state.job_run_id(id)?).await
+}
+
+async fn cancel_instance_job_run(
+    State(server_state): State<Arc<ServerHttpState>>,
+    UrlPath(job_path): UrlPath<InstanceJobRunPath>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    cancel_job_run_by_id(&server_state, job_path.resolve(&server_state)?).await
+}
+
+async fn cancel_job_run_by_id(
+    server_state: &ServerHttpState,
+    id: String,
+) -> Result<StatusCode, (StatusCode, String)> {
     if server_state
         .admission
-        .decide(move |state| state.executions.cancel(&id))
+        .cancel_job_run(id)
         .await
         .map_err(admission_unavailable)?
     {
@@ -625,9 +700,7 @@ async fn report_lease_camera(
     let camera = input.camera.clone();
     match server_state
         .admission
-        .decide(move |_| {
-            link.report_camera(&input.lease_token, input.camera.as_str(), input.available)
-        })
+        .report_lease_camera(link, input)
         .await
         .map_err(admission_unavailable)?
     {
@@ -721,20 +794,19 @@ async fn renew_lease(
     Json(input): Json<hebbian_contracts::LeaseToken>,
 ) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
     let link = lease_link(&server_state)?.clone();
-    server_state
+    if server_state
         .admission
-        .decide(move |_| {
-            if link.retain_lease(&input.lease_token) {
-                Ok(axum::http::StatusCode::NO_CONTENT)
-            } else {
-                Err((
-                    axum::http::StatusCode::CONFLICT,
-                    "The lease has expired or is no longer held".to_owned(),
-                ))
-            }
-        })
+        .renew_lease(link, input.lease_token)
         .await
         .map_err(admission_unavailable)?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err((
+            StatusCode::CONFLICT,
+            "The lease has expired or is no longer held".to_owned(),
+        ))
+    }
 }
 
 async fn cancel_operation(
@@ -1292,7 +1364,7 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
         if !visited_directories.insert(directory.clone()) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(directory) else {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -1302,9 +1374,12 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            if !metadata.is_file() || name.starts_with('.') {
+            if !metadata.is_file() {
                 continue;
             }
+            let Some(name) = visible_trace_name(&name) else {
+                continue;
+            };
             let modified_unix_seconds = metadata
                 .modified()
                 .ok()
@@ -1312,11 +1387,14 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
                 .map_or(0.0, |since| since.as_secs_f64());
             let path = entry.path();
             // WHY: The canonical path distinguishes arms and keeps IDs stable across restarts.
-            let id = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
+            let id = format!(
+                "{:x}",
+                Sha256::digest(directory.join(name).as_os_str().as_encoded_bytes())
+            );
             files.push((
                 TraceFile {
                     id,
-                    name,
+                    name: name.to_owned(),
                     size_bytes: metadata.len(),
                     modified_unix_seconds,
                 },
@@ -1333,14 +1411,37 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
     files
 }
 
+fn visible_trace_name(name: &str) -> Option<&str> {
+    if let Some(hidden) = name.strip_prefix('.') {
+        let pending = hidden.strip_suffix(".partial")?;
+        let timestamp = pending
+            .strip_prefix("controller-")?
+            .strip_suffix("-trace.jsonl")?;
+        (!timestamp.is_empty() && timestamp.bytes().all(|byte| byte.is_ascii_digit()))
+            .then_some(pending)
+    } else {
+        Some(name)
+    }
+}
+
 async fn list_traces(State(server_state): State<Arc<ServerHttpState>>) -> Response {
     let directories = server_state.trace_directories.clone();
-    match tokio::task::spawn_blocking(move || trace_files(&directories)).await {
-        Ok(files) => {
-            Json(files.into_iter().map(|(file, _)| file).collect::<Vec<_>>()).into_response()
+    let Ok(files) = tokio::task::spawn_blocking(move || trace_files(&directories)).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut traces: Vec<_> = files.into_iter().map(|(file, _)| file).collect();
+    if let Some(archive) = server_state.trace_archive.get() {
+        match archive.files().await {
+            Ok(archived) => traces.extend(archived),
+            Err(error) => tracing::warn!(%error, "Cannot list archived controller traces"),
         }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        traces.sort_by(|left, right| {
+            right
+                .modified_unix_seconds
+                .total_cmp(&left.modified_unix_seconds)
+        });
     }
+    Json(traces).into_response()
 }
 
 // INVARIANT: Resolve IDs only against the configured trace directory listing.
@@ -1354,6 +1455,32 @@ async fn download_trace(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
+    if id.starts_with("archive-")
+        && let Some(archive) = server_state.trace_archive.get()
+    {
+        let result = match archive.download(&id).await {
+            Ok(result) => result,
+            Err(recordings::Error::NotFound) => return StatusCode::NOT_FOUND.into_response(),
+            Err(error) => {
+                tracing::warn!(%error, "Cannot read archived controller trace");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        let compressed = GzipEncoder::new(tokio_util::io::StreamReader::new(
+            recordings::archive_read_stream(result),
+        ));
+        return (
+            [
+                (header::CONTENT_TYPE, "application/gzip".to_owned()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{id}.jsonl.gz\""),
+                ),
+            ],
+            Body::from_stream(ReaderStream::new(compressed)),
+        )
+            .into_response();
+    }
     let directories = server_state.trace_directories.clone();
     let lookup_id = id.clone();
     let Ok(Some((trace, path))) =
@@ -1362,7 +1489,13 @@ async fn download_trace(
         return (StatusCode::NOT_FOUND, format!("No trace with ID {id}")).into_response();
     };
     let name = trace.name;
-    match tokio::fs::File::open(&path).await {
+    let opened = match tokio::fs::File::open(&path).await {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            tokio::fs::File::open(path.with_file_name(&name)).await
+        }
+        opened => opened,
+    };
+    match opened {
         Ok(file) => {
             let compressed = GzipEncoder::new(BufReader::new(file));
             (

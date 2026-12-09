@@ -8,8 +8,8 @@ pub(crate) struct ServeArguments {
     pub(crate) config: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) selection: crate::so101::SelectionArguments,
-    /// Defaults to `$HEBBIAN_PROFILE_DIRECTORY`, else installed or checkout
-    /// profiles above the server binary or the working directory.
+    /// Defaults to `$HEBBIAN_PROFILE_DIRECTORY`, else the installed or checkout
+    /// robot catalog above the server binary or the working directory.
     #[arg(long)]
     pub(crate) profile_directory: Option<PathBuf>,
     /// Serve the server HTTP API and event stream on this address.

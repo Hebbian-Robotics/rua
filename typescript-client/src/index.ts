@@ -1,8 +1,9 @@
-export { type ApiSchemas, apiSchemas } from "./generated/api-schemas.js";
+export * from "./generated/api-schemas.js";
 export {
   armMotionCommands,
   armPowerCommands,
 } from "./generated/arm-commands.js";
+export { createHistoryTool } from "./history-tool.js";
 export type {
   ModelContent,
   OutputFormatter,
@@ -60,9 +61,9 @@ export {
 export type { CameraJpeg, PhoneInvite, TraceFile } from "./server-http.js";
 export {
   createRuaHttpClient,
-  DEFAULT_MEDIA_URL,
   DEFAULT_RUA_URL,
 } from "./server-http.js";
+export type { BearerToken } from "./server-request.js";
 export { ruaRequest } from "./server-request.js";
 export type * from "./server-types.js";
 export {

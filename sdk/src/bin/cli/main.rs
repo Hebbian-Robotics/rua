@@ -1,3 +1,4 @@
+mod camera_publish;
 mod commands;
 mod hosted;
 mod hosted_session;
@@ -52,6 +53,12 @@ async fn main() -> ExitCode {
     if executable.as_deref().is_some_and(|name| name == "rua arms") {
         return hosted::run(arguments).await;
     }
+    if executable
+        .as_deref()
+        .is_some_and(|name| name == "rua camera publish")
+    {
+        return camera_publish::run(arguments).await;
+    }
     let command = Cli::command();
     let command = if executable.is_some_and(|name| name == "rua client") {
         command.bin_name("rua client")
@@ -104,7 +111,6 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
 async fn execute(cli: Cli) -> Result<Value, Failure> {
     let options = ConnectOptions {
         server: cli.server.clone(),
-        media_server: cli.media_server.clone().unwrap_or_default(),
         run_after: None,
     };
     let explicit_token = read_bearer_token()?;
