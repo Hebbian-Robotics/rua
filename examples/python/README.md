@@ -66,11 +66,12 @@ or Gemini Interactions. Each provider holds the conversation history. Subsequent
 turns send the new tool results and observations. The Claude SDK can replay
 the conversation to restore an expired or interrupted thread.
 
-The model can use `update_plan` and `update_notes` to keep track of the task.
-Each update replaces the previous plan or notes. The example includes the
-current plan and notes in observations for that run.
+The model can use `task_progress` to keep track of the task. It takes a plan,
+notes, or both, and each replaces the previous value. A call with neither field
+reads the current plan and notes back. The latest call stays in the conversation,
+so the example does not repeat the plan and notes in observations.
 
-Plan, notes, preview-only, and sequence-history turns can reuse the last live
+Progress, preview-only, and sequence-history turns can reuse the last live
 observation. The agent refreshes it after motion or a stale observation. If the
 server refuses a command because of a stale revision or interlock, the agent
 waits for a fresh observation before continuing. A fault or uncertain command

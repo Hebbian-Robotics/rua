@@ -174,15 +174,30 @@ function resultsOf(received: Received | undefined) {
   return received;
 }
 
+test("task_progress updates one field at a time and an empty call reads both back", async () => {
+  const plan = { steps: [{ text: "touch", status: "active" }] };
+  const { conversation } = await runLoop([
+    turn(["task_progress", { plan, notes: ["Red block"] }]),
+    turn(["task_progress", { notes: ["Block moved"] }]),
+    turn(["task_progress", {}]),
+    turn(["finish", { outcome: "succeeded", reason: "done" }]),
+  ]);
+  const readBack = resultsOf(conversation.received[2]).texts[0] ?? "";
+  expect(JSON.parse(readBack)).toEqual({ plan, notes: ["Block moved"] });
+  const updates = server.eventsOfType("plan_update");
+  expect(updates).toHaveLength(1);
+  expect(server.eventsOfType("notes_update")).toHaveLength(2);
+});
+
 test("a plan, a motion and a finish run end to end and are reported to the server", async () => {
   const plan = { steps: [{ text: "touch", status: "active" }] };
   const notes = { notes: ["Red block"] };
   const preview = { poses: [{ pose: { position_mm: [200, 0, 100] } }] };
   const motionTurn = turn(
     ["stop", {}],
-    ["update_notes", notes],
+    ["task_progress", { notes: notes.notes }],
     ["preview_pose", preview],
-    ["update_plan", plan],
+    ["task_progress", { plan }],
   );
   motionTurn.reasoningSummaries = ["Touch the red block"];
   const { result, conversation, output } = await runLoop([
@@ -210,16 +225,20 @@ test("a plan, a motion and a finish run end to end and are reported to the serve
       tool_calls: [
         { call_id: "call-stop-0", name: "stop", arguments: {} },
         {
-          call_id: "call-update_notes-1",
-          name: "update_notes",
-          arguments: notes,
+          call_id: "call-task_progress-1",
+          name: "task_progress",
+          arguments: { notes: notes.notes },
         },
         {
           call_id: "call-preview_pose-2",
           name: "preview_pose",
           arguments: preview,
         },
-        { call_id: "call-update_plan-3", name: "update_plan", arguments: plan },
+        {
+          call_id: "call-task_progress-3",
+          name: "task_progress",
+          arguments: { plan },
+        },
       ],
       reasoning_summaries: ["Touch the red block"],
       usage: {
@@ -250,8 +269,8 @@ test("a plan, a motion and a finish run end to end and are reported to the serve
   expect(commandRequest).toBeGreaterThanOrEqual(0);
   expect(previewRequest).toBeGreaterThanOrEqual(0);
   const firstRobotRequest = Math.min(commandRequest, previewRequest);
-  expect(output[0]?.line).toMatch(/^update_notes /);
-  expect(output[1]?.line).toMatch(/^update_plan /);
+  expect(output[0]?.line).toMatch(/^task_progress /);
+  expect(output[1]?.line).toMatch(/^task_progress /);
   for (const entry of output.slice(0, 2)) {
     expect(entry.requestsSent).toBeLessThanOrEqual(firstRobotRequest);
   }
@@ -259,14 +278,13 @@ test("a plan, a motion and a finish run end to end and are reported to the serve
   const first = resultsOf(conversation.received[0]);
   expect(first.calls.map((call) => call.id)).toEqual([
     "call-stop-0",
-    "call-update_notes-1",
+    "call-task_progress-1",
     "call-preview_pose-2",
-    "call-update_plan-3",
+    "call-task_progress-3",
   ]);
   expect(first.errors).toEqual([false, false, false, false]);
   expect(first.texts[2]).toContain("No reachable pose");
-  expect(first.observation?.text).toContain("Current plan:\n1. [active] touch");
-  expect(first.observation?.text).toContain("- Red block");
+  expect(first.observation?.text).not.toContain("Current plan:");
   expect(Object.keys(first.observation?.cameras ?? {})).toEqual(["cam"]);
 
   const finished = server.finishedSpans();
@@ -279,9 +297,9 @@ test("a plan, a motion and a finish run end to end and are reported to the serve
       "observe_robot",
       "chat anthropic",
       "execute_tool stop",
-      "execute_tool update_notes",
+      "execute_tool task_progress",
       "execute_tool preview_pose",
-      "execute_tool update_plan",
+      "execute_tool task_progress",
       "execute_tool finish",
       "invoke_agent hebbian",
     ]),
@@ -311,8 +329,11 @@ test("a plan, a motion and a finish run end to end and are reported to the serve
 test("planning and previews return results without fresh images; observe refreshes once", async () => {
   const { conversation } = await runLoop([
     turn(
-      ["update_plan", { steps: [{ text: "inspect", status: "active" }] }],
-      ["update_notes", { notes: ["block is left"] }],
+      [
+        "task_progress",
+        { plan: { steps: [{ text: "inspect", status: "active" }] } },
+      ],
+      ["task_progress", { notes: ["block is left"] }],
     ),
     turn([
       "preview_pose",
@@ -321,19 +342,16 @@ test("planning and previews return results without fresh images; observe refresh
     turn(["observe_robot", { wait_seconds: 0 }]),
     turn(["finish", { outcome: "succeeded", reason: "done" }]),
   ]);
-  const memory = resultsOf(conversation.received[0]);
-  expect(memory.observation).toBeUndefined();
-  expect(memory.texts).toEqual(["ok", "ok"]);
+  const progress = resultsOf(conversation.received[0]);
+  expect(progress.observation).toBeUndefined();
+  expect(progress.texts).toEqual(["ok", "ok"]);
   const preview = resultsOf(conversation.received[1]);
   expect(preview.errors).toEqual([false]);
   expect(preview.texts[0]).toContain("No reachable pose");
   expect(preview.observation).toBeUndefined();
   const refresh = resultsOf(conversation.received[2]);
   expect(refresh.texts).toEqual(["ok"]);
-  expect(refresh.observation?.text).toContain(
-    "Current plan:\n1. [active] inspect",
-  );
-  expect(refresh.observation?.text).toContain("block is left");
+  expect(refresh.observation?.text).not.toContain("Current plan:");
   expect(Object.keys(refresh.observation?.cameras ?? {})).toEqual(["cam"]);
   expect(
     server.requests.filter((request) => request.includes("/observations")),
@@ -343,7 +361,10 @@ test("planning and previews return results without fresh images; observe refresh
 test("finish must be alone, so the rest of its turn is refused", async () => {
   const { result, conversation } = await runLoop([
     turn(
-      ["update_plan", { steps: [{ text: "inspect", status: "active" }] }],
+      [
+        "task_progress",
+        { plan: { steps: [{ text: "inspect", status: "active" }] } },
+      ],
       ["finish", { outcome: "succeeded", reason: "done" }],
       ["stop", {}],
     ),
@@ -375,9 +396,7 @@ test("a turn without tool calls gets a nudge observation", async () => {
   ]);
   const nudge = conversation.received[0];
   expect(nudge?.kind).toBe("observation");
-  expect(nudge?.observation?.text).toContain(
-    "Call a tool: run_job, preview_pose, update_plan, observe_robot, stop or finish.",
-  );
+  expect(nudge?.observation?.text).toMatch(/^Call a tool: .*\bfinish\b.*\.$/m);
   const taskIds = new Set(
     server.historyEvents.map((entry) => entry["task_id"]),
   );

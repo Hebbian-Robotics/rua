@@ -12,7 +12,6 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager, contextmanager, nullcontext
-from dataclasses import replace
 from functools import partial
 from itertools import count
 from time import time_ns
@@ -50,7 +49,7 @@ from hebbian_rua.client.contract.server_api import (
     UncertainAdmission,
 )
 from hebbian_rua.client.environment import load_environment
-from hebbian_rua.client.llm.robot_tools import CallWrapper, CapturedObservation
+from hebbian_rua.client.llm.robot_tools import CallWrapper
 from hebbian_rua.client.rua_client import commands_parented_to
 from hebbian_rua.client.server_types import LeaseLost, jobs_traced_with
 
@@ -122,9 +121,7 @@ class FinishArguments(BaseModel):
     reason: str
 
 
-UPDATE_PLAN_TOOL = "update_plan"
-UPDATE_NOTES_TOOL = "update_notes"
-MEMORY_TOOLS = frozenset({UPDATE_PLAN_TOOL, UPDATE_NOTES_TOOL})
+TASK_PROGRESS_TOOL = "task_progress"
 
 
 class PlanStep(BaseModel):
@@ -133,21 +130,22 @@ class PlanStep(BaseModel):
     status: Literal["pending", "active", "done", "failed"]
 
 
-class UpdatePlanArguments(BaseModel):
+class PlanArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
     steps: list[PlanStep]
     note: str | None = None
 
     @model_validator(mode="after")
-    def limit_active_steps(self) -> "UpdatePlanArguments":
+    def limit_active_steps(self) -> "PlanArguments":
         if sum(step.status == "active" for step in self.steps) > 1:
             raise ValueError("A plan may have at most one active step")
         return self
 
 
-class UpdateNotesArguments(BaseModel):
+class TaskProgressArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    notes: list[str]
+    plan: PlanArguments | None = None
+    notes: list[str] | None = None
 
 
 def recoverable_refusal(data: object) -> bool:
@@ -200,7 +198,7 @@ def must_stop_after_tools(results: Sequence[RobotToolResult]) -> bool:
 
 
 def needs_live_observation(call: RobotToolCall) -> bool:
-    if call.name in MEMORY_TOOLS or call.name == "preview_pose":
+    if call.name in {TASK_PROGRESS_TOOL, "preview_pose"}:
         return False
     return not (
         call.name == "observe_robot"
@@ -246,7 +244,7 @@ async def save_agent_history(
 class AgentRobotTools(RobotTools):
     task_id: str | None = None
     finish: FinishArguments | None = None
-    plan: UpdatePlanArguments | None = None
+    plan: PlanArguments | None = None
     notes: tuple[str, ...] = ()
     tracer_provider: trace.TracerProvider = trace.NoOpTracerProvider()
 
@@ -325,20 +323,15 @@ class AgentRobotTools(RobotTools):
         return [
             *super().tools,
             RobotToolSpec(
-                name=UPDATE_PLAN_TOOL,
+                name=TASK_PROGRESS_TOOL,
                 description=(
-                    "Replace the current task plan. Each step has text and status "
-                    "(pending, active, done, failed). The plan appears in observations."
+                    "Keep the task plan and run notes. Pass plan, notes, or both; each "
+                    "replaces the whole previous value, and a field you omit is left "
+                    "unchanged. Plan steps have text and status (pending, active, done, "
+                    "failed). Call with neither field to read back the current plan and "
+                    "notes."
                 ),
-                parameters_schema=UpdatePlanArguments.model_json_schema(),
-            ),
-            RobotToolSpec(
-                name=UPDATE_NOTES_TOOL,
-                description=(
-                    "Replace this run's notes. Pass the complete list to keep. "
-                    "The notes appear with the plan in observations."
-                ),
-                parameters_schema=UpdateNotesArguments.model_json_schema(),
+                parameters_schema=TaskProgressArguments.model_json_schema(),
             ),
             RobotToolSpec(
                 name="finish",
@@ -346,32 +339,6 @@ class AgentRobotTools(RobotTools):
                 parameters_schema=FinishArguments.model_json_schema(),
             ),
         ]
-
-    def memory_lines(self) -> list[str]:
-        lines: list[str] = []
-        if self.plan is not None:
-            lines.append("Current plan:")
-            lines.extend(
-                f"{index}. [{step.status}] {' '.join(step.text.splitlines())}"
-                for index, step in enumerate(self.plan.steps, start=1)
-            )
-        if self.notes:
-            lines.append("Notes:")
-            lines.extend(f"- {' '.join(note.splitlines())}" for note in self.notes)
-        return lines
-
-    async def capture(
-        self,
-        note: str = "",
-        extra_lines: Sequence[str] = (),
-        *,
-        wait_milliseconds: int | None = None,
-    ) -> CapturedObservation:
-        return await super().capture(
-            note,
-            (*self.memory_lines(), *extra_lines),
-            wait_milliseconds=wait_milliseconds,
-        )
 
     async def observation_is_stale(self, revisions: Mapping[str, int]) -> bool:
         if self.server.lease_lost.is_set():
@@ -384,16 +351,23 @@ class AgentRobotTools(RobotTools):
             ArmMode.disabled,
         }
 
-    async def apply_memory_update(self, call: RobotToolCall) -> RobotToolResult:
+    async def apply_progress_update(self, call: RobotToolCall) -> RobotToolResult:
         try:
-            if call.name == UPDATE_PLAN_TOOL:
-                self.plan = UpdatePlanArguments.model_validate(call.arguments)
-            else:
-                self.notes = tuple(
-                    UpdateNotesArguments.model_validate(call.arguments).notes
-                )
+            update = TaskProgressArguments.model_validate(call.arguments)
         except ValidationError as error:
             return RobotToolResult(call, str(error), is_error=True, data=str(error))
+        if update.plan is None and update.notes is None:
+            snapshot = json.dumps(
+                {
+                    "plan": self.plan.model_dump(mode="json") if self.plan else None,
+                    "notes": list(self.notes),
+                }
+            )
+            return RobotToolResult(call, snapshot, is_error=False, data=snapshot)
+        if update.plan is not None:
+            self.plan = update.plan
+        if update.notes is not None:
+            self.notes = tuple(update.notes)
         return RobotToolResult(call, "ok", is_error=False, data="ok")
 
     async def trace_tool_call(
@@ -450,11 +424,11 @@ class AgentRobotTools(RobotTools):
             wrap_call = wrap or self.trace_tool_call
             results_by_index: dict[int, RobotToolResult] = {}
             robot_calls: list[tuple[int, RobotToolCall]] = []
-            # INVARIANT: Apply memory updates in call order before the robot batch.
+            # INVARIANT: Apply progress updates in call order before the robot batch.
             for index, call in enumerate(calls):
-                if call.name in MEMORY_TOOLS:
+                if call.name == TASK_PROGRESS_TOOL:
                     results_by_index[index] = await wrap_call(
-                        call, partial(self.apply_memory_update, call)
+                        call, partial(self.apply_progress_update, call)
                     )
                 else:
                     robot_calls.append((index, call))
@@ -464,12 +438,7 @@ class AgentRobotTools(RobotTools):
                 expected_revision=expected_revision,
                 expected_revisions=expected_revisions,
             )
-            memory_lines = self.memory_lines()
             for (index, _), result in zip(robot_calls, robot_results, strict=True):
-                if memory_lines and result.observed_revisions is not None:
-                    result = replace(
-                        result, text="\n".join((*memory_lines, result.text))
-                    )
                 results_by_index[index] = result
             return [results_by_index[index] for index in range(len(calls))]
         with agent_span(
@@ -752,8 +721,9 @@ async def run_task(
                 "A stopped_short move settled outside tolerance. Its completion detail "
                 "describes the remaining error, which does not identify the cause on its "
                 "own. Use the outcome and observations to decide whether to revise the "
-                "target or finish. Use update_plan to replace the task plan and update_notes "
-                "to replace the run's notes. Both may accompany robot tools in the same turn. "
+                "target or finish. Use task_progress to keep the task plan and the run's "
+                "notes; it may accompany robot tools in the same turn. Call it with no "
+                "fields to read both back if earlier turns were summarized away. "
                 "Call finish alone to report the task outcome. "
                 "Robot context: " + json.dumps(await robot.context())
             )
