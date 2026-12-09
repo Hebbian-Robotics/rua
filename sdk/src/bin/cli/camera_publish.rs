@@ -24,7 +24,10 @@ struct Arguments {
     /// Hosted arm ID from `rua arms list`. Repeat for a shared camera.
     #[arg(long = "arm", conflicts_with = "server")]
     arms: Vec<String>,
-    /// Local server URL. Defaults to <http://127.0.0.1:8792> when no arm is specified.
+    /// Hosted controller ID. Repeat to publish to several controller rooms.
+    #[arg(long = "controller", conflicts_with_all = ["arms", "server"])]
+    controllers: Vec<String>,
+    /// Local server URL. Defaults to <http://127.0.0.1:8792> without a hosted target.
     #[arg(long)]
     server: Option<String>,
 }
@@ -40,8 +43,23 @@ pub(super) async fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
+#[derive(Clone, Copy)]
+enum HostedTarget {
+    Arm,
+    Controller,
+}
+
+impl HostedTarget {
+    fn path_segment(self) -> &'static str {
+        match self {
+            Self::Arm => "arms",
+            Self::Controller => "controllers",
+        }
+    }
+}
+
 async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
-    let destinations = if arguments.arms.is_empty() {
+    let destinations = if arguments.arms.is_empty() && arguments.controllers.is_empty() {
         let server = arguments
             .server
             .unwrap_or_else(|| "http://127.0.0.1:8792".to_owned());
@@ -49,9 +67,14 @@ async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
             .map_err(|_| Error::Connection("invalid local server URL".into()))?;
         vec![request_access(url, None, &arguments.name).await?]
     } else {
-        validate_arm_ids(&arguments.arms)?;
+        let (target, ids) = if arguments.controllers.is_empty() {
+            (HostedTarget::Arm, &arguments.arms)
+        } else {
+            (HostedTarget::Controller, &arguments.controllers)
+        };
+        validate_target_ids(target, ids)?;
         let (origin, bearer) = hosted_session::resolve_saved_account(None).await?;
-        request_hosted_access(&origin, &bearer, &arguments.arms, &arguments.name).await?
+        request_hosted_access(&origin, &bearer, target, ids, &arguments.name).await?
     };
     let media = std::env::var_os("HEBBIAN_MEDIA")
         .map_or_else(|| PathBuf::from("hebbian-rua-media"), PathBuf::from);
@@ -63,18 +86,24 @@ async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
     )?)
 }
 
-fn validate_arm_ids(arms: &[String]) -> Result<(), Error> {
-    let mut unique_arms = HashSet::new();
-    for arm in arms {
-        if arm.is_empty()
-            || !arm
+fn validate_target_ids(target: HostedTarget, ids: &[String]) -> Result<(), Error> {
+    let mut unique_ids = HashSet::new();
+    for id in ids {
+        if id.is_empty()
+            || !id
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         {
-            return Err(Error::Connection("invalid hosted arm ID".into()));
+            return Err(Error::Connection(format!(
+                "invalid ID for hosted {}",
+                target.path_segment()
+            )));
         }
-        if !unique_arms.insert(arm) {
-            return Err(Error::Connection(format!("duplicate hosted arm ID: {arm}")));
+        if !unique_ids.insert(id) {
+            return Err(Error::Connection(format!(
+                "duplicate ID for hosted {}: {id}",
+                target.path_segment()
+            )));
         }
     }
     Ok(())
@@ -83,16 +112,17 @@ fn validate_arm_ids(arms: &[String]) -> Result<(), Error> {
 async fn request_hosted_access(
     origin: &Url,
     bearer: &str,
-    arms: &[String],
+    target: HostedTarget,
+    ids: &[String],
     name: &CameraName,
 ) -> Result<Vec<RoomAccess>, Error> {
-    let mut destinations = Vec::with_capacity(arms.len());
-    for arm in arms {
+    let mut destinations = Vec::with_capacity(ids.len());
+    for id in ids {
         let mut url = origin.clone();
         url.path_segments_mut()
             .map_err(|()| Error::Connection("invalid hosted API URL".into()))?
             .pop_if_empty()
-            .extend(["v1", "arms", arm]);
+            .extend(["v1", target.path_segment(), id]);
         destinations.push(request_access(url, Some(bearer), name).await?);
     }
     Ok(destinations)
@@ -233,7 +263,7 @@ mod tests {
         let arguments = Arguments::try_parse_from([
             "rua", "--arm", "left", "--arm", "right", "--name", "overview", "--device", "camera",
         ])?;
-        validate_arm_ids(&arguments.arms)?;
+        validate_target_ids(HostedTarget::Arm, &arguments.arms)?;
         let app = Router::new().route(
             "/v1/arms/{arm}/media/camera-publish-token",
             post(
@@ -254,8 +284,14 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let origin = Url::parse(&format!("http://{}", listener.local_addr()?))?;
         let gateway = tokio::spawn(async move { axum::serve(listener, app).await });
-        let destinations =
-            request_hosted_access(&origin, "account-token", &arguments.arms, &arguments.name).await;
+        let destinations = request_hosted_access(
+            &origin,
+            "account-token",
+            HostedTarget::Arm,
+            &arguments.arms,
+            &arguments.name,
+        )
+        .await;
         gateway.abort();
         let command = publisher_command(
             Path::new("hebbian-rua-media"),
@@ -278,8 +314,8 @@ mod tests {
             "rua", "--arm", "left", "--arm", "left", "--name", "overview", "--device", "camera",
         ])?;
         assert!(
-            matches!(validate_arm_ids(&arguments.arms), Err(Error::Connection(message))
-            if message.contains("duplicate hosted arm ID"))
+            matches!(validate_target_ids(HostedTarget::Arm, &arguments.arms), Err(Error::Connection(message))
+            if message.contains("duplicate ID for hosted arms"))
         );
         Ok(())
     }
