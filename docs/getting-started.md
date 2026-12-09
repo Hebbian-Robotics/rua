@@ -6,6 +6,14 @@ For development, follow [Install from source](install-from-source.md).
 
 If you need to calibrate your arm, follow the [SO-101 calibration guide](so101-calibration.md).
 
+## Before you start
+
+- New or uncalibrated arm: calibrate it first with the [SO-101 calibration guide](so101-calibration.md). To reuse a LeRobot calibration, see [Use an existing LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration).
+- Clear objects and other arms from the arm's reach, and keep a physical power cutoff accessible.
+- Supervise the first motions. [Section 2](#2-verify-manual-control) covers manual control before you enable the arm.
+
+An already calibrated arm can continue to [step 1](#1-install-rua).
+
 ## 1. Install RUA
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), check out
