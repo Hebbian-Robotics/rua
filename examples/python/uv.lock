@@ -457,15 +457,17 @@ wheels = [
 
 [[package]]
 name = "hebbian-rua"
-version = "0.1.11"
+version = "0.1.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "opentelemetry-api" },
     { name = "pydantic" },
     { name = "python-dotenv" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/97/37/b291faa58fed4ac428c43194cb6d365a2774d309c17ffc44098884e0b086/hebbian_rua-0.1.11-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:160dbc3c9a7386c7a8bf9043709c29b0327010c8fd46e34b53830d9facc696d7", size = 40075192, upload-time = "2026-11-28T23:17:30.088Z" },
-    { url = "https://files.pythonhosted.org/packages/80/4c/1613a1822a8216eb00795a7c752b40fd1f0d1558d2470194d749e966b369/hebbian_rua-0.1.11-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:ae163f6a5fc784971b27471c3b2073fe5e54ec24454e07b7aefc083958228711", size = 44361484, upload-time = "2026-11-28T23:17:33.054Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/99/7548f6c439315723422e0cc6b3a768bf831d29f9e23ef905f39fae592615/hebbian_rua-0.1.12-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:15952d255cc3e966fcb57ecae52cb32183f77bbef7efe88365ae4e7c3f8e689b", size = 47615174, upload-time = "2026-12-09T04:46:38.211Z" },
+    { url = "https://files.pythonhosted.org/packages/74/2c/f9c7ff0899eee9a299255942c01a943dc51ab357b3a66244f5b9e2ebdefd/hebbian_rua-0.1.12-cp312-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:028c49ac34c9bc10ceb0099a5b6f26b9f629c4984ef732ee44dc7d1c2ae72f53", size = 49999795, upload-time = "2026-12-09T04:46:41.462Z" },
+    { url = "https://files.pythonhosted.org/packages/49/5e/e3f30771cdfcab0b9ea209e7a72dea0a8000c89b7fea2db22ab269ba6ee0/hebbian_rua-0.1.12-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:773a65f0c9c9189030ef880436cb06651d09584434bb842ec7f75a2f4615e539", size = 53009367, upload-time = "2026-12-09T04:46:44.684Z" },
 ]
 
 [[package]]
@@ -1013,7 +1015,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=2.8.0" },
     { name = "cyclopts", specifier = ">=5.3.2" },
     { name = "google-genai", specifier = ">=3.1.0" },
-    { name = "hebbian-rua", specifier = "==0.1.11" },
+    { name = "hebbian-rua", specifier = "==0.1.12" },
     { name = "openai", specifier = ">=3.49.0" },
     { name = "opentelemetry-api", specifier = ">=1.39" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.39" },
