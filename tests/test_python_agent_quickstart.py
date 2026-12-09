@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -17,8 +18,7 @@ def test_observation_is_reused_for_read_only_turns_and_refreshed_after_motion() 
     read_only = [
         RobotToolResult(RobotToolCall(name, name, arguments), "ok", False, data={})
         for name, arguments in [
-            ("update_plan", {"steps": []}),
-            ("update_notes", {"notes": []}),
+            ("task_progress", {"plan": {"steps": []}}),
             ("preview_pose", {}),
             ("observe_robot", {"source": "last_job_run"}),
         ]
@@ -108,3 +108,25 @@ def test_resume_requires_a_definite_refusal(
         data=data,
     )
     assert must_stop_after_tools([result]) is must_stop
+
+
+def test_task_progress_updates_each_field_alone_and_reads_both_back() -> None:
+    robot = object.__new__(AgentRobotTools)
+    robot.plan = None
+    robot.notes = ()
+
+    def call(arguments: dict[str, object]) -> RobotToolResult:
+        return asyncio.run(
+            robot.apply_progress_update(RobotToolCall("id", "task_progress", arguments))
+        )
+
+    plan = {"steps": [{"text": "reach", "status": "active"}], "note": None}
+    assert call({"plan": plan}).text == "ok"
+    assert call({"notes": ["block is red"]}).text == "ok"
+    assert json.loads(call({}).text) == {"plan": plan, "notes": ["block is red"]}
+
+    assert call({"notes": []}).text == "ok"
+    assert json.loads(call({}).text) == {"plan": plan, "notes": []}
+
+    two_active = {"steps": [{"text": "a", "status": "active"}] * 2}
+    assert call({"plan": two_active}).is_error
