@@ -280,7 +280,7 @@ async function driveTask(
             taskOutcome = ending.finish.outcome;
             return ending.finish.reason;
           },
-          (error: unknown) => {
+          async (error: unknown) => {
             if (error instanceof ArmRecoveryEndedError) {
               taskEnded = true;
               incomplete = true;
@@ -288,7 +288,14 @@ async function driveTask(
             }
             if (error instanceof LeaseLostError) {
               incomplete = true;
-              return "The lease was lost: taken, revoked, returned for an interruption or lapsed";
+              const state = await connection.state().catch(() => undefined);
+              const arm = state?.arms.find(
+                (snapshot) => snapshot.arm === config.arm,
+              );
+              if (arm?.mode === "faulted" && arm.sampled_unix_nano === null) {
+                return `The lease was lost. Arm ${config.arm} has no feedback. Start a new run after it reconnects.`;
+              }
+              return "The lease was lost. Check arm status and start a new run when it is ready.";
             }
             if (error instanceof RunCancelledError) {
               cancelled = true;

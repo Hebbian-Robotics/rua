@@ -559,7 +559,10 @@ fn serve_connected_controller(
             supervisor.set_phase(ControllerPhase::Stopping);
         },
     )
-    .map_err(|error| format!("Controller connection ended: {error}"))
+    .map_err(|error| {
+        tracing::warn!(group = ?supervisor.group, %error, "Controller connection ended");
+        format!("Controller connection ended: {error}")
+    })
 }
 
 pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Router {

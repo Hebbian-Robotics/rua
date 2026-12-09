@@ -626,10 +626,26 @@ test("losing the lease ends the run without stopping the recording", async () =>
     { record: true },
   );
   expect(result).toBe(
-    "The lease was lost: taken, revoked, returned for an interruption or lapsed",
+    "The lease was lost. Check arm status and start a new run when it is ready.",
   );
   expect(server.requests).toContain("POST /recording/ensure");
   expect(server.requests).not.toContain("POST /recording/stop-for-lease");
+  expect(server.commands).toHaveLength(0);
+});
+
+test("losing the lease while the arm has no feedback tells the operator to wait for reconnect", async () => {
+  const { result } = await runLoop([
+    () => {
+      server.armMode = "faulted";
+      server.armSampledAt = null;
+      server.loseLease();
+      return turn(["stop", {}]);
+    },
+  ]);
+
+  expect(result).toBe(
+    "The lease was lost. Arm follower has no feedback. Start a new run after it reconnects.",
+  );
   expect(server.commands).toHaveLength(0);
 });
 
