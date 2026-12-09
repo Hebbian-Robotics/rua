@@ -3317,7 +3317,7 @@ dependencies = [
  "nix 0.31.4",
  "parking_lot",
  "percent-encoding",
- "quick-xml 0.41.0",
+ "quick-xml",
  "rand 0.10.4",
  "reqwest 0.13.5",
  "rustls-pki-types",
@@ -3839,16 +3839,6 @@ name = "qrcode"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
-
-[[package]]
-name = "quick-xml"
-version = "0.39.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdcc8dd4e2f670d309a5f0e83fe36dfdc05af317008fea29144da1a2ac858e5e"
-dependencies = [
- "memchr",
- "serde",
-]
 
 [[package]]
 name = "quick-xml"
@@ -5520,12 +5510,11 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "urdf-rs"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c1c4d002a2d281d6ae7a1a8b319bddc50506a35731e826fb9dbd8d648c39bcf"
+version = "0.10.1"
+source = "git+https://github.com/Hebbian-Robotics/urdf-rs?rev=eb275f2ede290276b49d9193aa2807464e139038#eb275f2ede290276b49d9193aa2807464e139038"
 dependencies = [
  "RustyXML",
- "quick-xml 0.39.4",
+ "quick-xml",
  "regex",
  "serde",
  "serde-xml-rs",

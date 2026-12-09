@@ -33,7 +33,7 @@ which = "8"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
 uuid = { version = "1", features = ["serde", "v4"] }
-urdf-rs = "0.10.0"
+urdf-rs.workspace = true
 serde = { version = "1", features = ["derive"] }
 prost = "0.14"
 serde_json = "1"

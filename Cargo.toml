@@ -5,6 +5,8 @@ default-members = ["robot-geometry", "contracts", "controller-cloud", "server-co
 # livekit-cameras links libwebrtc (needs clang 21); build it with `-p livekit-cameras`.
 
 [workspace.dependencies]
+# WHY: Upstream PR 134 moves URDF parsing to quick-xml 0.41, fixing RUSTSEC-2026-0194 and RUSTSEC-2026-0195.
+urdf-rs = { git = "https://github.com/Hebbian-Robotics/urdf-rs", rev = "eb275f2ede290276b49d9193aa2807464e139038" }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter", "fmt", "tracing-log"] }
 

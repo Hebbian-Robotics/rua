@@ -14,7 +14,7 @@ hebbian-rua-core = { path = "../server-core", default-features = false }
 prost = "0.14"
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
-urdf-rs = "0.10.0"
+urdf-rs.workspace = true
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 tokio-stream = "0.1"
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
