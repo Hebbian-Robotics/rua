@@ -576,6 +576,8 @@ pub(super) fn initialize_loop<'a>(
                     settings,
                     std::path::Path::new(&config.urdf),
                     &policy_lead_law,
+                    &config.lower_limits,
+                    &config.upper_limits,
                     robot.as_ref(),
                 )
             })
