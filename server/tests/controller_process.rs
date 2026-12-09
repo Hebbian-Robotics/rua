@@ -111,7 +111,7 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
     server
         .send_message(
             instance,
-            ControllerMessage::Request {
+            &ControllerMessage::Request {
                 request_id: ControllerRequestId(0),
                 arm: "arm".into(),
                 request: ControllerRequest::Submit {

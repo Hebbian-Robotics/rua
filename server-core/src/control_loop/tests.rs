@@ -222,7 +222,7 @@ fn complete_combined_motion_and_opening() -> (std::time::Duration, std::time::Du
         &mut plant,
         &mut endpoint,
         &config,
-        std::path::Path::new(&config.trace_directory),
+        Some(std::path::Path::new(&config.trace_directory)),
         super::TrajectoryTracking::default(),
     )
     .ok()
@@ -330,7 +330,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
             &mut left_plant,
             &mut left_endpoint,
             &config,
-            std::path::Path::new(&config.trace_directory),
+            Some(std::path::Path::new(&config.trace_directory)),
             super::TrajectoryTracking::default(),
         )
         .ok()
@@ -340,7 +340,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
             &mut right_plant,
             &mut right_endpoint,
             &config,
-            std::path::Path::new(&config.trace_directory),
+            Some(std::path::Path::new(&config.trace_directory)),
             super::TrajectoryTracking::default(),
         )
         .ok()
@@ -385,7 +385,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
         hebbian_contracts::RejectionReason::ArmBusy
     );
     for runner in runners {
-        let _ = runner.trace.finish();
+        let _ = runner.trace.map(crate::trace::TraceWriter::finish);
     }
 }
 
