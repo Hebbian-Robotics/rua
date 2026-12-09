@@ -9,11 +9,11 @@ If you need to calibrate your arm, follow the [SO-101 calibration guide](so101-c
 ## Before you start
 
 - New or uncalibrated arm: calibrate it first with the [SO-101 calibration guide](so101-calibration.md).
-- Reusing a LeRobot calibration: follow [Use an existing LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration) through server startup with your profile and server configuration, then resume this quickstart at the viewer and manual-control checks in [section 2](#2-verify-manual-control). Do not use the plain `rua serve` command below for this arm until that configuration is in place.
+- Reusing a LeRobot calibration: complete [step 1](#1-install-rua) as written, then in [section 2](#2-verify-manual-control) start the server with the configuration from [Use an existing LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration) instead of the default `rua serve` command. Continue with the viewer and manual-control checks there.
 - Clear objects and other arms from the arm's reach, and keep a physical power cutoff accessible.
 - Supervise the first motions. [Section 2](#2-verify-manual-control) covers manual control before you enable the arm.
 
-Only an arm already calibrated and configured for RUA can continue directly to [step 1](#1-install-rua).
+An arm already calibrated and configured for RUA can follow the steps as written.
 
 ## 1. Install RUA
 
