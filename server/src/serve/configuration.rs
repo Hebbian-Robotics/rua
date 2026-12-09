@@ -55,6 +55,8 @@ struct SharedCameraConfiguration {
 struct GroupMediaConfiguration {
     media_address: SocketAddr,
     #[serde(default)]
+    camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy,
+    #[serde(default)]
     cameras: BTreeMap<String, String>,
     #[serde(default)]
     usb_cameras: BTreeMap<String, String>,
@@ -715,8 +717,7 @@ fn group_api_deployments(
                 })
                 .collect();
             let group_web = WebSettings {
-                camera_publish_issuer:
-                    hebbian_rua_server::web::CameraPublishIssuerPolicy::RequireGateway,
+                camera_publish_issuer: media_config.camera_publish_issuer,
                 room: Some(room.clone()),
                 shared_cameras: shared_cameras.clone(),
                 media_address: Some(media_config.media_address),

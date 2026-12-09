@@ -79,6 +79,11 @@ any server-side cameras in the corresponding group's `cameras` and
 unscoped deployment. Protect the HTTP origin so participant requests go
 through the authenticated gateway.
 
+For a local-only HTTP origin, set `camera_publish_issuer` to
+`"allow_local"` on a group to let a loopback client publish directly
+to its room. A group defaults to `"require_gateway"`, which requires
+the issuer token used by the authenticated Cloud gateway.
+
 Use `GET /v1/controllers` to list controllers and their arm IDs, and
 `GET /v1/arms` to look up the controller for each arm. The root paths
 list the server inventory. Requests under a group prefix list only that
