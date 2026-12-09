@@ -11,7 +11,8 @@ build-std = ["std", "panic_abort"]
 [env]
 MCU = "esp32s3"
 CC_xtensa_esp32s3_espidf = "xtensa-esp32s3-elf-gcc"
-CFLAGS_xtensa_esp32s3_espidf = "-mdynconfig=xtensa_esp32s3.so"
+# WHY: ring C calls can span more than the Xtensa short-call range.
+CFLAGS_xtensa_esp32s3_espidf = "-mdynconfig=xtensa_esp32s3.so -mlongcalls"
 
 [profile.release]
 # WHY: Whole-program LTO triggers an Xtensa code generation failure in Rustls.
