@@ -69,6 +69,8 @@ pub(crate) fn build_runtime(
     settings: &PolicyConfig,
     urdf: &Path,
     lead_law: &TargetLeadLaw,
+    lower_limits: &[f64],
+    upper_limits: &[f64],
     robot: Option<&Arc<Robot>>,
 ) -> anyhow::Result<PolicyRuntime> {
     let robot = robot.context("A policy needs the robot model")?;
@@ -77,11 +79,13 @@ pub(crate) fn build_runtime(
             crate::so101::policy::load(Path::new(&settings.onnx), urdf, lead_law)?
         }
     };
-    Ok(PolicyRuntime::new(
+    PolicyRuntime::new(
         policy,
         Arc::clone(robot),
         settings.tool_link.clone(),
-    ))
+        lower_limits,
+        upper_limits,
+    )
 }
 
 #[cfg(not(feature = "host"))]
@@ -89,6 +93,8 @@ pub(crate) fn build_runtime(
     _settings: &PolicyConfig,
     _urdf: &Path,
     _lead_law: &TargetLeadLaw,
+    _lower_limits: &[f64],
+    _upper_limits: &[f64],
     _robot: Option<&Arc<Robot>>,
 ) -> anyhow::Result<PolicyRuntime> {
     anyhow::bail!("Learned policy inference is unavailable in this build")

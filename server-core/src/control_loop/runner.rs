@@ -855,7 +855,7 @@ impl<P: Plant> Runner<'_, P> {
             runtime.reset();
         }
         let joint_targets = runtime
-            .joint_goal(self.config, feedback, &request.target)
+            .joint_goal(feedback, &request.target)
             .map_err(|error| policy_failure(&error))?;
         self.state.adopt_policy_step(feedback, &joint_targets)
     }

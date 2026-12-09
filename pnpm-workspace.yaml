@@ -9,3 +9,9 @@ allowBuilds:
   workerd: true
   "@google/genai": false
   protobufjs: false
+# Kubb's exact-pinned CLI and independently versioned plugins share these types.
+overrides:
+  '@kubb/ast': 5.31.0
+  '@kubb/core': 5.31.0
+  '@kubb/kit': 5.31.0
+  '@kubb/renderer-jsx': 5.31.0
