@@ -510,6 +510,14 @@ fn run_runners<P: Plant>(
                     Now::current(),
                 );
             }
+            if disconnected.is_some()
+                && shutdown_requested.load(Ordering::Acquire)
+                && !runner.state.core.shutdown_finished()
+            {
+                runner.report.trip.get_or_insert_with(|| {
+                    "Controller shutdown incomplete: torque release was not confirmed".into()
+                });
+            }
             runner.report.trace = runner.trace.map(crate::trace::TraceWriter::finish);
             runner.report
         })
@@ -533,5 +541,26 @@ mod deadline_message_tests {
         );
         #[cfg(feature = "host")]
         assert!(host_load_averages().is_some());
+    }
+}
+
+#[cfg(test)]
+mod connected_shutdown_tests {
+    use super::*;
+    use crate::plant::NoPhysicsStandIn;
+
+    #[test]
+    fn a_lost_cloud_link_cannot_report_an_unfinished_shutdown_as_successful() {
+        let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let plant = NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02);
+        let (_returned, samples) = std::sync::mpsc::channel();
+        let (_handle, endpoint) = ControllerEndpoint::channel(samples, |_| {}, |_| {});
+        let mut arm = ArmSetup::new("arm".into(), config, plant, endpoint);
+
+        let report = run_connected_arm(&mut arm, &AtomicBool::new(true), &AtomicBool::new(true));
+        assert_eq!(
+            report.trip.as_deref(),
+            Some("Controller shutdown incomplete: torque release was not confirmed")
+        );
     }
 }
