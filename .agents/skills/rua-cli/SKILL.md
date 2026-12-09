@@ -5,13 +5,10 @@ description: Operate and inspect a Hebbian robot-use server with the hebbian-rua
 
 # RUA CLI
 
-Use `hebbian-rua` from the server's release. In a project that installs the
-wheel, use `uv run hebbian-rua`. Otherwise use
-`uvx hebbian-rua==<server version>`. In a source checkout, use
-`cargo run --locked -p hebbian-rua --bin hebbian-rua --`.
-See the [CLI guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md)
-at the matching release. Use the installed CLI's `--help` and
-`<command> --help` for defaults, JSON formats, units, and exit codes.
+Use the CLI from the server’s release. Follow the
+[CLI installation guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#install-and-run-the-cli)
+and use the installed CLI's `--help` and `<command> --help` for command syntax,
+defaults, units, and exit codes.
 
 Use `--server` to select the public URL for robot and camera requests.
 Start with `state` to identify arms, frames, joint order, faults, interlocks,

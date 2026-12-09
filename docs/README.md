@@ -50,6 +50,7 @@ reports what happened for the model’s next turn.
 - [Architecture](architecture.md): execution flow, components and dependency boundaries.
 - [Motor controller](controller.md): the control loop, trajectories, safety
   guards, cycle traces and learned control.
+- [ESP32-S3 controller firmware](../firmware/esp32/README.md) for a remote SO-101 arm.
 - [Server reference](reference.md): commands, settings and operating behavior.
 - [Standalone SO-101 setup package](https://github.com/Hebbian-Robotics/so101/tree/main/setup): calibration
   engine, browser UI, native setup format and its RUA adapter boundary.

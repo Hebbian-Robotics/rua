@@ -1,8 +1,7 @@
 # SO-101 manual viewer control
 
-Manual control is available in the viewer for a single SO-101 arm. It uses
-the server's control lease, so another program cannot command the arm while the
-viewer holds control.
+The viewer controls the selected SO-101 arm. The viewer holds the server’s
+control lease while operating in Manual mode.
 
 Manual and agent operation use the same motor controller, hardware driver, feedback,
 joint limits, trajectory checks and watchdogs.
@@ -160,15 +159,15 @@ If the viewer loses its lease while the arm is still enabled, the goal clears.
 Use **Reconnect manual control** when control is available again.
 The server checks [interlocks and command requirements](control-model.md).
 
-- **Enable arm** saves and holds the measured starting pose. **Stop and hold**
+- **Enable arm** saves and holds the measured starting pose. **Stop arms**
   stops motion and is available even when another client holds the control lease.
-- **Rehome and disable** returns the arm to the saved pose before removing torque.
-  Use it when the saved pose lets the arm rest securely and the path is clear.
-  **Rehome** returns to the saved pose and keeps holding. If a saved joint angle
-  is past a limit by at most the profile's recovery tolerance, rehoming uses
-  the limit for that joint. A saved angle beyond that tolerance is refused.
-- **Disable in place…** is below the main arm controls and removes torque at
-  the current pose. Physically support the arm before confirming.
+- **Disable arm** with **Rehome first** selected returns the arm to its saved
+  pose before releasing torque. Use this when the path is clear and the saved
+  pose supports the arm. A saved joint angle just beyond its limit is clamped
+  within the configured recovery tolerance. A larger deviation is refused.
+  To disable at the current pose, clear **Rehome first**, physically support
+  the arm, and confirm **Disable arm…**.
+
 - **Use current position** copies the measured tool position and gripper
   opening into a preview. Drag the 3D arrows, or open **Motion options** to
   enter X, Y and Z in millimetres and select **Preview coordinates**.
