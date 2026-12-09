@@ -101,6 +101,16 @@ To publish to a hosted arm, sign in with `rua auth login`, then find its ID with
 rua camera publish --arm ARM_ID --name wrist --device DEVICE
 ```
 
+To share an overview camera with several hosted arms on the same LiveKit
+server, repeat `--arm`. RUA requests publishing access for each arm through
+the saved cloud session before starting one camera capture. Arms that share a
+LiveKit room receive one publication in that room.
+
+```sh
+rua camera publish --arm ARM_A --arm ARM_B --name overview --device DEVICE
+```
+
+
 For a RUA server with LiveKit configured on the same computer, omit `--arm`.
 Use `--server http://127.0.0.1:PORT` if it listens on a different port.
 
