@@ -215,6 +215,7 @@ impl WebArguments {
             disable_camera_forwarding: self.disable_camera_forwarding,
             media_executable: crate::media::find_media(self.media_executable),
             room: self.room,
+            shared_cameras: std::collections::BTreeMap::new(),
             phone_page_url: self.phone_page_url,
             media_status: hebbian_rua_server::media_status::MediaStatus::default(),
         }
