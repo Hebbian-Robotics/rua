@@ -295,7 +295,7 @@ async function driveTask(
               if (arm?.mode === "faulted" && arm.sampled_unix_nano === null) {
                 return `The lease was lost. Arm ${config.arm} has no feedback. Start a new run after it reconnects.`;
               }
-              return "The lease was lost. Check arm status and start a new run when it is ready.";
+              return "The lease was lost. If the arm disconnected, wait for feedback to return before starting a new run.";
             }
             if (error instanceof RunCancelledError) {
               cancelled = true;

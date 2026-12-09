@@ -626,7 +626,7 @@ test("losing the lease ends the run without stopping the recording", async () =>
     { record: true },
   );
   expect(result).toBe(
-    "The lease was lost. Check arm status and start a new run when it is ready.",
+    "The lease was lost. If the arm disconnected, wait for feedback to return before starting a new run.",
   );
   expect(server.requests).toContain("POST /recording/ensure");
   expect(server.requests).not.toContain("POST /recording/stop-for-lease");
