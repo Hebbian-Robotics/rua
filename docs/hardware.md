@@ -24,12 +24,6 @@ The shared controller limits the policy's joint targets, derives tracking
 allowances from measured joint speeds, decides when a reach is complete, and
 runs the safety checks before writing to the arm.
 
-Profiles that set `controller = "policy"` must now name `[policy].kind`;
-add `kind = "so101_pose_v1"` to an existing `[policy]` table. Profiles that
-extend the bundled `so101-policy-settings` fragment already include it.
-Regenerate any saved controller JSON from the updated profile so its
-`policy.kind` is populated.
-
 Use the [policy settings profile](../robots/so101/profiles/so101-policy-settings.toml) as a
 starting point and check the policy's behavior on your setup before powered
 operation.
@@ -54,10 +48,7 @@ If you already calibrated your SO-101 with LeRobot, point a local RUA profile
 at its calibration ID and serial port. For a new arm, follow the
 [SO-101 calibration guide](so101-calibration.md).
 
-The server configuration below is for this checkout. If you are following
-the published RUA 0.1.11 quickstart, use the matching hardware guide for
-the `--profile` setup.
-[Hardware guide for RUA 0.1.11](https://github.com/Hebbian-Robotics/rua/blob/84f219aa6cd8033a4a15bf177cb12044171fc0b6/docs/hardware.md#use-an-existing-lerobot-calibration)
+See `rua serve --help` for the configuration options in your installed release.
 
 Every physical arm needs its own serial port, LeRobot calibration and verified
 model mapping. The bundled profile provides starting values, not a calibration

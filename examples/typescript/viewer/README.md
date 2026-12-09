@@ -107,7 +107,7 @@ use the native viewer for this credential-command setup.
 
 ## Model API keys
 
-Choose a provider in Agent Run. Follow **Set key** to save its API key in
+Choose a provider in Agent Run. Open **Settings** to save its API key in
 this browser profile. Settings also lets you replace or remove a browser key.
 The Node backend receives the selected key for that run. For shared devices,
 anyone using the same browser profile can use its saved keys.

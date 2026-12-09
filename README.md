@@ -182,7 +182,7 @@ The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) include
 the Python SDK, model adapters, RUA server, media companion,
 [`hebbian-rua` CLI](cli/README.md), and SO-101 profiles and geometry.
 The release includes the SO-101 setup CLI. Install only the model SDK extras you need.
-Prebuilt wheels support Linux x86-64
+Prebuilt wheels support Linux x86-64 and ARM64
 (glibc 2.39+) and macOS 14+ on Apple Silicon; Windows uses
 [WSL2](docs/windows-wsl.md). The Python package requires CPython 3.12 or later.
 Add RUA to your agent project with `uv add hebbian-rua`, or choose an extra

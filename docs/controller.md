@@ -1,7 +1,7 @@
 # Motor controller
 
 The controller runs the motor cycle separately from the server and its clients.
-It is a soft-real-time loop on a general-purpose OS. Serial I/O, scheduling,
+The Unix controller runs a soft-real-time loop on a general-purpose OS. Serial I/O, scheduling,
 torque changes and synchronous policy inference can all delay a cycle.
 Measure on the deployed host under representative load.
 
@@ -137,10 +137,57 @@ for the previous guard to release. For systemd, set `KillMode=process`
 and `SendSIGKILL=no` so the service manager signals the RUA supervisor
 and leaves the independent arm guard to finish.
 
-Controllers can also authenticate using `RUA_CONTROLLER_CREDENTIAL` and
-`rua controller --server-endpoint URL`. Keep the model meshes under the
-URDF directory. The transfer supports self-contained ONNX policy files and
-is limited to 32 MiB per group.
+### Launch a Unix controller with a provisioned credential
+
+Provision a distinct random UUID v4 for the group and set
+`RUA_CONTROLLER_CREDENTIAL` on the server and arm computer. Keep this credential
+separate from participant API keys. Use a TLS certificate the arm computer trusts.
+
+```json
+{
+  "arms": { "arm": { "profile": "so101.toml", "profile_arm": "arm" } },
+  "controllers": {
+    "main": {
+      "arms": ["arm"],
+      "deployment": {
+        "mode": "remote",
+        "address": "0.0.0.0:8793",
+        "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+        "tls_certificate": "fullchain.pem",
+        "tls_key": "private-key.pem",
+        "usb_serials": { "arm": "ARM_A" }
+      }
+    }
+  }
+}
+```
+
+```sh
+hebbian-rua-server serve --config /path/to/server.json --work-directory /path/to/work
+```
+
+Replace `ARM_A` with the USB servo adapter's serial. On the arm computer,
+set the group credential and start the controller.
+
+```sh
+hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
+```
+
+The controller downloads its configuration and model assets, then matches the
+USB adapter by serial. See [server configuration](#configuring-the-server)
+for manual setup and supported model files.
+
+The controller initiates the connection, so it needs outbound TCP access to the
+TLS listener. With the explicit `--server-endpoint` launch above, the controller
+exits if it loses the server connection. Follow the arm recovery procedure
+before restarting it. A controller started from a saved enrollment also ends
+its motor session on disconnect, and its supervisor retries transient failures.
+The server waits for fresh disabled feedback and ends the control lease when
+no controller group remains online.
+
+Keep model meshes under the URDF directory. The assignment transfer supports
+self-contained ONNX policy files. The Unix client uses the
+[shared configuration size limit](../controller-cloud/src/lib.rs).
 
 ### Run a remote controller on ESP32-S3
 
@@ -345,8 +392,7 @@ listed IDs to `traces pull` to select specific traces. Each download is saved as
 Trace IDs remain stable across server restarts while the files stay at the same
 paths.
 
-Upgrade the server and its CLI and SDK clients together. Trace downloads now
-take the ID from the listing, including in `GET /traces/{id}`.
+Trace downloads use the ID from the listing, including in `GET /traces/{id}`.
 The [release wheel](../cli/README.md) provides the same commands through
 `hebbian-rua`.
 

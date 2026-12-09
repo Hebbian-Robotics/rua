@@ -96,5 +96,6 @@ Pull requests opened by the workflow token do not start
 checks, so close and reopen the pull request to run them, then merge it after
 they pass.
 
-After merging the pin update, point the [example checkout instructions](getting-started.md#check-out-the-examples)
-to that commit and update the quickstarts to use the same published version.
+The [hardware quickstart](getting-started.md#check-out-the-examples) derives the
+server package version from the viewer checkout tag. Verify that the new tag
+works with those instructions.
