@@ -546,9 +546,18 @@ impl Shared {
                 .map_err(|error| error.to_string())?;
             let mut decoder =
                 hebbian_contracts::server_sent_events::ServerSentEventDecoder::default();
+            let initial_state_count = self.read(|inner| inner.state_count);
+            let mut rotated = false;
             while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
                 decoder.push(&chunk);
                 while let Some(event) = decoder.next_event().map_err(|error| error.to_string())? {
+                    if event.kind == "rua_stream_rotate" {
+                        rotated = self.read(|inner| {
+                            inner.is_connected() && inner.state_count > initial_state_count
+                        });
+                        continue;
+                    }
+                    rotated = false;
                     let update = self.apply_event(
                         &event.kind,
                         event.identifier.as_deref(),
@@ -566,7 +575,11 @@ impl Shared {
                     }
                 }
             }
-            return Err("server event stream ended".into());
+            // WHY: The gateway rotates healthy streams to recheck authorization.
+            // A clean, marked end can resume the cursor without abandoning the lease.
+            if !rotated {
+                return Err("server event stream ended".into());
+            }
         }
     }
 

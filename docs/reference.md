@@ -65,11 +65,14 @@ The [server route table](../server-schema/src/lib.rs) owns those descriptions.
 - Release a job stream with `POST /operations/{id}/finish-stream`. Wait for
   the job run to confirm the controller wrote the braking hold. Cancellation
   and the watchdog still produce stopped runs.
+- The hosted gateway sends a `rua_stream_rotate` event before a planned event
+  stream closure. After that event and a clean end of the stream, reopen the
+  authenticated stream with the last applied event ID and continue renewing the
+  current lease. If the replacement stream fails, follow the normal disconnect
+  handling. The marker itself has no cursor.
 - Resume the event stream with the last event ID. If its history is unavailable,
   the server begins that stream with a fresh state snapshot. Streams use
-  keepalives while idle. Hosted streams can close when their authorization
-  expires. Reconnect with a current credential and the last received event ID.
-  [Event replay](../server-core/src/server_api/events.rs).
+  keepalives while idle. [Event replay](../server-core/src/server_api/events.rs).
 - Revoke control with `POST /leases/revoke`. Include the server instance ID
   and reuse the request ID on retry. A successful response confirms that the
   stop settled and the lease cleared. When acquisition is refused because

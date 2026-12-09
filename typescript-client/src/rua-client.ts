@@ -735,14 +735,23 @@ export function createRuaClient(
                   `Server event stream returned ${response.status}`,
                 ),
               );
+            let rotated = false;
+            const initialStateFrameCount = stateFrameCount;
             const replayGap = yield* readServerEvents(
               response.stream,
-              (event) =>
-                applyServerEvent(
+              (event) => {
+                if (event.kind === "rua_stream_rotate") {
+                  rotated =
+                    stateFrameCount > initialStateFrameCount && isConnected();
+                  return Effect.void;
+                }
+                rotated = false;
+                return applyServerEvent(
                   event,
                   response.headers["x-rua-run-cursor"] ?? null,
                   reader,
-                ),
+                );
+              },
               EVENT_READ_TIMEOUT_MILLISECONDS,
             ).pipe(
               Effect.as(false),
@@ -752,6 +761,9 @@ export function createRuaClient(
                   : Effect.fail(error),
               ),
             );
+            // WHY: The gateway rotates healthy streams to recheck authorization.
+            // A clean, marked end can resume the cursor without abandoning the lease.
+            if (rotated && !replayGap) return;
             if (!replayGap)
               return yield* Effect.fail(
                 new RuaConnectionError("Server event stream ended"),
