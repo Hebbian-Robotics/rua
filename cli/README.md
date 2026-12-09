@@ -44,7 +44,7 @@ Install the CLI from crates.io with `cargo install hebbian-rua`. The CLI is
 available through Cargo starting with 0.1.11; match its version to the server
 version.
 
-Without a project, pin the server’s version: `uvx hebbian-rua==<server version> state`.
+Without a project, pin the server’s version with `uvx --from hebbian-rua==VERSION rua client state`.
 From a source checkout, `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state` builds and runs
 the current source, and `cargo install --locked --path sdk` installs it. The
 examples below omit the `uv run` prefix.

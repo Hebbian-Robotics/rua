@@ -17,7 +17,7 @@ and defaults.
 On Linux, the server and its supervised controller use mimalloc for Rust heap
 allocations. The separate media companion uses its own allocator.
 
-The server supervises the controller and the media companion. A media
+The server supervises its local controllers and the media companion. A media
 restart interrupts snapshots and live publishing while control and state
 remain available. `GET /media/status` reports service and camera errors. The
 server resolves LiveKit and recording requirements at startup. See
@@ -31,9 +31,12 @@ the recorded rest pose before releasing torque. See
 
 ### Run the controller on the arm's computer
 
-By default, RUA starts the controller automatically over loopback and runs
-offline. For a hosted controller, configure a `remote` group and make the arm's
-calibration available when preparing its configuration.
+By default, the server starts its local controller groups, which connect over
+loopback. For a hosted controller, configure a `remote` group and make the arm's
+calibration available when preparing its configuration. The example below uses
+a manually provisioned credential. See
+[remote enrollment](controller.md#enrolling-a-remote-so-101) for pairing and
+managed reconnect.
 
 Provision a distinct random UUID v4 for the group and set
 `RUA_CONTROLLER_CREDENTIAL` on the server and arm computer. Keep this credential
@@ -75,9 +78,12 @@ for manual setup and supported model files.
 
 The controller initiates the connection, so it needs outbound TCP access to the
 TLS listener. The public HTTP API and team routing still use their existing
-addresses. The controller exits on a lost server connection. Before restarting
-it on the arm computer, follow the arm recovery procedure. The server waits for
-fresh disabled feedback. The server ends the control lease when no controller group remains online.
+addresses. With the explicit `--server-endpoint` launch above, the controller
+exits if it loses the server connection. Follow the arm recovery procedure
+before restarting it. A controller started from a saved enrollment also ends
+its motor session on disconnect, and its supervisor retries transient failures.
+The server waits for fresh disabled feedback and ends the control lease when
+no controller group remains online.
 
 ### Check a running server
 
@@ -158,8 +164,10 @@ types. A job's `request_id` becomes its run ID.
 
 The server caches up to 10,000 submission receipts across commands and jobs.
 It begins evicting finished job runs from memory at 100. The server stores job
-IDs, compilations, refusals, and run states in `history.sqlite3` in the recordings
-directory. Use `GET /job-runs/{id}` with the bare run ID to inspect a saved run
+IDs, compilations, refusals, and run states in its durable history store.
+By default this is `history.sqlite3` in the recordings directory. Deployments
+can configure [Postgres run history](recording.md#postgres-run-history). Use
+`GET /job-runs/{id}` with the bare run ID to inspect a saved run
 after a restart. Resubmitting a saved job ID cannot execute the job again.
 A retry targeting a different server instance returns a conflict.
 

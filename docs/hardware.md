@@ -54,8 +54,10 @@ If you already calibrated your SO-101 with LeRobot, point a local RUA profile
 at its calibration ID and serial port. For a new arm, follow the
 [SO-101 calibration guide](so101-calibration.md).
 
-The profile below works with RUA 0.1.11. Use the hardware guide from the matching
-checkout if you are running an earlier release.
+The server configuration below is for this checkout. If you are following
+the published RUA 0.1.11 quickstart, use the matching hardware guide for
+the `--profile` setup.
+[Hardware guide for RUA 0.1.11](https://github.com/Hebbian-Robotics/rua/blob/84f219aa6cd8033a4a15bf177cb12044171fc0b6/docs/hardware.md#use-an-existing-lerobot-calibration)
 
 Every physical arm needs its own serial port, LeRobot calibration and verified
 model mapping. The bundled profile provides starting values, not a calibration
@@ -108,9 +110,6 @@ and keep a physical power cutoff accessible.
    uv run cargo run -p hebbian-rua-server -- serve --config "$HOME/.config/rua/server.json"
    ```
 
-   With an installed wheel, follow the
-   [published robot setup](getting-started.md#2-verify-manual-control) and use
-   `uv run rua serve` with the same `--config` argument.
    Before enabling, move each joint gently with
    torque off and compare SDK measured joints and tool poses to the physical
    arm and bundled model. Verify signs, offsets, calibrated endpoints and gripper

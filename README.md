@@ -117,7 +117,7 @@ RUA compiles jobs automatically. The Robot Use Compiler checks and
 translates the requested actions. The Robot Use Runtime prepares each step
 against live robot state and admits it for execution. Advanced users can
 [compile and inspect before running](docs/control-model.md#compile-before-running).
-See [how execution works](docs/architecture.md#robot-use-compiler-and-runtime).
+See [how execution works](docs/architecture.md#job-system-compiler-and-runtime).
 
 See [write your own loop](docs/write-your-own-loop.md) for more on robot tools,
 observations and execution.

@@ -256,7 +256,7 @@ To keep LiveKit streaming on a host without FFmpeg, use `rua serve --no-recordin
 The viewer previews each camera by fetching its latest JPEG snapshot several
 times a second, from the same USB capture used for model snapshots. Custom
 clients can list the local feeds at `GET /media/local-cameras` and fetch frames
-from `GET /cameras/NAME`. Simulator views are available as snapshots.
+from `GET /cameras/{name}`. Simulator views are available as snapshots.
 
 ```sh
 curl --fail http://127.0.0.1:8792/cameras
