@@ -284,6 +284,27 @@ async fn a_grant_with_an_unusable_duration_is_released() -> TestResult {
     assert_uninstalled_grant_is_released(GrantFailure::InvalidDuration).await
 }
 
+fn rotation_test_snapshot() -> Event {
+    Event::default().id("server:1").event("snapshot").data(
+        json!({
+            "server_instance_id": "server",
+            "sequence": 0,
+            "run_sequence": 0,
+            "items": [{
+                "kind": "state",
+                "state": {
+                    "robot": "test-server",
+                    "joint_names": [],
+                    "jaw_closing_axis": "y",
+                    "max_joint_speed": 1.0,
+                    "arms": []
+                }
+            }]
+        })
+        .to_string(),
+    )
+}
+
 #[tokio::test]
 async fn planned_rotation_preserves_renewal_until_the_reader_is_closed() -> TestResult {
     let (report_renewal, mut renewal_requested) = mpsc::unbounded_channel();
@@ -297,24 +318,7 @@ async fn planned_rotation_preserves_renewal_until_the_reader_is_closed() -> Test
                 let rotate = rotate.clone();
                 let report_resume = report_resume.clone();
                 async move {
-                    let snapshot = Event::default().id("server:1").event("snapshot").data(
-                        json!({
-                            "server_instance_id": "server",
-                            "sequence": 0,
-                            "run_sequence": 0,
-                            "items": [{
-                                "kind": "state",
-                                "state": {
-                                    "robot": "test-server",
-                                    "joint_names": [],
-                                    "jaw_closing_axis": "y",
-                                    "max_joint_speed": 1.0,
-                                    "arms": []
-                                }
-                            }]
-                        })
-                        .to_string(),
-                    );
+                    let snapshot = rotation_test_snapshot();
                     let next = stream::once(async move {
                         if let Some(cursor) = headers.get("last-event-id") {
                             let _ = report_resume.send(cursor.clone());
