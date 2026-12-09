@@ -248,6 +248,7 @@ mod tests {
         RoomAccess {
             server_url: LIVEKIT_SERVER.into(),
             token: format!("e30.{payload}.signature"),
+            shared_cameras: Vec::new(),
         }
     }
 

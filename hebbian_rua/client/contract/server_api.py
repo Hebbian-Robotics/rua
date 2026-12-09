@@ -1484,15 +1484,6 @@ class RobotDescription(BaseModel):
     robot: str | None = None
 
 
-class RoomAccess(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    server_url: str
-    token: str
-
-
 class RunUsage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1631,6 +1622,22 @@ class Refused(BaseModel):
     detail: str
     kind: Literal["refused"] = "refused"
     request_id: str | None
+
+
+class SharedCameraAccess(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    name: Annotated[
+        str,
+        Field(
+            description="A camera participant and recording-path name.",
+            pattern="^[a-z0-9_]{1,40}$",
+        ),
+    ]
+    server_url: str
+    token: str
 
 
 class SpanStatusCode(StrEnum):
@@ -2296,6 +2303,16 @@ class MoveToPoseCommand(BaseModel):
         Field(description="A tool orientation as a client gives it."),
     ]
     position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
+
+
+class RoomAccess(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    server_url: str
+    shared_cameras: list[SharedCameraAccess] | None = None
+    token: str
 
 
 class RunCompiledJobRequest(BaseModel):

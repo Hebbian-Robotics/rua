@@ -254,6 +254,7 @@ impl Credentials {
         Ok(RoomAccess {
             server_url: self.url.clone(),
             token,
+            shared_cameras: Vec::new(),
         })
     }
 

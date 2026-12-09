@@ -48,7 +48,7 @@ impl Snapshots {
     pub fn start(
         names: Vec<hebbian_contracts::CameraName>,
         socket: Option<PathBuf>,
-        room: Option<String>,
+        rooms: impl IntoIterator<Item = String>,
     ) -> Self {
         let snapshots = Self {
             frames: CameraFrames::default(),
@@ -60,7 +60,7 @@ impl Snapshots {
             )),
             socket,
         };
-        if let Some(room) = room {
+        for room in rooms {
             let state = snapshots.clone();
             tokio::spawn(async move {
                 state.subscribe(&room).await;

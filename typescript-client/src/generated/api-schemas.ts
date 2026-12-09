@@ -3166,8 +3166,22 @@ export const robotDescriptionSchema = z
 
 export type RobotDescriptionSchemaType = z.infer<typeof robotDescriptionSchema>;
 
+export const sharedCameraAccessSchema = z.object({
+  name: z
+    .string()
+    .regex(/^[a-z0-9_]{1,40}$/)
+    .describe("A camera participant and recording-path name."),
+  server_url: z.string(),
+  token: z.string(),
+});
+
+export type SharedCameraAccessSchemaType = z.infer<
+  typeof sharedCameraAccessSchema
+>;
+
 export const roomAccessSchema = z.object({
   server_url: z.string(),
+  shared_cameras: z.array(sharedCameraAccessSchema).optional(),
   token: z.string(),
 });
 

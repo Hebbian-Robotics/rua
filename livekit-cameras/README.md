@@ -20,11 +20,19 @@ playback with the intended camera and host.
 ## Choose a USB camera capture mode
 
 Set `LIVEKIT_CAMERA_WIDTH`, `LIVEKIT_CAMERA_HEIGHT`, and
-`LIVEKIT_CAMERA_FPS` in the server environment before starting it. For example,
-set them to `640`, `480`, and `15` to request 640×480 at up to 15 fps. The media
-companion logs the camera mode it actually opened. The capture worker skips
-surplus frames before decoding when the camera delivers frames faster than the
-configured rate. These settings apply to the server's native USB cameras.
+`LIVEKIT_CAMERA_CAPTURE_FPS` to request a native mode. Set
+`LIVEKIT_CAMERA_STREAM_FPS` to cap conversion and publishing. Both frame-rate
+settings default to 15 fps and apply to native camera publishers. The media
+companion logs the mode the camera opened. The capture worker drains that mode
+and skips surplus frames before decoding.
+
+For a 640×360 USB mode at 30 fps and an 8 fps stream, set these variables before
+starting the server or running `rua camera publish`:
+
+```sh
+export LIVEKIT_CAMERA_WIDTH=640 LIVEKIT_CAMERA_HEIGHT=360
+export LIVEKIT_CAMERA_CAPTURE_FPS=30 LIVEKIT_CAMERA_STREAM_FPS=8
+```
 
 ## Compare native publishing codecs
 

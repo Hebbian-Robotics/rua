@@ -6335,6 +6335,12 @@
           "server_url": {
             "type": "string"
           },
+          "shared_cameras": {
+            "items": {
+              "$ref": "#/components/schemas/SharedCameraAccess"
+            },
+            "type": "array"
+          },
           "token": {
             "type": "string"
           }
@@ -7009,6 +7015,27 @@
             "type": "object"
           }
         ]
+      },
+      "SharedCameraAccess": {
+        "properties": {
+          "name": {
+            "description": "A camera participant and recording-path name.",
+            "pattern": "^[a-z0-9_]{1,40}$",
+            "type": "string"
+          },
+          "server_url": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "server_url",
+          "token"
+        ],
+        "type": "object"
       },
       "SpanStatus": {
         "properties": {
