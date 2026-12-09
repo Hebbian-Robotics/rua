@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
 use hebbian_rua_core::config::ControllerConfigInput;
@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 
 use crate::controller_grpc::wire::{AssignedArm, ControllerConfiguration, ModelAsset};
 
-pub(crate) const CONFIGURATION_LIMIT: usize = 32 * 1024 * 1024;
+pub(crate) use hebbian_rua_controller_cloud::CONFIGURATION_LIMIT;
+pub use hebbian_rua_controller_cloud::assets::{mesh_paths, relative_asset};
 const ASSET_LIMIT: usize = CONFIGURATION_LIMIT - 1024 * 1024;
 
 pub(crate) struct PublishedConfiguration {
@@ -100,7 +101,7 @@ impl AssetStorage {
                 std::io::copy(&mut file, &mut digest)?;
                 return Ok(ModelAsset {
                     path: name.into(),
-                    content: digest.finalize().to_vec(),
+                    content: digest.finalize().to_vec().into(),
                 });
             }
             Self::Transfer { .. } => self.read(path)?,
@@ -108,7 +109,7 @@ impl AssetStorage {
         let fingerprint = fingerprint_asset(name, &content);
         bundle.push(ModelAsset {
             path: name.into(),
-            content,
+            content: content.into(),
         });
         Ok(fingerprint)
     }
@@ -117,7 +118,7 @@ impl AssetStorage {
 fn fingerprint_asset(name: &str, content: &[u8]) -> ModelAsset {
     ModelAsset {
         path: name.into(),
-        content: Sha256::digest(content).to_vec(),
+        content: Sha256::digest(content).to_vec().into(),
     }
 }
 
@@ -170,7 +171,7 @@ fn build_arm(
     if matches!(storage, AssetStorage::Transfer { .. }) {
         assets.push(ModelAsset {
             path: "model.urdf".into(),
-            content: urdf_xml,
+            content: urdf_xml.into(),
         });
     }
     for asset in mesh_paths(&model) {
@@ -190,40 +191,4 @@ fn build_arm(
         assets,
     };
     Ok((arm, fingerprints))
-}
-
-#[doc(hidden)]
-#[must_use]
-pub fn mesh_paths(model: &urdf_rs::Robot) -> BTreeSet<&str> {
-    let mut meshes = BTreeSet::new();
-    for link in &model.links {
-        for geometry in link
-            .visual
-            .iter()
-            .map(|visual| &visual.geometry)
-            .chain(link.collision.iter().map(|collision| &collision.geometry))
-        {
-            if let urdf_rs::Geometry::Mesh { filename, .. } = geometry {
-                meshes.insert(filename.trim_start_matches("package://"));
-            }
-        }
-    }
-    meshes
-}
-
-#[doc(hidden)]
-pub fn relative_asset(asset: &str) -> anyhow::Result<&Path> {
-    let path = Path::new(asset);
-    ensure!(
-        !asset.is_empty()
-            && !asset.contains(['\\', ':'])
-            && asset
-                .split('/')
-                .all(|segment| !matches!(segment, "" | "." | ".."))
-            && path
-                .components()
-                .all(|component| matches!(component, Component::Normal(_))),
-        "Invalid relative controller asset path"
-    );
-    Ok(path)
 }

@@ -40,11 +40,10 @@ rua client preview-pose arm --position-mm 200,0,100
 The PyPI wheel also includes the client. Install it in your agent project with
 `uv add hebbian-rua` and run `uv run rua client`.
 
-Install the CLI from crates.io with `cargo install hebbian-rua`. The CLI is
-available through Cargo starting with 0.1.11; match its version to the server
-version.
+Install the CLI from crates.io with `cargo install hebbian-rua --version VERSION`,
+using the server’s release version.
 
-Without a project, pin the server’s version: `uvx hebbian-rua==<server version> state`.
+Without a project, pin the server’s version with `uvx --from hebbian-rua==VERSION rua client state`.
 From a source checkout, `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state` builds and runs
 the current source, and `cargo install --locked --path sdk` installs it. The
 examples below omit the `uv run` prefix.
@@ -95,19 +94,10 @@ an unattempted zero-based step in a compatible revised compilation, use
 `compilation run <id> --purpose "Finish the placement" --prior-job-run <job-run-id> --next-step <index>`.
 The server checks that the prior prefix matches and refuses to repeat attempted steps.
 
-`state`; `enable|disable|stop|clear-fault|rehome <arm>`; `move-joints`; `move-pose`;
-`move-arms <file|->` (JSON `MoveArmsCommand`); `gripper <arm> <opening>`; `preview-pose`;
-`preview-poses <arm> <file|->` (a JSON array of poses, one answer each, in order);
-`approve-recovery <arm>`; `--expected-revision ARM=REV` refuses a command as stale once the
-arm's revision has moved on; `--take-lease` takes the lease from its holder (operator only);
-`job run <file|-> --purpose "Move to the inspection pose"` (model-unit JSON by default, native
-`Job` with `--input-native`) / `cancel <id>` / `inspect <id>` / `trace <id>`;
-`lease status|revoke`; `record start|stop|status`; `phone-invite <label>` (prints the
-invite URL, or the full response with `--raw`); `camera list` (name and availability) / `camera snapshot <name> --out <path>` (an unavailable
-camera fails with `camera_unavailable`, naming the cameras known and the server's `last_error`);
-`traces list` / `traces pull [trace_ids...] --output <dir>` (select by the IDs
-from the listing, or omit IDs to download all gzip-compressed traces. Each completed
-download atomically replaces its destination).
+For the full command tree and flags, run `rua client --help` or
+`rua client <command> --help`. The [CLI definitions](../sdk/src/bin/cli/commands/mod.rs)
+also supply that help. To publish a camera, follow the
+[remote camera workflow](../docs/cameras.md#publish-a-camera-from-another-computer).
 
 ## Timed jobs
 

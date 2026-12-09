@@ -117,7 +117,7 @@ RUA compiles jobs automatically. The Robot Use Compiler checks and
 translates the requested actions. The Robot Use Runtime prepares each step
 against live robot state and admits it for execution. Advanced users can
 [compile and inspect before running](docs/control-model.md#compile-before-running).
-See [how execution works](docs/architecture.md#robot-use-compiler-and-runtime).
+See [how execution works](docs/architecture.md#job-system-compiler-and-runtime).
 
 See [write your own loop](docs/write-your-own-loop.md) for more on robot tools,
 observations and execution.
@@ -182,7 +182,7 @@ The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) include
 the Python SDK, model adapters, RUA server, media companion,
 [`hebbian-rua` CLI](cli/README.md), and SO-101 profiles and geometry.
 The release includes the SO-101 setup CLI. Install only the model SDK extras you need.
-Prebuilt wheels support Linux x86-64
+Prebuilt wheels support Linux x86-64 and ARM64
 (glibc 2.39+) and macOS 14+ on Apple Silicon; Windows uses
 [WSL2](docs/windows-wsl.md). The Python package requires CPython 3.12 or later.
 Add RUA to your agent project with `uv add hebbian-rua`, or choose an extra

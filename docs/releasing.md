@@ -13,10 +13,12 @@ when adopting a new SO-101 release.
 | npm | `hebbian-rua` | TypeScript SDK |
 | crates.io | `hebbian-rua` | Rust SDK and CLI |
 | crates.io | `hebbian-rua-contracts` | Shared server wire types, installed automatically by Cargo |
+| GHCR | `ghcr.io/hebbian-robotics/rua-server` | Linux x86-64 server container |
+| GHCR | `ghcr.io/hebbian-robotics/rua-viewer` | Linux x86-64 example viewer container |
 
 ## Prepare and verify
 
-Choose a new version across all three registries. Update the release package
+Choose a new version for the wheel, SDKs, and container tags. Update the release package
 manifests, the contracts dependency version in `sdk/Cargo.toml`, and the
 lockfiles. Update documentation for changed behaviour in the same change.
 Run `uv run --locked rua-dev check-release-versions --tag "$release_tag"`
@@ -70,10 +72,15 @@ Trusted Publishing, and
 
 Publish the GitHub release with the matching `v<version>` tag on the intended
 release commit on `main`. The GitHub release is visible before its checks complete. After the build and installation checks pass, the workflow
-publishes to all three registries using short-lived GitHub Actions credentials.
+publishes to PyPI, npm, and crates.io using short-lived GitHub Actions credentials.
 It uploads the contracts crate before the Rust SDK and publishes the tested npm
 tarball. Then it publishes the wheels to PyPI and attaches the packages and
-checksums to the GitHub release. Pushing a tag alone leaves the registries unchanged.
+checksums to the GitHub release. The container jobs run independently of
+package publication and push the server and viewer images to GHCR using the
+same release tag. See the
+[server container guide](../deploy/container/README.md) and
+[viewer container guide](../examples/typescript/viewer/README.md#run-with-docker).
+Pushing a tag alone leaves the registries unchanged.
 
 Registry writes happen independently. If a publish job fails, rerun it using
 the same release commit. The SDK job checks each registry and skips versions
@@ -89,5 +96,6 @@ Pull requests opened by the workflow token do not start
 checks, so close and reopen the pull request to run them, then merge it after
 they pass.
 
-After merging the pin update, point the [example checkout instructions](getting-started.md#check-out-the-examples)
-to that commit and update the quickstarts to use the same published version.
+The [hardware quickstart](getting-started.md#check-out-the-examples) derives the
+server package version from the viewer checkout tag. Verify that the new tag
+works with those instructions.

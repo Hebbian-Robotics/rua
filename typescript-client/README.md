@@ -12,12 +12,11 @@ to prepare direct SDK requests in your preferred units.
 
 Use Node.js 24 and the pnpm version pinned in the root `package.json`.
 From the checkout root, install dependencies with `pnpm install --frozen-lockfile`.
-The snippet and runnable TypeScript examples use the published SDK pinned in
-their package manifests. See [Package builds](#package-builds) to try SDK changes
-from this checkout.
+The snippet and runnable TypeScript examples use the SDK from this workspace.
+Start a server from the same checkout.
 
 To read state without moving the robot, start a server
-([MuJoCo quickstart](../docs/simulation.md) or [hardware setup](../docs/getting-started.md)).
+([MuJoCo quickstart](../docs/simulation.md) or [hardware setup from source](../docs/install-from-source.md#start-the-server)).
 Save the following as `read-state.ts` in the checkout root:
 
 ```ts

@@ -14,10 +14,7 @@ running server. See [serve options](../server/src/commands/mod.rs) or run
 `uv run cargo run -p hebbian-rua-server -- serve --help` for flags
 and defaults.
 
-On Linux, the server and its supervised controller use mimalloc for Rust heap
-allocations. The separate media companion uses its own allocator.
-
-The server supervises the controller and the media companion. A media
+The server supervises its local controllers and the media companion. A media
 restart interrupts snapshots and live publishing while control and state
 remain available. `GET /media/status` reports service and camera errors. The
 server resolves LiveKit and recording requirements at startup. See
@@ -31,53 +28,9 @@ the recorded rest pose before releasing torque. See
 
 ### Run the controller on the arm's computer
 
-By default, RUA starts the controller automatically over loopback and runs
-offline. For a hosted controller, configure a `remote` group and make the arm's
-calibration available when preparing its configuration.
-
-Provision a distinct random UUID v4 for the group and set
-`RUA_CONTROLLER_CREDENTIAL` on the server and arm computer. Keep this credential
-separate from participant API keys. Use a TLS certificate the arm computer trusts.
-
-```json
-{
-  "arms": { "arm": { "profile": "so101.toml", "profile_arm": "arm" } },
-  "controllers": {
-    "main": {
-      "arms": ["arm"],
-      "deployment": {
-        "mode": "remote",
-        "address": "0.0.0.0:8793",
-        "credential_env": "RUA_CONTROLLER_CREDENTIAL",
-        "tls_certificate": "fullchain.pem",
-        "tls_key": "private-key.pem",
-        "usb_serials": { "arm": "ARM_A" }
-      }
-    }
-  }
-}
-```
-
-```sh
-hebbian-rua-server serve --config /path/to/server.json --work-directory /path/to/work
-```
-
-Replace `ARM_A` with the USB servo adapter's serial. On the arm computer,
-set the group credential and start the controller.
-
-```sh
-hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
-```
-
-The controller downloads its configuration and model assets, then matches the
-USB adapter by serial. See [controller configuration](controller.md#configuring-the-server)
-for manual setup and supported model files.
-
-The controller initiates the connection, so it needs outbound TCP access to the
-TLS listener. The public HTTP API and team routing still use their existing
-addresses. The controller exits on a lost server connection. Before restarting
-it on the arm computer, follow the arm recovery procedure. The server waits for
-fresh disabled feedback. The server ends the control lease when no controller group remains online.
+The controller initiates an outbound connection to the remote listener.
+See the [controller guide](controller.md#enrolling-a-remote-so-101) for pairing,
+manual credentials, and reconnect behavior.
 
 ### Check a running server
 
@@ -158,8 +111,10 @@ types. A job's `request_id` becomes its run ID.
 
 The server caches up to 10,000 submission receipts across commands and jobs.
 It begins evicting finished job runs from memory at 100. The server stores job
-IDs, compilations, refusals, and run states in `history.sqlite3` in the recordings
-directory. Use `GET /job-runs/{id}` with the bare run ID to inspect a saved run
+IDs, compilations, refusals, and run states in its durable history store.
+By default this is `history.sqlite3` in the recordings directory. Deployments
+can configure [Postgres run history](recording.md#postgres-run-history). Use
+`GET /job-runs/{id}` with the bare run ID to inspect a saved run
 after a restart. Resubmitting a saved job ID cannot execute the job again.
 A retry targeting a different server instance returns a conflict.
 
@@ -200,18 +155,8 @@ Cancel a command or job through `POST /operations/{id}/cancel`
 using its original server instance and lease. This also fences a submission
 that has yet to reach the server.
 
-The SDKs wait for jobs through
-`GET /job-runs/{server_instance_id}/{id}/completion`. The adjacent
-`GET /job-runs/{server_instance_id}/{id}` and
-`POST /job-runs/{server_instance_id}/{id}/cancel` routes inspect and cancel a run.
-Both route parameters are UUIDs. These routes return HTTP 409 if the accepting
-server instance has changed. Use lowercase letters, digits, and hyphens when
-choosing new hosted arm IDs. Put human-readable names in arm metadata.
-The completion route returns the terminal
-record, `null` if the job is still running after twenty seconds, or
-HTTP 404 if the execution is unknown or has been evicted. A caller can
-stop waiting without cancelling the execution. Use the updated SDKs with
-a server that exposes this route.
+See [server-bound job runs](#server-bound-job-runs) for job completion and
+cancellation.
 
 ## Control, tools and results
 
@@ -240,13 +185,11 @@ See [commands and outcomes](write-your-own-loop.md#commands-and-outcomes).
 Pose projections include `jaw_yaw_ranges` when the robot profile declares
 `jaw_yaw_roll_joint`. This optional setting names an arm joint whose positive
 rotation increases jaw yaw by the same angle while preserving the approach.
-Both bundled SO-101 profiles declare it. Custom SO-101 profiles that previously
-inferred this capability from the joint name should set
+For a custom SO-101 profile with the standard joint names, use
 `jaw_yaw_roll_joint = "wrist_roll"`. In raw controller JSON, use the exact driven
 URDF joint name, including the arm prefix when present.
 
-Each arm in `GET /state` reports `fixed_joint_origins` in place of the previous
-shoulder-pan field. Entries have a `joint` from the server's `joint_names` and
+Each arm in `GET /state` reports `fixed_joint_origins`. Entries have a `joint` from the server's `joint_names` and
 an `origin_meters` position in the robot world frame. The server applies the
 configured base placement and includes driven arm joints with rigid paths from
 the robot base to their parent links. The list is empty when no fixed origins
@@ -261,9 +204,11 @@ to SDK clients without LiveKit. See
 
 ## Guard process and stop behaviour
 
-An independent guard watches the powered controller. Following controller
-loss it can supervise a hold and release torque if the hold becomes unsafe
-or times out. It depends on the host, power and serial link.
+On Unix hardware controllers, the independent guard can supervise a hold
+after controller loss and release torque if the hold becomes unsafe or times
+out. It depends on the host, power and serial link. The
+[ESP32-S3 firmware](../firmware/esp32/README.md) stops issuing setpoints after
+connection loss. Powered servos can continue holding their last goal.
 
 A software stop brakes and holds the arm. Disabling releases torque, and an
 unsupported arm can fall. A physical power cutoff operates separately from the
@@ -272,10 +217,14 @@ for protective stops and recovery.
 
 ### Server-bound job runs
 
-Job status, completion and cancellation accept either the job run ID or
-`{server_instance_id}~{job_run_id}` in the existing ID path segment. The
-server checks the instance before looking up or cancelling the execution. A
-different instance returns HTTP 409, including after a restart at the same URL.
+Use `GET /job-runs/{server_instance_id}/{id}` for instance-bound status,
+`GET /job-runs/{server_instance_id}/{id}/completion` to wait, and
+`POST /job-runs/{server_instance_id}/{id}/cancel` to cancel. The server checks
+the instance before looking up or cancelling the execution. A different
+instance returns HTTP 409, including after a restart at the same URL. The
+corresponding routes under `/job-runs/{id}` accept a bare job run ID.
+Completion returns the terminal record, or `null` if the wait elapsed while
+the job was running. The caller can stop waiting while execution continues.
 SDK execution handles retain the instance from the accepted submission and
 the connection used for it. Create a new connection when selecting a different
 server. A TypeScript URL callback is evaluated once at connection creation.
