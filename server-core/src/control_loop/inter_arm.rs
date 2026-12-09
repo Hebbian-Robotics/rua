@@ -83,9 +83,7 @@ impl InterArmGuard {
         siblings: impl Iterator<Item = &'a Runner<'p, P>>,
     ) -> Result<(), Trip> {
         // WHY: A stationary hold should not retrip just because the measured pose drifts.
-        if self.exhausted
-            || (matches!(state.activity, Activity::Idle)
-                && state.next_command == state.previous_command)
+        if matches!(state.activity, Activity::Idle) && state.next_command == state.previous_command
         {
             return Ok(());
         }
@@ -103,14 +101,20 @@ impl InterArmGuard {
             };
             if spent() {
                 self.skip_remaining_checks();
-                break;
+                return Err(Trip::InterArm(format!(
+                    "Inter-arm clearance check budget exhausted before checking {name}"
+                )));
             }
             if !sibling.fresh_feedback
                 || !complete_pose(peer, &sibling.feedback)
                 || !own_pose_available
             {
+                self.remaining = remaining.saturating_sub(started.elapsed());
                 self.misses.feedback_pairs += 1;
-                continue;
+                return Err(Trip::InterArm(format!(
+                    "Inter-arm clearance feedback unavailable for {name} and {}",
+                    sibling.name
+                )));
             }
             let candidate = candidate.get_or_insert_with(|| {
                 arm.joints_with_gripper(&state.next_command, feedback.gripper_angle)
@@ -131,10 +135,20 @@ impl InterArmGuard {
                 }
                 Ok(InterBodyCheck::Missed) => {
                     self.skip_remaining_checks();
-                    break;
+                    return Err(Trip::InterArm(format!(
+                        "Inter-arm clearance check budget exhausted for {name} and {}",
+                        sibling.name
+                    )));
                 }
                 Ok(InterBodyCheck::Clear) => {}
-                Err(_) => self.misses.geometry_pairs += 1,
+                Err(error) => {
+                    self.remaining = remaining.saturating_sub(started.elapsed());
+                    self.misses.geometry_pairs += 1;
+                    return Err(Trip::InterArm(format!(
+                        "Inter-arm geometry check failed between {name} and {}: {error:#}",
+                        sibling.name
+                    )));
+                }
             }
         }
         self.remaining = remaining.saturating_sub(started.elapsed());
@@ -146,11 +160,11 @@ impl InterArmGuard {
         runners: &mut [Runner<'_, P>],
         prepared: &mut [Option<PreparedCycle>],
     ) {
-        if self.exhausted {
-            return;
-        }
         let mut details = vec![None; runners.len()];
-        for left_index in 0..runners.len() {
+        'pairs: for left_index in 0..runners.len() {
+            if self.exhausted {
+                break;
+            }
             let Some(left) = prepared[left_index].as_ref() else {
                 continue;
             };
@@ -174,17 +188,10 @@ impl InterArmGuard {
                 else {
                     continue;
                 };
-                if !runners[left_index].fresh_feedback
-                    || !runners[right_index].fresh_feedback
-                    || !complete_pose(left_geometry, &runners[left_index].feedback)
-                    || !complete_pose(right_geometry, &runners[right_index].feedback)
-                {
-                    self.misses.feedback_pairs += 1;
-                    continue;
-                }
+                // INVARIANT: Both candidates passed the measured-pose checks during preparation.
                 if self.remaining.is_zero() {
                     self.skip_remaining_checks();
-                    return Self::reject_candidates(runners, prepared, details);
+                    break 'pairs;
                 }
                 let started = Instant::now();
                 let left_joints = left_geometry.joints_with_gripper(
@@ -221,7 +228,7 @@ impl InterArmGuard {
                     }
                     Ok(InterBodyCheck::Missed) => {
                         self.skip_remaining_checks();
-                        return Self::reject_candidates(runners, prepared, details);
+                        break 'pairs;
                     }
                     Ok(InterBodyCheck::Clear) => {}
                     Err(error) => {
@@ -237,7 +244,32 @@ impl InterArmGuard {
                 }
             }
         }
+        if self.exhausted {
+            Self::mark_unchecked_candidates(runners, prepared, &mut details);
+        }
         Self::reject_candidates(runners, prepared, details);
+    }
+
+    fn mark_unchecked_candidates<P: Plant>(
+        runners: &[Runner<'_, P>],
+        prepared: &[Option<PreparedCycle>],
+        details: &mut [Option<String>],
+    ) {
+        // ROBOT-SAFETY: Unchecked pairs can include targets prepared before budget exhaustion.
+        for ((runner, cycle), detail) in runners.iter().zip(prepared.iter()).zip(details) {
+            if runner.state.core.group_collision.is_some()
+                && cycle
+                    .as_ref()
+                    .is_some_and(|cycle| has_candidate(&runner.state, cycle))
+            {
+                detail.get_or_insert_with(|| {
+                    format!(
+                        "Inter-arm clearance check budget exhausted for {}",
+                        runner.name
+                    )
+                });
+            }
+        }
     }
 
     fn reject_candidates<P: Plant>(
@@ -255,8 +287,11 @@ impl InterArmGuard {
     }
 
     fn skip_remaining_checks(&mut self) {
-        self.misses.budget_cycles += 1;
+        if !self.exhausted {
+            self.misses.budget_cycles += 1;
+        }
         self.exhausted = true;
+        self.remaining = Duration::ZERO;
     }
 }
 
