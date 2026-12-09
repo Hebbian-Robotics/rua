@@ -33,7 +33,7 @@ host = [
 recordings = { optional = true, path = "../recordings" }
 tracing.workspace = true
 hebbian-robot-geometry = { path = "../robot-geometry" }
-hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "043ac67eb99bcf50bef677ad8cf2d376b729ccdc", features = ["schema"] }
+hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "a7d5631bb497a90c4d41b7d712f2ae865f53670c", features = ["schema"] }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts" }
 anyhow = "1.0.105"
 async-compression = { optional = true, version = "0.4.52", features = ["tokio", "gzip"] }
