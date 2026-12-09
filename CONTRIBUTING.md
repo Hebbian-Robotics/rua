@@ -19,11 +19,6 @@ another boundary.
 
 ### Documentation
 
-Keep setup workflows, design decisions, and operational behavior in the
-guides. Link to CLI help, typed SDKs, configuration definitions, and generated
-contracts for reference details that already have an owner. Update the owning
-source when a command, default, or field changes.
-
 ```sh
 pnpm lint:doc-links
 ```
