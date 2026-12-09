@@ -11,6 +11,7 @@ use hebbian_rua_core::profile::{self, JointLimitSource, RobotProfile};
 use hebbian_rua_server::controller_pairing::PairingIssuer;
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
+use hebbian_rua_server::recording::SharedRecordingNotice;
 use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRoom, WebSettings};
 use serde::Deserialize;
 use server_access::new_room_name;
@@ -684,7 +685,14 @@ fn group_api_deployments(
         .join("recordings");
     let camera_rooms: Vec<_> = shared_cameras
         .into_iter()
-        .map(|(camera, configuration)| (camera, configuration, new_room_name()))
+        .map(|(camera, configuration)| {
+            (
+                camera,
+                configuration,
+                new_room_name(),
+                SharedRecordingNotice::default(),
+            )
+        })
         .collect();
     groups
         .into_iter()
@@ -696,7 +704,7 @@ fn group_api_deployments(
             let room = new_room_name();
             let shared_cameras: BTreeMap<_, _> = camera_rooms
                 .iter()
-                .filter_map(|(camera, configuration, room)| {
+                .filter_map(|(camera, configuration, room, recording_notice)| {
                     let can_publish = configuration.publisher_group == name;
                     (can_publish || configuration.viewer_groups.contains(&name)).then(|| {
                         (
@@ -704,6 +712,7 @@ fn group_api_deployments(
                             SharedCameraRoom {
                                 room: room.clone(),
                                 can_publish,
+                                recording_notice: recording_notice.clone(),
                             },
                         )
                     })

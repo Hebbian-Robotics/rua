@@ -15,7 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use crate::lease_routes::{Refusal, ServedArms, refusal};
-use crate::recording::{RecordingConfiguration, RecordingManager};
+use crate::recording::{RecordingConfiguration, RecordingManager, SharedRecordingNotice};
 use hebbian_contracts::{
     CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, SharedCameraAccess,
 };
@@ -49,6 +49,7 @@ pub enum CameraPublishIssuerPolicy {
 pub struct SharedCameraRoom {
     pub room: String,
     pub can_publish: bool,
+    pub recording_notice: SharedRecordingNotice,
 }
 
 #[derive(Debug, Clone)]
@@ -348,7 +349,7 @@ pub fn mount_at_url(
             camera_rooms: settings
                 .shared_cameras
                 .values()
-                .map(|camera| camera.room.clone())
+                .map(|camera| (camera.room.clone(), camera.recording_notice.clone()))
                 .collect(),
             directory: settings.recordings_directory,
             executable: settings.media_executable,
@@ -556,6 +557,7 @@ mod tests {
                             SharedCameraRoom {
                                 room: "shared-overview".into(),
                                 can_publish,
+                                recording_notice: SharedRecordingNotice::default(),
                             },
                         )
                     })

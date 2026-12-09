@@ -12,7 +12,7 @@ use hebbian_contracts::{
 };
 use nix::sys::signal::Signal;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::Write,
     path::PathBuf,
     process::Stdio,
@@ -29,11 +29,78 @@ use tokio::{
 pub struct RecordingConfiguration {
     pub credentials: server_access::Credentials,
     pub room: String,
-    pub camera_rooms: Vec<String>,
+    pub camera_rooms: BTreeMap<String, SharedRecordingNotice>,
     pub directory: PathBuf,
     pub executable: PathBuf,
     pub archive: Option<recordings::RecordingArchive>,
 }
+impl RecordingConfiguration {
+    async fn announce(&self, enabled: bool) {
+        let mut updates = tokio::task::JoinSet::new();
+        for (room, notice) in &self.camera_rooms {
+            let (room, notice, credentials) =
+                (room.clone(), notice.clone(), self.credentials.clone());
+            updates.spawn(async move {
+                if let Err(error) = notice.publish(&credentials, &room).await {
+                    tracing::warn!(%error, %room, "Shared camera recording announcement failed");
+                }
+            });
+        }
+        if let Err(error) = self
+            .credentials
+            .announce_recording(&self.room, enabled)
+            .await
+        {
+            tracing::warn!(%error, "Recording announcement failed");
+        }
+        while let Some(result) = updates.join_next().await {
+            if let Err(error) = result {
+                tracing::warn!(%error, "Shared camera recording announcement task failed");
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SharedRecordingNotice {
+    active_groups: Arc<Mutex<BTreeSet<String>>>,
+    publishing: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl SharedRecordingNotice {
+    fn set_group_recording(&self, group: &str, recording: bool) {
+        let mut active = self
+            .active_groups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if recording {
+            active.insert(group.to_owned());
+        } else {
+            active.remove(group);
+        }
+    }
+
+    fn is_recording(&self) -> bool {
+        !self
+            .active_groups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    async fn publish(
+        &self,
+        credentials: &server_access::Credentials,
+        room: &str,
+    ) -> Result<(), server_access::AccessError> {
+        // INVARIANT: Serialize writes from different groups and read the aggregate after taking the lock.
+        let _publishing = self.publishing.lock().await;
+        credentials
+            .announce_recording(room, self.is_recording())
+            .await
+    }
+}
+
 #[derive(Clone)]
 pub struct RecordingManager {
     server_url: String,
@@ -184,13 +251,8 @@ impl RecordingManager {
         tokio::spawn(async move {
             while receiver.changed().await.is_ok() {
                 let announcement = *receiver.borrow_and_update();
-                if let Some(configuration) = &configuration
-                    && let Err(error) = configuration
-                        .credentials
-                        .announce_recording(&configuration.room, announcement.enabled)
-                        .await
-                {
-                    tracing::warn!(%error, "Recording announcement failed");
+                if let Some(configuration) = &configuration {
+                    configuration.announce(announcement.enabled).await;
                 }
                 completed.send_replace(announcement.revision);
             }
@@ -426,6 +488,11 @@ impl RecordingManager {
     }
 
     fn announce(&self, enabled: bool) {
+        if let Some(configuration) = &self.recording {
+            for notice in configuration.camera_rooms.values() {
+                notice.set_group_recording(&configuration.room, enabled);
+            }
+        }
         self.announcements.send_modify(|announcement| {
             announcement.enabled = enabled;
             announcement.revision += 1;
@@ -529,7 +596,7 @@ impl RecordingManager {
                 .args(
                     configuration
                         .camera_rooms
-                        .iter()
+                        .keys()
                         .flat_map(|room| ["--camera-room", room.as_str()]),
                 )
                 .args(["--server-url", server_url.as_str()])

@@ -61,7 +61,7 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
                 Some("secret".into()),
             ])?,
             room: "test".into(),
-            camera_rooms: Vec::new(),
+            camera_rooms: std::collections::BTreeMap::new(),
             directory: directory.path().to_owned(),
             executable: PathBuf::from("unused"),
             archive: None,
@@ -103,7 +103,7 @@ async fn archive_finalization_removes_only_successfully_uploaded_recordings()
                 Some("secret".into()),
             ])?,
             room: "test".into(),
-            camera_rooms: Vec::new(),
+            camera_rooms: std::collections::BTreeMap::new(),
             directory: directory.path().to_owned(),
             executable: PathBuf::from("unused"),
             archive: Some(archive.clone()),
@@ -159,7 +159,7 @@ async fn a_finished_capture_cannot_be_deleted_while_its_archive_is_uploading()
                 Some("secret".into()),
             ])?,
             room: "test".into(),
-            camera_rooms: Vec::new(),
+            camera_rooms: std::collections::BTreeMap::new(),
             directory: directory.path().to_owned(),
             executable: PathBuf::from("unused"),
             archive: Some(archive),
@@ -193,4 +193,16 @@ async fn a_finished_capture_cannot_be_deleted_while_its_archive_is_uploading()
     );
     finalizer.abort();
     Ok(())
+}
+
+#[test]
+fn shared_camera_notice_stays_active_until_the_last_group_stops() {
+    let owner_notice = SharedRecordingNotice::default();
+    let viewer_notice = owner_notice.clone();
+    owner_notice.set_group_recording("owner", true);
+    viewer_notice.set_group_recording("viewer", true);
+    owner_notice.set_group_recording("owner", false);
+    assert!(owner_notice.is_recording());
+    viewer_notice.set_group_recording("viewer", false);
+    assert!(!owner_notice.is_recording());
 }
