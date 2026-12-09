@@ -657,7 +657,7 @@ pub async fn connect_controller(
 ) -> anyhow::Result<GrpcConnection<ServerFrame, ControllerFrame>> {
     let endpoint = endpoint
         .connect_timeout(HANDSHAKE_TIMEOUT)
-        // Arm feedback and the hardware guard enforce their own deadlines.
+        // WHY: Arm feedback and the hardware guard enforce their own deadlines.
         // HTTP/2 pings detect a dead transport without racing those checks.
         .http2_keep_alive_interval(Duration::from_secs(15))
         .keep_alive_timeout(Duration::from_secs(10));
