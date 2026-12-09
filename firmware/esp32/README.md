@@ -7,7 +7,7 @@ command admission, motor checks, motion, and in-loop protective trips.
 
 | Shared with the Unix controller | ESP32-S3 firmware |
 | --- | --- |
-| Tonic gRPC, Rustls with ring, pairing, assignment download, and stream framing | Wi-Fi, SNTP, and device trust roots |
+| Tonic gRPC, Rustls, pairing, assignment download, and stream framing | Wi-Fi, SNTP, device trust roots, and ring TLS provider |
 | Controller session, readiness, command handling, and feedback | First-boot USB setup and NVS credential storage |
 | SO-101 configuration, servo driver, motion loop, and protective checks | Half-duplex UART and the flash volume for model assets |
 
@@ -59,3 +59,7 @@ Use a publicly trusted TLS certificate on the listener. A controller
 controller credential persist in NVS. The firmware does not configure flash
 encryption. Erase the NVS partition before transferring a provisioned board
 or to repeat enrollment.
+
+Unix uses AWS-LC for hybrid post-quantum TLS. The ESP32 build uses ring
+because AWS-LC cannot compile for Xtensa. The listener accepts classical
+TLS peers, so both platforms use the same controller protocol.

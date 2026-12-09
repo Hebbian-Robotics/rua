@@ -21,8 +21,8 @@ use crate::commands::{Arguments, Command};
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> anyhow::Result<()> {
-    // WHY: Use the same provider for the controller link on Unix and ESP32.
-    rustls::crypto::ring::default_provider()
+    // WHY: Tonic needs a default when AWS-LC and ring are both enabled.
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("A rustls crypto provider is already installed"))?;
     let _ = dotenvy::dotenv();

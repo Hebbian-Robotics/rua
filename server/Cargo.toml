@@ -31,7 +31,7 @@ recordings = { path = "../recordings" }
 nix = { version = "0.31", features = ["signal", "process"] }
 which = "8"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 urdf-rs = "0.10.0"
 serde = { version = "1", features = ["derive"] }
@@ -45,7 +45,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "pr
 
 sha2 = "0.10.9"
 tokio-stream = { version = "0.1", features = ["net"] }
-tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots"] }
+tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mimalloc = { version = "0.1.52", features = ["v2"] }

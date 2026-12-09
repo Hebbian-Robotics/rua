@@ -17,12 +17,16 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 urdf-rs = "0.10.0"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 tokio-stream = "0.1"
-tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "tls-ring"] }
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
 tonic-prost = "0.14"
 uuid = "1"
 
+[target.'cfg(not(target_os = "espidf"))'.dependencies]
+tonic = { version = "0.14", default-features = false, features = ["tls-aws-lc"] }
+
 [target.'cfg(target_os = "espidf")'.dependencies]
 ring = { version = "0.17", features = ["less-safe-getrandom-espidf"] }
+tonic = { version = "0.14", default-features = false, features = ["tls-ring"] }
 
 [package.metadata.cargo-machete]
 # WHY: Generated Protobuf codecs use these dependencies.
