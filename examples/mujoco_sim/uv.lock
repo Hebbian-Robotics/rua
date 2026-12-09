@@ -70,15 +70,17 @@ wheels = [
 
 [[package]]
 name = "hebbian-rua"
-version = "0.1.11"
+version = "0.1.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "opentelemetry-api" },
     { name = "pydantic" },
     { name = "python-dotenv" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/97/37/b291faa58fed4ac428c43194cb6d365a2774d309c17ffc44098884e0b086/hebbian_rua-0.1.11-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:160dbc3c9a7386c7a8bf9043709c29b0327010c8fd46e34b53830d9facc696d7", size = 40075192, upload-time = "2026-11-28T23:17:30.088Z" },
-    { url = "https://files.pythonhosted.org/packages/80/4c/1613a1822a8216eb00795a7c752b40fd1f0d1558d2470194d749e966b369/hebbian_rua-0.1.11-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:ae163f6a5fc784971b27471c3b2073fe5e54ec24454e07b7aefc083958228711", size = 44361484, upload-time = "2026-11-28T23:17:33.054Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/99/7548f6c439315723422e0cc6b3a768bf831d29f9e23ef905f39fae592615/hebbian_rua-0.1.12-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:15952d255cc3e966fcb57ecae52cb32183f77bbef7efe88365ae4e7c3f8e689b", size = 47615174, upload-time = "2026-12-09T04:46:38.211Z" },
+    { url = "https://files.pythonhosted.org/packages/74/2c/f9c7ff0899eee9a299255942c01a943dc51ab357b3a66244f5b9e2ebdefd/hebbian_rua-0.1.12-cp312-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:028c49ac34c9bc10ceb0099a5b6f26b9f629c4984ef732ee44dc7d1c2ae72f53", size = 49999795, upload-time = "2026-12-09T04:46:41.462Z" },
+    { url = "https://files.pythonhosted.org/packages/49/5e/e3f30771cdfcab0b9ea209e7a72dea0a8000c89b7fea2db22ab269ba6ee0/hebbian_rua-0.1.12-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:773a65f0c9c9189030ef880436cb06651d09584434bb842ec7f75a2f4615e539", size = 53009367, upload-time = "2026-12-09T04:46:44.684Z" },
 ]
 
 [[package]]
@@ -271,6 +273,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/99/3a/ab02c902cb380d0b950eccda4f0b67ac4f66ba490c98756d38adc4b3ccb5/numpy-2.5.5-cp315-cp315t-win32.whl", hash = "sha256:b5d08742de581c9eb61102768ccca125a2982913de399611b56981a07278de74", size = 6344124, upload-time = "2026-11-15T21:32:22.058Z" },
     { url = "https://files.pythonhosted.org/packages/fd/49/b04b1f12231e6fbcf26fd5e7949f629530e11c46a6fcd91923f61b017243/numpy-2.5.5-cp315-cp315t-win_amd64.whl", hash = "sha256:410eab02c6718cb42d06ccbb8604659f3522d2ce06ae70cacd5042092659f5af", size = 12898288, upload-time = "2026-11-15T21:32:23.871Z" },
     { url = "https://files.pythonhosted.org/packages/36/7b/935a5896b0bd441c6dd6da81f39bc5ebf8d5da891b7dcff768e1e1c088b5/numpy-2.5.5-cp315-cp315t-win_arm64.whl", hash = "sha256:b6ecbc1ff292c6799067d8064a4dd35cd25ba9d1a24aa41dd635d701691a49b5", size = 10891314, upload-time = "2026-11-15T21:32:26.357Z" },
+]
+
+[[package]]
+name = "opentelemetry-api"
+version = "1.46.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7d/b0/99de1d44362c8cafb4ea383f28274fd5af2c06ca538983c912e1f9a6ec67/opentelemetry_api-1.46.1.tar.gz", hash = "sha256:070965952c8c5c5fe4784b19c1a413aaa9d4f9e0651bc3cbac4aa8a74888acd9", size = 85301, upload-time = "2026-12-04T21:26:03.53Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f1/f0/20152aa78eaed1f3546b5ab5694084370244c562f930f74c4ad8a31170dd/opentelemetry_api-1.46.1-py3-none-any.whl", hash = "sha256:d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5", size = 65371, upload-time = "2026-12-04T21:25:41.64Z" },
 ]
 
 [[package]]
@@ -542,7 +556,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "cyclopts", specifier = ">=5.3.2" },
-    { name = "hebbian-rua", specifier = "==0.1.11" },
+    { name = "hebbian-rua", specifier = "==0.1.12" },
     { name = "mujoco", specifier = ">=3.17.0" },
     { name = "numpy", specifier = ">=2" },
     { name = "pillow", specifier = ">=12.3.0" },
