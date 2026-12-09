@@ -1,0 +1,35 @@
+[package]
+name = "hebbian-rua-controller-cloud"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+server = ["tonic/server", "tonic/router"]
+
+[dependencies]
+anyhow = "1"
+h2 = "0.4"
+hebbian-rua-core = { path = "../server-core", default-features = false }
+prost = "0.14"
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+urdf-rs = "0.10.0"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio-stream = "0.1"
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "tls-ring"] }
+tonic-prost = "0.14"
+uuid = "1"
+
+[target.'cfg(target_os = "espidf")'.dependencies]
+ring = { version = "0.17", features = ["less-safe-getrandom-espidf"] }
+
+[package.metadata.cargo-machete]
+# WHY: Generated Protobuf codecs use these dependencies.
+ignored = ["prost", "tonic-prost", "tonic-prost-build", "ring"]
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+
+[lints]
+workspace = true

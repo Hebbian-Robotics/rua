@@ -1,4 +1,1 @@
-disallowed-methods = [
-    { path = "hebbian_so101::driver::ServoBus::write", reason = "Raw register writes belong in shared hardware logic." },
-    { path = "hebbian_so101::driver::ServoBus::set_torque", reason = "Torque changes belong in the shared control loop." },
-]
+# WHY: This standalone workspace only links the portable controller and UART adapter.

@@ -11,6 +11,7 @@ pub mod controller_bridge;
 pub mod controller_endpoint;
 #[cfg(feature = "host")]
 pub mod controller_service;
+pub mod controller_session;
 pub mod controller_transport;
 pub mod corner_path;
 pub(crate) mod cycle;
@@ -43,7 +44,6 @@ pub mod self_collision;
 pub mod server_api;
 #[cfg(feature = "host")]
 pub mod sim_plant;
-#[cfg(feature = "host")]
 pub mod so101;
 pub(crate) mod surface_guard;
 pub(crate) mod sync;

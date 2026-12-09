@@ -9,10 +9,23 @@ publish = false
 [dependencies]
 anyhow = "1"
 esp-idf-hal = "0.48.0"
-hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "043ac67eb99bcf50bef677ad8cf2d376b729ccdc" }
+esp-idf-svc = "0.54.2"
+hebbian-rua-controller-cloud = { path = "../../controller-cloud" }
+hebbian-rua-core = { path = "../../server-core", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }
+tonic = { version = "0.14", default-features = false, features = ["tls-webpki-roots"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[package.metadata.cargo-machete]
+# WHY: The excluded firmware workspace is scanned without target build-script metadata.
+ignored = ["embuild"]
 
 [build-dependencies]
 embuild = { version = "0.33.7", features = ["espidf"] }
 
 [profile.release]
 opt-level = "s"
+# WHY: Whole-program LTO triggers an Xtensa code generation failure in Rustls.
+lto = "off"

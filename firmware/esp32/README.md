@@ -1,19 +1,38 @@
-# ESP32-S3 SO-101 UART bring-up
+# ESP32-S3 cloud controller
 
-This firmware reads and prints the state registers for servo IDs 1 through 6
-using the shared SO-101 driver. It sends no torque, configuration, or position
-commands. USB Serial/JTAG carries the console output.
+This firmware runs one server-assigned SO-101 arm. The device connects to a
+remote RUA controller listener over HTTPS, downloads the assigned model and
+calibration, and reports live feedback. RUA's shared controller handles
+command admission, motor checks, motion, and in-loop protective trips.
 
-With the ESP Rust toolchain, `ldproxy`, and ESP-IDF build prerequisites
-installed, build from this directory so Cargo picks up the target configuration.
+| Shared with the Unix controller | ESP32-S3 firmware |
+| --- | --- |
+| Tonic gRPC, Rustls with ring, pairing, assignment download, and stream framing | Wi-Fi, SNTP, and device trust roots |
+| Controller session, readiness, command handling, and feedback | First-boot USB setup and NVS credential storage |
+| SO-101 configuration, servo driver, motion loop, and protective checks | Half-duplex UART and the flash volume for model assets |
+
+The controller firmware uses 16 MiB flash and 8 MiB octal PSRAM.
+It accepts one Feetech arm per listener and assignments up to 6 MiB.
+The independent Unix guard, learned policy inference, and local trace spool
+are unavailable on this target. After a connection loss the firmware stops
+issuing setpoints. Powered servos can hold their last goal. Remove arm power if
+needed, then restart the board with motor torque off. Enable the arm again
+from RUA after it reports healthy disabled feedback.
+
+## Build and flash
+
+Install the ESP Rust toolchain, ESP-IDF 5.5, `ldproxy`, `protoc`, and `espflash`.
+Export the ESP-IDF environment so `xtensa-esp32s3-elf-gcc` is on the path.
+Build from this directory and flash with the app and data partition table.
 
 ```sh
 cargo +esp build --release --locked
+espflash flash --flash-size 16mb --partition-table partitions.csv --monitor \
+  target/xtensa-esp32s3-espidf/release/hebbian-rua-esp32
 ```
 
-UART1 runs at 1 Mbaud. Connect it to a 3.3 V logic-compatible half-duplex
-adapter for the SO-101's TTL servo bus. Use an adapter whose direction control
-matches ESP-IDF's half-duplex RTS signal.
+UART1 runs at 1 Mbaud. Use a 3.3 V logic-compatible half-duplex adapter for the
+SO-101 TTL servo bus, with direction control matching ESP-IDF's half-duplex RTS.
 
 | ESP32-S3 pin | Adapter connection |
 | --- | --- |
@@ -22,5 +41,21 @@ matches ESP-IDF's half-duplex RTS signal.
 | GPIO7 | Direction control |
 | GND | Signal ground |
 
-Supply the arm from its own power source. After flashing, open the USB
-Serial/JTAG console and reset the board to query the bus again.
+Supply the arm from its own power source.
+
+## Enroll
+
+Configure a remote controller listener with one calibrated SO-101 arm and issue
+a pairing code using the [remote controller setup](../../docs/controller.md).
+On the first boot, send one JSON line over USB Serial/JTAG. Use a serial
+terminal that supports typing and sends a newline.
+
+```json
+{"ssid":"your-network","password":"your-password","endpoint":"https://controller.example.com:8793","pairing_code":"00000000-0000-0000-0000-000000000000"}
+```
+
+Use a publicly trusted TLS certificate on the listener. A controller
+`credential` may be supplied in place of `pairing_code`. The Wi-Fi details and
+controller credential persist in NVS. The firmware does not configure flash
+encryption. Erase the NVS partition before transferring a provisioned board
+or to repeat enrollment.

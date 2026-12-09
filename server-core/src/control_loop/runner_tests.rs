@@ -217,7 +217,7 @@ fn runner<'a>(
         plant,
         &mut link.endpoint.borrow_mut(),
         config,
-        std::path::Path::new(&config.trace_directory),
+        Some(std::path::Path::new(&config.trace_directory)),
         super::super::TrajectoryTracking::default(),
     ) else {
         panic!("the runner starts");
@@ -1209,7 +1209,7 @@ fn startup_refuses_missing_required_gripper_feedback() {
         &mut plant,
         &mut link.endpoint.borrow_mut(),
         &config,
-        std::path::Path::new(&config.trace_directory),
+        Some(std::path::Path::new(&config.trace_directory)),
         super::super::TrajectoryTracking::default(),
     ) else {
         panic!("Startup must require a valid sample");
@@ -1230,7 +1230,7 @@ fn startup_refuses_missing_required_gripper_feedback() {
         &mut recovered_plant,
         &mut link.endpoint.borrow_mut(),
         &config,
-        std::path::Path::new(&config.trace_directory),
+        Some(std::path::Path::new(&config.trace_directory)),
         super::super::TrajectoryTracking::default(),
     );
     assert!(recovered.is_ok(), "corrected feedback must permit a retry");

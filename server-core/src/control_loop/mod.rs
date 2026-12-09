@@ -103,12 +103,34 @@ pub fn run(
         plant,
         endpoint,
         config,
-        Path::new(&config.trace_directory),
+        Some(Path::new(&config.trace_directory)),
         TrajectoryTracking::default(),
     ) {
-        Ok(runner) => run_runners(vec![runner], run_for, shutdown_requested)
+        Ok(runner) => run_runners(vec![runner], run_for, shutdown_requested, None)
             .pop()
             .expect("one arm, one report"),
+        Err(report) => *report,
+    }
+}
+
+// ROBOT-SAFETY: Run one connected arm with no local trace spool. A lost connection ends the
+// loop without commanding a return to rest.
+pub fn run_connected_arm(
+    arm: &mut ArmSetup<impl Plant>,
+    shutdown_requested: &AtomicBool,
+    disconnected: &AtomicBool,
+) -> Report {
+    match runner_for(
+        &arm.name,
+        &mut arm.plant,
+        &mut arm.endpoint,
+        &arm.config,
+        None,
+        arm.trajectory_tracking,
+    ) {
+        Ok(runner) => run_runners(vec![runner], None, shutdown_requested, Some(disconnected))
+            .pop()
+            .unwrap_or_else(Report::empty),
         Err(report) => *report,
     }
 }
@@ -259,7 +281,7 @@ pub fn run_arms<P: Plant>(
             &mut arm.plant,
             &mut arm.endpoint,
             &arm.config,
-            &trace_directory,
+            Some(&trace_directory),
             arm.trajectory_tracking,
         ) {
             Ok(runner) => runners.push(runner),
@@ -274,7 +296,7 @@ pub fn run_arms<P: Plant>(
     }
     names
         .into_iter()
-        .zip(run_runners(runners, run_for, shutdown_requested))
+        .zip(run_runners(runners, run_for, shutdown_requested, None))
         .collect()
 }
 
@@ -354,6 +376,7 @@ fn run_runners<P: Plant>(
     mut runners: Vec<Runner<'_, P>>,
     run_for: Option<Duration>,
     shutdown_requested: &AtomicBool,
+    disconnected: Option<&AtomicBool>,
 ) -> Vec<Report> {
     let Some(first) = runners.first() else {
         return Vec::new();
@@ -387,6 +410,7 @@ fn run_runners<P: Plant>(
     let mut signal_deadline: Option<Instant> = None;
     while run_for.is_none_or(|duration| started.elapsed() < duration)
         && signal_deadline.is_none_or(|limit| Instant::now() < limit)
+        && disconnected.is_none_or(|flag| !flag.load(Ordering::Acquire))
         && ended.contains(&false)
     {
         if signal_deadline.is_none() && shutdown_requested.load(Ordering::Relaxed) {
@@ -486,7 +510,7 @@ fn run_runners<P: Plant>(
                     Now::current(),
                 );
             }
-            runner.report.trace = Some(runner.trace.finish());
+            runner.report.trace = runner.trace.map(crate::trace::TraceWriter::finish);
             runner.report
         })
         .collect()

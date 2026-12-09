@@ -1,7 +1,9 @@
+use std::io;
+use std::time::Duration;
 // INVARIANT: Bind each connection to one controller instance. Never replay requests after disconnect: resolve outstanding work as interrupted or unknown so old commands cannot execute on a replacement.
 
 #[cfg(test)]
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 
 use crate::action_step::PreparedArmAction;
 use hebbian_contracts::{ArmRecord, Command, CommandRecord, Event, RejectionReason, TraceContext};
@@ -246,4 +248,20 @@ mod tests {
             io::ErrorKind::InvalidData
         );
     }
+}
+
+// CONSTRAINT: Clones share one blocking connection. Closing any clone must wake
+// a reader blocked on another clone. The caller authenticates the connected peer.
+pub trait ControllerConnection: Send + 'static {
+    fn send_message(
+        &mut self,
+        instance: ControllerInstanceId,
+        message: ControllerMessage,
+    ) -> io::Result<()>;
+    fn receive_message(&mut self, instance: ControllerInstanceId) -> io::Result<ControllerMessage>;
+    fn duplicate(&self) -> io::Result<Self>
+    where
+        Self: Sized;
+    fn set_controller_write_timeout(&self, timeout: Duration) -> io::Result<()>;
+    fn close(&self) -> io::Result<()>;
 }

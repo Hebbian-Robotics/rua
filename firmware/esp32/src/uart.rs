@@ -1,19 +1,21 @@
 use std::{
     error::Error,
     io::{self, Read, Write},
+    sync::Arc,
     time::Duration,
 };
 
 use esp_idf_hal::{delay::TickType, uart::UartDriver};
-use hebbian_so101::driver::SerialTransport;
+use hebbian_rua_core::so101::SerialTransport;
 
+#[derive(Clone)]
 pub(crate) struct FeetechUart {
-    driver: UartDriver<'static>,
+    driver: Arc<UartDriver<'static>>,
     timeout: Duration,
 }
 
 impl FeetechUart {
-    pub(crate) const fn new(driver: UartDriver<'static>, timeout: Duration) -> Self {
+    pub(crate) fn new(driver: Arc<UartDriver<'static>>, timeout: Duration) -> Self {
         Self { driver, timeout }
     }
 }

@@ -1527,6 +1527,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hebbian-rua-controller-cloud"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "h2",
+ "hebbian-rua-core",
+ "prost",
+ "ring",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "urdf-rs",
+ "uuid",
+]
+
+[[package]]
 name = "hebbian-rua-core"
 version = "0.1.11"
 dependencies = [
@@ -1595,10 +1615,10 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dotenvy",
- "h2",
  "hdrhistogram",
  "hebbian-rua",
  "hebbian-rua-contracts",
+ "hebbian-rua-controller-cloud",
  "hebbian-rua-core",
  "hebbian-rua-schema",
  "mcap",
@@ -1619,8 +1639,6 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
- "tonic-prost",
- "tonic-prost-build",
  "tracing",
  "tracing-subscriber",
  "urdf-rs",

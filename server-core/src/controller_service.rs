@@ -1,25 +1,23 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 #[cfg(test)]
 use std::net::{Shutdown, TcpStream};
 #[cfg(test)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hebbian_contracts::{Event, RejectionReason};
+use hebbian_contracts::Event;
 
 use crate::control_link::Link;
 use crate::control_link::LinkHandle;
 use crate::controller_bridge::ServerSession;
 #[cfg(test)]
 use crate::controller_transport::ControllerTransport;
-use crate::controller_transport::{
-    ControllerAnswer, ControllerEvent, ControllerInstanceId, ControllerMessage, ControllerRequestId,
-};
+use crate::controller_transport::{ControllerEvent, ControllerInstanceId, ControllerMessage};
 use crate::lease::Lease;
 
 const OUTBOUND_CAPACITY: usize = 512;
@@ -32,21 +30,7 @@ const CONTROLLER_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const CONTROLLER_SHUTDOWN_TIMEOUT: Duration =
     crate::control_loop::SHUTDOWN_TIMEOUT.saturating_add(WRITE_TIMEOUT);
 
-// CONSTRAINT: Clones share one blocking connection. Closing any clone must wake
-// a reader blocked on another clone. The caller authenticates the connected peer.
-pub trait ControllerConnection: Send + 'static {
-    fn send_message(
-        &mut self,
-        instance: ControllerInstanceId,
-        message: ControllerMessage,
-    ) -> io::Result<()>;
-    fn receive_message(&mut self, instance: ControllerInstanceId) -> io::Result<ControllerMessage>;
-    fn duplicate(&self) -> io::Result<Self>
-    where
-        Self: Sized;
-    fn set_controller_write_timeout(&self, timeout: Duration) -> io::Result<()>;
-    fn close(&self) -> io::Result<()>;
-}
+pub use crate::controller_transport::ControllerConnection;
 
 #[cfg(test)]
 impl ControllerConnection for UnixStream {
@@ -392,97 +376,9 @@ fn forward_events(
     client
 }
 
-fn write_controller_messages(
-    mut transport: impl ControllerConnection,
-    instance: ControllerInstanceId,
-    messages: std::sync::mpsc::Receiver<ControllerMessage>,
-    arms: &BTreeMap<String, LinkHandle>,
-    ready_to_accept: &AtomicBool,
-) -> io::Result<()> {
-    let mut awaiting: BTreeSet<String> = arms.keys().cloned().collect();
-    let mut first_samples = BTreeMap::new();
-    let mut startup_events = Vec::new();
-    let mut ready = false;
-    for message in messages {
-        if ready {
-            transport.send_message(instance, message)?;
-            continue;
-        }
-        match message {
-            ControllerMessage::Event(ControllerEvent {
-                ref arm, ref event, ..
-            }) => match **event {
-                Event::State(ref sample) => {
-                    if sample.mode != hebbian_contracts::ArmMode::Disabled
-                        || sample.fault.is_some()
-                        || sample.positions.is_empty()
-                        || sample
-                            .positions
-                            .iter()
-                            .any(|position| !position.is_finite())
-                    {
-                        return Err(io::Error::other(format!(
-                            "Arm {arm} did not start disabled with healthy feedback"
-                        )));
-                    }
-                    awaiting.remove(arm);
-                    first_samples.insert(arm.clone(), (Instant::now(), message));
-                }
-                Event::Snapshot { .. }
-                | Event::Resync { .. }
-                | Event::Record(_)
-                | Event::Mode { .. }
-                | Event::Rejected { .. }
-                | Event::Tripped { .. }
-                | Event::ControllerUnavailable { .. }
-                | Event::ControllerAvailable => {
-                    if startup_events.len() >= OUTBOUND_CAPACITY {
-                        return Err(io::Error::other("Too many controller startup events"));
-                    }
-                    startup_events.push(message);
-                }
-            },
-            ControllerMessage::Ready
-            | ControllerMessage::Shutdown
-            | ControllerMessage::Request { .. }
-            | ControllerMessage::Answer { .. } => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Unexpected message before controller readiness",
-                ));
-            }
-        }
-        if awaiting.is_empty() {
-            for (arm, (sampled_at, _)) in &first_samples {
-                let timeout = arms[arm]
-                    .config()
-                    .guard_timing
-                    .map_or(UNGUARDED_FEEDBACK_TIMEOUT, |guard| guard.heartbeat_timeout);
-                if sampled_at.elapsed() > timeout {
-                    awaiting.insert(arm.clone());
-                }
-            }
-        }
-        if awaiting.is_empty() {
-            ready_to_accept.store(true, Ordering::Release);
-            transport.send_message(instance, ControllerMessage::Ready)?;
-            for event in startup_events.drain(..) {
-                transport.send_message(instance, event)?;
-            }
-            for (_, (_, sample)) in std::mem::take(&mut first_samples) {
-                transport.send_message(instance, sample)?;
-            }
-            ready = true;
-        }
-    }
-    Ok(())
-}
-
-// ROBOT-SAFETY: Stop the control loop when the controller transport returns, including on protocol failure.
 #[expect(
     clippy::needless_pass_by_value,
-    clippy::too_many_lines,
-    reason = "This function owns the connected controller lifecycle and its cleanup."
+    reason = "The session owns the connected socket."
 )]
 pub fn serve_controller(
     socket: impl ControllerConnection,
@@ -490,112 +386,42 @@ pub fn serve_controller(
     arms: &BTreeMap<String, LinkHandle>,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
-    socket.set_controller_write_timeout(WRITE_TIMEOUT)?;
-    let stopped = Arc::new(AtomicBool::new(false));
-    let inflight = Arc::new(AtomicUsize::new(0));
-    let (outbound, messages) = sync_channel::<ControllerMessage>(OUTBOUND_CAPACITY);
-    let writer_socket = socket.duplicate()?;
-    let writer_failure_socket = socket.duplicate()?;
-    let writer_stop = Arc::clone(&stopped);
-    let writer_arms = arms.clone();
-    let ready_to_accept = Arc::new(AtomicBool::new(false));
-    let writer_ready = Arc::clone(&ready_to_accept);
-    // CONSTRAINT: The supervisor ends the process if a stalled loop prevents transport shutdown.
-    thread::spawn(move || {
-        if let Err(error) = write_controller_messages(
-            writer_socket,
-            instance,
-            messages,
-            &writer_arms,
-            &writer_ready,
-        ) {
-            tracing::error!(%error, "Controller output failed");
-            close_connection(&writer_failure_socket, &writer_stop);
-        }
-    });
+    use crate::controller_session::{ControllerEvents, SessionArm, serve_controller_session};
+
+    let events = ControllerEvents::new(OUTBOUND_CAPACITY);
+    let stopped = Arc::clone(&events.stopped);
     let mut subscriptions = Vec::new();
-    for (arm, link) in arms {
-        let client = forward_events(
-            arm.clone(),
-            link,
-            outbound.clone(),
+    let mut session_arms = BTreeMap::new();
+    let result = (|| {
+        for (arm, link) in arms {
+            let client = forward_events(
+                arm.clone(),
+                link,
+                events.outbound.clone(),
+                socket.duplicate()?,
+                Arc::clone(&stopped),
+            );
+            subscriptions.push((link.clone(), client));
+            session_arms.insert(
+                arm.clone(),
+                SessionArm {
+                    handle: link.controller_loop_arm(),
+                    feedback_timeout: link
+                        .config()
+                        .guard_timing
+                        .map_or(UNGUARDED_FEEDBACK_TIMEOUT, |guard| guard.heartbeat_timeout),
+                },
+            );
+        }
+        serve_controller_session(
             socket.duplicate()?,
-            Arc::clone(&stopped),
-        );
-        subscriptions.push((link.clone(), client));
-    }
-    let mut reader = socket.duplicate()?;
-    let mut last_request: Option<ControllerRequestId> = None;
-    let result = loop {
-        if stopped.load(Ordering::Acquire) {
-            break Err(io::Error::other("Controller event transport stopped"));
-        }
-        let (request_id, arm, request) = match reader.receive_message(instance) {
-            Ok(ControllerMessage::Shutdown) => {
-                shutdown_requested.store(true, Ordering::Release);
-                continue;
-            }
-            Ok(ControllerMessage::Request {
-                request_id,
-                arm,
-                request,
-            }) => (request_id, arm, request),
-            Ok(_) => {
-                break Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Expected a controller request",
-                ));
-            }
-            Err(error) => break Err(error),
-        };
-        if !ready_to_accept.load(Ordering::Acquire) {
-            break Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Controller received a command before it was ready",
-            ));
-        }
-        if last_request.is_some_and(|last| request_id.0 <= last.0) {
-            break Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Controller request ID was repeated or out of order",
-            ));
-        }
-        last_request = Some(request_id);
-        if inflight.fetch_add(1, Ordering::AcqRel) >= MAXIMUM_IN_FLIGHT_REQUESTS {
-            inflight.fetch_sub(1, Ordering::AcqRel);
-            break Err(io::Error::other("Too many controller requests in flight"));
-        }
-        let answer = arms.get(&arm).map_or_else(
-            || {
-                Err(ControllerAnswer::Refused {
-                    reason: RejectionReason::InvalidTarget,
-                    detail: format!("No arm {arm}"),
-                })
-            },
-            |link| link.controller_loop_arm().submit(request),
-        );
-        let outbound = outbound.clone();
-        let inflight = Arc::clone(&inflight);
-        let socket = socket.duplicate()?;
-        let stopped = Arc::clone(&stopped);
-        thread::spawn(move || {
-            let sent = match answer
-                .map_or_else(Ok, crate::controller_bridge::PendingLoopAnswer::wait)
-            {
-                Ok(answer) => outbound
-                    .send(ControllerMessage::Answer { request_id, answer })
-                    .is_ok(),
-                Err(error) => {
-                    tracing::error!(%error, "The control loop dropped a request without answering");
-                    false
-                }
-            };
-            if !sent {
-                close_connection(&socket, &stopped);
-            }
-            inflight.fetch_sub(1, Ordering::AcqRel);
-        });
-    };
+            instance,
+            session_arms,
+            events,
+            shutdown_requested,
+            MAXIMUM_IN_FLIGHT_REQUESTS,
+        )
+    })();
     close_subscriptions(&socket, &stopped, subscriptions);
     result
 }
@@ -606,7 +432,7 @@ mod tests {
     use crate::arm::ArmCore;
     use crate::config::{ControllerConfig, TEST_CONFIG};
     use crate::control_link::Link;
-    use crate::controller_transport::ControllerRequest;
+    use crate::controller_transport::{ControllerAnswer, ControllerRequest, ControllerRequestId};
     use crate::handoff::apply_single_request;
     use crate::lease::{LEASE, Lease};
     use hebbian_contracts::Command;
