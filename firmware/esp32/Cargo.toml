@@ -27,5 +27,3 @@ embuild = { version = "0.33.7", features = ["espidf"] }
 
 [profile.release]
 opt-level = "s"
-# WHY: Whole-program LTO triggers an Xtensa code generation failure in Rustls.
-lto = "off"

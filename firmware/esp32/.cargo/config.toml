@@ -12,3 +12,11 @@ build-std = ["std", "panic_abort"]
 MCU = "esp32s3"
 CC_xtensa_esp32s3_espidf = "xtensa-esp32s3-elf-gcc"
 CFLAGS_xtensa_esp32s3_espidf = "-mdynconfig=xtensa_esp32s3.so"
+
+[profile.release]
+# WHY: Whole-program LTO triggers an Xtensa code generation failure in Rustls.
+lto = "off"
+
+[profile.release.package.rustls]
+# WHY: The Xtensa backend cannot lower an optimized Rustls constant-pool access.
+opt-level = 0

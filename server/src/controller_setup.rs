@@ -71,7 +71,7 @@ fn install_arm(
     directory: &Path,
     wait_for_usb: Option<&AtomicBool>,
 ) -> anyhow::Result<PathBuf> {
-    let directory = directory.join(arm.name);
+    let directory = directory.join(&arm.name);
     let usb_serial = arm.usb_serial.clone();
     let mut input = hebbian_rua_controller_cloud::assets::install_assets(arm, &directory)?;
     input.trace_directory = hebbian_rua_core::config::default_trace_directory();

@@ -37,7 +37,7 @@ impl ControllerConnection for UnixStream {
     fn send_message(
         &mut self,
         instance: ControllerInstanceId,
-        message: ControllerMessage,
+        message: &ControllerMessage,
     ) -> io::Result<()> {
         ControllerTransport::new(self, instance).send(message)
     }
@@ -64,7 +64,7 @@ impl ControllerConnection for TcpStream {
     fn send_message(
         &mut self,
         instance: ControllerInstanceId,
-        message: ControllerMessage,
+        message: &ControllerMessage,
     ) -> io::Result<()> {
         ControllerTransport::new(self, instance).send(message)
     }
@@ -278,7 +278,7 @@ pub fn serve_server_connection(
                 if let Some(on_unavailable) = on_unavailable.take() {
                     on_unavailable();
                 }
-                if let Err(error) = writer.send_message(instance, ControllerMessage::Shutdown) {
+                if let Err(error) = writer.send_message(instance, &ControllerMessage::Shutdown) {
                     return if controller_connection_closed(&error) {
                         Ok(())
                     } else {
@@ -289,7 +289,7 @@ pub fn serve_server_connection(
             } else {
                 check_feedback_deadlines(&feedback_times, links, started_at)?;
                 if let Some(message) = session.next_message() {
-                    writer.send_message(instance, message)?;
+                    writer.send_message(instance, &message)?;
                 }
             }
             match messages.recv_timeout(SERVER_POLL) {
@@ -406,6 +406,7 @@ pub fn serve_controller(
                 arm.clone(),
                 SessionArm {
                     handle: link.controller_loop_arm(),
+                    recycled: None,
                     feedback_timeout: link
                         .config()
                         .guard_timing
@@ -516,7 +517,7 @@ mod tests {
                 trace_context: None,
             },
         };
-        server.send(request()).unwrap();
+        server.send(&request()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         let admitted = loop {
             if let Some(request) = inbox.next() {
@@ -538,7 +539,7 @@ mod tests {
                 break;
             }
         }
-        server.send(request()).unwrap();
+        server.send(&request()).unwrap();
         assert!(service.join().unwrap().is_err());
         assert!(
             inbox.next().is_none(),
@@ -572,7 +573,7 @@ mod tests {
         publisher.join().unwrap();
 
         server
-            .send(ControllerMessage::Request {
+            .send(&ControllerMessage::Request {
                 request_id: ControllerRequestId(0),
                 arm: "arm".into(),
                 request: ControllerRequest::Submit {

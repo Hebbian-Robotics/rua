@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hebbian_contracts::{Event, RejectionReason};
+use hebbian_contracts::{Event, RejectionReason, Sample};
 
 use crate::controller_bridge::LoopArm;
 use crate::controller_endpoint::ControllerEndpoint;
@@ -22,6 +22,7 @@ pub const DEFAULT_FEEDBACK_TIMEOUT: Duration = Duration::from_secs(3);
 pub struct SessionArm {
     pub handle: LoopArm,
     pub feedback_timeout: Duration,
+    pub(crate) recycled: Option<SyncSender<Sample>>,
 }
 
 pub struct ControllerEvents {
@@ -43,18 +44,30 @@ impl ControllerEvents {
         }
     }
 
-    pub fn endpoint(
+    fn endpoint(
         &self,
         arm: String,
         socket: &impl ControllerConnection,
-    ) -> io::Result<(LoopArm, ControllerEndpoint)> {
-        let samples = self.publisher(arm.clone(), socket.duplicate()?);
-        let logs = self.publisher(arm, socket.duplicate()?);
-        let (_, returned_samples) = std::sync::mpsc::channel();
-        Ok(ControllerEndpoint::channel(
+    ) -> io::Result<(SessionArm, ControllerEndpoint)> {
+        let (recycle_sample, returned_samples) = sync_channel(4);
+        let samples = self.publisher(
+            arm.clone(),
+            socket.duplicate()?,
+            Some(recycle_sample.clone()),
+        );
+        let logs = self.publisher(arm, socket.duplicate()?, None);
+        let (handle, endpoint) = ControllerEndpoint::channel(
             returned_samples,
             move |sample| samples(Event::State(sample)),
             move |event| logs(Event::from(event)),
+        );
+        Ok((
+            SessionArm {
+                handle,
+                feedback_timeout: DEFAULT_FEEDBACK_TIMEOUT,
+                recycled: Some(recycle_sample),
+            },
+            endpoint,
         ))
     }
 
@@ -62,20 +75,30 @@ impl ControllerEvents {
         &self,
         arm: String,
         socket: impl ControllerConnection,
+        recycle_sample: Option<SyncSender<Sample>>,
     ) -> impl Fn(Event) + Send + Sync + 'static {
         let outbound = self.outbound.clone();
         let stopped = Arc::clone(&self.stopped);
         let socket = std::sync::Mutex::new(socket);
         move |event| {
             let message = ControllerMessage::Event(ControllerEvent::new(arm.clone(), event));
-            if let Err(error) = outbound.try_send(message)
-                && !matches!(error, TrySendError::Full(ControllerMessage::Event(
-                    ControllerEvent { event, .. }
-                )) if matches!(*event, Event::State(_)))
-                && !stopped.swap(true, Ordering::AcqRel)
-                && let Ok(socket) = socket.lock()
-            {
-                let _ = socket.close();
+            match outbound.try_send(message) {
+                Ok(()) => {}
+                Err(TrySendError::Full(ControllerMessage::Event(ControllerEvent {
+                    event,
+                    ..
+                }))) if matches!(*event, Event::State(_)) => {
+                    if let (Some(recycle), Event::State(sample)) = (&recycle_sample, *event) {
+                        let _ = recycle.try_send(sample);
+                    }
+                }
+                Err(_) => {
+                    if !stopped.swap(true, Ordering::AcqRel)
+                        && let Ok(socket) = socket.lock()
+                    {
+                        let _ = socket.close();
+                    }
+                }
             }
         }
     }
@@ -84,6 +107,15 @@ impl ControllerEvents {
 fn close_connection(stream: &impl ControllerConnection, stopped: &AtomicBool) {
     stopped.store(true, Ordering::Release);
     let _ = stream.close();
+}
+
+fn recycle_feedback(message: ControllerMessage, arms: &BTreeMap<String, SessionArm>) {
+    if let ControllerMessage::Event(ControllerEvent { arm, event, .. }) = message
+        && let Event::State(sample) = *event
+        && let Some(recycled) = arms.get(&arm).and_then(|arm| arm.recycled.as_ref())
+    {
+        let _ = recycled.try_send(sample);
+    }
 }
 
 fn write_controller_messages(
@@ -100,7 +132,8 @@ fn write_controller_messages(
     let mut ready = false;
     for message in messages {
         if ready {
-            transport.send_message(instance, message)?;
+            transport.send_message(instance, &message)?;
+            recycle_feedback(message, arms);
             continue;
         }
         match message {
@@ -121,7 +154,11 @@ fn write_controller_messages(
                         )));
                     }
                     awaiting.remove(arm);
-                    first_samples.insert(arm.clone(), (Instant::now(), message));
+                    if let Some((_, previous)) =
+                        first_samples.insert(arm.clone(), (Instant::now(), message))
+                    {
+                        recycle_feedback(previous, arms);
+                    }
                 }
                 Event::Snapshot { .. }
                 | Event::Resync { .. }
@@ -157,12 +194,13 @@ fn write_controller_messages(
         }
         if awaiting.is_empty() {
             ready_to_accept.store(true, Ordering::Release);
-            transport.send_message(instance, ControllerMessage::Ready)?;
+            transport.send_message(instance, &ControllerMessage::Ready)?;
             for event in startup_events.drain(..) {
-                transport.send_message(instance, event)?;
+                transport.send_message(instance, &event)?;
             }
             for (_, (_, sample)) in std::mem::take(&mut first_samples) {
-                transport.send_message(instance, sample)?;
+                transport.send_message(instance, &sample)?;
+                recycle_feedback(sample, arms);
             }
             ready = true;
         }
@@ -173,6 +211,7 @@ fn write_controller_messages(
 // ROBOT-SAFETY: Stop the control loop when the controller transport returns, including on protocol failure.
 #[expect(
     clippy::needless_pass_by_value,
+    clippy::too_many_lines,
     reason = "This function owns the connected controller lifecycle and its cleanup."
 )]
 pub fn serve_controller_session(
@@ -199,7 +238,10 @@ pub fn serve_controller_session(
     let ready_to_accept = Arc::new(AtomicBool::new(false));
     let writer_ready = Arc::clone(&ready_to_accept);
     // CONSTRAINT: The supervisor ends the process if a stalled loop prevents transport shutdown.
-    thread::spawn(move || {
+    let writer_thread = thread::Builder::new().name("rua controller writer".into());
+    #[cfg(target_os = "espidf")]
+    let writer_thread = writer_thread.stack_size(48 * 1024);
+    writer_thread.spawn(move || {
         if let Err(error) = write_controller_messages(
             writer_socket,
             instance,
@@ -211,7 +253,7 @@ pub fn serve_controller_session(
             tracing::error!(%error, "Controller output failed");
             close_connection(&writer_failure_socket, &writer_stop);
         }
-    });
+    })?;
     let mut last_request: Option<ControllerRequestId> = None;
     let result = (|| loop {
         if stopped.load(Ordering::Acquire) {
@@ -285,4 +327,52 @@ pub fn serve_controller_session(
     })();
     close_connection(&socket, &stopped);
     result
+}
+
+pub fn run_arm_session(
+    socket: impl ControllerConnection,
+    instance: ControllerInstanceId,
+    name: String,
+    configuration: crate::config::ControllerConfig,
+    plant: impl crate::plant::Plant,
+) -> anyhow::Result<()> {
+    use crate::control_loop::{ArmSetup, run_connected_arm};
+    use anyhow::Context;
+
+    let close_socket = socket.duplicate()?;
+    let events = ControllerEvents::new(32);
+    let (arm, control_endpoint) = events.endpoint(name.clone(), &socket)?;
+    let mut setup = ArmSetup::new(name.clone(), configuration, plant, control_endpoint);
+    let shutdown = AtomicBool::new(false);
+    let disconnected = AtomicBool::new(false);
+
+    thread::scope(|scope| -> anyhow::Result<()> {
+        let session_thread = thread::Builder::new().name("rua link".into());
+        #[cfg(target_os = "espidf")]
+        let session_thread = session_thread.stack_size(48 * 1024);
+        let service = session_thread.spawn_scoped(scope, || {
+            let result = serve_controller_session(
+                socket,
+                instance,
+                BTreeMap::from([(name, arm)]),
+                events,
+                &shutdown,
+                8,
+            );
+            disconnected.store(true, Ordering::Release);
+            result
+        })?;
+        let report = run_connected_arm(&mut setup, &shutdown, &disconnected);
+        close_socket.close()?;
+        let session = service
+            .join()
+            .map_err(|_| anyhow::anyhow!("Controller session panicked"))?;
+        if let Some(trip) = report.trip {
+            anyhow::bail!("{trip}");
+        }
+        if !shutdown.load(Ordering::Acquire) {
+            session.context("Cloud controller session ended")?;
+        }
+        Ok(())
+    })
 }

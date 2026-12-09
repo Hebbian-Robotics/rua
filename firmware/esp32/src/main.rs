@@ -1,16 +1,7 @@
 mod platform;
 mod uart;
 
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use esp_idf_hal::{
@@ -26,14 +17,8 @@ use hebbian_rua_controller_cloud::{
     assets::install_assets, connect_controller, fetch_configuration_with_limit,
 };
 use hebbian_rua_core::{
-    config::ControllerConfig,
-    control_loop::{ArmSetup, run_connected_arm},
-    controller_session::{
-        ControllerEvents, DEFAULT_FEEDBACK_TIMEOUT, SessionArm, serve_controller_session,
-    },
-    controller_transport::{ControllerConnection, ControllerInstanceId},
-    plant::Plant,
-    so101::open_uart_plant,
+    config::ControllerConfig, controller_session::run_arm_session,
+    controller_transport::ControllerInstanceId, plant::Plant, so101::open_uart_plant,
 };
 
 use crate::{
@@ -120,46 +105,5 @@ fn run_controller() -> Result<()> {
         vec![name.clone()],
         configuration_id,
     ))?;
-    let close_socket = socket.duplicate()?;
-    let events = ControllerEvents::new(32);
-    let (arm, control_endpoint) = events.endpoint(name.clone(), &socket)?;
-    let mut setup = ArmSetup::new(name.clone(), configuration, plant, control_endpoint);
-    let shutdown = AtomicBool::new(false);
-    let disconnected = AtomicBool::new(false);
-
-    thread::scope(|scope| -> Result<()> {
-        let service = thread::Builder::new()
-            .name("rua link".into())
-            .stack_size(32 * 1024)
-            .spawn_scoped(scope, || {
-                let result = serve_controller_session(
-                    socket,
-                    instance,
-                    BTreeMap::from([(
-                        name,
-                        SessionArm {
-                            handle: arm,
-                            feedback_timeout: DEFAULT_FEEDBACK_TIMEOUT,
-                        },
-                    )]),
-                    events,
-                    &shutdown,
-                    8,
-                );
-                disconnected.store(true, Ordering::Release);
-                result
-            })?;
-        let report = run_connected_arm(&mut setup, &shutdown, &disconnected);
-        close_socket.close()?;
-        let session = service
-            .join()
-            .map_err(|_| anyhow::anyhow!("Controller session panicked"))?;
-        if let Some(trip) = report.trip {
-            anyhow::bail!("{trip}");
-        }
-        if !shutdown.load(Ordering::Acquire) {
-            session.context("Cloud controller session ended")?;
-        }
-        Ok(())
-    })
+    run_arm_session(socket, instance, name, configuration, plant)
 }

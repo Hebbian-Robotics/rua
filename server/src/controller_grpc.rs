@@ -698,16 +698,12 @@ mod tests {
         use hebbian_contracts::{ArmMode, Command, Event};
         use hebbian_rua_core::{
             config::ControllerConfig,
-            control_loop::{ArmSetup, run_connected_arm},
-            controller_session::{
-                ControllerEvents, DEFAULT_FEEDBACK_TIMEOUT, SessionArm, serve_controller_session,
-            },
+            controller_session::run_arm_session,
             controller_transport::{
                 ControllerAnswer, ControllerMessage, ControllerRequest, ControllerRequestId,
             },
             plant::NoPhysicsStandIn,
         };
-        use std::sync::atomic::{AtomicBool, Ordering};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
@@ -738,43 +734,11 @@ mod tests {
         let mut remote = accepted.try_recv()?;
         let cancel = remote.duplicate()?;
         let controller = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let events = ControllerEvents::new(32);
-            let (arm, endpoint) = events.endpoint(arm_name.clone(), &socket)?;
             let config = ControllerConfig::parse(include_str!(
                 "../../server-core/tests/support/two_joint_config.json"
             ))?;
             let plant = NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02);
-            let mut setup = ArmSetup::new(arm_name.clone(), config, plant, endpoint);
-            let disconnected = AtomicBool::new(false);
-            let shutdown = AtomicBool::new(false);
-            std::thread::scope(|scope| {
-                let service = scope.spawn(|| {
-                    let _ = serve_controller_session(
-                        socket,
-                        instance,
-                        [(
-                            arm_name,
-                            SessionArm {
-                                handle: arm,
-                                feedback_timeout: DEFAULT_FEEDBACK_TIMEOUT,
-                            },
-                        )]
-                        .into(),
-                        events,
-                        &shutdown,
-                        8,
-                    );
-                    disconnected.store(true, Ordering::Release);
-                });
-                let report = run_connected_arm(&mut setup, &shutdown, &disconnected);
-                let _ = service.join();
-                anyhow::ensure!(
-                    report.trip.is_none(),
-                    "Controller tripped: {:?}",
-                    report.trip
-                );
-                Ok(())
-            })
+            run_arm_session(socket, instance, arm_name, config, plant)
         });
         let exchange = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             assert!(matches!(
@@ -784,7 +748,7 @@ mod tests {
             let request_id = ControllerRequestId(1);
             remote.send_message(
                 instance,
-                ControllerMessage::Request {
+                &ControllerMessage::Request {
                     request_id,
                     arm: "arm".into(),
                     request: ControllerRequest::Submit {
@@ -804,15 +768,18 @@ mod tests {
                     ControllerMessage::Event(event) => {
                         holding |= matches!(
                             *event.event, Event::State(sample) if sample.mode == ArmMode::Holding
-                        )
+                        );
                     }
                     _ => {}
                 }
             }
+            remote.send_message(instance, &ControllerMessage::Shutdown)?;
             Ok(())
         });
         let result = tokio::time::timeout(Duration::from_secs(10), exchange).await;
-        cancel.close()?;
+        if !matches!(&result, Ok(Ok(Ok(())))) {
+            cancel.close()?;
+        }
         tokio::time::timeout(Duration::from_secs(10), controller).await???;
         server.abort();
         result???;

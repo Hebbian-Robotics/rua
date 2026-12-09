@@ -115,7 +115,7 @@ pub fn run(
 
 // ROBOT-SAFETY: Run one connected arm with no local trace spool. A lost connection ends the
 // loop without commanding a return to rest.
-pub fn run_connected_arm(
+pub(crate) fn run_connected_arm(
     arm: &mut ArmSetup<impl Plant>,
     shutdown_requested: &AtomicBool,
     disconnected: &AtomicBool,

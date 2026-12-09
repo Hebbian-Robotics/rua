@@ -33,25 +33,25 @@ fn unexpected_frame() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Unexpected controller frame")
 }
 
-impl TryFrom<ControllerMessage> for ControllerFrame {
+impl TryFrom<&ControllerMessage> for ControllerFrame {
     type Error = io::Error;
 
-    fn try_from(message: ControllerMessage) -> io::Result<Self> {
+    fn try_from(message: &ControllerMessage) -> io::Result<Self> {
         use controller_frame::Message;
         let message = match message {
             ControllerMessage::Ready => Message::Ready(wire::Ready {}),
             ControllerMessage::Answer { request_id, answer } => Message::Reply(wire::Reply {
                 request_id: request_id.0,
-                payload: encode_payload(&answer)?,
+                payload: encode_payload(answer)?,
             }),
             ControllerMessage::Event(ControllerEvent {
                 arm,
                 event,
                 rest_gripper_angle,
             }) => Message::Feedback(wire::Feedback {
-                arm,
-                payload: encode_payload(&event)?,
-                rest_gripper_angle,
+                arm: arm.clone(),
+                payload: encode_payload(event)?,
+                rest_gripper_angle: *rest_gripper_angle,
             }),
             ControllerMessage::Request { .. } | ControllerMessage::Shutdown => {
                 return Err(unexpected_frame());
@@ -84,10 +84,10 @@ impl TryFrom<ControllerFrame> for ControllerMessage {
     }
 }
 
-impl TryFrom<ControllerMessage> for ServerFrame {
+impl TryFrom<&ControllerMessage> for ServerFrame {
     type Error = io::Error;
 
-    fn try_from(message: ControllerMessage) -> io::Result<Self> {
+    fn try_from(message: &ControllerMessage) -> io::Result<Self> {
         use server_frame::Message;
         let message = match message {
             ControllerMessage::Shutdown => Message::Shutdown(wire::Shutdown {}),
@@ -97,8 +97,8 @@ impl TryFrom<ControllerMessage> for ServerFrame {
                 request,
             } => Message::Request(wire::Request {
                 request_id: request_id.0,
-                arm,
-                payload: encode_payload(&request)?,
+                arm: arm.clone(),
+                payload: encode_payload(request)?,
             }),
             ControllerMessage::Ready
             | ControllerMessage::Answer { .. }
@@ -234,13 +234,14 @@ fn transport_io_kind(mut error: &(dyn Error + 'static)) -> Option<io::ErrorKind>
 impl<Incoming, Outgoing> ControllerConnection for GrpcConnection<Incoming, Outgoing>
 where
     Incoming: Send + 'static,
-    Outgoing: TryFrom<ControllerMessage, Error = io::Error> + Send + 'static,
+    Outgoing:
+        for<'message> TryFrom<&'message ControllerMessage, Error = io::Error> + Send + 'static,
     ControllerMessage: TryFrom<Incoming, Error = io::Error>,
 {
     fn send_message(
         &mut self,
         instance: ControllerInstanceId,
-        message: ControllerMessage,
+        message: &ControllerMessage,
     ) -> io::Result<()> {
         self.check_instance(instance)?;
         let frame = Outgoing::try_from(message)?;
