@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use hebbian_robot_geometry::self_collision::{CollisionWorkspace, InterBodyCheck};
 
 use super::activity::{Activity, Loop};
-use super::runner::Runner;
+use super::runner::{PreparedCycle, Runner};
 use crate::limits::Trip;
 use crate::plant::{Feedback, Plant};
 use crate::self_collision::{GroupCollisionArm, INTER_ARM_PENETRATION_METERS};
@@ -139,6 +139,116 @@ impl InterArmGuard {
         }
         self.remaining = remaining.saturating_sub(started.elapsed());
         Ok(())
+    }
+
+    pub(super) fn check_candidates<P: Plant>(
+        &mut self,
+        runners: &mut [Runner<'_, P>],
+        prepared: &mut [Option<PreparedCycle>],
+    ) {
+        if self.exhausted {
+            return;
+        }
+        let mut details = vec![None; runners.len()];
+        for left_index in 0..runners.len() {
+            let Some(left) = prepared[left_index].as_ref() else {
+                continue;
+            };
+            if details[left_index].is_some() || !left.outputs.has_candidate_motion() {
+                continue;
+            }
+            let Some(left_geometry) = runners[left_index].state.core.group_collision.as_ref()
+            else {
+                continue;
+            };
+            for right_index in left_index + 1..runners.len() {
+                let Some(right) = prepared[right_index].as_ref() else {
+                    continue;
+                };
+                if details[right_index].is_some() || !right.outputs.has_candidate_motion() {
+                    continue;
+                }
+                let Some(right_geometry) = runners[right_index].state.core.group_collision.as_ref()
+                else {
+                    continue;
+                };
+                if !runners[left_index].fresh_feedback
+                    || !runners[right_index].fresh_feedback
+                    || !complete_pose(left_geometry, &runners[left_index].feedback)
+                    || !complete_pose(right_geometry, &runners[right_index].feedback)
+                {
+                    self.misses.feedback_pairs += 1;
+                    continue;
+                }
+                if self.remaining.is_zero() {
+                    self.skip_remaining_checks();
+                    return Self::reject_candidates(runners, prepared, details);
+                }
+                let started = Instant::now();
+                let left_joints = left_geometry.joints_with_gripper(
+                    &runners[left_index].state.next_command,
+                    runners[left_index].feedback.gripper_angle,
+                );
+                let right_joints = right_geometry.joints_with_gripper(
+                    &runners[right_index].state.next_command,
+                    runners[right_index].feedback.gripper_angle,
+                );
+                let remaining = self.remaining;
+                let spent = || started.elapsed() >= remaining;
+                let result = self.workspace.inter_body_overlap(
+                    &[
+                        left_geometry.body(&left_joints),
+                        right_geometry.body(&right_joints),
+                    ],
+                    INTER_ARM_PENETRATION_METERS,
+                    spent,
+                );
+                self.remaining = remaining.saturating_sub(started.elapsed());
+                match result {
+                    Ok(InterBodyCheck::Overlap([left_link, right_link])) => {
+                        let detail = format!(
+                            "Inter-arm overlap between {}:{left_link} and {}:{right_link} at {:?}",
+                            runners[left_index].name,
+                            runners[right_index].name,
+                            runners[left_index].state.next_command,
+                        );
+                        details[left_index] = Some(detail.clone());
+                        details[right_index] = Some(detail);
+                        break;
+                    }
+                    Ok(InterBodyCheck::Missed) => {
+                        self.skip_remaining_checks();
+                        return Self::reject_candidates(runners, prepared, details);
+                    }
+                    Ok(InterBodyCheck::Clear) => {}
+                    Err(error) => {
+                        self.misses.geometry_pairs += 1;
+                        let detail = format!(
+                            "Inter-arm geometry check failed between {} and {}: {error:#}",
+                            runners[left_index].name, runners[right_index].name,
+                        );
+                        details[left_index] = Some(detail.clone());
+                        details[right_index] = Some(detail);
+                        break;
+                    }
+                }
+            }
+        }
+        Self::reject_candidates(runners, prepared, details);
+    }
+
+    fn reject_candidates<P: Plant>(
+        runners: &mut [Runner<'_, P>],
+        prepared: &mut [Option<PreparedCycle>],
+        details: Vec<Option<String>>,
+    ) {
+        for (index, detail) in details.into_iter().enumerate() {
+            if let Some(detail) = detail
+                && let Some(cycle) = prepared[index].as_mut()
+            {
+                runners[index].reject_prepared_inter_arm(cycle, detail);
+            }
+        }
     }
 
     fn skip_remaining_checks(&mut self) {

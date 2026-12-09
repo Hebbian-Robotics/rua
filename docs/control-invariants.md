@@ -55,8 +55,11 @@ The checks share one tenth of the nominal cycle period. If a sibling's pose
 is unavailable or stale, the loop skips that pair. When the check budget is
 spent, it skips the rest for that cycle. Normal writes continue in both
 cases, and the loop logs feedback and budget misses separately. The check
-uses measured jaw positions where the geometry includes them and checks
-joint targets against measured poses only.
+uses measured jaw positions where the geometry includes them. Before writing
+any arm setpoints for a cycle, the loop also checks candidate targets for each
+pair of arms moving in that cycle. A target pair with modeled penetration over
+3 mm trips both affected moves and writes measured-position holds. Targets are
+checked at their endpoints, not along the path between feedback samples.
 
 ### Table surface guard
 

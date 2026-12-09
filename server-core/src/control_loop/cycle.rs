@@ -15,6 +15,12 @@ pub(super) struct CycleOutputs {
     pub(super) trip: Option<String>,
 }
 
+impl CycleOutputs {
+    pub(super) fn has_candidate_motion(&self) -> bool {
+        !matches!(&self.motion, MotionOutput::None)
+    }
+}
+
 pub(super) struct GripperWrite {
     pub(super) angle: f64,
     pub(super) completed: Option<GripperResult>,
@@ -38,6 +44,25 @@ impl GripperEffect {
 }
 
 impl Loop<'_> {
+    pub(super) fn reject_inter_arm(
+        &mut self,
+        outputs: &mut CycleOutputs,
+        feedback: &Feedback,
+        detail: String,
+    ) {
+        outputs.trip = Some(self.prepare_trip(Trip::InterArm(detail), feedback));
+        self.next_command.clone_from(&feedback.positions);
+        if matches!(&outputs.gripper, GripperEffect::Write(_))
+            && let Some(measured) = feedback.gripper_angle
+            && let Some(jaw) = &mut self.gripper
+        {
+            jaw.hold(measured);
+            outputs.gripper =
+                GripperEffect::Refused("The arm tripped before the gripper write".into());
+        }
+        outputs.motion = MotionOutput::None;
+    }
+
     pub(super) fn plan_gripper(
         &mut self,
         feedback: &Feedback,

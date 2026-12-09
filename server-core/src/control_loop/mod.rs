@@ -13,7 +13,7 @@ mod tests;
 use group::{ActiveGroup, confirm_group_writes, form_groups, settle_groups, step_groups};
 use inter_arm::InterArmGuard;
 pub use runner::PlantWritePermit;
-use runner::{Begun, Flow, PendingCycle, Runner, runner_for};
+use runner::{Begun, Flow, PendingCycle, PreparedCycle, Runner, runner_for};
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -403,6 +403,7 @@ fn run_runner_cycles<P: Plant>(
     let mut ended = vec![false; runners.len()];
     // WHY: Kept across cycles so a cycle allocates nothing for them.
     let mut begun: Vec<Option<PendingCycle>> = Vec::with_capacity(runners.len());
+    let mut prepared: Vec<Option<PreparedCycle>> = Vec::with_capacity(runners.len());
     let mut group_steps = Vec::with_capacity(runners.len());
     let mut group_writes = Vec::with_capacity(runners.len());
     let mut group_feedback =
@@ -490,6 +491,8 @@ fn run_runner_cycles<P: Plant>(
         if let Some(check) = check.as_deref_mut() {
             check.begin_cycle();
         }
+        prepared.clear();
+        prepared.resize_with(runners.len(), || None);
         for (index, pending) in begun.drain(..).enumerate() {
             if let Some(pending) = pending {
                 let group_reference = group_steps[index].as_ref().map(|result| {
@@ -500,19 +503,31 @@ fn run_runner_cycles<P: Plant>(
                 let finished = if let Some(check) = check.as_deref_mut() {
                     let (before, current_and_after) = runners.split_at_mut(index);
                     let (runner, after) = current_and_after.split_at_mut(1);
-                    runner[0].finish_cycle_checked(
+                    prepared[index] = Some(runner[0].prepare_cycle_checked(
                         pending,
                         group_reference,
                         |name, state, feedback| {
                             check.check(name, state, feedback, before.iter().chain(after.iter()))
                         },
-                    )
+                    ));
+                    continue;
                 } else {
                     runners[index].finish_cycle(pending, group_reference)
                 };
                 restart_timer |= finished.restart_timer;
                 ended[index] = matches!(finished.flow, Flow::End);
                 group_writes[index] = finished.group_write;
+            }
+        }
+        if let Some(check) = check.as_deref_mut() {
+            check.check_candidates(runners, &mut prepared);
+            for (index, cycle) in prepared.drain(..).enumerate() {
+                if let Some(cycle) = cycle {
+                    let finished = runners[index].finish_prepared_cycle(cycle);
+                    restart_timer |= finished.restart_timer;
+                    ended[index] = matches!(finished.flow, Flow::End);
+                    group_writes[index] = finished.group_write;
+                }
             }
         }
         confirm_group_writes(runners, &mut groups, &mut group_writes);

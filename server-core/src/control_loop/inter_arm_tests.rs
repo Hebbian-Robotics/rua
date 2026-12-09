@@ -54,13 +54,140 @@ fn overlaps(arm: &GroupCollisionArm, target: &[f64], sibling: &GroupCollisionArm
         .is_some_and(|hit| hit.bodies == [0, 1])
 }
 
+fn poses_overlap(
+    arm: &GroupCollisionArm,
+    target: &[f64],
+    sibling: &GroupCollisionArm,
+    sibling_target: &[f64],
+) -> bool {
+    let mut workspace = CollisionWorkspace::default();
+    workspace
+        .scene_collision(&[arm.body(target), sibling.body(sibling_target)], 0.003)
+        .unwrap()
+        .is_some_and(|hit| hit.bodies == [0, 1])
+}
+
+fn simultaneous_target_base(model: &GroupCollisionArm) -> (Isometry3<f64>, [f64; 2]) {
+    for target_angle in [-1.0, -0.5, 0.5, 1.0] {
+        for x_step in -12..=12 {
+            for y_step in -12..=12 {
+                for yaw in [0.0, std::f64::consts::PI] {
+                    let base = Isometry3::new(
+                        nalgebra::Vector3::new(
+                            f64::from(x_step) * 0.04,
+                            f64::from(y_step) * 0.04,
+                            0.0,
+                        ),
+                        nalgebra::Vector3::z() * yaw,
+                    );
+                    let mut sibling = model.clone();
+                    sibling.base = base;
+                    let target = [target_angle, 0.0];
+                    if !poses_overlap(model, &[0.0, 0.0], &sibling, &[0.0, 0.0])
+                        && !poses_overlap(model, &target, &sibling, &[0.0, 0.0])
+                        && !poses_overlap(model, &[0.0, 0.0], &sibling, &target)
+                        && poses_overlap(model, &target, &sibling, &target)
+                    {
+                        return (base, target);
+                    }
+                }
+            }
+        }
+    }
+    panic!("no pair of isolated starting poses has an overlapping target pair");
+}
+
 fn stream(id: Option<CommandId>) -> Command {
+    stream_to(vec![0.8, 0.0], id)
+}
+
+fn stream_to(positions: Vec<f64>, id: Option<CommandId>) -> Command {
     Command::StreamJoints {
         gripper_angle: None,
-        positions: vec![0.8, 0.0],
+        positions,
         joint_speed: None,
         stream_command_id: id,
     }
+}
+
+#[test]
+fn inter_arm_rejects_overlapping_targets_from_two_moving_arms() {
+    let config = config("cross-targets");
+    let left_link = test_link(&config);
+    let right_link = test_link(&config);
+    let left_calls = Calls::default();
+    let right_calls = Calls::default();
+    let mut left_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &left_calls);
+    let mut right_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &right_calls);
+    left_plant.follow_writes = Some(FollowWrites {
+        delay_target_one_write: true,
+        ..FollowWrites::default()
+    });
+    right_plant.follow_writes = Some(FollowWrites {
+        delay_target_one_write: true,
+        ..FollowWrites::default()
+    });
+    let mut left = powered_runner(&mut left_plant, &config, &left_link);
+    let mut right = powered_runner(&mut right_plant, &config, &right_link);
+    let left_model = models();
+    let (right_base, target) = simultaneous_target_base(&left_model);
+    let mut right_model = left_model.clone();
+    right_model.base = right_base;
+    attach(&mut left, "left", &left_model);
+    attach(&mut right, "right", &right_model);
+
+    let left_id = left
+        .state
+        .core
+        .submit(stream_to(target.to_vec(), None), Now::current())
+        .unwrap()
+        .command_id;
+    let right_id = right
+        .state
+        .core
+        .submit(stream_to(target.to_vec(), None), Now::current())
+        .unwrap()
+        .command_id;
+    assert!(!poses_overlap(
+        &left_model,
+        &[0.0, 0.0],
+        &right_model,
+        &[0.0, 0.0]
+    ));
+    assert!(!poses_overlap(
+        &left_model,
+        &target,
+        &right_model,
+        &[0.0, 0.0]
+    ));
+    assert!(!poses_overlap(
+        &left_model,
+        &[0.0, 0.0],
+        &right_model,
+        &target
+    ));
+    assert!(poses_overlap(&left_model, &target, &right_model, &target));
+
+    let mut runners = vec![left, right];
+    let mut guard = InterArmGuard::new(Duration::from_millis(10));
+    run(&mut runners, &mut guard);
+
+    for (index, command_id) in [left_id, right_id].iter().enumerate() {
+        let receipt = runners[index].state.core.record(command_id).unwrap();
+        assert_eq!(receipt.outcome(), Some(CommandOutcome::Tripped));
+        assert!(receipt.detail().unwrap().contains("Inter-arm overlap"));
+    }
+    let left_writes = left_calls.joint_write_log.lock().unwrap();
+    let right_writes = right_calls.joint_write_log.lock().unwrap();
+    assert!(
+        left_writes
+            .iter()
+            .zip(right_writes.iter())
+            .all(|(left, right)| {
+                !poses_overlap(&left_model, &left.target, &right_model, &right.target)
+            }),
+        "a pair of overlapping arm targets was written"
+    );
 }
 
 fn run(runners: &mut [Runner<'_, ScriptedPlant>], guard: &mut InterArmGuard) {
@@ -143,7 +270,7 @@ fn verify_stream(case: Scenario) {
     let mut guard = if matches!(case, Scenario::ExpiredBudget) {
         InterArmGuard::new(Duration::ZERO)
     } else {
-        InterArmGuard::for_runners(&runners).unwrap()
+        InterArmGuard::new(Duration::from_millis(10))
     };
     run(&mut runners, &mut guard);
     assert_eq!(guard.misses.geometry_pairs, 0);
@@ -325,7 +452,7 @@ fn inter_arm_coordinated_peer_brakes_after_the_clash_cycle() {
     let left_id = group_move(&mut left, &membership);
     let right_id = group_move(&mut right, &membership);
     let mut runners = vec![left, right, obstacle];
-    let mut guard = InterArmGuard::for_runners(&runners).unwrap();
+    let mut guard = InterArmGuard::new(Duration::from_millis(10));
     run(&mut runners, &mut guard);
     assert_eq!(guard.misses.geometry_pairs, 0);
 
