@@ -9,8 +9,6 @@ import {
   type ModelTurn,
   type Observation,
   observationImages,
-  PROVIDER_MAX_RETRIES,
-  PROVIDER_TIMEOUT_MILLISECONDS,
   type TokenUsage,
 } from "./types.js";
 
@@ -106,15 +104,7 @@ export class GeminiConversation implements ModelConversation {
   private pendingInput: GeminiInput[];
 
   constructor(settings: ConversationSettings, client?: GoogleGenAI) {
-    this.client =
-      client ??
-      new GoogleGenAI({
-        apiKey: settings.apiKey,
-        httpOptions: {
-          timeout: PROVIDER_TIMEOUT_MILLISECONDS,
-          retryOptions: { attempts: PROVIDER_MAX_RETRIES },
-        },
-      });
+    this.client = client ?? new GoogleGenAI({ apiKey: settings.apiKey });
     this.settings = settings;
     this.tools = settings.tools.map((tool) => ({
       type: "function" as const,
@@ -150,14 +140,7 @@ export class GeminiConversation implements ModelConversation {
       };
     const response: GeminiInteraction = await this.client.interactions.create(
       request,
-      signal === undefined
-        ? undefined
-        : {
-            signal: AbortSignal.any([
-              signal,
-              AbortSignal.timeout(PROVIDER_TIMEOUT_MILLISECONDS),
-            ]),
-          },
+      signal === undefined ? undefined : { signal },
     );
     const turn = geminiTurn(this.settings.model, response);
     this.previousInteractionId = response.id;

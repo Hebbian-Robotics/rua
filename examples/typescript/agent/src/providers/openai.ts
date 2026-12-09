@@ -17,8 +17,6 @@ import {
   type ModelTurn,
   type Observation,
   observationImages,
-  PROVIDER_MAX_RETRIES,
-  PROVIDER_TIMEOUT_MILLISECONDS,
   parsedJsonArguments,
   type TokenUsage,
 } from "./types.js";
@@ -111,8 +109,6 @@ export class OpenAIConversation implements ModelConversation {
       client ??
       new OpenAI({
         apiKey: settings.apiKey,
-        maxRetries: PROVIDER_MAX_RETRIES,
-        timeout: PROVIDER_TIMEOUT_MILLISECONDS,
       });
     this.settings = settings;
     this.tools = settings.tools.map((tool) => ({

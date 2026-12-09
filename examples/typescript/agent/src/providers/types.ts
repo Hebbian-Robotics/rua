@@ -82,12 +82,6 @@ export function unsupportedInferenceMode(
 
 // CONSTRAINT: Anthropic requires an explicit output limit; the other providers do not.
 export const ANTHROPIC_MAX_OUTPUT_TOKENS = 128_000;
-// CONSTRAINT: Every SDK retries rate limits, overloads and dropped connections with backoff;
-// set here rather than left to each SDK's default, so all three agree.
-export const PROVIDER_MAX_RETRIES = 4;
-// CONSTRAINT: A high-effort turn with many frames can take minutes before the first byte.
-export const PROVIDER_TIMEOUT_MILLISECONDS = 600_000;
-
 export const API_KEY_VARIABLES: Record<Provider, string> = {
   anthropic: "ANTHROPIC_API_KEY",
   openai: "OPENAI_API_KEY",

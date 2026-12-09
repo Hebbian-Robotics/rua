@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import {
   AGENT_TOOLS,
-  TaskMemory,
+  TaskProgress,
+  taskProgressInputSchema,
   updatePlanInputSchema,
 } from "../src/tools.js";
 
@@ -18,27 +19,19 @@ test("a plan may have at most one active step", () => {
   ).toBe(false);
 });
 
-test("task memory shows the plan and notes on one line each, plan first", () => {
-  const memory = new TaskMemory("Touch the block");
-  expect(memory.observationLines()).toEqual([]);
-  memory.plan = updatePlanInputSchema.parse({
+test("task progress snapshots the plan and notes for the viewer", () => {
+  const progress = new TaskProgress("Touch the block");
+  progress.plan = updatePlanInputSchema.parse({
     steps: [
       { text: "look\nclosely", status: "done" },
       { text: "reach", status: "active" },
     ],
     note: "n",
   });
-  memory.notes = ["block is red\r\nand small"];
-  expect(memory.observationLines()).toEqual([
-    "Current plan:",
-    "1. [done] look closely",
-    "2. [active] reach",
-    "Notes:",
-    "- block is red and small",
-  ]);
-  expect(JSON.parse(memory.viewerSnapshot())).toEqual({
+  progress.notes = ["block is red\r\nand small"];
+  expect(JSON.parse(progress.viewerSnapshot())).toEqual({
     task: "Touch the block",
-    plan: memory.plan.steps,
+    plan: progress.plan.steps,
     notes: ["block is red\r\nand small"],
   });
 });
@@ -48,4 +41,33 @@ test("the loop's tools describe themselves with plain JSON schemas", () => {
     expect(tool.parametersSchema["type"]).toBe("object");
     expect(tool.parametersSchema).not.toHaveProperty("$schema");
   }
+});
+
+test("task progress input accepts a plan, notes, both or neither, and rejects unknown fields", () => {
+  const plan = { steps: [{ text: "reach", status: "active" }] };
+  expect(taskProgressInputSchema.safeParse({}).success).toBe(true);
+  expect(taskProgressInputSchema.safeParse({ plan }).success).toBe(true);
+  expect(taskProgressInputSchema.safeParse({ notes: ["a"] }).success).toBe(
+    true,
+  );
+  expect(taskProgressInputSchema.safeParse({ plan, notes: null }).success).toBe(
+    true,
+  );
+  expect(taskProgressInputSchema.safeParse({ memo: "x" }).success).toBe(false);
+});
+
+test("task progress reads back the current plan and notes", () => {
+  const progress = new TaskProgress("Touch the block");
+  expect(JSON.parse(progress.modelSnapshot())).toEqual({
+    plan: null,
+    notes: [],
+  });
+  progress.plan = updatePlanInputSchema.parse({
+    steps: [{ text: "reach", status: "active" }],
+  });
+  progress.notes = ["block is red"];
+  expect(JSON.parse(progress.modelSnapshot())).toEqual({
+    plan: { steps: [{ text: "reach", status: "active" }] },
+    notes: ["block is red"],
+  });
 });

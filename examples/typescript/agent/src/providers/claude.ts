@@ -13,8 +13,6 @@ import {
   type ModelTurn,
   type Observation,
   observationImages,
-  PROVIDER_MAX_RETRIES,
-  PROVIDER_TIMEOUT_MILLISECONDS,
   type TokenUsage,
 } from "./types.js";
 
@@ -79,8 +77,6 @@ export class ClaudeConversation implements ModelConversation {
       client ??
       new Anthropic({
         apiKey: settings.apiKey,
-        maxRetries: PROVIDER_MAX_RETRIES,
-        timeout: PROVIDER_TIMEOUT_MILLISECONDS,
         openTelemetry: settings.tracerProvider
           ? {
               tracerProvider: settings.tracerProvider,

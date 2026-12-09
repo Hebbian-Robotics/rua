@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { TracerProvider } from "@opentelemetry/api";
 import type { createRobotTools, Lease, RuaClient } from "hebbian-rua";
 import { type ApiSchemas, RuaConnectionError } from "hebbian-rua";
-import type { TaskMemory } from "./tools.js";
+import type { TaskProgress } from "./tools.js";
 import type { SpanRunner } from "./tracing.js";
 
 type RobotTools = ReturnType<typeof createRobotTools>;
@@ -15,7 +15,7 @@ export interface RunEnvironment {
   lease: Lease;
   withSpan: SpanRunner;
   tracerProvider: TracerProvider;
-  memory: TaskMemory;
+  progress: TaskProgress;
   arm: string;
 
   cameras: readonly string[];

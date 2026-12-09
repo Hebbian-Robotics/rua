@@ -2,12 +2,12 @@ import { z } from "zod";
 import type { ToolSpec } from "./providers/types.js";
 
 export const FINISH_TOOL = "finish";
-const UPDATE_PLAN_TOOL = "update_plan";
-export const UPDATE_NOTES_TOOL = "update_notes";
-export type MemoryToolName = typeof UPDATE_PLAN_TOOL | typeof UPDATE_NOTES_TOOL;
+export const TASK_PROGRESS_TOOL = "task_progress";
 
-export function isMemoryTool(name: string): name is MemoryToolName {
-  return name === UPDATE_PLAN_TOOL || name === UPDATE_NOTES_TOOL;
+export function isProgressTool(
+  name: string,
+): name is typeof TASK_PROGRESS_TOOL {
+  return name === TASK_PROGRESS_TOOL;
 }
 
 const planStepSchema = z.object({
@@ -38,51 +38,37 @@ export const updatePlanInputSchema = z
   );
 export type UpdatePlanInput = z.infer<typeof updatePlanInputSchema>;
 
-export const updateNotesInputSchema = z
-  .object({ notes: z.array(z.string()) })
+// WHY: nullish rather than optional, because some providers send null for omitted fields.
+export const taskProgressInputSchema = z
+  .object({
+    plan: updatePlanInputSchema.nullish(),
+    notes: z.array(z.string()).nullish(),
+  })
   .strict();
 
-interface MemorySnapshot {
+interface ProgressSnapshot {
   task: string | null;
   plan: PlanStep[] | null;
   notes: string[];
 }
 
-function singleLine(text: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: the separators Python's splitlines uses
-  return text.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/).join(" ");
-}
-
-export class TaskMemory {
+export class TaskProgress {
   plan: UpdatePlanInput | null = null;
   notes: string[] = [];
 
   constructor(readonly task: string | null = null) {}
 
+  modelSnapshot(): string {
+    return JSON.stringify({ plan: this.plan, notes: this.notes });
+  }
+
   viewerSnapshot(): string {
-    const snapshot: MemorySnapshot = {
+    const snapshot: ProgressSnapshot = {
       task: this.task,
       plan: this.plan?.steps ?? null,
       notes: this.notes,
     };
     return JSON.stringify(snapshot);
-  }
-
-  observationLines(): string[] {
-    const planLines = this.plan
-      ? [
-          "Current plan:",
-          ...this.plan.steps.map(
-            (step, index) =>
-              `${index + 1}. [${step.status}] ${singleLine(step.text)}`,
-          ),
-        ]
-      : [];
-    const noteLines =
-      this.notes.length > 0
-        ? ["Notes:", ...this.notes.map((note) => `- ${singleLine(note)}`)]
-        : [];
-    return [...planLines, ...noteLines];
   }
 }
 
@@ -95,16 +81,10 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
 
 export const AGENT_TOOLS: ToolSpec[] = [
   {
-    name: UPDATE_PLAN_TOOL,
+    name: TASK_PROGRESS_TOOL,
     description:
-      "Replace the current task plan. Each step has text and status (pending, active, done, failed). The current plan is shown at the top of every observation.",
-    parametersSchema: jsonSchema(updatePlanInputSchema),
-  },
-  {
-    name: UPDATE_NOTES_TOOL,
-    description:
-      "Replace this run's notes. Pass the complete list of notes to keep. Notes are shown with the plan at the top of every observation.",
-    parametersSchema: jsonSchema(updateNotesInputSchema),
+      "Keep the task plan and run notes. Pass plan, notes, or both; each replaces the whole previous value, and a field you omit is left unchanged. Plan steps have text and status (pending, active, done, failed). Call with neither field to read back the current plan and notes. The user sees both as you update them.",
+    parametersSchema: jsonSchema(taskProgressInputSchema),
   },
   {
     name: FINISH_TOOL,
@@ -114,9 +94,8 @@ export const AGENT_TOOLS: ToolSpec[] = [
   },
 ];
 
-const AGENT_INSTRUCTIONS = `update_plan stores a task plan and may accompany motion tools in the same turn.
-Each update replaces the whole plan. update_notes stores run-local notes and replaces
-the whole notes list. Call finish, alone in its turn, to report the task outcome.
+const AGENT_INSTRUCTIONS = `task_progress stores a task plan and run-local notes, and may accompany
+motion tools in the same turn. Call finish, alone in its turn, to report the task outcome.
 Operate the configured SO-101 using Cartesian targets and gripper actions.
 Pose targets are in the server world frame. In the standard SO-101 layout,
 +X is forward, +Y is left when facing +X, and +Z is up.
@@ -131,6 +110,13 @@ outside tolerance. Its completion detail describes the remaining error, which
 does not identify the cause on its own. Use the outcome and observations to
 decide whether to revise the target or finish.`;
 
-export function systemPrompt(robotContext: string): string {
-  return `Use the robot tools to carry out the task. You are operating in a supervised development workspace. Robot context: ${robotContext}\n\n${AGENT_INSTRUCTIONS}`;
+export function systemPrompt(
+  robotContext: string,
+  maxModelTurns?: number,
+): string {
+  const turnLimit =
+    maxModelTurns === undefined
+      ? ""
+      : `\n\nThe run ends after ${maxModelTurns} model turns; call finish before then.`;
+  return `Use the robot tools to carry out the task. You are operating in a supervised development workspace. Robot context: ${robotContext}\n\n${AGENT_INSTRUCTIONS}${turnLimit}`;
 }

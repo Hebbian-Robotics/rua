@@ -5,7 +5,7 @@ import {
 } from "hebbian-rua";
 import { type RunEnvironment, reportEvent } from "./environment.js";
 import type { Observation } from "./providers/types.js";
-import { isMemoryTool } from "./tools.js";
+import { isProgressTool } from "./tools.js";
 import { KIND_ATTRIBUTE } from "./tracing.js";
 
 export interface RevisedObservation {
@@ -31,7 +31,7 @@ export function reuseBatchObservation(results: RobotToolResult[]): {
   let observationIndex: number | undefined;
   for (const [index, result] of results.entries()) {
     const name = result.call.name;
-    if (name === "preview_pose" || isMemoryTool(name)) continue;
+    if (name === "preview_pose" || isProgressTool(name)) continue;
     if (name !== "observe_robot") return { results };
     if (result.isError || result.jobImages) continue;
     if (observationIndex !== undefined) return { results };
@@ -65,7 +65,7 @@ export async function observe(
   note: string,
   alreadyCaptured?: RobotObservation,
 ): Promise<RevisedObservation> {
-  const { robot, withSpan, memory } = environment;
+  const { robot, withSpan, progress } = environment;
   const captured = await withSpan(
     "observe_robot",
     {
@@ -73,22 +73,15 @@ export async function observe(
       "hebbian.arm": environment.arm,
       "hebbian.cameras": environment.cameras.join(","),
       "hebbian.observation.note": note,
-      "hebbian.memory": memory.viewerSnapshot(),
+      "hebbian.progress": progress.viewerSnapshot(),
     },
     () =>
       alreadyCaptured
         ? Promise.resolve({
             ...alreadyCaptured,
-            text: [
-              ...memory.observationLines(),
-              note,
-              alreadyCaptured.text,
-            ].join("\n"),
+            text: [note, alreadyCaptured.text].join("\n"),
           })
-        : robot.observeWhenReady({
-            note,
-            extraLines: memory.observationLines(),
-          }),
+        : robot.observeWhenReady({ note }),
   );
   reportEvent(environment.connection, {
     type: "observation",
