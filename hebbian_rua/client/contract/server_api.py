@@ -73,6 +73,15 @@ class JobGripper(BaseModel):
     ] = None
 
 
+class ArmDescriptor(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller_id: str
+    id: str
+
+
 class ArmMode(StrEnum):
     disabled = "disabled"
     holding = "holding"
@@ -445,6 +454,15 @@ class ControlAction(StrEnum):
     clear_fault = "clear_fault"
     stop = "stop"
     shutdown = "shutdown"
+
+
+class ControllerDescriptor(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arm_ids: list[str]
+    id: str
 
 
 class ControllerKind(StrEnum):

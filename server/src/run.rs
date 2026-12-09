@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -6,6 +6,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
+use axum::{
+    Json, Router,
+    extract::{Path as UrlPath, Request, State},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use hebbian_contracts::{ArmDescriptor, ControllerDescriptor};
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::{Link, LinkHandle};
 use hebbian_rua_core::control_loop::{
@@ -345,6 +354,7 @@ pub(crate) struct ApiDeployment {
 }
 
 struct RunningApi {
+    topology: Vec<ControllerDescriptor>,
     prefix: Option<String>,
     trace_directories: Vec<PathBuf>,
     controllers: ControllerGroups,
@@ -390,7 +400,20 @@ impl RunningApi {
                 )
             })
             .collect::<Vec<_>>();
+        let topology = deployment
+            .groups
+            .iter()
+            .map(|group| ControllerDescriptor {
+                id: group.name.clone(),
+                arm_ids: group
+                    .arms
+                    .iter()
+                    .map(|arm| arm.name.as_str().into())
+                    .collect(),
+            })
+            .collect();
         Ok(Self {
+            topology,
             prefix: deployment.group_scope.map(|name| format!("/groups/{name}")),
             trace_directories: server_api::trace_directories(
                 trace_directories.iter().map(PathBuf::as_path),
@@ -493,6 +516,82 @@ impl RunningApi {
     }
 }
 
+fn discovery_routes(controllers: Vec<ControllerDescriptor>) -> Router {
+    let controllers = Arc::new(controllers);
+    Router::new()
+        .route(
+            "/v1/arms",
+            get(
+                |State(controllers): State<Arc<Vec<ControllerDescriptor>>>| async move {
+                    Json(
+                        controllers
+                            .iter()
+                            .flat_map(|controller| {
+                                controller.arm_ids.iter().map(|arm_id| ArmDescriptor {
+                                    id: arm_id.clone(),
+                                    controller_id: controller.id.clone(),
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/v1/controllers",
+            get(
+                |State(controllers): State<Arc<Vec<ControllerDescriptor>>>| async move {
+                    Json(controllers.as_ref().clone())
+                },
+            ),
+        )
+        .with_state(controllers)
+}
+
+fn arm_state_routes(arms: BTreeMap<String, Arc<Link>>) -> Router {
+    Router::new()
+        .route(
+            "/v1/arms/{arm_id}/state",
+            get(
+                |State(arms): State<Arc<BTreeMap<String, Arc<Link>>>>,
+                 UrlPath(arm_id): UrlPath<String>| async move {
+                    match arms.get(&arm_id) {
+                        Some(link) => Json(server_api::arm_state(&arm_id, &link.handle()).await)
+                            .into_response(),
+                        None => (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({"detail": "Arm unavailable"})),
+                        )
+                            .into_response(),
+                    }
+                },
+            ),
+        )
+        .with_state(Arc::new(arms))
+}
+
+async fn check_expected_controller_arms(
+    State(controller_arms): State<Arc<BTreeSet<String>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    // WHY: A private gateway can bind its authorization decision to the membership
+    // of the running controller, including when the origin was reconfigured.
+    if let Some(expected) = request.headers().get("x-rua-expected-controller-arms")
+        && serde_json::from_slice::<BTreeSet<String>>(expected.as_bytes())
+            .as_ref()
+            .ok()
+            != Some(controller_arms.as_ref())
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"detail": "Controller membership changed"})),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
 pub(crate) fn run_supervised(
     deployments: Vec<ApiDeployment>,
     http_address: &str,
@@ -504,12 +603,36 @@ pub(crate) fn run_supervised(
         .map(|deployment| RunningApi::start(deployment, &shutdown_requested))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let (server, mounted) = HttpListener::start(http_address, |runtime, bound| {
-        let mut listener_routes = axum::Router::new();
+        let mut listener_routes = discovery_routes(
+            apis.iter()
+                .flat_map(|api| api.topology.iter().cloned())
+                .collect(),
+        );
+        listener_routes = listener_routes.merge(arm_state_routes(
+            apis.iter()
+                .flat_map(|api| api.controllers.links.iter())
+                .map(|(id, link)| (id.clone(), Arc::clone(link)))
+                .collect(),
+        ));
         let mut mounted_apis = Vec::new();
         for api in &apis {
             let (routes, mounted) = api.mount(runtime, bound, capabilities.clone())?;
+            if let [controller] = api.topology.as_slice() {
+                let controller_routes = routes
+                    .clone()
+                    .merge(arm_state_routes(api.controllers.links.clone()))
+                    .layer(middleware::from_fn_with_state(
+                        Arc::new(controller.arm_ids.iter().cloned().collect::<BTreeSet<_>>()),
+                        check_expected_controller_arms,
+                    ));
+                listener_routes = listener_routes.nest(
+                    &format!("/v1/controllers/{}", controller.id),
+                    controller_routes,
+                );
+            }
             listener_routes = match &api.prefix {
-                Some(prefix) => listener_routes.nest(prefix, routes),
+                Some(prefix) => listener_routes
+                    .nest(prefix, routes.merge(discovery_routes(api.topology.clone()))),
                 None => listener_routes.merge(routes),
             };
             mounted_apis.push(mounted);

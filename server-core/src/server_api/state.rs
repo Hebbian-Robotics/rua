@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::control_link::{LinkHandle, MAX_LIVE_FEEDBACK_AGE};
 use hebbian_contracts::{ArmMode, ArmState, ControllerKind, RobotState};
 
-async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
+pub async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
     let config = link.config();
     let view = link.view().await;
     let sample = view.as_ref().and_then(|view| view.sample.clone());

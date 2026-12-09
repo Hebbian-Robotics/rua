@@ -22,7 +22,7 @@ pub use http::{
     HttpListener, HttpScope, HttpServer, controller_trace_directories, trace_directories,
 };
 pub use job_images::JobCameraSource;
-pub use state::server_state;
+pub use state::{arm_state, server_state};
 pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};
 
 fn parse_operation_id(

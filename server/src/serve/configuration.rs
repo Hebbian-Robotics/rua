@@ -275,10 +275,6 @@ impl ServerConfiguration {
         let mut remote_credentials = BTreeSet::new();
         for (name, media) in api_groups {
             ensure!(
-                self.controllers[name].arms.len() == 1,
-                "API group {name} must have exactly one arm"
-            );
-            ensure!(
                 media.media_address.ip().is_loopback()
                     && media.media_address.port() != 0
                     && ports.insert(media.media_address.port()),

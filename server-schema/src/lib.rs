@@ -1,13 +1,14 @@
 use hebbian_contracts::{
-    CameraListing, CameraPublishRequest, ClientMessage, CommandAnswer, CommandCancellationRequest,
-    CommandRecord, CommandSubmissionRequest, CompilationOutcome, CompiledJob,
-    ControllerPairingCode, ControllerStatus, GroupCommandSubmissionRequest, Job, JobCameraHistory,
-    JobRun, LeaseAcquireRequest, LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest,
-    LeaseToken, LiveRun, MediaStatusReport, ObservationAnswer, ObservationRequest,
-    OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
-    PosePreviewBatchResponse, ReconnectRequest, RecordingStatus, Recordings, RobotState,
-    RoomAccess, RunCompiledJobRequest, RunEvent, RunSpansRequest, ServerInstance, ServerMessage,
-    SimPlantContract, StartJobRequest, StreamGoalUpdateRequest, TraceFile,
+    ArmDescriptor, CameraListing, CameraPublishRequest, ClientMessage, CommandAnswer,
+    CommandCancellationRequest, CommandRecord, CommandSubmissionRequest, CompilationOutcome,
+    CompiledJob, ControllerDescriptor, ControllerPairingCode, ControllerStatus,
+    GroupCommandSubmissionRequest, Job, JobCameraHistory, JobRun, LeaseAcquireRequest,
+    LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest, LeaseToken, LiveRun,
+    MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
+    PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
+    ReconnectRequest, RecordingStatus, Recordings, RobotState, RoomAccess, RunCompiledJobRequest,
+    RunEvent, RunSpansRequest, ServerInstance, ServerMessage, SimPlantContract, StartJobRequest,
+    StreamGoalUpdateRequest, TraceFile,
 };
 use schemars::generate::SchemaSettings;
 use schemars::transform::RemoveRefSiblings;
@@ -195,6 +196,33 @@ fn routes() -> Vec<Route> {
             None,
             Reply::File(&["application/xml", "application/octet-stream"]),
             false,
+        ),
+        route(
+            "list_arms",
+            "get",
+            "/v1/arms",
+            "List configured arms and their owning controllers.",
+            None,
+            Reply::Json(schema_of::<Vec<ArmDescriptor>>),
+            true,
+        ),
+        route(
+            "get_arm_state",
+            "get",
+            "/v1/arms/{arm_id}/state",
+            "Read live state for a single arm.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::ArmState>),
+            true,
+        ),
+        route(
+            "list_controllers",
+            "get",
+            "/v1/controllers",
+            "List configured controllers and their arm membership.",
+            None,
+            Reply::Json(schema_of::<Vec<ControllerDescriptor>>),
+            true,
         ),
         route(
             "get_state",
@@ -763,6 +791,18 @@ pub fn openapi_json(server_version: &str) -> String {
             }
         }
         operation["responses"] = responses;
+        if !route.path.starts_with("/v1/") && !route.path.starts_with("/controllers") {
+            let mut scoped_operation = operation.clone();
+            scoped_operation["operationId"] = json!(format!("controller_{}", route.operation));
+            // WHY: A controller-scoped SDK client uses the same methods with a scoped base URL.
+            scoped_operation["x-sdk"] = json!(false);
+            let mut scoped_parameters = path_parameters("/{controller_id}");
+            scoped_parameters.extend(path_parameters(route.path));
+            scoped_operation["parameters"] = Value::Array(scoped_parameters);
+            paths
+                .entry(format!("/v1/controllers/{{controller_id}}{}", route.path))
+                .or_insert_with(|| json!({}))[route.method] = scoped_operation;
+        }
         paths
             .entry(route.path.to_owned())
             .or_insert_with(|| json!({}))[route.method] = operation;

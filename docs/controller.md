@@ -57,11 +57,12 @@ including any proxy that terminates the connection, accepts the certificate
 chain and supports the leaf key. Keep a classical certificate while older
 controllers still need to connect.
 
-### Serving independent arms from one process
+### Serving independent controllers from one process
 
-When each arm has its own controller group, add an `api_groups` object to
-the server configuration. Include every controller group and give each
-one a distinct loopback media address.
+To serve independent controller groups from one HTTP listener, add an
+`api_groups` object to the server configuration. Include every controller
+group and give each one a distinct loopback media address. A group can
+serve one arm or a set of arms that operate together.
 
 ```json
 "api_groups": {
@@ -70,13 +71,26 @@ one a distinct loopback media address.
 }
 ```
 
-Point the gateway to the server's private HTTP origin. Each arm's API is
-mounted below `/groups/<controller-group>` and has its own instance ID,
+Point the gateway to the server's private HTTP origin. Each controller
+group's API is mounted below `/groups/<controller-group>` and has its own instance ID,
 lease, jobs, event stream, history, recordings, and LiveKit room. Configure
 any server-side cameras in the corresponding group's `cameras` and
 `usb_cameras` maps. The simulator camera socket is available in the
 unscoped deployment. Protect the HTTP origin so participant requests go
 through the authenticated gateway.
+
+Use `GET /v1/controllers` to list controllers and their arm IDs, and
+`GET /v1/arms` to look up the controller for each arm. The root paths
+list the server inventory. Requests under a group prefix list only that
+controller and its arms. Use `GET /v1/arms/<arm-id>/state` to read
+one arm’s state.
+The controller API is also available at `/v1/controllers/<controller-group>`.
+For example, `GET /v1/controllers/left_controller/state` reads that
+controller’s arm state.
+This prefix is also available when the server has only one controller.
+Use the controller URL as the SDK's server URL to scope leases, jobs,
+and events to that controller. For the CLI, the same URL works with
+`--server` or `HEBBIAN_RUA_SERVER_URL`.
 
 ### Enrolling a remote SO-101
 
