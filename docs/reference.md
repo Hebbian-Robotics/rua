@@ -269,9 +269,11 @@ to SDK clients without LiveKit. See
 
 ## Guard process and stop behaviour
 
-An independent guard watches the powered controller. Following controller
-loss it can supervise a hold and release torque if the hold becomes unsafe
-or times out. It depends on the host, power and serial link.
+On Unix hardware controllers, the independent guard can supervise a hold
+after controller loss and release torque if the hold becomes unsafe or times
+out. It depends on the host, power and serial link. The
+[ESP32-S3 firmware](../firmware/esp32/README.md) stops issuing setpoints after
+connection loss. Powered servos can continue holding their last goal.
 
 A software stop brakes and holds the arm. Disabling releases torque, and an
 unsupported arm can fall. A physical power cutoff operates separately from the
@@ -280,10 +282,12 @@ for protective stops and recovery.
 
 ### Server-bound job runs
 
-Job status, completion and cancellation accept either the job run ID or
-`{server_instance_id}~{job_run_id}` in the existing ID path segment. The
-server checks the instance before looking up or cancelling the execution. A
-different instance returns HTTP 409, including after a restart at the same URL.
+Use `GET /job-runs/{server_instance_id}/{id}` for instance-bound status,
+`GET /job-runs/{server_instance_id}/{id}/completion` to wait, and
+`POST /job-runs/{server_instance_id}/{id}/cancel` to cancel. The server checks
+the instance before looking up or cancelling the execution. A different
+instance returns HTTP 409, including after a restart at the same URL. The
+corresponding routes under `/job-runs/{id}` accept a bare job run ID.
 SDK execution handles retain the instance from the accepted submission and
 the connection used for it. Create a new connection when selecting a different
 server. A TypeScript URL callback is evaluated once at connection creation.

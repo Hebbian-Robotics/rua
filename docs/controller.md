@@ -142,6 +142,17 @@ Controllers can also authenticate using `RUA_CONTROLLER_CREDENTIAL` and
 URDF directory. The transfer supports self-contained ONNX policy files and
 is limited to 32 MiB per group.
 
+### Run a remote controller on ESP32-S3
+
+The [ESP32-S3 firmware guide](../firmware/esp32/README.md) covers flashing,
+wiring, and pairing one SO-101 arm. The firmware accepts assignments up to
+6 MiB and runs the shared motion loop and in-loop protective checks.
+Unix controllers support learned policy inference, an independent guard,
+and local trace spooling. After connection loss, the firmware stops sending
+setpoints and powered servos can hold their last goal.
+
+### Remote controller configuration and status
+
 For manual setup and other hardware backends, pass the assigned arm names and
 local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.
 The controller and server derive the configuration ID from the assigned
