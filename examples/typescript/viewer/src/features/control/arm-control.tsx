@@ -67,7 +67,6 @@ export function ArmControl({
   onSelectArm,
   runActive,
   manualSelected,
-  onManualControlStarted,
   onControlTaken,
   onStopFollowing,
   onPowerTransition,
@@ -80,7 +79,6 @@ export function ArmControl({
   onSelectArm: (name: string) => void;
   runActive: boolean;
   manualSelected: boolean;
-  onManualControlStarted?: () => Promise<void>;
   onControlTaken: () => void;
   onStopFollowing: () => void;
   onPowerTransition: (changing: boolean) => void;
@@ -230,8 +228,6 @@ export function ArmControl({
       );
       if (completion?.outcome !== "completed")
         throw new Error(completion?.detail ?? `Arm ${kind} did not complete.`);
-      if (kind === "enable" && manualSelected && onManualControlStarted)
-        await onManualControlStarted();
     } catch (error: unknown) {
       if (acquiredLease) await manualLease.returnLease();
       setMessage(
@@ -258,7 +254,6 @@ export function ArmControl({
         onControlTaken();
         setMessage("You now hold manual control.");
       }
-      if (onManualControlStarted) await onManualControlStarted();
     } catch (error: unknown) {
       setMessage(
         `Could not ${mode === "take" ? "take control" : "reconnect manual control"}: ${errorMessage(error)}`,

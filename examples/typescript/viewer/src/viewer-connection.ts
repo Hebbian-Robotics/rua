@@ -16,6 +16,8 @@ import {
   viewerEvent,
 } from "../shared/manual-session.js";
 
+import { viewerFeedback } from "./live-feedback.js";
+
 function subscriptions<T>() {
   const listeners = new Set<(value: T) => void>();
   return {
@@ -94,6 +96,7 @@ function disconnected() {
   sessionId = null;
   connected = false;
   latestState = null;
+  viewerFeedback.reset();
   latestSequence = null;
   currentLeaseId = null;
   leasesLost.notify();
@@ -145,6 +148,7 @@ function start() {
         break;
       case "connected":
         connected = event.connected;
+        if (!connected) viewerFeedback.reset();
         connectivity.notify(connected);
         break;
       case "leaseLost":
@@ -156,6 +160,7 @@ function start() {
         break;
       case "state":
         latestState = event.state;
+        viewerFeedback.observe(event.state.arms);
         states.notify(event.state);
         break;
       case "run":

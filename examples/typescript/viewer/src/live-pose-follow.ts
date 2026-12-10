@@ -2,13 +2,11 @@ import { type ArmState, type CommandAnswer, newOperationId } from "hebbian-rua";
 import { createActor } from "xstate";
 import { errorMessage } from "./errors.js";
 import { createLatestOnly } from "./lib/latest-only.js";
-import { STALE_FEEDBACK_SECONDS } from "./live-feedback.js";
+import { viewerFeedback } from "./live-feedback.js";
 import { createLivePoseFollowMachine } from "./live-pose-follow-machine.js";
 import { armMotion, manualLease } from "./manual-lease.js";
 
-export type FollowArm = Pick<ArmState, "arm" | "mode"> & {
-  sampled_unix_nano?: string | null;
-};
+export type FollowArm = Pick<ArmState, "arm" | "mode">;
 
 // CONSTRAINT: The server ends a stream that gets no goal for `stream_goal_timeout_seconds`
 // (0.5 s). A held drag has nothing new to say once the arm catches up, so the
@@ -25,6 +23,7 @@ export function createLivePoseFollow(
   report: (message: string) => void,
   getJointSpeed: () => number | undefined = () => undefined,
   onDisarmed: () => void = () => {},
+  hasRecentFeedback = viewerFeedback.hasRecentSample,
 ) {
   const lifecycle = createActor(
     createLivePoseFollowMachine(stopMotion, finishMotion),
@@ -65,12 +64,10 @@ export function createLivePoseFollow(
       }
       const mode = arm.mode;
       if (mode !== "holding" && !(stream !== null && mode === "moving")) return;
-      if (
-        arm.sampled_unix_nano != null &&
-        Date.now() / 1000 - Number(arm.sampled_unix_nano) / 1e9 >
-          STALE_FEEDBACK_SECONDS
-      ) {
-        disarm("Follow stopped: robot feedback is stale.");
+      if (!hasRecentFeedback(arm.arm)) {
+        disarm(
+          "Follow stopped because arm updates paused. Wait for live feedback, then enable Follow again.",
+        );
         return;
       }
       const sentInEpoch = epoch;
