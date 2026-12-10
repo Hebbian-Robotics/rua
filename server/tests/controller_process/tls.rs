@@ -1,9 +1,12 @@
 use std::io;
+use std::io::Write as _;
 use std::net::SocketAddr;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hebbian_contracts::{ArmMode, RobotState, UnixNanos};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, NamedGroup, RootCertStore};
@@ -16,8 +19,7 @@ use super::server_command;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[tokio::test]
-async fn remote_controller_negotiates_hybrid_tls_and_accepts_classical_peers() -> anyhow::Result<()>
-{
+async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let fixtures = root.join("server/tests/fixtures");
     let certificate = fixtures.join("controller-loopback-test-cert.pem");
@@ -48,16 +50,7 @@ async fn remote_controller_negotiates_hybrid_tls_and_accepts_classical_peers() -
         .env("RUA_CONTROLLER_CREDENTIAL", &credential)
         .spawn()?;
     let mut server_output = BufReader::new(server.stderr.take().unwrap()).lines();
-    let http_address = tokio::time::timeout(STARTUP_TIMEOUT, async {
-        while let Some(line) = server_output.next_line().await? {
-            if let Some(address) = line.strip_prefix("HTTP on ") {
-                return Ok(address.to_owned());
-            }
-            eprintln!("{line}");
-        }
-        anyhow::bail!("remote server exited before publishing its HTTP address")
-    })
-    .await??;
+    let http_address = wait_for_http_address(&mut server_output).await?;
     let _drain_output = tokio::spawn(async move {
         while server_output
             .next_line()
@@ -71,11 +64,29 @@ async fn remote_controller_negotiates_hybrid_tls_and_accepts_classical_peers() -
     let proxy = TcpListener::bind(("127.0.0.1", 0)).await?;
     let endpoint = format!("https://localhost:{}", proxy.local_addr()?.port());
     let (send_group, receive_group) = tokio::sync::oneshot::channel();
-    let relay = tokio::spawn(relay_controller_tls(proxy, listening_address, send_group));
+    let (drop_connection, disconnect_requested) = tokio::sync::oneshot::channel();
+    let (replacement_connected, wait_for_replacement) = tokio::sync::oneshot::channel();
+    let relay = tokio::spawn(relay_controller_tls(
+        proxy,
+        listening_address,
+        send_group,
+        disconnect_requested,
+        replacement_connected,
+    ));
+    let mut connection_file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(directory.join("connection.json"))?;
+    connection_file.write_all(&serde_json::to_vec(&serde_json::json!({
+        "endpoint": endpoint,
+        "credential": credential
+    }))?)?;
+    drop(connection_file);
     let mut controller = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
         .current_dir(&root)
-        .args(["controller", "--server-endpoint", &endpoint])
-        .env("RUA_CONTROLLER_CREDENTIAL", &credential)
+        .args(["controller", "--managed-child", "--connection-file"])
+        .arg(directory.join("connection.json"))
         .env("SSL_CERT_FILE", &certificate)
         .env_remove("SSL_CERT_DIR")
         .kill_on_drop(true)
@@ -86,28 +97,122 @@ async fn remote_controller_negotiates_hybrid_tls_and_accepts_classical_peers() -
             Some(NamedGroup::X25519MLKEM768),
             "controller and server should select the hybrid TLS group"
         );
-        // WHY: The server reports the group online after the authenticated controller connects.
         let http = reqwest::Client::new();
-        loop {
-            let statuses: serde_json::Value = http
-                .get(format!("{http_address}/controllers"))
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
-            if statuses["main"]["phase"] == "online" {
-                break;
-            }
-            assert!(controller.try_wait()?.is_none(), "remote controller exited");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        start_holding(&http, &http_address, &mut controller).await?;
+        drop_connection.send(()).unwrap();
+        wait_for_replacement.await?;
+        let reconnected_at = UnixNanos::now();
+        wait_for_feedback(
+            &http,
+            &http_address,
+            &mut controller,
+            ArmMode::Holding,
+            reconnected_at,
+        )
+        .await?;
         Ok::<_, anyhow::Error>(())
     })
     .await;
     relay.abort();
     result??;
     Ok(())
+}
+
+async fn wait_for_http_address(
+    server_output: &mut tokio::io::Lines<BufReader<tokio::process::ChildStderr>>,
+) -> anyhow::Result<String> {
+    tokio::time::timeout(STARTUP_TIMEOUT, async {
+        while let Some(line) = server_output.next_line().await? {
+            if let Some(address) = line.strip_prefix("HTTP on ") {
+                return Ok(address.to_owned());
+            }
+            eprintln!("{line}");
+        }
+        anyhow::bail!("remote server exited before publishing its HTTP address")
+    })
+    .await?
+}
+
+async fn start_holding(
+    http: &reqwest::Client,
+    http_address: &str,
+    controller: &mut tokio::process::Child,
+) -> anyhow::Result<()> {
+    wait_for_feedback(
+        http,
+        http_address,
+        controller,
+        ArmMode::Disabled,
+        UnixNanos::default(),
+    )
+    .await?;
+    enable_simulated_arm(http, http_address).await?;
+    wait_for_feedback(
+        http,
+        http_address,
+        controller,
+        ArmMode::Holding,
+        UnixNanos::default(),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn enable_simulated_arm(http: &reqwest::Client, http_address: &str) -> anyhow::Result<()> {
+    let instance: serde_json::Value = http
+        .get(format!("{http_address}/instance"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let answer: serde_json::Value = http
+        .post(format!("{http_address}/commands"))
+        .json(&serde_json::json!({
+            "operation_id": Uuid::new_v4(),
+            "server_instance_id": instance["id"],
+            "arm": "arm",
+            "command": {"kind": "enable"}
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(answer["status"], "accepted", "{answer}");
+    Ok(())
+}
+
+async fn wait_for_feedback(
+    http: &reqwest::Client,
+    http_address: &str,
+    controller: &mut tokio::process::Child,
+    expected_mode: ArmMode,
+    after: UnixNanos,
+) -> anyhow::Result<()> {
+    loop {
+        assert!(
+            controller.try_wait()?.is_none(),
+            "managed controller exited"
+        );
+        let response: RobotState = http
+            .get(format!("{http_address}/state"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if response
+            .arms
+            .first()
+            .filter(|arm| arm.mode == expected_mode && arm.fault.is_none())
+            .and_then(|arm| arm.sampled_unix_nano)
+            .is_some_and(|sample| sample > after)
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 fn check_classical_handshake(address: SocketAddr) -> anyhow::Result<()> {
@@ -141,6 +246,8 @@ async fn relay_controller_tls(
     proxy: TcpListener,
     address: SocketAddr,
     send_group: tokio::sync::oneshot::Sender<Option<NamedGroup>>,
+    disconnect_requested: tokio::sync::oneshot::Receiver<()>,
+    replacement_connected: tokio::sync::oneshot::Sender<()>,
 ) -> io::Result<()> {
     let (mut controller, _) = proxy.accept().await?;
     let mut server = TcpStream::connect(address).await?;
@@ -153,23 +260,28 @@ async fn relay_controller_tls(
         .send(server_hello_group(&server_hello[5..]))
         .unwrap();
     controller.write_all(&server_hello).await?;
-    let mut connections = tokio::task::JoinSet::new();
-    connections
+    let mut active_connections = tokio::task::JoinSet::new();
+    active_connections
         .spawn(async move { tokio::io::copy_bidirectional(&mut controller, &mut server).await });
+    let mut disconnect_requested = disconnect_requested;
     loop {
         tokio::select! {
-            connection = proxy.accept() => {
-                let (mut controller, _) = connection?;
-                connections.spawn(async move {
+            _ = &mut disconnect_requested => break,
+            accepted = proxy.accept() => {
+                let (mut controller, _) = accepted?;
+                active_connections.spawn(async move {
                     let mut server = TcpStream::connect(address).await?;
                     tokio::io::copy_bidirectional(&mut controller, &mut server).await
                 });
             }
-            Some(result) = connections.join_next() => {
-                result??;
-            }
         }
     }
+    active_connections.shutdown().await;
+    let (mut controller, _) = proxy.accept().await?;
+    let mut server = TcpStream::connect(address).await?;
+    let _ = replacement_connected.send(());
+    tokio::io::copy_bidirectional(&mut controller, &mut server).await?;
+    Ok(())
 }
 
 async fn read_tls_record(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
