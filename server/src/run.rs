@@ -577,11 +577,14 @@ async fn check_expected_controller_arms(
 ) -> Response {
     // WHY: A private gateway can bind its authorization decision to the membership
     // of the running controller, including when the origin was reconfigured.
-    if let Some(expected) = request.headers().get("x-rua-expected-controller-arms")
-        && serde_json::from_slice::<BTreeSet<String>>(expected.as_bytes())
-            .as_ref()
-            .ok()
-            != Some(controller_arms.as_ref())
+    let expected_memberships = request.headers().get_all("x-rua-expected-controller-arms");
+    let mut expected_memberships = expected_memberships.iter();
+    if let Some(expected) = expected_memberships.next()
+        && (expected_memberships.next().is_some()
+            || serde_json::from_slice::<BTreeSet<String>>(expected.as_bytes())
+                .as_ref()
+                .ok()
+                != Some(controller_arms.as_ref()))
     {
         return (
             StatusCode::CONFLICT,
@@ -620,6 +623,7 @@ pub(crate) fn run_supervised(
             if let [controller] = api.topology.as_slice() {
                 let controller_routes = routes
                     .clone()
+                    .merge(discovery_routes(api.topology.clone()))
                     .merge(arm_state_routes(api.controllers.links.clone()))
                     .layer(middleware::from_fn_with_state(
                         Arc::new(controller.arm_ids.iter().cloned().collect::<BTreeSet<_>>()),
@@ -627,14 +631,15 @@ pub(crate) fn run_supervised(
                     ));
                 listener_routes = listener_routes.nest(
                     &format!("/v1/controllers/{}", controller.id),
-                    controller_routes,
+                    controller_routes.clone(),
                 );
+                if let Some(prefix) = &api.prefix {
+                    listener_routes = listener_routes.nest(prefix, controller_routes);
+                }
             }
-            listener_routes = match &api.prefix {
-                Some(prefix) => listener_routes
-                    .nest(prefix, routes.merge(discovery_routes(api.topology.clone()))),
-                None => listener_routes.merge(routes),
-            };
+            if api.prefix.is_none() {
+                listener_routes = listener_routes.merge(routes);
+            }
             mounted_apis.push(mounted);
         }
         Ok((listener_routes, mounted_apis))
