@@ -1,6 +1,7 @@
 mod activity;
 mod cycle;
 mod group;
+mod inter_arm;
 mod recovery;
 mod request_admission;
 mod runner;
@@ -11,8 +12,9 @@ mod tool_pose;
 mod tests;
 
 use group::{ActiveGroup, confirm_group_writes, form_groups, settle_groups, step_groups};
+use inter_arm::InterArmGuard;
 pub use runner::PlantWritePermit;
-use runner::{Begun, Flow, PendingCycle, Runner, runner_for};
+use runner::{Begun, Flow, PendingCycle, PreparedCycle, Runner, runner_for};
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -372,18 +374,59 @@ fn shutdown_every_arm<P: Plant>(runners: &mut [Runner<'_, P>]) {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "Keep the shared timer and the two cycle halves together."
-)]
 fn run_runners<P: Plant>(
     mut runners: Vec<Runner<'_, P>>,
     run_for: Option<Duration>,
     shutdown_requested: &AtomicBool,
     disconnected: Option<&AtomicBool>,
 ) -> Vec<Report> {
+    let mut guard = InterArmGuard::for_runners(&runners);
+    run_runner_cycles(
+        &mut runners,
+        run_for,
+        shutdown_requested,
+        disconnected,
+        guard.as_mut(),
+    );
+    if let Some(mut guard) = guard {
+        guard.log_misses();
+    }
+    runners
+        .into_iter()
+        .map(|mut runner| {
+            if runner.startup_hold.is_some() {
+                runner.fail_enable(
+                    "Controller stopped before startup hold was confirmed",
+                    Now::current(),
+                );
+            }
+            if disconnected.is_some()
+                && shutdown_requested.load(Ordering::Acquire)
+                && !runner.state.core.shutdown_finished()
+            {
+                runner.report.trip.get_or_insert_with(|| {
+                    "Controller shutdown incomplete: torque release was not confirmed".into()
+                });
+            }
+            runner.report.trace = runner.trace.map(crate::trace::TraceWriter::finish);
+            runner.report
+        })
+        .collect()
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the shared timer and the two cycle halves together."
+)]
+fn run_runner_cycles<P: Plant>(
+    runners: &mut [Runner<'_, P>],
+    run_for: Option<Duration>,
+    shutdown_requested: &AtomicBool,
+    disconnected: Option<&AtomicBool>,
+    mut check: Option<&mut InterArmGuard>,
+) {
     let Some(first) = runners.first() else {
-        return Vec::new();
+        return;
     };
     let nominal_cycle = first.config.control_timing.period;
     let deadline = runners
@@ -402,6 +445,7 @@ fn run_runners<P: Plant>(
     let mut ended = vec![false; runners.len()];
     // WHY: Kept across cycles so a cycle allocates nothing for them.
     let mut begun: Vec<Option<PendingCycle>> = Vec::with_capacity(runners.len());
+    let mut prepared: Vec<Option<PreparedCycle>> = Vec::with_capacity(runners.len());
     let mut group_steps = Vec::with_capacity(runners.len());
     let mut group_writes = Vec::with_capacity(runners.len());
     let mut group_feedback =
@@ -420,12 +464,12 @@ fn run_runners<P: Plant>(
         if signal_deadline.is_none() && shutdown_requested.load(Ordering::Relaxed) {
             signal_deadline = Some(Instant::now() + SHUTDOWN_TIMEOUT);
             clearance.invalidate(None);
-            shutdown_every_arm(&mut runners);
+            shutdown_every_arm(runners);
         }
         let requests_began = Instant::now();
         // WHY: Reserve the bulk of the cycle for feedback, safety checks and writes.
         serve_requests(
-            &mut runners,
+            runners,
             nominal_cycle / 10,
             &mut next_request_arm,
             &mut clearance,
@@ -449,7 +493,7 @@ fn run_runners<P: Plant>(
             }
         };
         let timer_wait_seconds = timer_wait_began.elapsed().as_secs_f64();
-        for runner in &mut runners {
+        for runner in runners.iter_mut() {
             runner.timings = crate::trace::CycleTimings {
                 requests_seconds,
                 timer_wait_seconds,
@@ -461,6 +505,7 @@ fn run_runners<P: Plant>(
         begun.clear();
         for (index, runner) in runners.iter_mut().enumerate() {
             if ended[index] {
+                runner.fresh_feedback = false;
                 // CONSTRAINT: A simulator shared with arms still running waits for this
                 // arm's step too; an arm that is done keeps time moving.
                 let _ = runner.advance_plant(nominal_cycle.as_secs_f64());
@@ -476,9 +521,9 @@ fn run_runners<P: Plant>(
                 Begun::Pending(pending) => begun.push(Some(pending)),
             }
         }
-        form_groups(&mut runners, &mut groups);
+        form_groups(runners, &mut groups);
         step_groups(
-            &mut runners,
+            runners,
             &mut groups,
             &begun,
             &mut group_steps,
@@ -486,6 +531,11 @@ fn run_runners<P: Plant>(
         );
         group_writes.clear();
         group_writes.resize_with(runners.len(), || None);
+        if let Some(check) = check.as_deref_mut() {
+            check.begin_cycle();
+        }
+        prepared.clear();
+        prepared.resize_with(runners.len(), || None);
         for (index, pending) in begun.drain(..).enumerate() {
             if let Some(pending) = pending {
                 let group_reference = group_steps[index].as_ref().map(|result| {
@@ -493,39 +543,45 @@ fn run_runners<P: Plant>(
                         .as_ref()
                         .map(|index| groups[index.group].member_reference(index.member))
                 });
-                let finished = runners[index].finish_cycle(pending, group_reference);
+                let finished = if let Some(check) = check.as_deref_mut() {
+                    let (before, current_and_after) = runners.split_at_mut(index);
+                    let (runner, after) = current_and_after.split_at_mut(1);
+                    prepared[index] = Some(runner[0].prepare_cycle_checked(
+                        pending,
+                        group_reference,
+                        |name, state, feedback| {
+                            check.check(name, state, feedback, before.iter().chain(after.iter()))
+                        },
+                    ));
+                    continue;
+                } else {
+                    runners[index].finish_cycle(pending, group_reference)
+                };
                 restart_timer |= finished.restart_timer;
                 ended[index] = matches!(finished.flow, Flow::End);
                 group_writes[index] = finished.group_write;
             }
         }
-        confirm_group_writes(&mut runners, &mut groups, &mut group_writes);
-        settle_groups(&mut runners, &mut groups);
+        if let Some(check) = check.as_deref_mut() {
+            check.check_candidates(runners, &mut prepared);
+            for (index, cycle) in prepared.drain(..).enumerate() {
+                if let Some(cycle) = cycle {
+                    let finished = runners[index].finish_prepared_cycle(cycle);
+                    restart_timer |= finished.restart_timer;
+                    ended[index] = matches!(finished.flow, Flow::End);
+                    group_writes[index] = finished.group_write;
+                }
+            }
+        }
+        confirm_group_writes(runners, &mut groups, &mut group_writes);
+        if let Some(check) = check.as_deref_mut() {
+            check.maybe_log_misses();
+        }
+        settle_groups(runners, &mut groups);
         if restart_timer {
             timer.restart();
         }
     }
-    runners
-        .into_iter()
-        .map(|mut runner| {
-            if runner.startup_hold.is_some() {
-                runner.fail_enable(
-                    "Controller stopped before startup hold was confirmed",
-                    Now::current(),
-                );
-            }
-            if disconnected.is_some()
-                && shutdown_requested.load(Ordering::Acquire)
-                && !runner.state.core.shutdown_finished()
-            {
-                runner.report.trip.get_or_insert_with(|| {
-                    "Controller shutdown incomplete: torque release was not confirmed".into()
-                });
-            }
-            runner.report.trace = runner.trace.map(crate::trace::TraceWriter::finish);
-            runner.report
-        })
-        .collect()
 }
 
 #[cfg(test)]

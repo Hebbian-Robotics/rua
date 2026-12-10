@@ -57,6 +57,15 @@ pub(super) struct FinishedCycle {
     pub(super) group_write: Option<GroupWrite>,
 }
 
+pub(super) struct PreparedCycle {
+    cycle_began: f64,
+    interval: f64,
+    now: Now,
+    read_time: f64,
+    restart_timer: bool,
+    pub(super) outputs: CycleOutputs,
+}
+
 pub(super) struct GroupWrite {
     effects: MotionEffects,
     now: Now,
@@ -92,6 +101,7 @@ pub(super) struct Runner<'a, P: Plant> {
     pub(super) inbox: ArmInbox,
     pub(super) samples: SampleRecycler,
     pub(super) feedback: Feedback,
+    pub(super) fresh_feedback: bool,
     // INVARIANT: Reused read buffer; failed reads never replace the retained trusted sample.
     pub(super) feedback_scratch: Feedback,
     pub(super) config: &'a ControllerConfig,
@@ -161,6 +171,7 @@ pub(super) fn runner_for<'a, P: Plant>(
         samples: loop_end.samples,
         feedback,
         feedback_scratch: Feedback::default(),
+        fresh_feedback: false,
         config,
         state,
         trace,
@@ -578,6 +589,7 @@ impl<P: Plant> Runner<'_, P> {
         cycle: Duration,
         deadline_missed: Option<String>,
     ) -> Begun {
+        self.fresh_feedback = false;
         let mut feedback = std::mem::take(&mut self.feedback_scratch);
         match self.begin_cycle_with(&mut feedback, cycle, deadline_missed) {
             CycleReading::Trusted(begun) => {
@@ -645,6 +657,7 @@ impl<P: Plant> Runner<'_, P> {
                 return CycleReading::Unavailable(self.finished_or_continue());
             }
         };
+        self.fresh_feedback = true;
         let read_time = self.started.elapsed().as_secs_f64();
         self.observe_feedback(feedback, now);
 
@@ -736,18 +749,38 @@ impl<P: Plant> Runner<'_, P> {
         pending: PendingCycle,
         group: Option<Result<&GroupReference, &Trip>>,
     ) -> FinishedCycle {
-        let feedback = std::mem::take(&mut self.feedback);
-        let finished = self.finish_cycle_with(&feedback, pending, group);
-        self.feedback = feedback;
-        finished
+        self.finish_cycle_checked(pending, group, |_, _, _| Ok(()))
     }
 
-    fn finish_cycle_with(
+    pub(super) fn finish_cycle_checked(
+        &mut self,
+        pending: PendingCycle,
+        group: Option<Result<&GroupReference, &Trip>>,
+        check: impl FnOnce(&str, &Loop<'_>, &Feedback) -> Result<(), Trip>,
+    ) -> FinishedCycle {
+        let prepared = self.prepare_cycle_checked(pending, group, check);
+        self.finish_prepared_cycle(prepared)
+    }
+
+    pub(super) fn prepare_cycle_checked(
+        &mut self,
+        pending: PendingCycle,
+        group: Option<Result<&GroupReference, &Trip>>,
+        check: impl FnOnce(&str, &Loop<'_>, &Feedback) -> Result<(), Trip>,
+    ) -> PreparedCycle {
+        let feedback = std::mem::take(&mut self.feedback);
+        let prepared = self.prepare_cycle_with(&feedback, pending, group, check);
+        self.feedback = feedback;
+        prepared
+    }
+
+    fn prepare_cycle_with(
         &mut self,
         feedback: &Feedback,
         pending: PendingCycle,
         group: Option<Result<&GroupReference, &Trip>>,
-    ) -> FinishedCycle {
+        check: impl FnOnce(&str, &Loop<'_>, &Feedback) -> Result<(), Trip>,
+    ) -> PreparedCycle {
         let PendingCycle {
             cycle_began,
             interval,
@@ -771,16 +804,59 @@ impl<P: Plant> Runner<'_, P> {
             trip,
         } = self
             .state
-            .finish_cycle_plan(motion, gripper, feedback, interval);
+            .finish_cycle_plan(motion, gripper, feedback, interval, |state| {
+                check(&self.name, state, feedback)
+            });
         self.timings.command_compute_seconds = computation_began.elapsed().as_secs_f64();
         self.timings.policy_inference_seconds = self
             .state
             .policy
             .as_mut()
             .map_or(0.0, crate::policy::PolicyRuntime::take_inference_seconds);
+        PreparedCycle {
+            cycle_began,
+            interval,
+            now,
+            read_time,
+            restart_timer,
+            outputs: CycleOutputs {
+                motion,
+                gripper,
+                trip,
+            },
+        }
+    }
+
+    pub(super) fn reject_prepared_inter_arm(
+        &mut self,
+        prepared: &mut PreparedCycle,
+        detail: String,
+    ) {
+        let feedback = &self.feedback;
+        self.state
+            .reject_inter_arm(&mut prepared.outputs, feedback, detail);
+    }
+
+    pub(super) fn finish_prepared_cycle(
+        &mut self,
+        PreparedCycle {
+            cycle_began,
+            interval,
+            now,
+            read_time,
+            restart_timer,
+            outputs:
+                CycleOutputs {
+                    motion,
+                    gripper,
+                    trip,
+                },
+        }: PreparedCycle,
+    ) -> FinishedCycle {
+        let feedback = std::mem::take(&mut self.feedback);
         let command_start_time = self.started.elapsed().as_secs_f64();
         let written = self.write_setpoints(&gripper, interval);
-        self.publish_trip(trip, feedback, now);
+        self.publish_trip(trip, &feedback, now);
         self.commit_gripper(
             gripper,
             !matches!(written, Err(SetpointFailure::Gripper(_))),
@@ -788,6 +864,7 @@ impl<P: Plant> Runner<'_, P> {
         );
         if let Err(SetpointFailure::Arm(failure) | SetpointFailure::Gripper(failure)) = written {
             self.bus_failed(&failure, now);
+            self.feedback = feedback;
             return FinishedCycle {
                 flow: self.finished_or_continue(),
                 restart_timer: false,
@@ -833,8 +910,9 @@ impl<P: Plant> Runner<'_, P> {
         self.failed_cycles = 0;
         self.accept_joint_setpoint(interval);
         if group_write.is_none() {
-            self.publish(feedback, interval, true);
+            self.publish(&feedback, interval, true);
         }
+        self.feedback = feedback;
         FinishedCycle {
             flow: self.finished_or_continue(),
             restart_timer,
