@@ -28,13 +28,11 @@ use super::admission::AdmissionClosed;
 use super::command_service::{
     self, CancellationFailure, SubmissionFailure, lease_refusal, lease_unavailable,
 };
-use super::http_state::{
-    CameraInventorySource, SHUTTING_DOWN, ServerHttpState, SnapshotSubscription,
-};
-use super::parse_operation_id;
+use super::http_state::{CameraInventorySource, ServerHttpState, SnapshotSubscription};
 use super::submissions::{
     OperationId, RequestReservation, SubmissionCompletion, TerminalMotion, wait_for_outcome,
 };
+use super::{SHUTTING_DOWN, parse_operation_id};
 
 const WORKER_THREADS: usize = 2;
 const PREVIEW_WORKERS: usize = 4;
@@ -79,7 +77,7 @@ impl HttpScope {
     }
 
     pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
-        let _ = self.server_state.job_cameras.set(source);
+        self.server_state.jobs.attach_cameras(source);
     }
 
     pub fn attach_camera_inventory(&self, source: CameraInventorySource) {
@@ -487,7 +485,7 @@ async fn read_job_camera_history(
 ) -> impl IntoResponse {
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(server.job_images.read(&id).await),
+        Json(server.jobs.camera_history(&id).await),
     )
 }
 

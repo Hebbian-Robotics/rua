@@ -308,7 +308,7 @@ fn combined_motion_config() -> ControllerConfig {
 
 #[test]
 fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
-    use crate::handoff::arm_channel;
+    use crate::arm_requests::arm_channel;
     use crate::plant::NoPhysicsStandIn;
     use hebbian_contracts::Command;
     use std::time::Duration;

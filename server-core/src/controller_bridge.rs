@@ -5,11 +5,11 @@ use hebbian_contracts::{ArmRecord, CommandRecord, RejectionReason};
 
 use crate::action_step::{PreparedArmAction, SingleCommandRoute};
 use crate::arm::Rejection;
+use crate::arm_requests::{ArmHandle, ArmInbox, ArmRequest, GroupRequest, SingleArmRequest};
 use crate::controller_transport::{
     ControllerAnswer, ControllerInstanceId, ControllerMessage, ControllerRequest,
     ControllerRequestId,
 };
-use crate::handoff::{ArmHandle, ArmInbox, ArmRequest, GroupRequest, SingleArmRequest};
 
 pub struct ServerArm {
     inbox: ArmInbox,
@@ -269,9 +269,9 @@ pub struct PendingServerAnswer(PendingServerAnswerKind);
 enum PendingServerAnswerKind {
     Readiness(Sender<Result<bool, Rejection>>),
     CancelCommand(Sender<Result<(), Rejection>>),
-    Submit(crate::handoff::CommandReply<Result<CommandRecord, Rejection>>),
-    SingleAction(crate::handoff::CommandReply<Result<CommandRecord, Rejection>>),
-    ActionStep(crate::handoff::CommandReply<Result<Vec<ArmRecord>, Rejection>>),
+    Submit(crate::arm_requests::CommandReply<Result<CommandRecord, Rejection>>),
+    SingleAction(crate::arm_requests::CommandReply<Result<CommandRecord, Rejection>>),
+    ActionStep(crate::arm_requests::CommandReply<Result<Vec<ArmRecord>, Rejection>>),
 }
 
 impl PendingServerAnswer {
@@ -435,8 +435,9 @@ mod tests {
 
     use super::*;
     use crate::arm::ArmCore;
+    use crate::arm_requests::arm_channel;
     use crate::config::{ControllerConfig, TEST_CONFIG};
-    use crate::handoff::{apply_single_request, arm_channel};
+    use crate::control_loop::apply_single_request;
 
     #[test]
     fn an_admitted_command_reaches_the_loop_and_its_record_returns_to_the_server() {
