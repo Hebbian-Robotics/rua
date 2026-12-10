@@ -7,7 +7,15 @@ configured USB cameras to its LiveKit room and serves JPEG snapshots by name.
 ## Connect a USB camera
 
 1. If you run RUA from source, [build the media companion](#rua-configuration)
-   once. The Python wheel includes it.
+   once. The Python wheel includes it. On Raspberry Pi OS, install the
+   TurboJPEG runtime when setting up the camera publisher.
+
+   ```sh
+   sudo apt install libturbojpeg0
+   ```
+
+   On Ubuntu, install `libturbojpeg`. The camera continues using the Rust
+   decoder if TurboJPEG is unavailable.
 2. We recommend installing the [LiveKit CLI](https://docs.livekit.io/reference/developer-tools/livekit-cli/).
    Run `lk cloud auth` as the OS user who runs the server
    and choose your project in the browser. Restart the server after setup.
