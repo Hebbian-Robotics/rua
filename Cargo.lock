@@ -394,7 +394,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "camera-capture-protocol"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=495e0eed83eed9d789e8983dc3f2c1d62d1cefa6#495e0eed83eed9d789e8983dc3f2c1d62d1cefa6"
 dependencies = [
  "clap",
 ]
@@ -402,12 +402,12 @@ dependencies = [
 [[package]]
 name = "camera-frame-store"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=495e0eed83eed9d789e8983dc3f2c1d62d1cefa6#495e0eed83eed9d789e8983dc3f2c1d62d1cefa6"
 
 [[package]]
 name = "camera-media"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=495e0eed83eed9d789e8983dc3f2c1d62d1cefa6#495e0eed83eed9d789e8983dc3f2c1d62d1cefa6"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -417,7 +417,7 @@ dependencies = [
 [[package]]
 name = "camera-recording"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=495e0eed83eed9d789e8983dc3f2c1d62d1cefa6#495e0eed83eed9d789e8983dc3f2c1d62d1cefa6"
 dependencies = [
  "camera-media",
  "chrono",
@@ -428,12 +428,13 @@ dependencies = [
 [[package]]
 name = "cameras"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=495e0eed83eed9d789e8983dc3f2c1d62d1cefa6#495e0eed83eed9d789e8983dc3f2c1d62d1cefa6"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
  "clap",
  "image",
+ "libloading 0.8.9",
  "nokhwa",
  "nokhwa-bindings-macos",
  "nokhwa-bindings-windows",
@@ -2397,7 +2398,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-frames"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=495e0eed83eed9d789e8983dc3f2c1d62d1cefa6#495e0eed83eed9d789e8983dc3f2c1d62d1cefa6"
 dependencies = [
  "camera-frame-store",
  "camera-media",
@@ -2411,7 +2412,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-invite"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=495e0eed83eed9d789e8983dc3f2c1d62d1cefa6#495e0eed83eed9d789e8983dc3f2c1d62d1cefa6"
 dependencies = [
  "base64 0.23.1",
  "qrcode",
@@ -2422,7 +2423,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-publisher"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=495e0eed83eed9d789e8983dc3f2c1d62d1cefa6#495e0eed83eed9d789e8983dc3f2c1d62d1cefa6"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
@@ -2439,7 +2440,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-recorder"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=495e0eed83eed9d789e8983dc3f2c1d62d1cefa6#495e0eed83eed9d789e8983dc3f2c1d62d1cefa6"
 dependencies = [
  "camera-media",
  "camera-recording",
