@@ -1,13 +1,10 @@
 import type { ArmState } from "hebbian-rua";
 import { errorMessage } from "./errors.js";
 import { createLatestOnly } from "./lib/latest-only.js";
-import { STALE_FEEDBACK_SECONDS } from "./live-feedback.js";
+import { viewerFeedback } from "./live-feedback.js";
 import { armMotion } from "./manual-lease.js";
 
-type GripperArm = Pick<
-  ArmState,
-  "arm" | "mode" | "sampled_unix_nano" | "gripper_opening"
->;
+type GripperArm = Pick<ArmState, "arm" | "mode" | "gripper_opening">;
 
 type GripperActivity =
   | { kind: "idle" }
@@ -16,6 +13,7 @@ type GripperActivity =
 export function createLiveGripper(
   getArm: () => GripperArm | undefined,
   report: (message: string) => void,
+  hasRecentFeedback = viewerFeedback.hasRecentSample,
 ) {
   let epoch = 0;
   let activity: GripperActivity = { kind: "idle" };
@@ -26,9 +24,7 @@ export function createLiveGripper(
     const arm = getArm();
     return arm?.gripper_opening != null &&
       (arm.mode === "holding" || arm.mode === "moving") &&
-      arm.sampled_unix_nano !== null &&
-      Date.now() / 1000 - Number(arm.sampled_unix_nano) / 1e9 <
-        STALE_FEEDBACK_SECONDS
+      hasRecentFeedback(arm.arm)
       ? arm
       : undefined;
   }

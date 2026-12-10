@@ -19,7 +19,16 @@ vi.mock("../src/manual-lease.js", () => ({
   },
 }));
 
-import { createLivePoseFollow } from "../src/live-pose-follow.js";
+import { createLivePoseFollow as createFollow } from "../src/live-pose-follow.js";
+
+function createLivePoseFollow(
+  getArm: Parameters<typeof createFollow>[0],
+  report: Parameters<typeof createFollow>[1],
+  getJointSpeed?: Parameters<typeof createFollow>[2],
+  onDisarmed?: Parameters<typeof createFollow>[3],
+) {
+  return createFollow(getArm, report, getJointSpeed, onDisarmed, () => true);
+}
 
 const holdingArm = { arm: "follower", mode: "holding" as const };
 
