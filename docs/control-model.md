@@ -226,8 +226,8 @@ else:
     print(outcome.diagnostics)
 ```
 
-The `JobRunHandle` handle binds status, wait and cancel requests to the
-server instance that accepted the job.
+The `JobRunHandle` uses the same job ID for status, wait and cancellation
+after reconnecting, including after a server restart.
 
 Enable the arm with `server.arm("arm").enable()` and check its outcome
 before running. Compilation can succeed

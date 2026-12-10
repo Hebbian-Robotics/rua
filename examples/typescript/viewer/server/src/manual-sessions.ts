@@ -24,6 +24,10 @@ function finishedJobAnswer(
   run: JobRun,
 ): CommandAnswer | { status: "stopped"; detail: string } {
   const outcome = jobOutcome(run);
+  if (outcome.kind === "canceled" && outcome.records.length === 0) {
+    return { status: "stopped", detail: "Job canceled" };
+  }
+
   if (outcome.kind === "refused") {
     return {
       status: "refused",

@@ -154,8 +154,8 @@ pub(crate) async fn continue_execution(
     State(server_state): State<Arc<ServerHttpState>>,
     Json(mut request): Json<ContinueJobRequest>,
 ) -> Result<Json<String>, HttpFailure> {
-    let prior_id = server_state.job_run_id(request.prior_job_run_id)?;
-    request.prior_job_run_id = super::parse_operation_id(&prior_id)?.canonical_string();
+    request.prior_job_run_id =
+        super::parse_operation_id(&request.prior_job_run_id)?.canonical_string();
     submit_job(server_state, JobSubmissionRequest::Continue(request)).await
 }
 
@@ -163,11 +163,11 @@ async fn submit_job(
     server_state: Arc<ServerHttpState>,
     request: JobSubmissionRequest,
 ) -> Result<Json<String>, HttpFailure> {
-    let (instance_id, request_id) = request.submission_identity();
-    server_state.require_server_instance(instance_id)?;
-    let id = super::parse_operation_id(request_id)?;
+    let id = super::parse_operation_id(request.request_id())?;
     // INVARIANT: Start the worker in the reservation decision so a lost HTTP caller
     // cannot leave the reserved operation without a worker.
+    let replay_server = Arc::clone(&server_state);
+    let replay_request = request.clone();
     let response = server_state
         .admission
         .clone()
@@ -203,13 +203,7 @@ async fn submit_job(
                         "Request identifier already belongs to different work".into(),
                     ));
                 }
-                JobReservation::Expired => {
-                    return Err((
-                        StatusCode::GONE,
-                        "Submission outcome expired; this request will not be executed again"
-                            .into(),
-                    ));
-                }
+                JobReservation::Expired => return Ok(None),
                 JobReservation::Full => {
                     return Err((
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -217,10 +211,20 @@ async fn submit_job(
                     ));
                 }
             };
-            Ok(response)
+            Ok(Some(response))
         })
         .await
         .map_err(|_| JobSubmissionError::Unavailable("Server admission is unavailable"))??;
+    let Some(response) = response else {
+        if let Some(history) = replay_server.job_history.get()
+            && let Some(id) = saved_submission(history, &replay_server, id, &replay_request)
+                .await
+                .map_err(HttpFailure::from)?
+        {
+            return Ok(Json(id));
+        }
+        return Err((StatusCode::GONE, "Submission outcome expired".into()));
+    };
     wait_for_outcome(response)
         .await
         .map_err(|_| internal_failure("Job submission worker stopped"))?
@@ -256,12 +260,16 @@ async fn execute_recorded_submission(
     {
         return Err(JobSubmissionError::InvalidDemonstrationLabel);
     }
-    if let Some(history) = &history
-        && !history
+    if let Some(history) = &history {
+        let request_fingerprint = request
+            .fingerprint()
+            .map_err(|error| JobSubmissionError::Internal(error.to_string()))?;
+        if !history
             .reserve(
                 id,
                 server_state.instance_id.clone(),
                 hebbian_contracts::JobSubmissionRecord {
+                    request_fingerprint: Some(request_fingerprint),
                     request: request.saved_request(),
                     purpose: Some(purpose.to_owned()),
                     operator,
@@ -271,8 +279,11 @@ async fn execute_recorded_submission(
             )
             .await
             .map_err(|error| history_unavailable(&error))?
-    {
-        return Err(JobSubmissionError::PreviouslySubmitted);
+        {
+            return saved_submission(history, &server_state, id, &request)
+                .await?
+                .ok_or(JobSubmissionError::PreviouslySubmitted);
+        }
     }
     let result = execute_submission(server_state, id, request, cancellation).await;
     if let (Some(history), Err(error)) = (history, &result) {
@@ -285,6 +296,37 @@ async fn execute_recorded_submission(
         }
     }
     result
+}
+
+async fn saved_submission(
+    history: &super::job_history::JobHistory,
+    server_state: &ServerHttpState,
+    id: OperationId,
+    request: &JobSubmissionRequest,
+) -> Result<Option<String>, JobSubmissionError> {
+    let run_id = id.canonical_string();
+    let Some(trace) = history
+        .execution_trace(run_id.clone(), server_state.instance_id.clone())
+        .await
+        .map_err(|error| history_unavailable(&error))?
+    else {
+        return Ok(None);
+    };
+    let fingerprint = request
+        .fingerprint()
+        .map_err(|error| JobSubmissionError::Internal(error.to_string()))?;
+    if trace
+        .submission
+        .as_ref()
+        .and_then(|submission| submission.request_fingerprint.as_deref())
+        != Some(fingerprint.as_str())
+    {
+        return Err(JobSubmissionError::PreviouslySubmitted);
+    }
+    if trace.run.is_some() {
+        return Ok(Some(run_id));
+    }
+    Err(JobSubmissionError::PreviouslySubmitted)
 }
 
 fn history_unavailable(error: &anyhow::Error) -> JobSubmissionError {
@@ -325,6 +367,12 @@ async fn execute_submission(
             .await
             .map_err(|error| history_unavailable(&error))?;
     }
+    let prior_run = match &prepared.continuation {
+        Some(continuation) => {
+            Some(find_prior_job(&server_state, continuation.prior_job_run_id.clone()).await?)
+        }
+        None => None,
+    };
     Arc::clone(&server_state.jobs)
         .start_job(
             &server_state.admission,
@@ -336,6 +384,7 @@ async fn execute_submission(
                 artifact: prepared.artifact,
                 expected_revisions: prepared.expected_revisions,
                 continuation: prepared.continuation,
+                prior_run,
                 await_first_admission,
                 history,
                 trace_context,
@@ -344,6 +393,31 @@ async fn execute_submission(
         )
         .await?;
     Ok(operation_id.canonical_string())
+}
+
+async fn find_prior_job(
+    server: &ServerHttpState,
+    id: String,
+) -> Result<hebbian_contracts::JobRun, JobSubmissionError> {
+    if let Some(run) = server
+        .admission
+        .find_job_run(id.clone())
+        .await
+        .map_err(|_| JobSubmissionError::Unavailable("Server admission is unavailable"))?
+    {
+        return Ok(run);
+    }
+    if let Some(history) = server.job_history.get()
+        && let Some(run) = history
+            .inspect_run(id, server.instance_id.clone())
+            .await
+            .map_err(|error| history_unavailable(&error))?
+    {
+        return Ok(run);
+    }
+    Err(JobSubmissionError::ExecutionRefused(
+        ExecutionRefusal::PriorUnknown,
+    ))
 }
 
 struct PreparedJob {
@@ -360,14 +434,7 @@ async fn prepare_submission(
     let (source, capture_cameras, continuation) = match request {
         JobSubmissionRequest::Source(request) => (request.job, request.capture_cameras, None),
         JobSubmissionRequest::Continue(request) => {
-            let prior = server_state
-                .admission
-                .find_job_run(request.prior_job_run_id)
-                .await
-                .map_err(|_| JobSubmissionError::Unavailable("Server admission is unavailable"))?
-                .ok_or(JobSubmissionError::ExecutionRefused(
-                    ExecutionRefusal::PriorUnknown,
-                ))?;
+            let prior = find_prior_job(&server_state, request.prior_job_run_id).await?;
             let (source, continuation) =
                 super::runtime::revise_remaining_steps(prior, request.remaining)
                     .map_err(JobSubmissionError::ExecutionRefused)?;

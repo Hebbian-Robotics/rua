@@ -128,7 +128,6 @@ export function stubMotionJob(
       };
       return {
         id,
-        serverInstanceId: "server",
         wait: async () => run,
         status: async () => run,
         cancel: async () => {},

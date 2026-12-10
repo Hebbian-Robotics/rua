@@ -123,14 +123,14 @@ export type RunRecord = Extract<
 >;
 
 interface JobRequests {
-  /** Start an ordered job and return its server-bound handle. */
+  /** Start an ordered job and return its durable job handle. */
   startJobExecution(
     job: Job,
     purpose: string,
     captureCameras?: readonly string[],
     options?: {
       operationId?: string;
-      /** Receive a cancellation request bound to the admitting instance before submission. */
+      /** Receive a cancellation function for this job ID before submission. */
       onSubmission?: (cancel: () => Promise<void>) => void;
       signal?: AbortSignal;
       awaitFirstAdmission?: boolean;
@@ -140,7 +140,7 @@ interface JobRequests {
       traceContext?: JobTraceContext;
     },
   ): Promise<JobRunHandle>;
-  /** Replace a retained execution's unattempted steps and return a server-bound handle. */
+  /** Replace a retained execution's unattempted steps and return a durable job handle. */
   continueJobExecution(
     priorJobRunId: string,
     remaining: Job,
@@ -148,6 +148,7 @@ interface JobRequests {
     captureCameras?: readonly string[],
     traceContext?: JobTraceContext,
     requiredCameras?: readonly string[],
+    operationId?: string,
   ): Promise<JobRunHandle>;
   /** Submit a retained compilation with fresh admission checks. */
   startCompiledJobExecution(
@@ -157,6 +158,7 @@ interface JobRequests {
     continuation?: JobContinuationSchemaType,
     traceContext?: JobTraceContext,
     requiredCameras?: readonly string[],
+    operationId?: string,
   ): Promise<JobRunHandle>;
 }
 
@@ -185,7 +187,6 @@ export interface ArmCommandOptions {
 /** An accepted job and the server instance that admitted it. */
 export interface JobRunHandle {
   readonly id: string;
-  readonly serverInstanceId: string;
   status(): Promise<JobRun>;
   wait(options?: {
     signal?: AbortSignal;
@@ -968,7 +969,7 @@ export function createRuaClient(
   function submitJob<Payload extends object>(
     request: Payload,
     submit: (
-      submission: Payload & { request_id: string; server_instance_id: string },
+      submission: Payload & { request_id: string },
     ) => Effect.Effect<string, unknown, HttpClient.HttpClient>,
     operationId?: string,
     onSubmission?: (cancel: () => Promise<void>) => void,
@@ -976,36 +977,25 @@ export function createRuaClient(
     return Effect.gen(function* () {
       const payload = structuredClone(request);
       const request_id = operationId ?? newOperationId();
-      const { id: server_instance_id } = yield* api.getServerInstance();
       const cancel = () =>
-        runServerEffect(
-          api.cancelInstanceJobRun(server_instance_id, request_id),
-          requestSignal(),
-        );
+        runServerEffect(api.cancelJobRunHttp(request_id), requestSignal());
       onSubmission?.(cancel);
       const submission = yield* attempt(() =>
-        submit({ ...payload, request_id, server_instance_id }),
+        submit({ ...payload, request_id }),
       );
       const executionId = yield* retryOperationEffect(submission);
       return {
         id: executionId,
-        serverInstanceId: server_instance_id,
         status: () =>
-          runServerEffect(
-            api.inspectInstanceRun(server_instance_id, executionId),
-            requestSignal(),
-          ),
+          runServerEffect(api.inspectRun(executionId), requestSignal()),
         wait: (options?: Parameters<JobRunHandle["wait"]>[0]) =>
           waitForJobRun(
             executionId,
-            api.waitInstanceJobRunCompletion(server_instance_id, executionId),
+            api.waitJobRunCompletion(executionId),
             options,
           ),
         cancel: () =>
-          runServerEffect(
-            api.cancelInstanceJobRun(server_instance_id, executionId),
-            requestSignal(),
-          ),
+          runServerEffect(api.cancelJobRunHttp(executionId), requestSignal()),
       } satisfies JobRunHandle;
     });
   }
@@ -1071,6 +1061,7 @@ export function createRuaClient(
       continuation,
       traceContext,
       requiredCameras,
+      operationId,
     ) {
       return runServerEffect(
         submitJob(
@@ -1088,6 +1079,7 @@ export function createRuaClient(
             api.runCompiledJobHttp(
               runCompiledJobRequestSchema.parse(submission),
             ),
+          operationId,
         ),
         requestSignal(),
       );
@@ -1105,6 +1097,7 @@ export function createRuaClient(
       captureCameras,
       traceContext,
       requiredCameras,
+      operationId,
     ) {
       return runServerEffect(
         submitJob(
@@ -1120,6 +1113,7 @@ export function createRuaClient(
           },
           (submission) =>
             api.continueJobHttp(continueJobRequestSchema.parse(submission)),
+          operationId,
         ),
         requestSignal(),
       );

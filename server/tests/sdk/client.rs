@@ -482,7 +482,6 @@ async fn source_job_can_acknowledge_controller_admission_before_motion_finishes(
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     let transport = reqwest::Client::new();
-    let instance = client.get_server_instance().await?;
     let target = vec![0.8, -0.5, 0.5, 0.0, 0.0];
     let id = uuid::Uuid::new_v4();
     transport
@@ -492,7 +491,6 @@ async fn source_job_can_acknowledge_controller_admission_before_motion_finishes(
             purpose: "Verify robot execution".into(),
             trace_context: None,
             request_id: id.to_string(),
-            server_instance_id: instance.id,
             job: Job {
                 steps: vec![joint_sequence_step(target.clone(), Some(2.0))],
                 expected_revisions: BTreeMap::new(),
@@ -576,7 +574,7 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
     ));
 
     let replacement = joint_sequence_step(vec![-0.2, -0.5, 0.5, 0.0, 0.0], None);
-    let prior_reference = format!("{}~{}", invalid_revision.server_instance_id(), rejected.id);
+    let prior_reference = rejected.id.clone();
     let camera_blocked = within(client.continue_job_execution(
         &prior_reference,
         program(vec![replacement.clone()]),
@@ -662,28 +660,6 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     Ok(())
 }
 
-async fn completed_instance_job(
-    client: &RuaClient,
-    instance_id: &str,
-    job_id: &str,
-) -> Result<hebbian_rua::contracts::JobRun, Box<dyn std::error::Error>> {
-    Ok(
-        within(client.wait_instance_job_run_completion(instance_id, job_id))
-            .await??
-            .ok_or("compiled execution did not finish")?,
-    )
-}
-
-async fn assert_job_cancel_rejects_stale_instance(client: &RuaClient, job_run_id: &str) {
-    let stale_instance = uuid::Uuid::new_v4().to_string();
-    assert!(matches!(
-        client
-            .cancel_instance_job_run(&stale_instance, job_run_id)
-            .await,
-        Err(hebbian_rua::Error::Http { status: 409, .. })
-    ));
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn compiled_submission_retries_share_one_physical_execution() -> TestResult {
     let server = TestServer::start().await?;
@@ -710,7 +686,6 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         trace_context: None,
         continuation: None,
         request_id: uuid::Uuid::new_v4().to_string(),
-        server_instance_id: instance.id,
         compilation_id: artifact.compilation_id,
         expected_revisions: BTreeMap::new(),
     };
@@ -725,25 +700,21 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     let retry_id: String = retry?.error_for_status()?.json().await?;
     assert_eq!(first_id, submission.request_id);
     assert_eq!(first_id, retry_id);
-    let completed =
-        completed_instance_job(&client, &submission.server_instance_id, &first_id).await?;
-    assert_job_cancel_rejects_stale_instance(&client, &first_id).await;
+    let completed = within(client.wait_for_job_run(&first_id)).await??;
     assert_eq!(completed.phase, JobRunPhase::Completed);
     assert_eq!(completed.steps.len(), 1);
     let command_id = completed.steps[0][0].record.command_id.clone();
 
     let retried_id: String = submit().await?.error_for_status()?.json().await?;
     assert_eq!(retried_id, first_id);
-    let after_retry = client
-        .inspect_instance_run(&submission.server_instance_id, &retried_id)
-        .await?;
+    let after_retry = client.inspect_run(&retried_id).await?;
     assert_eq!(after_retry.steps[0][0].record.command_id, command_id);
 
     let reused_for_command = transport
         .post(format!("{}/commands", server.url))
         .json(&json!({
             "operation_id": submission.request_id,
-            "server_instance_id": submission.server_instance_id,
+            "server_instance_id": instance.id,
             "arm": ARM,
             "command": { "kind": "disable" },
         }))
@@ -783,8 +754,8 @@ async fn assert_cancelled_program_cannot_start(
     cancelled.request_id = uuid::Uuid::new_v4().to_string();
     let cancellation = transport
         .post(format!(
-            "{server_url}/job-runs/{}/{}/cancel",
-            cancelled.server_instance_id, cancelled.request_id
+            "{server_url}/job-runs/{}/cancel",
+            cancelled.request_id
         ))
         .send()
         .await?;
@@ -1145,7 +1116,7 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
     let completion_client = server.connect().await?;
     completion_client.close_event_stream();
     assert!(matches!(
-        within(completion_client.wait_for_job_run("missing-execution")).await?,
+        within(completion_client.wait_for_job_run(&uuid::Uuid::new_v4().to_string())).await?,
         Err(Error::Http { status: 404, .. })
     ));
     let mut updates = client.job_run_updates();
@@ -1173,7 +1144,7 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
     .await??;
     within(completion_client.cancel_job_run(&id)).await??;
     let ended = within(completion_client.wait_for_job_run(&id)).await??;
-    assert!(matches!(ended.phase, JobRunPhase::Stopped { .. }));
+    assert!(matches!(ended.phase, JobRunPhase::Canceled { .. }));
     let published = within(updates.wait_for(|job_run| {
         job_run
             .as_ref()
@@ -1224,12 +1195,7 @@ async fn cancelling_abandoned_model_tools_stops_their_job() -> TestResult {
     let _ = waiting.await;
     within(tools.cancel_active_jobs()).await??;
     let ended = within(client.wait_for_job_run(&id)).await??;
-    assert!(matches!(
-        ended.phase,
-        JobRunPhase::Stopped {
-            failure: ExecutionFailure::Cancellation { .. },
-        }
-    ));
+    assert!(matches!(ended.phase, JobRunPhase::Canceled { .. }));
     Ok(())
 }
 
@@ -2197,7 +2163,7 @@ async fn cancelling_before_a_waypoint_leaves_the_gripper_closed() -> TestResult 
         .await??;
     within(client.cancel_job_run(&execution)).await??;
     let result = within(client.wait_for_job_run(&execution)).await??;
-    assert!(matches!(result.phase, JobRunPhase::Stopped { .. }));
+    assert!(matches!(result.phase, JobRunPhase::Canceled { .. }));
     let state = within(client.get_state()).await??;
     assert!(state.arms[0].measured_joints[0] < 0.22);
     assert!(

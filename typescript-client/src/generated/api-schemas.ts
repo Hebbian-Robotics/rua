@@ -1658,7 +1658,6 @@ export const continueJobRequestSchema = z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
       .optional()
       .describe("Cameras the server must verify before and during this run."),
-    server_instance_id: z.string(),
     trace_context: z
       .union([jobTraceContextSchema, z.null().nullable()])
       .optional(),
@@ -1994,6 +1993,14 @@ export const jobRunPhaseSchema = z
       step: z.int().min(0),
     }),
     z.object({
+      state: z.enum(["canceling"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      state: z.enum(["canceled"]),
+      step: z.int().min(0),
+    }),
+    z.object({
       state: z.enum(["completed"]),
     }),
     z.object({
@@ -2090,6 +2097,12 @@ export const jobSubmissionRecordSchema = z.object({
   request: recordedJobRequestSchema.describe(
     "Submission fields retained in job history.",
   ),
+  request_fingerprint: z
+    .string()
+    .nullish()
+    .describe(
+      "Digest of the canonical submission for replay across server restarts.",
+    ),
   trace_context: z
     .union([jobTraceContextSchema, z.null().nullable()])
     .optional(),
@@ -2860,7 +2873,6 @@ export const runCompiledJobRequestSchema = z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
       .optional()
       .describe("Cameras the server must verify before and during this run."),
-    server_instance_id: z.string(),
     trace_context: z
       .union([jobTraceContextSchema, z.null().nullable()])
       .optional(),
@@ -3024,7 +3036,6 @@ export const startJobRequestSchema = z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
       .optional()
       .describe("Cameras the server must verify before and during this run."),
-    server_instance_id: z.string(),
     trace_context: z
       .union([jobTraceContextSchema, z.null().nullable()])
       .optional(),

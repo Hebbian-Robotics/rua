@@ -164,56 +164,6 @@ impl RuaClient {
             .await?)
     }
 
-    /// Access a job on its original server instance. An instance mismatch returns HTTP 409.
-    ///
-    /// # Errors
-    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn inspect_instance_run(&self, server_instance_id: &str, id: &str) -> Result<JobRun> {
-        Ok(self
-            .request(
-                Method::GET,
-                &["job-runs", server_instance_id, id],
-                None::<&()>,
-            )
-            .await?
-            .json()
-            .await?)
-    }
-
-    /// Access a job on its original server instance. An instance mismatch returns HTTP 409.
-    ///
-    /// # Errors
-    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn cancel_instance_job_run(&self, server_instance_id: &str, id: &str) -> Result<()> {
-        self.request(
-            Method::POST,
-            &["job-runs", server_instance_id, id, "cancel"],
-            None::<&()>,
-        )
-        .await?;
-        Ok(())
-    }
-
-    /// Access a job on its original server instance. An instance mismatch returns HTTP 409.
-    ///
-    /// # Errors
-    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn wait_instance_job_run_completion(
-        &self,
-        server_instance_id: &str,
-        id: &str,
-    ) -> Result<Option<JobRun>> {
-        Ok(self
-            .request(
-                Method::GET,
-                &["job-runs", server_instance_id, id, "completion"],
-                None::<&()>,
-            )
-            .await?
-            .json()
-            .await?)
-    }
-
     /// Start a job with a server-owned arm reservation.
     ///
     /// # Errors

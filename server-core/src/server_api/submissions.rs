@@ -60,7 +60,7 @@ pub(super) async fn wait_for_outcome<Reply: Clone, Failure: Clone>(
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 pub(crate) enum JobSubmissionRequest {
     Source(hebbian_contracts::StartJobRequest),
     Continue(hebbian_contracts::ContinueJobRequest),
@@ -84,12 +84,19 @@ impl JobSubmissionRequest {
         }
     }
 
-    pub(super) fn submission_identity(&self) -> (&str, &str) {
+    pub(super) fn request_id(&self) -> &str {
         match self {
-            Self::Source(request) => (&request.server_instance_id, &request.request_id),
-            Self::Continue(request) => (&request.server_instance_id, &request.request_id),
-            Self::Compiled(request) => (&request.server_instance_id, &request.request_id),
+            Self::Source(request) => &request.request_id,
+            Self::Continue(request) => &request.request_id,
+            Self::Compiled(request) => &request.request_id,
         }
+    }
+
+    pub(super) fn fingerprint(&self) -> serde_json::Result<String> {
+        use sha2::{Digest, Sha256};
+
+        let canonical = serde_json::to_vec(self)?;
+        Ok(format!("{:x}", Sha256::digest(canonical)))
     }
 
     pub(super) fn saved_request(&self) -> hebbian_contracts::RecordedJobRequest {
@@ -146,7 +153,9 @@ impl JobSubmission {
                 },
                 _ => OperationStatus::Pending,
             },
+            hebbian_contracts::JobRunPhase::Canceling { .. } => OperationStatus::Pending,
             hebbian_contracts::JobRunPhase::Completed
+            | hebbian_contracts::JobRunPhase::Canceled { .. }
             | hebbian_contracts::JobRunPhase::Stopped { .. } => OperationStatus::Finished {
                 records: run.steps.iter().flatten().cloned().collect(),
             },
@@ -602,6 +611,15 @@ impl Operations {
         match entries.retained.get(&id) {
             Some(Submission::Job(job)) => {
                 job.cancellation.send_replace(true);
+                if let Some(progress) = job.progress.upgrade() {
+                    progress.send_if_modified(|run| {
+                        let hebbian_contracts::JobRunPhase::Running { step } = run.phase else {
+                            return false;
+                        };
+                        run.phase = hebbian_contracts::JobRunPhase::Canceling { step };
+                        true
+                    });
+                }
                 true
             }
             Some(Submission::JobCancelledBeforeArrival) | None if entries.seen.contains(&id) => {

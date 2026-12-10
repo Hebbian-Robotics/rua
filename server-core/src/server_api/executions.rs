@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
-use hebbian_contracts::{JobRun, JobRunPhase};
+use hebbian_contracts::JobRun;
 use tokio::sync::watch;
 
 #[derive(Clone)]
@@ -57,15 +57,12 @@ impl ExecutionRegistry {
 
 impl ActiveExecution {
     fn is_running(&self) -> bool {
-        matches!(
-            self.progress.updates.borrow().phase,
-            JobRunPhase::Running { .. }
-        )
+        self.progress.updates.borrow().phase.is_active()
     }
 
     fn is_running_on(&self, arms: &[impl AsRef<str>]) -> bool {
         let record = self.progress.updates.borrow();
-        matches!(record.phase, JobRunPhase::Running { .. })
+        record.phase.is_active()
             && arms.iter().any(|arm| {
                 record
                     .arms

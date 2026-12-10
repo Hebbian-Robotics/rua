@@ -172,8 +172,7 @@ def test_canceled_sequence_releases_the_arm_for_the_next_sequence(
                 )
                 await execution.cancel()
                 canceled = await execution.wait()
-                assert canceled.phase.state == "stopped"
-                assert canceled.phase.failure.stage == "cancellation"
+                assert canceled.phase.state == "canceled"
 
                 next_execution = await client.start_job_execution(
                     sequence(initial_joints), purpose="Verify job execution"
@@ -215,7 +214,7 @@ def test_another_client_can_cancel_an_accepted_job(server_binary: Path) -> None:
                 job_run_id = execution.id
                 await operator.cancel_job_run(job_run_id)
                 result = await client.wait_for_job_run(job_run_id)
-                assert result.phase.state == "stopped"
+                assert result.phase.state == "canceled"
                 assert len(result.steps) < 2
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=30))

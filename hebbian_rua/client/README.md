@@ -25,9 +25,9 @@ The Python package contains a PyO3 extension for CPython 3.12 and later.
 Published wheels include the Rust client. Source installs build it with maturin.
 Motion helpers on `RuaClient.arm` submit one-step jobs and wait for their
 outcomes. Use `execution = await server.start_job_execution(source, purpose="Move to the inspection pose")`
-to obtain a handle bound to the accepting server. Use `await execution.wait()` for
-completion or `await execution.cancel()` to stop the job. A server restart
-invalidates the handle and its follow-up requests return HTTP 409.
+to obtain a durable job handle. Use `await execution.cancel()` to request a
+stop and `await execution.wait()` to see the confirmed outcome. The job ID
+remains available after restart.
 Use `await client.inspect_execution_trace(run_id)` to read the durable trace
 after reconnecting.
 HTTP failures surface as `hebbian_rua.HttpError` with the status and response
@@ -54,8 +54,7 @@ when available and indicate whether the motion outcome is uncertain.
 Advanced clients can compile jobs before acquiring control with
 `RuaClient.compile_job(source)`, inspect retained artifacts with
 `inspect_compiled_job(id)`, and submit them with `RuaClient.start_compiled_job_execution(id, purpose="Move to the inspection pose")`.
-The returned `JobRunHandle` binds follow-up requests to the admitting
-server instance. Call `await execution.wait()` for the terminal result.
+Call `await execution.wait()` on the returned handle for the terminal result.
 Compilation returns a `JobCompiled` or `JobCompilationRejected` value.
 Save the inspection artifact's JSON for export and load it with
 `import_compiled_job(artifact)`, which recompiles its source. An optional

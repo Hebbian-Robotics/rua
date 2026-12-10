@@ -236,8 +236,8 @@ async fn sample_sequence(
 
 fn running_step(record: &JobRun) -> Option<usize> {
     match record.phase {
-        JobRunPhase::Running { step } => Some(step),
-        JobRunPhase::Completed | JobRunPhase::Stopped { .. } => None,
+        JobRunPhase::Running { step } | JobRunPhase::Canceling { step } => Some(step),
+        JobRunPhase::Completed | JobRunPhase::Canceled { .. } | JobRunPhase::Stopped { .. } => None,
     }
 }
 

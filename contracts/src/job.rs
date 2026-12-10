@@ -389,10 +389,21 @@ impl ExecutionFailure {
 pub enum JobRunPhase {
     #[schemars(title = "JobRunRunning")]
     Running { step: usize },
+    #[schemars(title = "JobRunCanceling")]
+    Canceling { step: usize },
+    #[schemars(title = "JobRunCanceled")]
+    Canceled { step: usize },
     #[schemars(title = "JobRunCompleted")]
     Completed,
     #[schemars(title = "JobRunStopped")]
     Stopped { failure: ExecutionFailure },
+}
+
+impl JobRunPhase {
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Running { .. } | Self::Canceling { .. })
+    }
 }
 
 /// The server's retained job state.

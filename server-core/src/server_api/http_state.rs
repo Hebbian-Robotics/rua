@@ -276,12 +276,4 @@ impl ServerHttpState {
         }
         Ok(())
     }
-
-    pub(super) fn job_run_id(&self, reference: String) -> Result<String, (StatusCode, String)> {
-        if let Some((instance, job_run_id)) = reference.split_once('~') {
-            self.require_server_instance(instance)?;
-            return Ok(job_run_id.to_owned());
-        }
-        Ok(reference)
-    }
 }

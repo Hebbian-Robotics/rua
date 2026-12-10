@@ -134,7 +134,6 @@ pub struct StartJobRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
-    pub server_instance_id: String,
     pub job: Job,
     /// Operator attribution recorded with the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,7 +161,6 @@ pub struct ContinueJobRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
-    pub server_instance_id: String,
     pub prior_job_run_id: String,
     /// Replacement steps and fresh revision fences. The server supplies the attempted prefix.
     pub remaining: Job,
@@ -223,7 +221,6 @@ pub struct RunCompiledJobRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
-    pub server_instance_id: String,
     pub compilation_id: String,
     #[serde(default)]
     pub continuation: Option<JobContinuation>,

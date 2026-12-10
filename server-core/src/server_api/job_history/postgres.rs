@@ -61,7 +61,7 @@ impl PostgresHistory {
         &self,
         id: &str,
         instance: &str,
-        submission: JobSubmissionRecord,
+        submission: Option<JobSubmissionRecord>,
         attempt_id: Uuid,
         state: ReservationState,
     ) -> Result<bool> {
@@ -80,7 +80,7 @@ impl PostgresHistory {
         .await?
         .rows_affected()
             == 1;
-        if inserted {
+        if inserted && let Some(submission) = submission {
             query(
                 "INSERT INTO rua_history.job_events (api_group, run_id, received_unix_nano, kind, payload)
                  VALUES ($1, $2, $3, 'submitted', $4 || jsonb_build_object('_reservationAttempt', $5::uuid))",
@@ -91,6 +91,13 @@ impl PostgresHistory {
             .bind(serde_json::to_value(submission)?)
             .bind(attempt_id)
             .execute(&mut *transaction)
+            .await?;
+        } else if inserted {
+            self.insert_event(
+                &mut transaction,
+                id,
+                JobEvent::Rejected("Job canceled before submission".into()),
+            )
             .await?;
         }
         if state == ReservationState::Unconfirmed {
@@ -260,8 +267,18 @@ impl PostgresHistory {
         id: &str,
         current_instance: &str,
     ) -> Result<Option<JobRun>> {
-        let saved: Option<(Value, Uuid)> = query_as(
-            "SELECT events.payload, submissions.server_instance_id
+        self.inspect_run_with_connection(&mut *self.pool.acquire().await?, id, current_instance)
+            .await
+    }
+
+    async fn inspect_run_with_connection(
+        &self,
+        connection: &mut PgConnection,
+        id: &str,
+        current_instance: &str,
+    ) -> Result<Option<JobRun>> {
+        let saved: Option<(Value, Uuid, i64)> = query_as(
+            "SELECT events.payload, submissions.server_instance_id, events.received_unix_nano
              FROM rua_history.job_events events
              JOIN rua_history.job_submissions submissions USING (api_group, run_id)
              WHERE api_group = $1 AND run_id = $2 AND events.kind = 'run_state'
@@ -269,15 +286,16 @@ impl PostgresHistory {
         )
         .bind(self.group.as_ref())
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(connection)
         .await?;
         saved
-            .map(|(payload, recorded_instance)| {
+            .map(|(payload, recorded_instance, checkpoint_at)| {
                 let run = serde_json::from_value(payload).context("Invalid saved job run")?;
                 Ok(resolve_interrupted_run(
                     run,
                     &recorded_instance.to_string(),
                     current_instance,
+                    UnixNanos(checkpoint_at.try_into()?),
                 ))
             })
             .transpose()
@@ -317,9 +335,8 @@ impl PostgresHistory {
             .map(serde_json::from_value)
             .collect::<serde_json::Result<_>>()?;
         let run = self
-            .latest_event::<JobRun>(&mut transaction, &id, "run_state")
-            .await?
-            .map(|run| resolve_interrupted_run(run, &server_instance_id, current_instance));
+            .inspect_run_with_connection(&mut transaction, &id, current_instance)
+            .await?;
         let rejection = resolve_interrupted_submission(
             self.latest_event(&mut transaction, &id, "rejected").await?,
             run.is_some(),

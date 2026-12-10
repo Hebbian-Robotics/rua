@@ -136,6 +136,25 @@ impl JobHistory {
         server_instance_id: String,
         submission: JobSubmissionRecord,
     ) -> Result<bool> {
+        self.reserve_event(id, server_instance_id, Some(submission))
+            .await
+    }
+
+    pub(super) async fn reserve_cancellation(
+        &self,
+        id: OperationId,
+        server_instance_id: String,
+    ) -> Result<()> {
+        self.reserve_event(id, server_instance_id, None).await?;
+        Ok(())
+    }
+
+    async fn reserve_event(
+        &self,
+        id: OperationId,
+        server_instance_id: String,
+        submission: Option<JobSubmissionRecord>,
+    ) -> Result<bool> {
         if let HistoryStorage::Postgres(history) = &self.storage {
             let run_id = id.canonical_string();
             let attempt_id = uuid::Uuid::new_v4();
@@ -190,7 +209,10 @@ impl JobHistory {
                 insert_event(
                     &transaction,
                     &id.canonical_string(),
-                    JobEvent::Submitted(Box::new(submission)),
+                    submission.map_or_else(
+                        || JobEvent::Rejected("Job canceled before submission".into()),
+                        |submission| JobEvent::Submitted(Box::new(submission)),
+                    ),
                 )?;
             }
             transaction.commit()?;
@@ -384,8 +406,7 @@ impl JobHistory {
                 .query_map([&id], |row| row.get::<_, String>(0))?
                 .map(|payload| Ok(serde_json::from_str(&payload?)?))
                 .collect::<Result<Vec<JobRecordingReference>>>()?;
-            let run = latest_event::<JobRun>(connection, &id, "run_state")?
-                .map(|run| resolve_interrupted_run(run, &server_instance_id, &current_instance));
+            let run = inspect_sqlite_run(connection, &id, &current_instance)?;
             let rejection = resolve_interrupted_submission(
                 latest_event(connection, &id, "rejected")?,
                 run.is_some(),
@@ -414,29 +435,37 @@ impl JobHistory {
         if let HistoryStorage::Postgres(history) = &self.storage {
             return postgres::with_deadline(history.inspect_run(&id, &current_instance)).await;
         }
-        self.access(move |connection| {
-            let saved: Option<(String, String)> = connection
-                .query_row(
-                    "SELECT events.payload, submissions.server_instance_id
-                 FROM job_events events JOIN job_submissions submissions USING (run_id)
-                 WHERE events.run_id = ?1 AND events.kind = 'run_state'
-                 ORDER BY events.sequence DESC LIMIT 1",
-                    [id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let Some((payload, recorded_instance)) = saved else {
-                return Ok(None);
-            };
+        self.access(move |connection| inspect_sqlite_run(connection, &id, &current_instance))
+            .await
+    }
+}
+
+fn inspect_sqlite_run(
+    connection: &Connection,
+    id: &str,
+    current_instance: &str,
+) -> Result<Option<JobRun>> {
+    let saved: Option<(String, String, String)> = connection
+        .query_row(
+            "SELECT events.payload, submissions.server_instance_id, events.received_unix_nano
+             FROM job_events events JOIN job_submissions submissions USING (run_id)
+             WHERE events.run_id = ?1 AND events.kind = 'run_state'
+             ORDER BY events.sequence DESC LIMIT 1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    saved
+        .map(|(payload, recorded_instance, checkpoint_at)| {
             let run = serde_json::from_str(&payload).context("Invalid saved job run")?;
-            Ok(Some(resolve_interrupted_run(
+            Ok(resolve_interrupted_run(
                 run,
                 &recorded_instance,
-                &current_instance,
-            )))
+                current_instance,
+                UnixNanos(checkpoint_at.parse()?),
+            ))
         })
-        .await
-    }
+        .transpose()
 }
 
 fn insert_event(connection: &Connection, id: &str, event: JobEvent) -> Result<()> {
@@ -483,7 +512,21 @@ fn resolve_interrupted_run(
     mut run: JobRun,
     recorded_instance: &str,
     current_instance: &str,
+    checkpoint_at: UnixNanos,
 ) -> JobRun {
+    if recorded_instance != current_instance && run.phase.is_active() {
+        for arm in run
+            .steps
+            .iter_mut()
+            .flatten()
+            .filter(|arm| arm.record.is_pending())
+        {
+            arm.record.phase = hebbian_contracts::CommandPhase::OutcomeUnknown {
+                finished_unix_nano: checkpoint_at,
+                detail: Some("Server restarted before recording the command outcome".into()),
+            };
+        }
+    }
     run.phase = resolve_interrupted_phase(run.phase, recorded_instance, current_instance);
     run
 }
@@ -507,7 +550,7 @@ fn resolve_interrupted_phase(
     current_instance: &str,
 ) -> JobRunPhase {
     if recorded_instance != current_instance
-        && let JobRunPhase::Running { step } = phase
+        && let JobRunPhase::Running { step } | JobRunPhase::Canceling { step } = phase
     {
         JobRunPhase::Stopped {
             failure: ExecutionFailure::AdmissionUnknown {
@@ -597,6 +640,7 @@ mod tests {
 
     fn sample_submission() -> JobSubmissionRecord {
         JobSubmissionRecord {
+            request_fingerprint: None,
             purpose: None,
             request: RecordedJobRequest::Compiled {
                 compilation_id: "compiled".into(),
@@ -749,7 +793,7 @@ mod tests {
             .persist_reservation(
                 &committed_id,
                 &instance,
-                sample_submission(),
+                Some(sample_submission()),
                 attempt_id,
                 ReservationState::Pending,
             )
@@ -758,7 +802,7 @@ mod tests {
             .persist_reservation(
                 &committed_id,
                 &instance,
-                sample_submission(),
+                Some(sample_submission()),
                 uuid::Uuid::new_v4(),
                 ReservationState::Unconfirmed,
             )
@@ -774,7 +818,7 @@ mod tests {
                 .persist_reservation(
                     &id,
                     &instance,
-                    sample_submission(),
+                    Some(sample_submission()),
                     attempt_id,
                     ReservationState::Unconfirmed,
                 )

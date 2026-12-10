@@ -84,8 +84,7 @@ try {
     cancellation.abort(abortReason);
     await drive;
     const stopped = await connection.waitForJobRun(id);
-    assert.equal(stopped.phase.state, "stopped");
-    assert.equal(stopped.phase.failure.stage, "cancellation");
+    assert.equal(stopped.phase.state, "canceled");
     const history = await connection.readTaskHistoryEvents(
       "cancel-running-agent",
     );
