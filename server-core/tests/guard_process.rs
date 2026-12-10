@@ -153,18 +153,15 @@ fn run_controller(directory: &Path, close_heartbeat: bool) {
     println!("controller-ready");
     std::io::stdout().flush().unwrap();
     let mut heartbeats = guard_process.stdin.take().unwrap();
-    if close_heartbeat {
-        wait_until(
-            || directory.join("close-heartbeat").exists(),
-            "test did not request heartbeat closure",
-        );
-        drop(heartbeats);
-        // ROBOT-SAFETY: Model EOF before the controller exits or releases the bus.
-        loop {
-            thread::park();
-        }
-    }
     loop {
+        if close_heartbeat && directory.join("close-heartbeat").exists() {
+            drop(heartbeats);
+            std::fs::write(directory.join("heartbeat-closed"), "").unwrap();
+            // ROBOT-SAFETY: Model EOF before the controller exits or releases the bus.
+            loop {
+                thread::park();
+            }
+        }
         if heartbeats.write_all(b".").is_err() {
             break;
         }
@@ -272,6 +269,12 @@ fn exercise_guard_takeover(close_heartbeat: bool) {
         || guard_acquired_bus(&directory),
         "guard did not take over the bus",
     );
+    if close_heartbeat {
+        assert!(
+            directory.join("heartbeat-closed").exists(),
+            "the controller closed the pipe before the guard took over"
+        );
+    }
     let status = controller
         .0
         .try_wait()
