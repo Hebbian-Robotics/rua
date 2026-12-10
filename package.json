@@ -32,7 +32,7 @@
     "@assistant-ui/react": "^0.15.38",
     "@base-ui/react": "^1.9.0",
     "@hebbian/mcap-tools": "github:Hebbian-Robotics/mcap-tools#f541873ebc3ceb899e63b06bb867c1a83c0bcaaa",
-    "@hebbian/so101-model": "github:Hebbian-Robotics/so101#6e78b1e4862033c610c6b9fbebe14102dbe79eca",
+    "@hebbian/so101-model": "github:Hebbian-Robotics/so101#5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc",
     "@hono/node-server": "2.1.11",
     "@mcap/core": "^2.4.0",
     "@react-three/drei": "^10.7.9",

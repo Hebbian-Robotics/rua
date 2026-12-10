@@ -182,8 +182,8 @@ importers:
         specifier: github:Hebbian-Robotics/mcap-tools#f541873ebc3ceb899e63b06bb867c1a83c0bcaaa
         version: https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/f541873ebc3ceb899e63b06bb867c1a83c0bcaaa
       '@hebbian/so101-model':
-        specifier: github:Hebbian-Robotics/so101#6e78b1e4862033c610c6b9fbebe14102dbe79eca
-        version: https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/6e78b1e4862033c610c6b9fbebe14102dbe79eca(react@19.3.1)(three@0.187.0)(urdf-loader@0.13.1(three@0.187.0))
+        specifier: github:Hebbian-Robotics/so101#5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc
+        version: https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc(react@19.3.1)(three@0.187.0)(urdf-loader@0.13.1(three@0.187.0))
       '@hono/node-server':
         specifier: 2.1.11
         version: 2.1.11(hono@4.13.23)
@@ -903,8 +903,8 @@ packages:
     version: 0.1.0
     engines: {node: '>=22.22'}
 
-  '@hebbian/so101-model@https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/6e78b1e4862033c610c6b9fbebe14102dbe79eca':
-    resolution: {gitHosted: true, integrity: sha512-11qr7YIUjOboZ/w8U6frfq+Z9YUwW6DTJXaOliYUMvkkDw/Y0J/MYfuEDX/dWZV0zfiR4DhNhBY+JhLxLRSeew==, tarball: https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/6e78b1e4862033c610c6b9fbebe14102dbe79eca}
+  '@hebbian/so101-model@https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc':
+    resolution: {gitHosted: true, integrity: sha512-T+82tJItauFBvg1m64TTkMH9Xg3LG6IUBrF7QxABEUQabQ805SpKQ7jFC77OKQTR4M5sT2H+gBV3GXeiBP1Xig==, tarball: https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc}
     version: 0.1.0
     peerDependencies:
       react: ^19.3.1
@@ -5391,7 +5391,7 @@ snapshots:
       '@mcap/core': 2.4.0
       mediabunny: 1.66.5
 
-  '@hebbian/so101-model@https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/6e78b1e4862033c610c6b9fbebe14102dbe79eca(react@19.3.1)(three@0.187.0)(urdf-loader@0.13.1(three@0.187.0))':
+  '@hebbian/so101-model@https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc(react@19.3.1)(three@0.187.0)(urdf-loader@0.13.1(three@0.187.0))':
     dependencies:
       react: 19.3.1
       three: 0.187.0

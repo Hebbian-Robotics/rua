@@ -392,9 +392,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "camera-capture-protocol"
+version = "0.1.0"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+dependencies = [
+ "clap",
+]
+
+[[package]]
+name = "camera-frame-store"
+version = "0.1.0"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+
+[[package]]
 name = "camera-media"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=212990cbc56ff2789865169906485914564576d0#212990cbc56ff2789865169906485914564576d0"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -402,10 +415,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-recording"
+version = "0.1.0"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+dependencies = [
+ "camera-media",
+ "chrono",
+ "nix 0.31.4",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cameras"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=212990cbc56ff2789865169906485914564576d0#212990cbc56ff2789865169906485914564576d0"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
 dependencies = [
+ "camera-capture-protocol",
  "camera-media",
  "clap",
  "image",
@@ -1649,7 +1674,7 @@ dependencies = [
 [[package]]
 name = "hebbian-so101"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/so101?rev=6e78b1e4862033c610c6b9fbebe14102dbe79eca#6e78b1e4862033c610c6b9fbebe14102dbe79eca"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc#5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc"
 dependencies = [
  "anyhow",
  "directories-next",
@@ -2371,8 +2396,9 @@ dependencies = [
 [[package]]
 name = "livekit-camera-frames"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=212990cbc56ff2789865169906485914564576d0#212990cbc56ff2789865169906485914564576d0"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
 dependencies = [
+ "camera-frame-store",
  "camera-media",
  "livekit",
  "thiserror 2.0.21",
@@ -2384,7 +2410,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-invite"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=212990cbc56ff2789865169906485914564576d0#212990cbc56ff2789865169906485914564576d0"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
 dependencies = [
  "base64 0.23.1",
  "qrcode",
@@ -2395,8 +2421,9 @@ dependencies = [
 [[package]]
 name = "livekit-camera-publisher"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=212990cbc56ff2789865169906485914564576d0#212990cbc56ff2789865169906485914564576d0"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
 dependencies = [
+ "camera-capture-protocol",
  "camera-media",
  "cameras",
  "clap",
@@ -2411,12 +2438,11 @@ dependencies = [
 [[package]]
 name = "livekit-camera-recorder"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=212990cbc56ff2789865169906485914564576d0#212990cbc56ff2789865169906485914564576d0"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
 dependencies = [
  "camera-media",
- "chrono",
+ "camera-recording",
  "livekit",
- "nix 0.31.4",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
@@ -4404,7 +4430,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "rustypot"
 version = "1.16.0"
-source = "git+https://github.com/Hebbian-Robotics/rustypot?rev=6cdf65e5e8c86b5a75a2461080bada597e98170c#6cdf65e5e8c86b5a75a2461080bada597e98170c"
+source = "git+https://github.com/Hebbian-Robotics/rustypot?rev=f64467383ef69d5f793184a2b02a9bfb5434b07d#f64467383ef69d5f793184a2b02a9bfb5434b07d"
 dependencies = [
  "clap",
  "log",

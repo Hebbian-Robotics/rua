@@ -10,8 +10,8 @@ The stock `robots/so101/model/robot.urdf` and its original meshes come from the
 (commit `a758567c3978dfeefe282ede0500085a48fe8f78`), licensed under the Apache
 License 2.0. The URDF is `Simulation/SO101/so101_new_calib.urdf` with mesh paths
 flattened, and the meshes are quadric-decimated copies of its STL files. The
-license text is in [SO-101 model license](https://github.com/Hebbian-Robotics/so101/blob/6e78b1e4862033c610c6b9fbebe14102dbe79eca/setup/assets/robot/so101/LICENSE.txt); the
-provenance is in [SO-101 model attribution](https://github.com/Hebbian-Robotics/so101/blob/6e78b1e4862033c610c6b9fbebe14102dbe79eca/setup/assets/robot/so101/README.md).
+license text is in [SO-101 model license](https://github.com/Hebbian-Robotics/so101/blob/5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc/setup/assets/robot/so101/LICENSE.txt); the
+provenance is in [SO-101 model attribution](https://github.com/Hebbian-Robotics/so101/blob/5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc/setup/assets/robot/so101/README.md).
 
 ## Optional soft gripper and wrist-camera geometry
 
