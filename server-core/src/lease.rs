@@ -21,8 +21,7 @@ use hebbian_contracts::{
 mod transition;
 
 use transition::{
-    ExpiryPolicy, LeaseEffect, LeasePhase, Settling, SettlingDecision, TakeoverMode, TakeoverPoll,
-    TakeoverResult,
+    LeaseEffect, LeasePhase, Settling, SettlingDecision, TakeoverMode, TakeoverPoll, TakeoverResult,
 };
 
 pub const LEASE: Duration = Duration::from_secs(15);
@@ -192,7 +191,7 @@ impl<'a> MotionPermission<'a> {
         if let Some(claim) = held {
             if matches!(
                 claim.phase,
-                LeasePhase::Interrupted | LeasePhase::ExpiredManual(_)
+                LeasePhase::Interrupted | LeasePhase::SettlingAfterExpiry(_)
             ) && admission.permits_interrupted_lease()
             {
                 return Ok(Self::Interrupted);
@@ -866,36 +865,30 @@ impl Lease {
         }
     }
 
-    // ROBOT-SAFETY: Keep expired manual control fenced until every arm confirms it has stopped.
+    // ROBOT-SAFETY: Keep expired control fenced until every arm confirms it has stopped.
     pub(crate) fn tick(&self, now: Instant) {
         let mut authority = self.authority.lock_unpoisoned();
         let held = &mut authority.held;
         let Some(claim) = held.as_mut() else {
             return;
         };
-        let decision = match claim
-            .phase
-            .on_time(claim.request.holder, claim.expires_at, now)
-        {
+        let decision = match claim.phase.on_time(claim.expires_at, now) {
             LeaseEffect::None => return,
-            LeaseEffect::StopExpired(policy) => {
+            LeaseEffect::StopExpired => {
                 claim.log_authority_end(LeaseAuthorityEnd::Expired);
                 let stops_submitted = self.stop_all_arms();
-                if matches!(policy, ExpiryPolicy::ReleaseWhenSettled)
-                    && stops_submitted
-                    && let Ok(pending) = self.request_stop_feedback()
-                {
-                    claim.phase = LeasePhase::ExpiredManual(pending);
+                if stops_submitted && let Ok(pending) = self.request_stop_feedback() {
+                    claim.phase = LeasePhase::SettlingAfterExpiry(pending);
                 }
                 self.authority_changes.send_replace(());
                 // WHY: Even a server with no registered arms has completed its stop.
-                let LeasePhase::ExpiredManual(pending) = &mut claim.phase else {
+                let LeasePhase::SettlingAfterExpiry(pending) = &mut claim.phase else {
                     return;
                 };
-                transition::expired_manual_stop(poll_stops(pending))
+                transition::settle_expired_lease(poll_stops(pending))
             }
             LeaseEffect::CheckSettling(pending) => {
-                transition::expired_manual_stop(poll_stops(pending))
+                transition::settle_expired_lease(poll_stops(pending))
             }
         };
         match decision {
@@ -2018,7 +2011,7 @@ mod tests {
             for (operation, elapsed_millis) in operations {
                 now += Duration::from_millis(elapsed_millis);
                 if matches!(&authority, Authority::Active { expires, .. } if *expires <= now) {
-                    // INVARIANT: An expired agent lease remains fenced until recovery or takeover.
+                    // INVARIANT: Advancing the clock alone invalidates the token but does not confirm a stop.
                     authority = Authority::Fenced;
                 }
                 match operation {
