@@ -356,7 +356,8 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                         }
                         for arm, pan in zip(arms, [0.3, -0.3], strict=True)
                     }
-                }
+                },
+                {"arms": {"left": {"gripper_opening": 0.2}}},
             ],
             "expected_revisions": {},
         },
@@ -416,6 +417,34 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                 after = await client.state()
                 assert [arm.last_command for arm in before.arms] == [
                     arm.last_command for arm in after.arms
+                ]
+                assert await client.inspect_run(request_id) == recovered
+                remaining = Job(
+                    steps=[JobStep(arms={"left": JobGripper(gripper_opening=0.2)})]
+                )
+                with pytest.raises(HttpError, match="Observe every arm") as stale:
+                    await client.continue_job_execution(
+                        request_id,
+                        remaining,
+                        purpose="Continue after observing the scene",
+                    )
+                assert stale.value.status == 409
+                left = next(arm for arm in after.arms if arm.arm == "left")
+                continued = await client.continue_job_execution(
+                    request_id,
+                    remaining.model_copy(
+                        update={"expected_revisions": {"left": left.revision}}
+                    ),
+                    purpose="Continue after observing the scene",
+                )
+                finished = await continued.wait()
+                assert finished.id != request_id
+                assert finished.phase.state == "completed"
+                assert finished.continuation is not None
+                assert finished.continuation.prior_job_run_id == request_id
+                assert finished.continuation.next_step == 1
+                assert [[entry.arm for entry in step] for step in finished.steps] == [
+                    ["left"]
                 ]
 
     asyncio.run(check())

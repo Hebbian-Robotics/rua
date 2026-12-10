@@ -79,6 +79,7 @@ Keep the following invariants when changing the runtime or an SDK:
 - An active checkpoint from a previous server instance can contain incomplete
   controller evidence. Preserve its per-arm receipts and report uncertainty.
   A continuation creates a linked run and can only address unattempted steps.
+  Continuing an uncertain run requires current revisions for all remaining arms.
 
 With the server binary and SDK built, run the two-arm restart test:
 

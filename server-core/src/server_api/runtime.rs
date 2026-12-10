@@ -906,15 +906,14 @@ pub(super) fn run_compiled_job(
         trace_context,
     } = start;
     let id = operation_id.canonical_string();
-    let first_step = if let Some(continuation) = &continuation {
+    let (first_step, uncertain_prior) = if let Some(continuation) = &continuation {
         let prior = executions
             .lookup(&continuation.prior_job_run_id)
             .or(prior_run)
             .ok_or(ExecutionRefusal::PriorUnknown)?;
-        check_continuation(&prior, &artifact.compilation.source, continuation.next_step)?;
-        continuation.next_step
+        continuation_start(&prior, &artifact.compilation.source, continuation)?
     } else {
-        0
+        (0, false)
     };
     let mut execution = JobExecution {
         first_step,
@@ -932,6 +931,13 @@ pub(super) fn run_compiled_job(
     } else {
         compiled.arms.clone()
     };
+    if uncertain_prior
+        && arms
+            .iter()
+            .any(|arm| !execution.expected_revisions.contains_key(arm))
+    {
+        return Err(ExecutionRefusal::FreshRevisionsRequired);
+    }
     validate_job_arms(links, &arms, &mut execution.expected_revisions)?;
     let record = JobRun {
         id,
@@ -1036,6 +1042,28 @@ fn spawn_job(
         first_admission,
         initialized,
     }
+}
+
+fn continuation_start(
+    prior: &JobRun,
+    revised: &Job,
+    continuation: &hebbian_contracts::JobContinuation,
+) -> Result<(usize, bool), ExecutionRefusal> {
+    check_continuation(prior, revised, continuation.next_step)?;
+    let uncertain = matches!(
+        prior.phase,
+        JobRunPhase::Stopped {
+            failure: ExecutionFailure::AdmissionUnknown { .. }
+                | ExecutionFailure::Authority { .. }
+                | ExecutionFailure::Runtime { .. },
+        }
+    ) || prior.steps.iter().flatten().any(|arm| {
+        matches!(
+            arm.record.phase,
+            hebbian_contracts::CommandPhase::OutcomeUnknown { .. }
+        )
+    });
+    Ok((continuation.next_step, uncertain))
 }
 
 fn check_continuation(

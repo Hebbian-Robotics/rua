@@ -284,9 +284,10 @@ list of cameras to capture. Pass required cameras when starting a compiled job
 or continuing a run that depends on those cameras. The HTTP route is `POST /jobs/continue`.
 
 The server starts at the first unattempted step. A step with recorded
-command outcomes or uncertain admission counts as attempted. Inspect the
-server state before expressing any recovery as new steps. At least one
-replacement step is required. The returned execution reports step numbers
+command outcomes or uncertain admission counts as attempted. For an uncertain
+outcome, supply observed revisions for every arm in the replacement steps. The
+server checks those revisions against live state. At least one replacement
+step is required. The returned execution reports step numbers
 relative to the original job and contains only its own command records.
 
 To choose a later starting step explicitly, compile the revised full action
