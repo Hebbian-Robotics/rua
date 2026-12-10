@@ -1,28 +1,21 @@
 # Control model
 
-The server manages robot state and accepts commands through its API. A client
-acquires a control lease before sending motion commands. Other clients can
-continue reading state and camera snapshots.
+The server manages robot state and runs accepted motion jobs through
+completion, cancellation, or a safety stop. Cloud and self-hosted servers
+use the same job API. Clients can read state and camera snapshots during a run.
 
 See [control invariants and failure responses](control-invariants.md) for the
 Rust admission guarantees and the controller's handling of invalid inputs.
 
-In Python, use `server.holding_lease(...)` and send motion through the returned
-lease. Power, stop and state access are available through `server.arm(...)`.
-Commands return outcomes; check them before proceeding to another action.
+## Job ownership
 
-## Control leases
+The server reserves each arm named by an active job and releases it when the
+run ends. A disconnect leaves accepted work running. Keep the job ID to read
+its outcome or explicitly cancel it after reconnecting. When required cameras
+are declared on submission, the server monitors them throughout the run.
 
-A control lease expires if the holding client stops renewing it. The server
-stops the arms and releases the expired lease after they confirm the stop.
-If the stop cannot be confirmed, control stays fenced for explicit recovery.
-Changing the holder of an active lease requires an explicit handoff. Revoking
-a lease stops the current holder’s work and leaves control available once the
-server confirms the arms have stopped.
-
-After losing a lease, inspect the command outcome and reacquire control before
-sending motion. If the connection drops before the server confirms
-cancellation, check the command and arm state when the connection returns.
+In Python, use `server.arm(...)` for state, immediate controls and one-step
+motion jobs. Check the resulting outcome before continuing.
 
 The server enforces configured joint limits and protective stops. These checks
 require per-arm calibration and do not establish physical workspace clearance.
@@ -109,10 +102,12 @@ The model view reports `destination_joints_degrees` and
 Model-facing `goal_status` indicates whether the move reached its goal or was
 limited or interrupted.
 
-Execution depends on the lease and current interlocks. If a disconnected client
-stops renewing the lease, expiry stops the arms. Lease handoff, revocation and
-interlocks can also stop execution. An expected arm revision fences a request
-based on observations from before an interruption.
+On acceptance the server reserves the job's arms until the run ends.
+A competing job or direct motion command receives a busy refusal on those arms.
+The client can close its connection and return later to inspect the run by ID.
+Use job cancellation or an arm stop to interrupt execution. Controller
+disconnects and safety interlocks still fence motion. An expected arm revision
+fences a request based on observations from before an interruption.
 
 ### Optional move timing
 
@@ -204,7 +199,7 @@ See [geometry guards](control-invariants.md#geometry-guards) for the scope and t
 ## Compile before running
 
 Normal job submissions compile automatically. To inspect a
-job before acquiring control, call `server.compile_job(source)`.
+job before reserving the arms, call `server.compile_job(source)`.
 Compilation checks structure and configured capabilities for up to 1,024
 ordered steps, including whether each synchronized step uses arms on one
 controller. The runtime prepares each step from measured state.
@@ -221,13 +216,12 @@ source = Job(steps=[JobStep(arms={"arm": JobGripper(gripper_opening=0.8)})])
 outcome = await server.compile_job(source)
 if isinstance(outcome, JobCompiled):
     print(outcome.artifact.compiled)
-    async with server.holding_lease("inspected job") as lease:
-        execution = await lease.start_compiled_job_execution(
-            outcome.artifact.compilation_id,
-            purpose="Set the gripper opening for pickup.",
-        )
-        result = await execution.wait()
-        print(result.phase)
+    execution = await server.start_compiled_job_execution(
+        outcome.artifact.compilation_id,
+        purpose="Set the gripper opening for pickup.",
+    )
+    result = await execution.wait()
+    print(result.phase)
 else:
     print(outcome.diagnostics)
 ```
@@ -237,8 +231,7 @@ server instance that accepted the job.
 
 Enable the arm with `server.arm("arm").enable()` and check its outcome
 before running. Compilation can succeed
-while an arm is disabled; execution still requires enablement, a current lease
-and live admission checks. `inspect_compiled_job(compilation_id)` retrieves a retained
+while an arm is disabled. Execution requires enablement and live admission checks. `inspect_compiled_job(compilation_id)` retrieves a retained
 artifact; an unknown or expired artifact returns HTTP 404. The server retains
 up to 128 compilations in memory, preserving those used by active executions.
 Compilation IDs are scoped to the running server.
@@ -281,8 +274,8 @@ result has a new compilation ID and still requires explicit execution.
 
 ### Continue a finished execution
 
-Use `lease.continue_job_execution(prior_job_run_id, remaining, purpose="Finish the placement")` in
-Python or `lease.continueJobExecution(priorJobRunId, remaining, "Finish the placement")` in
+Use `server.continue_job_execution(prior_job_run_id, remaining, purpose="Finish the placement")` in
+Python or `connection.continueJobExecution(priorJobRunId, remaining, "Finish the placement")` in
 TypeScript. Pass a job request with the replacement steps and
 any fresh revision fences. The server supplies the earlier steps from the
 retained execution and validates and prepares the new steps through the
@@ -298,7 +291,7 @@ relative to the original job and contains only its own command records.
 To choose a later starting step explicitly, compile the revised full action
 job and pass an
 explicit `JobContinuation(prior_job_run_id=execution.id, next_step=N)` to
-`lease.start_compiled_job_execution(..., purpose="Finish the placement", continuation=...)`. `next_step` is zero-based,
+`server.start_compiled_job_execution(..., purpose="Finish the placement", continuation=...)`. `next_step` is zero-based,
 and the preceding source prefix must match the prior execution. The runtime rejects
 starts that repeat an attempted step, including a partially executed coordinated
 step. Inspect those partial outcomes and express any deliberate recovery as new

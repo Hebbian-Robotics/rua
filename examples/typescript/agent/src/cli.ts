@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
-import { DEFAULT_RUA_URL, type OnInterruption } from "hebbian-rua";
+import { DEFAULT_RUA_URL } from "hebbian-rua";
 import { type LoopConfig, requirePositiveModelTurnLimit } from "./loop.js";
 import { cameraNames } from "./observation.js";
 import {
@@ -63,14 +63,6 @@ function createCommand(): Command {
         .choices(INFERENCE_MODES)
         .default(DEFAULT_INFERENCE_MODE),
     )
-    .addOption(
-      new Option(
-        "--on-interruption <action>",
-        "What to do when the arm needs recovery.",
-      )
-        .choices(["wait_for_approval", "return_lease"])
-        .default("wait_for_approval"),
-    )
     .option("--record", "Record this run.");
 }
 
@@ -84,7 +76,6 @@ interface CommandOptions {
   maxTurns?: number;
   reasoningEffort: ReasoningEffort;
   inferenceMode: InferenceMode;
-  onInterruption: OnInterruption;
   record?: boolean;
 }
 
@@ -146,7 +137,6 @@ export function parseCommandLine(
       ...(maxModelTurns === undefined ? {} : { maxModelTurns }),
       reasoningEffort,
       inferenceMode,
-      onInterruption: values.onInterruption,
       record: values.record ?? false,
     },
   };

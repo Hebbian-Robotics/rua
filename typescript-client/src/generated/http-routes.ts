@@ -11,18 +11,6 @@ import * as schemas from "./api-schemas.js";
 /** Effect-native server routes; the caller supplies the HTTP client service. */
 export function createServerEffectApi(serverUrl: string | URL) {
   return {
-    /** Stop one arm while holding the lease. */
-    stopLeasedArmHttp(
-      arm: string,
-      body: z.input<typeof schemas.leaseTokenSchema>,
-    ) {
-      return serverVoidEffect(
-        () =>
-          serverRouteUrl(serverUrl, `/arms/${encodeURIComponent(arm)}/stop`),
-        "POST",
-        body,
-      );
-    },
     /** The cameras the media service knows. */
     listCameras() {
       return serverParsedJsonEffect(
@@ -44,17 +32,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
     ) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/commands`),
-        "POST",
-        (payload) => schemas.commandAnswerSchema.parse(payload),
-        body,
-      );
-    },
-    /** Submit a coordinated arm command. */
-    submitGroupCommandHttp(
-      body: z.input<typeof schemas.groupCommandSubmissionRequestSchema>,
-    ) {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/group_commands`),
         "POST",
         (payload) => schemas.commandAnswerSchema.parse(payload),
         body,
@@ -189,7 +166,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.jobRunSchema.nullable().parse(payload),
       );
     },
-    /** Start a job under a lease. */
+    /** Start a job with a server-owned arm reservation. */
     startJobHttp(body: z.input<typeof schemas.startJobRequestSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/jobs`),
@@ -245,49 +222,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
-    /** Acquire or take the server lease. */
-    acquireLeaseHttp(body: z.input<typeof schemas.leaseAcquireRequestSchema>) {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/leases`),
-        "POST",
-        (payload) => schemas.leaseGrantSchema.parse(payload),
-        body,
-      );
-    },
-    /** Report a required camera's availability. */
-    reportLeaseCameraHttp(
-      body: z.input<typeof schemas.leaseCameraReportSchema>,
-    ) {
-      return serverVoidEffect(
-        () => serverRouteUrl(serverUrl, `/leases/camera`),
-        "POST",
-        body,
-      );
-    },
-    /** Release a current server lease. */
-    releaseLeaseHttp(body: z.input<typeof schemas.leaseTokenSchema>) {
-      return serverVoidEffect(
-        () => serverRouteUrl(serverUrl, `/leases/release`),
-        "POST",
-        body,
-      );
-    },
-    /** Renew a current server lease. */
-    renewLeaseHttp(body: z.input<typeof schemas.leaseTokenSchema>) {
-      return serverVoidEffect(
-        () => serverRouteUrl(serverUrl, `/leases/renew`),
-        "POST",
-        body,
-      );
-    },
-    /** Stop the current lease holder and revoke the server lease. */
-    revokeLeaseHttp(body: z.input<typeof schemas.leaseRevokeRequestSchema>) {
-      return serverVoidEffect(
-        () => serverRouteUrl(serverUrl, `/leases/revoke`),
-        "POST",
-        body,
-      );
-    },
     /** Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway. */
     cameraPublishToken(
       body: z.input<typeof schemas.cameraPublishRequestSchema>,
@@ -328,21 +262,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.operationStatusSchema.parse(payload),
       );
     },
-    /** Cancel an operation while holding its lease. */
-    cancelOperationHttp(
-      id: string,
-      body: z.input<typeof schemas.commandCancellationRequestSchema>,
-    ) {
-      return serverVoidEffect(
-        () =>
-          serverRouteUrl(
-            serverUrl,
-            `/operations/${encodeURIComponent(id)}/cancel`,
-          ),
-        "POST",
-        body,
-      );
-    },
     /** Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting. */
     waitOperationHttp(
       id: string,
@@ -357,38 +276,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
         "POST",
         (payload) =>
           schemas.operationCompletionSchema.nullable().parse(payload),
-        body,
-      );
-    },
-    /** Release a live job stream and hold at the braked position. */
-    finishStreamHttp(
-      id: string,
-      body: z.input<typeof schemas.finishStreamRequestSchema>,
-    ) {
-      return serverParsedJsonEffect(
-        () =>
-          serverRouteUrl(
-            serverUrl,
-            `/operations/${encodeURIComponent(id)}/finish-stream`,
-          ),
-        "POST",
-        (payload) => schemas.commandAnswerSchema.parse(payload),
-        body,
-      );
-    },
-    /** Update a live stream using its operation identifier and a newer goal sequence. */
-    updateStreamGoalHttp(
-      id: string,
-      body: z.input<typeof schemas.streamGoalUpdateRequestSchema>,
-    ) {
-      return serverParsedJsonEffect(
-        () =>
-          serverRouteUrl(
-            serverUrl,
-            `/operations/${encodeURIComponent(id)}/goal`,
-          ),
-        "POST",
-        (payload) => schemas.commandAnswerSchema.parse(payload),
         body,
       );
     },
@@ -430,14 +317,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/recording/stop`),
         "POST",
-      );
-    },
-    /** Stop recording only while the token still holds the lease. */
-    stopRecordingForLease(body: z.input<typeof schemas.leaseTokenSchema>) {
-      return serverVoidEffect(
-        () => serverRouteUrl(serverUrl, `/recording/stop-for-lease`),
-        "POST",
-        body,
       );
     },
     /** Describe configured arms, supported motions, grippers, and cameras. */

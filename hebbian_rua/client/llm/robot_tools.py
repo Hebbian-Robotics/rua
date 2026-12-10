@@ -15,6 +15,7 @@ from hebbian_rua.client.contract.server_api import (
     ObservationAnswer2,
     ObservationAnswer3,
     ObservationRequest,
+    ObservationWait,
     RobotState,
 )
 from hebbian_rua.client.llm.response_format import (
@@ -42,7 +43,6 @@ from hebbian_rua.client.llm.types import (
 )
 from hebbian_rua.client.rua_client import (
     CameraJpeg,
-    Lease,
     RuaClient,
     _command_options,
 )
@@ -86,7 +86,6 @@ class RobotTools:
     def __init__(
         self,
         server: RuaClient,
-        lease: Lease,
         arm: str,
         cameras: Sequence[str] = (),
         *,
@@ -99,7 +98,6 @@ class RobotTools:
             raise ValueError(f"Camera names repeat: {names}")
         self._output_formatter: OutputFormatter = default_formatter
         self.server = server
-        self.lease = lease
         self.arm = arm
         self.cameras = list(cameras)
         self.optional_cameras = list(optional_cameras)
@@ -113,11 +111,11 @@ class RobotTools:
         )
         self._catalog = create_robot_tool_catalog(self.configuration)
         self._native = _native.NativeTools(
-            lease._guard, arm, self.cameras, self.optional_cameras
+            server._native, arm, self.cameras, self.optional_cameras
         ).configured(native_configuration(self.configuration))
 
     def map_tools(self, transform: ToolTransformation) -> Self:
-        """Return a capability view sharing this connection, lease and output formatter."""
+        """Return a capability view sharing this connection and output formatter."""
         capabilities = tuple(
             transform(capabilities_from_configuration(self.configuration))
         )
@@ -133,7 +131,7 @@ class RobotTools:
         """Return a view using this formatter on full data; share the connection.
 
         The formatter replaces the previous formatter. It does not alter
-        execution, leases or fault/interruption flags. Close the shared server
+        execution or fault/interruption flags. Close the shared server
         only when all views are finished with it.
         """
         mapped = copy(self)
@@ -194,8 +192,14 @@ class RobotTools:
         answer = (
             await self.server.capture_observation(selection)
             if wait_milliseconds is None
-            else await self.lease.wait_for_observation(
-                selection, self.arm, wait_milliseconds
+            else await self.server.capture_observation(
+                selection.model_copy(
+                    update={
+                        "wait": ObservationWait(
+                            arm=self.arm, timeout_milliseconds=wait_milliseconds
+                        )
+                    }
+                )
             )
         )
         capture = answer.root

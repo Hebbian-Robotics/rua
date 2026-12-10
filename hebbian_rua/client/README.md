@@ -23,10 +23,8 @@ no server token.
 
 The Python package contains a PyO3 extension for CPython 3.12 and later.
 Published wheels include the Rust client. Source installs build it with maturin.
-A lease context awaits release on exit. The lease object exposes its status and
-operations. Use `Lease.send` and `Lease.cancel_operation` when you need a
-caller-assigned operation ID. Use `RuaClient.wait_for_command` with a
-returned command ID to observe its outcome. Use `execution = await lease.start_job_execution(source, purpose="Move to the inspection pose")`
+Motion helpers on `RuaClient.arm` submit one-step jobs and wait for their
+outcomes. Use `execution = await server.start_job_execution(source, purpose="Move to the inspection pose")`
 to obtain a handle bound to the accepting server. Use `await execution.wait()` for
 completion or `await execution.cancel()` to stop the job. A server restart
 invalidates the handle and its follow-up requests return HTTP 409.

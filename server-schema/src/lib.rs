@@ -1,14 +1,12 @@
 use hebbian_contracts::{
     ArmDescriptor, CameraListing, CameraPublishRequest, ClientMessage, CommandAnswer,
-    CommandCancellationRequest, CommandRecord, CommandSubmissionRequest, CompilationOutcome,
-    CompiledJob, ControllerDescriptor, ControllerPairingCode, ControllerStatus,
-    GroupCommandSubmissionRequest, Job, JobCameraHistory, JobRun, LeaseAcquireRequest,
-    LeaseCameraReport, LeaseGrant, LeaseRefusal, LeaseRevokeRequest, LeaseToken, LiveRun,
+    CommandRecord, CommandSubmissionRequest, CompilationOutcome, CompiledJob, ControllerDescriptor,
+    ControllerPairingCode, ControllerStatus, Job, JobCameraHistory, JobRun, LiveRun,
     MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
     PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
     ReconnectRequest, RecordingStatus, Recordings, RobotState, RoomAccess, RunCompiledJobRequest,
     RunEvent, RunSpansRequest, ServerInstance, ServerMessage, SimPlantContract, StartJobRequest,
-    StreamGoalUpdateRequest, TraceFile,
+    TraceFile,
 };
 use schemars::generate::SchemaSettings;
 use schemars::transform::RemoveRefSiblings;
@@ -46,7 +44,6 @@ struct Route {
     summary: &'static str,
     request: Option<SchemaOf>,
     reply: Reply,
-    lease_refusals: bool,
     sdk: bool,
 }
 
@@ -66,74 +63,14 @@ const fn route(
         summary,
         request,
         reply,
-        lease_refusals: false,
         sdk,
     }
-}
-
-const fn with_lease_refusals(mut route: Route) -> Route {
-    route.lease_refusals = true;
-    route
 }
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
 fn routes() -> Vec<Route> {
     vec![
-        route(
-            "stop_leased_arm_http",
-            "post",
-            "/arms/{arm}/stop",
-            "Stop one arm while holding the lease.",
-            Some(schema_of::<LeaseToken>),
-            Reply::NoContent,
-            true,
-        ),
-        route(
-            "report_lease_camera_http",
-            "post",
-            "/leases/camera",
-            "Report a required camera's availability.",
-            Some(schema_of::<LeaseCameraReport>),
-            Reply::NoContent,
-            true,
-        ),
-        route(
-            "release_lease_http",
-            "post",
-            "/leases/release",
-            "Release a current server lease.",
-            Some(schema_of::<LeaseToken>),
-            Reply::NoContent,
-            true,
-        ),
-        route(
-            "renew_lease_http",
-            "post",
-            "/leases/renew",
-            "Renew a current server lease.",
-            Some(schema_of::<LeaseToken>),
-            Reply::NoContent,
-            true,
-        ),
-        with_lease_refusals(route(
-            "acquire_lease_http",
-            "post",
-            "/leases",
-            "Acquire or take the server lease.",
-            Some(schema_of::<LeaseAcquireRequest>),
-            Reply::Json(schema_of::<LeaseGrant>),
-            true,
-        )),
-        with_lease_refusals(route(
-            "revoke_lease_http",
-            "post",
-            "/leases/revoke",
-            "Stop the current lease holder and revoke the server lease.",
-            Some(schema_of::<LeaseRevokeRequest>),
-            Reply::NoContent,
-            true,
-        )),
         route(
             "preview_poses",
             "post",
@@ -282,7 +219,7 @@ fn routes() -> Vec<Route> {
             "start_job_http",
             "post",
             "/jobs",
-            "Start a job under a lease.",
+            "Start a job with a server-owned arm reservation.",
             Some(schema_of::<StartJobRequest>),
             Reply::Json(schema_of::<String>),
             true,
@@ -414,30 +351,12 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
-            "submit_group_command_http",
-            "post",
-            "/group_commands",
-            "Submit a coordinated arm command.",
-            Some(schema_of::<GroupCommandSubmissionRequest>),
-            Reply::Json(schema_of::<CommandAnswer>),
-            true,
-        ),
-        route(
             "submit_command_http",
             "post",
             "/commands",
             "Submit an individual arm command.",
             Some(schema_of::<CommandSubmissionRequest>),
             Reply::Json(schema_of::<CommandAnswer>),
-            true,
-        ),
-        route(
-            "cancel_operation_http",
-            "post",
-            "/operations/{id}/cancel",
-            "Cancel an operation while holding its lease.",
-            Some(schema_of::<CommandCancellationRequest>),
-            Reply::NoContent,
             true,
         ),
         route(
@@ -465,24 +384,6 @@ fn routes() -> Vec<Route> {
             "Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting.",
             Some(schema_of::<ServerInstance>),
             Reply::Json(schema_of::<Option<OperationCompletion>>),
-            true,
-        ),
-        route(
-            "update_stream_goal_http",
-            "post",
-            "/operations/{id}/goal",
-            "Update a live stream using its operation identifier and a newer goal sequence.",
-            Some(schema_of::<StreamGoalUpdateRequest>),
-            Reply::Json(schema_of::<CommandAnswer>),
-            true,
-        ),
-        route(
-            "finish_stream_http",
-            "post",
-            "/operations/{id}/finish-stream",
-            "Release a live job stream and hold at the braked position.",
-            Some(schema_of::<hebbian_contracts::FinishStreamRequest>),
-            Reply::Json(schema_of::<CommandAnswer>),
             true,
         ),
         route(
@@ -639,15 +540,6 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
-            "stop_recording_for_lease",
-            "post",
-            "/recording/stop-for-lease",
-            "Stop recording only while the token still holds the lease.",
-            Some(schema_of::<LeaseToken>),
-            Reply::Json(schema_of::<()>),
-            true,
-        ),
-        route(
             "list_recordings",
             "get",
             "/recordings",
@@ -778,18 +670,6 @@ pub fn openapi_json(server_version: &str) -> String {
                 "required": ["detail"],
             }}},
         });
-        if route.lease_refusals {
-            let schema = schema_of::<LeaseRefusal>(&mut generator);
-            for (status, description) in [
-                ("409", "Lease refused"),
-                ("503", "Lease service unavailable"),
-            ] {
-                responses[status] = json!({
-                    "description": description,
-                    "content": { "application/json": { "schema": schema } },
-                });
-            }
-        }
         operation["responses"] = responses;
         if !route.path.starts_with("/v1/") && !route.path.starts_with("/controllers") {
             let mut scoped_operation = operation.clone();

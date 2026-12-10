@@ -12,8 +12,9 @@ whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware.
 The viewer and reference agent use the TypeScript SDK from this workspace.
 Each browser tab opens a session on the viewer backend. The backend connects
-to the server through the TypeScript SDK, streams state to the tab, and
-releases its manual lease when the session ends. The browser renders the robot
+to the server through the TypeScript SDK and streams state to the tab.
+Dragging previews a goal. Clicking **Move to goal** submits a one-step job
+that the server owns through completion, cancellation, or a safety stop. The browser renders the robot
 model, connects directly to LiveKit for live video, and decodes recordings
 served through the example backend. The server owns capture and storage.
 

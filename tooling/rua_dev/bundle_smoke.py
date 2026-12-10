@@ -84,17 +84,16 @@ async def check_compiler(server: RuaClient, joints: list[float]) -> None:
         raise RuntimeError(f"Installed compiler rejected its export: {imported}")
     if imported.artifact.compilation_id == exported.compilation_id:
         raise RuntimeError("Imported source reused a foreign compilation identity")
-    async with server.holding_lease("installed compiler check") as lease:
-        job_run_id = await lease.start_compiled_job(
-            imported.artifact.compilation_id, purpose="Verify job execution"
-        )
-        execution = await server.wait_for_job_run(job_run_id)
-        if not (
-            isinstance(execution.phase, JobRunStopped)
-            and isinstance(execution.phase.failure, PreparationFailure)
-            and execution.phase.failure.reason == RejectionReason.not_enabled
-        ):
-            raise RuntimeError("Compiled execution bypassed disabled-arm preparation")
+    handle = await server.start_compiled_job_execution(
+        imported.artifact.compilation_id, purpose="Verify job execution"
+    )
+    execution = await handle.wait()
+    if not (
+        isinstance(execution.phase, JobRunStopped)
+        and isinstance(execution.phase.failure, PreparationFailure)
+        and execution.phase.failure.reason == RejectionReason.not_enabled
+    ):
+        raise RuntimeError("Compiled execution bypassed disabled-arm preparation")
     print(
         "Installed SDK and native compiler agree on import, identity and live preparation"
     )

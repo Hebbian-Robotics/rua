@@ -5,8 +5,8 @@ use crate::action_step::PreparedArmAction;
 use crate::control_link::LinkHandle;
 use crate::lease::{ArmGate, GenerationTicket};
 use hebbian_contracts::{
-    ArmMode, ArmRecord, CommandOutcome, CommandRecord, CompiledArmCommand, ExecutionFailure, Job,
-    JobContinuation, JobRun, JobRunPhase, RejectionReason,
+    ArmMode, ArmRecord, CommandOutcome, CommandRecord, ExecutionFailure, Job, JobContinuation,
+    JobRun, JobRunPhase, RejectionReason,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Duration, Instant, sleep_until};
@@ -71,13 +71,13 @@ struct PreparationSource {
 }
 
 struct ExecutionAdmission {
+    camera_checks: Option<super::job_service::RunCameraChecks>,
     trace_context: Option<hebbian_contracts::TraceContext>,
     history: Option<JobHistory>,
     owner: super::admission::AdmissionOwner,
     links: BTreeMap<String, LinkHandle>,
-    token: String,
     gates: Vec<ArmGate>,
-    generation: Vec<GenerationTicket>,
+    reservation: Arc<[GenerationTicket]>,
 }
 
 // INVARIANT: Plan all commands before crossing the single atomic controller admission boundary.
@@ -87,34 +87,6 @@ async fn submit_step(
     cancellation: watch::Receiver<bool>,
 ) -> Result<Vec<ArmRecord>, ExecutionFailure> {
     let source_step = source.step;
-    if let Some((arm, operation)) =
-        source.artifact.compilation.compiled.steps[source_step].first_key_value()
-        && let CompiledArmCommand::JointStream {
-            joints,
-            gripper_opening,
-            max_joint_speed,
-        } = &operation.action
-    {
-        let link = &admission.links[arm];
-        let command = super::commands::joint_stream(
-            link,
-            arm,
-            joints.clone(),
-            *gripper_opening,
-            super::commands::StreamAdmission::Start {
-                max_joint_speed: *max_joint_speed,
-            },
-        )
-        .map_err(|error| ExecutionFailure::Preparation {
-            step: source_step,
-            arm: arm.clone(),
-            reason: error.reason,
-            detail: error.detail,
-            stop_required_waypoint_indices: None,
-        })?;
-        let arm = arm.clone();
-        return admit_stream_step(admission, source_step, arm, command, cancellation).await;
-    }
     let (actions, source, preparation_seconds) = tokio::task::spawn_blocking({
         let admission = Arc::clone(&admission);
         move || {
@@ -163,58 +135,6 @@ async fn submit_step(
     result
 }
 
-async fn admit_stream_step(
-    admission: Arc<ExecutionAdmission>,
-    step: usize,
-    arm: String,
-    command: hebbian_contracts::Command,
-    cancellation: watch::Receiver<bool>,
-) -> Result<Vec<ArmRecord>, ExecutionFailure> {
-    let admission_failure = move |error: crate::arm::Rejection| ExecutionFailure::Admission {
-        step,
-        reason: error.reason,
-        detail: error.detail,
-    };
-    let owner = admission.owner.clone();
-    let reply_arm = arm.clone();
-    let reply = owner
-        .decide(move |state| {
-            let cancelled = cancellation.borrow();
-            if *cancelled {
-                return Err(ExecutionFailure::Cancellation {
-                    step,
-                    detail: "Job run cancelled".into(),
-                });
-            }
-            admission.links[&arm]
-                .submit_command_async(
-                    command,
-                    crate::control_link::SubmissionAuthority {
-                        claim: crate::lease::MotionClaim::Token(&admission.token),
-                        generation: &admission.generation,
-                        clock: state.clock,
-                    },
-                    admission.trace_context.clone(),
-                    admission.gates[0].expected_revision,
-                )
-                .map_err(admission_failure)
-        })
-        .await
-        .map_err(|_| admission_lost(step))??;
-    let record = reply
-        .await
-        .map_err(|_| ExecutionFailure::AdmissionUnknown {
-            step,
-            detail: "Controller stream admission reply was lost; the step may have acted".into(),
-        })?
-        .map_err(admission_failure)?;
-    let record = ArmRecord {
-        arm: reply_arm,
-        record,
-    };
-    Ok(vec![record])
-}
-
 async fn admit_prepared_step(
     admission: Arc<ExecutionAdmission>,
     source_step: usize,
@@ -248,12 +168,13 @@ async fn admit_prepared_step(
     let owner = admission.owner.clone();
     let reply = owner
         .decide(move |state| {
+            admission.require_cameras(source_step)?;
             first
                 .action_step_async(
                     actions,
                     crate::control_link::SubmissionAuthority {
-                        claim: crate::lease::MotionClaim::Token(&admission.token),
-                        generation: &admission.generation,
+                        claim: crate::lease::MotionClaim::Run(&admission.reservation),
+                        generation: &admission.reservation,
                         clock: state.clock,
                     },
                     &admission.gates,
@@ -313,10 +234,10 @@ async fn execute_job(
         let record = execution_updates.borrow();
         (record.id.clone(), record.arms.clone())
     };
-    let lease_link = &links[&arms[0]];
+    let authority_link = &links[&arms[0]];
     let mut wait = ExecutionWait {
         admission: &admission,
-        authority_changes: lease_link.authority_changes(),
+        authority_changes: authority_link.authority_changes(),
         cancellation,
         updates,
     };
@@ -375,7 +296,7 @@ async fn execute_job(
     .await;
     if let Err(failure) = result {
         stop_job_motion(&admission, &arms).await;
-        refresh_pending_records(&admission, &mut interrupted_records).await;
+        settle_interrupted_records(&admission, &mut interrupted_records).await;
         let _ = update_execution(&admission, progress, move || ExecutionUpdate::Stopped {
             failure,
             interrupted_records,
@@ -514,9 +435,14 @@ async fn update_execution(
         }
     }
     let progress = progress.clone();
+    let reservation = Arc::clone(&admission.reservation);
+    let link = admission.links[&snapshot.arms[0]].clone();
     admission
         .owner
         .decide(move |state| {
+            if !matches!(snapshot.phase, JobRunPhase::Running { .. }) {
+                link.release_run(&reservation);
+            }
             progress.update(|record| *record = snapshot.clone());
             state.publish_execution(snapshot);
         })
@@ -527,9 +453,9 @@ async fn update_execution(
 async fn stop_job_motion(admission: &ExecutionAdmission, arms: &[String]) {
     // INVARIANT: Keep these arms reserved while their stops settle.
     let mut settling_arms = tokio::task::JoinSet::new();
-    for (arm, generation) in arms.iter().zip(&admission.generation) {
+    for (arm, generation) in arms.iter().zip(admission.reservation.iter()) {
         let link = admission.links[arm].clone();
-        if let Some(reply) = link.stop_execution(&admission.token, generation) {
+        if let Some(reply) = link.stop_run(generation) {
             settling_arms.spawn(async move {
                 if matches!(reply.await, Ok(Ok(_))) {
                     link.wait_for_execution_stop().await;
@@ -538,6 +464,14 @@ async fn stop_job_motion(admission: &ExecutionAdmission, arms: &[String]) {
         }
     }
     settling_arms.join_all().await;
+}
+
+impl ExecutionAdmission {
+    fn require_cameras(&self, step: usize) -> Result<(), ExecutionFailure> {
+        self.camera_checks
+            .as_ref()
+            .map_or(Ok(()), |checks| checks.require(step))
+    }
 }
 
 fn check_execution_cancellation(
@@ -584,7 +518,8 @@ impl ExecutionWait<'_> {
         }
     }
     fn check_cancellation(&self, source_step: usize) -> Result<(), ExecutionFailure> {
-        check_execution_cancellation(&self.cancellation, source_step)
+        check_execution_cancellation(&self.cancellation, source_step)?;
+        self.admission.require_cameras(source_step)
     }
 
     async fn for_change(&mut self, source_step: usize) -> Result<(), ExecutionFailure> {
@@ -606,6 +541,7 @@ impl ExecutionWait<'_> {
     ) -> Result<(), ExecutionFailure> {
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
+            self.admission.require_cameras(source_step)?;
             let authority = execution_authority(self.admission, &self.cancellation);
             let settled = arms
                 .iter()
@@ -628,6 +564,9 @@ impl ExecutionWait<'_> {
     ) -> Result<Vec<ArmRecord>, (ExecutionFailure, Vec<ArmRecord>)> {
         loop {
             refresh_pending_records(self.admission, &mut records).await;
+            if let Err(failure) = self.admission.require_cameras(source_step) {
+                return Err((failure, records));
+            }
             let authority = execution_authority(self.admission, &self.cancellation);
             match step_status(source_step, authority, &records) {
                 Ok(WaitDecision::Ready) => return Ok(records),
@@ -655,6 +594,30 @@ async fn refresh_pending_records(admission: &ExecutionAdmission, records: &mut [
     }
 }
 
+async fn settle_interrupted_records(admission: &ExecutionAdmission, records: &mut [ArmRecord]) {
+    // WHY: An immediate stop fences the run before the controller acknowledges it.
+    let mut pending = tokio::task::JoinSet::new();
+    for (index, record) in records
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.record.is_pending())
+    {
+        let link = admission.links[&record.arm].clone();
+        let command_id = record.record.command_id.clone();
+        pending.spawn(async move {
+            let outcome =
+                tokio::time::timeout(Duration::from_secs(2), link.await_completion(command_id))
+                    .await;
+            (index, outcome.ok().flatten())
+        });
+    }
+    while let Some(result) = pending.join_next().await {
+        if let Ok((index, Some(record))) = result {
+            records[index].record = record;
+        }
+    }
+}
+
 fn execution_authority(
     admission: &ExecutionAdmission,
     cancellation: &watch::Receiver<bool>,
@@ -665,7 +628,7 @@ fn execution_authority(
         .links
         .values()
         .next()
-        .is_some_and(|link| link.execution_authorized(&admission.token, &admission.gates))
+        .is_some_and(|link| link.run_authorized(&admission.reservation, &admission.gates))
     {
         ExecutionAuthority::Current
     } else {
@@ -687,7 +650,7 @@ impl ExecutionAuthority {
             Self::Cancelled => Err(cancelled_execution(step)),
             Self::Lost => Err(ExecutionFailure::Authority {
                 step,
-                detail: "The lease or an arm's interlock revision changed during execution".into(),
+                detail: "A stop, controller interruption, or safety interlock changed an arm's execution authority".into(),
             }),
         }
     }
@@ -811,8 +774,8 @@ fn finish_step(
 }
 
 pub(super) struct JobStart {
+    pub camera_checks: super::job_service::RunCameraChecks,
     pub operation_id: super::submissions::OperationId,
-    pub token: String,
     pub cancellation: watch::Sender<bool>,
     pub artifact: Arc<RetainedJobArtifact>,
     pub expected_revisions: BTreeMap<String, u64>,
@@ -835,7 +798,7 @@ pub(super) fn run_compiled_job(
 ) -> Result<StartedJob, ExecutionRefusal> {
     let JobStart {
         operation_id,
-        token,
+        camera_checks,
         cancellation,
         artifact,
         expected_revisions,
@@ -870,22 +833,7 @@ pub(super) fn run_compiled_job(
     } else {
         compiled.arms.clone()
     };
-    for arm in &arms {
-        let link = links
-            .get(arm)
-            .ok_or_else(|| ExecutionRefusal::UnknownArm(arm.clone()))?;
-        let (interlocks, revision) = link.interlocks();
-        if let Some(interlock) = interlocks.first() {
-            return Err(ExecutionRefusal::Interlocked(interlock.clone()));
-        }
-        execution
-            .expected_revisions
-            .entry(arm.clone())
-            .or_insert(revision);
-    }
-    execution
-        .expected_revisions
-        .retain(|arm, _| arms.contains(arm));
+    validate_job_arms(links, &arms, &mut execution.expected_revisions)?;
     let record = JobRun {
         id,
         compilation_id: execution.artifact.compilation.compilation_id.clone(),
@@ -896,10 +844,14 @@ pub(super) fn run_compiled_job(
         steps: vec![],
     };
     let cancellation_receiver = cancellation.subscribe();
-    let active = ActiveExecution::new(record, token.clone(), cancellation);
+    let active = ActiveExecution::new(record);
     let progress = active.progress();
-    let generation = links[&arms[0]]
-        .with_lease(&token, || {
+    let arm_generations = arms
+        .iter()
+        .map(|arm| links[arm].submission_generation())
+        .collect::<Vec<_>>();
+    let reservation = links[&arms[0]]
+        .reserve_run(&arm_generations, || {
             executions.install(active)?;
             Ok::<_, ExecutionRefusal>(
                 arms.iter()
@@ -907,19 +859,19 @@ pub(super) fn run_compiled_job(
                     .collect(),
             )
         })
-        .ok_or(ExecutionRefusal::LeaseLost)??;
+        .map_err(|failure| ExecutionRefusal::Admission(failure.detail))??;
     let admission = Arc::new(ExecutionAdmission {
+        camera_checks: Some(camera_checks),
         history,
         trace_context,
         owner,
         links: links.clone(),
-        token,
         gates: execution
             .expected_revisions
             .iter()
             .map(|(arm, revision)| links[arm].gate(Some(*revision)))
             .collect(),
-        generation,
+        reservation,
     });
     Ok(spawn_job(
         admission,
@@ -930,6 +882,28 @@ pub(super) fn run_compiled_job(
     ))
 }
 
+fn validate_job_arms(
+    links: &BTreeMap<String, LinkHandle>,
+    arms: &[String],
+    expected_revisions: &mut BTreeMap<String, u64>,
+) -> Result<(), ExecutionRefusal> {
+    for arm in arms {
+        let link = links
+            .get(arm)
+            .ok_or_else(|| ExecutionRefusal::UnknownArm(arm.clone()))?;
+        if link.current_mode() == Some(ArmMode::Moving) {
+            return Err(ExecutionRefusal::ArmBusy);
+        }
+        let (interlocks, revision) = link.interlocks();
+        if let Some(interlock) = interlocks.first() {
+            return Err(ExecutionRefusal::Interlocked(interlock.clone()));
+        }
+        expected_revisions.entry(arm.clone()).or_insert(revision);
+    }
+    expected_revisions.retain(|arm, _| arms.contains(arm));
+    Ok(())
+}
+
 fn spawn_job(
     admission: Arc<ExecutionAdmission>,
     execution: JobExecution,
@@ -937,11 +911,7 @@ fn spawn_job(
     cancellation: watch::Receiver<bool>,
     await_first_admission: bool,
 ) -> StartedJob {
-    let (first_admission_sender, first_admission) = if await_first_admission
-        || execution.artifact.compilation.compiled.steps[execution.first_step]
-            .values()
-            .any(|operation| matches!(operation.action, CompiledArmCommand::JointStream { .. }))
-    {
+    let (first_admission_sender, first_admission) = if await_first_admission {
         let (sender, receiver) = oneshot::channel();
         (Some(sender), Some(receiver))
     } else {
@@ -1027,29 +997,24 @@ fn first_unattempted_step(prior: &JobRun) -> Result<usize, ExecutionRefusal> {
 mod tests {
     use super::*;
 
-    fn test_execution(record: JobRun, owner: String) -> (ActiveExecution, watch::Receiver<bool>) {
-        let (cancellation, receiver) = watch::channel(false);
-        (ActiveExecution::new(record, owner, cancellation), receiver)
-    }
-
     use crate::action_step::PreparedGripper;
     use hebbian_contracts::{
         CommandCompletion, CommandPhase, CommandPose, KnownCommandOutcome, RecordedCommand,
     };
 
+    fn reserve_test_arm(handle: &LinkHandle) -> Arc<[GenerationTicket]> {
+        let generations = [handle.submission_generation()];
+        handle
+            .reserve_run(&generations, || {
+                Ok::<_, ()>(Arc::from([handle.fence_prior_submissions()]))
+            })
+            .unwrap()
+            .unwrap()
+    }
+
     fn admission_for_one_arm(handle: &LinkHandle) -> Arc<ExecutionAdmission> {
-        let grant = handle
-            .acquire_lease(
-                hebbian_contracts::LeaseRequest {
-                    holder: hebbian_contracts::LeaseHolder::Agent,
-                    label: "job".into(),
-                    required_cameras: vec![],
-                    on_interruption: hebbian_contracts::OnInterruption::WaitForApproval,
-                },
-                crate::lease::AcquireMode::WaitOrFail,
-            )
-            .unwrap();
         Arc::new(ExecutionAdmission {
+            camera_checks: None,
             history: None,
             trace_context: None,
             owner: super::super::admission::AdmissionOwner::start(
@@ -1057,14 +1022,13 @@ mod tests {
                 Arc::new(super::super::events::EventJournal::default()),
             ),
             links: BTreeMap::from([("arm".into(), handle.clone())]),
-            token: grant.lease_token,
             gates: vec![handle.gate(Some(0))],
-            generation: vec![handle.submission_generation()],
+            reservation: reserve_test_arm(handle),
         })
     }
 
     #[tokio::test]
-    async fn losing_the_lease_wakes_a_step_waiting_for_holding() {
+    async fn losing_the_controller_wakes_a_step_waiting_for_holding() {
         let config = crate::config::ControllerConfig::parse(include_str!(
             "../../tests/support/two_joint_config.json"
         ))
@@ -1073,19 +1037,9 @@ mod tests {
         let (link, _endpoint) =
             crate::control_link::Link::new(&config, Arc::clone(&lease)).unwrap();
         let handle = link.handle();
-        let grant = handle
-            .acquire_lease(
-                hebbian_contracts::LeaseRequest {
-                    holder: hebbian_contracts::LeaseHolder::Agent,
-                    label: "job".into(),
-                    required_cameras: vec![],
-                    on_interruption: hebbian_contracts::OnInterruption::WaitForApproval,
-                },
-                crate::lease::AcquireMode::WaitOrFail,
-            )
-            .unwrap();
         let arms = vec!["arm".into()];
         let admission = ExecutionAdmission {
+            camera_checks: None,
             history: None,
             trace_context: None,
             owner: super::super::admission::AdmissionOwner::start(
@@ -1093,9 +1047,8 @@ mod tests {
                 Arc::new(super::super::events::EventJournal::default()),
             ),
             links: BTreeMap::from([("arm".into(), handle.clone())]),
-            token: grant.lease_token,
             gates: vec![handle.gate(Some(0))],
-            generation: vec![],
+            reservation: reserve_test_arm(&handle),
         };
         let (cancel_sender, cancellation) = watch::channel(false);
         let (notification_sender, updates) = watch::channel(());
@@ -1113,7 +1066,7 @@ mod tests {
             () = async {} => {},
         }
 
-        assert!(lease.revoke());
+        lease.controller_lost();
 
         assert!(matches!(
             tokio::time::timeout(Duration::from_millis(500), holding).await,
@@ -1124,7 +1077,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_prepared_step_is_refused_if_its_lease_ended_before_handoff() {
+    async fn a_prepared_step_is_refused_if_stopped_before_handoff() {
         let config = crate::config::ControllerConfig::parse(include_str!(
             "../../tests/support/two_joint_config.json"
         ))
@@ -1141,15 +1094,7 @@ mod tests {
                 joint_speed: None,
             },
         )];
-        let token = admission.token.clone();
-        admission
-            .owner
-            .decide(move |state| {
-                handle.release_lease_with(&token, || state.executions.cancel_owner(&token))
-            })
-            .await
-            .unwrap();
-
+        handle.fence_prior_submissions();
         let (_cancel, cancellation) = watch::channel(false);
         let result = admit_prepared_step(admission, 0, prepared, cancellation).await;
         assert!(
@@ -1157,7 +1102,7 @@ mod tests {
                 result,
                 Err(ExecutionFailure::Admission {
                     step: 0,
-                    reason: RejectionReason::LeaseHeldElsewhere,
+                    reason: RejectionReason::ArmBusy,
                     ..
                 })
             ),
@@ -1357,7 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_keeps_running_job_exclusive_and_cancels_by_id() {
+    fn registry_keeps_running_jobs_exclusive() {
         let mut registry = ExecutionRegistry::default();
         let record = || JobRun {
             continuation: None,
@@ -1368,19 +1313,15 @@ mod tests {
             phase: JobRunPhase::Running { step: 0 },
             steps: vec![],
         };
-        let (first, receiver) = test_execution(record(), "owner".into());
+        let first = ActiveExecution::new(record());
         let progress = first.progress();
         registry.install(first).unwrap();
-        let (second, _) = test_execution(record(), "owner".into());
+        let second = ActiveExecution::new(record());
         assert!(registry.install(second).is_err());
-        assert!(!registry.cancel("other"));
-        assert!(!*receiver.borrow());
-        assert!(registry.cancel("first"));
-        assert!(*receiver.borrow());
         progress.update(|record| record.phase = JobRunPhase::Completed);
         let mut second_record = record();
         second_record.id = "second".into();
-        let (second, _) = test_execution(second_record, "owner".into());
+        let second = ActiveExecution::new(second_record);
         assert!(registry.install(second).is_ok());
         assert!(matches!(
             registry.lookup("first").unwrap().phase,
@@ -1392,19 +1333,15 @@ mod tests {
     fn independent_arms_keep_their_own_sequences() {
         let mut registry = ExecutionRegistry::default();
         let new_job_run = |id: &str, arm: &str| {
-            test_execution(
-                JobRun {
-                    continuation: None,
-                    compilation_id: "compilation".into(),
-                    id: id.into(),
-                    arms: vec![arm.into()],
-                    requested_steps: vec![],
-                    phase: JobRunPhase::Running { step: 0 },
-                    steps: vec![],
-                },
-                "owner".into(),
-            )
-            .0
+            ActiveExecution::new(JobRun {
+                continuation: None,
+                compilation_id: "compilation".into(),
+                id: id.into(),
+                arms: vec![arm.into()],
+                requested_steps: vec![],
+                phase: JobRunPhase::Running { step: 0 },
+                steps: vec![],
+            })
         };
         let left = new_job_run("left-execution", "left");
         let left_progress = left.progress();
@@ -1414,8 +1351,6 @@ mod tests {
         registry.install(right).unwrap();
         assert!(registry.lookup("left-execution").is_some());
         assert!(registry.lookup("right-execution").is_some());
-        assert!(registry.owner_has_running_on_arms("owner", &["left"]));
-        assert!(!registry.owner_has_running_on_arms("owner", &["other"]));
         left_progress.update(|record| record.phase = JobRunPhase::Completed);
         right_progress.update(|record| record.phase = JobRunPhase::Completed);
         assert!(matches!(

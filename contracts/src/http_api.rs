@@ -72,7 +72,7 @@ pub enum RecordedJobRequest {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobOperator {
     pub holder: crate::LeaseHolder,
     pub label: String,

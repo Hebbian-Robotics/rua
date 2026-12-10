@@ -21,8 +21,8 @@ example or SDK to build your own agent loop.
 ## Build an agent
 
 Start with an example agent. The SDK supplies observations and robot tools.
-The server compiles jobs, executes them under a lease and
-reports what happened for the model’s next turn.
+The server compiles jobs, reserves the arms for each run and reports
+what happened for the model’s next turn.
 
 - [Run the Python agent](../examples/python/README.md#run-an-agent) with OpenAI,
   Anthropic or Gemini, or use the [TypeScript agent](../examples/typescript/agent/README.md).
@@ -45,7 +45,7 @@ reports what happened for the model’s next turn.
 
 ## Understand and maintain RUA
 
-- [Control model](control-model.md): leases, outcomes, job compilation,
+- [Control model](control-model.md): job ownership, outcomes, job compilation,
   artifact export/import and explicit continuation.
 - [Architecture](architecture.md): execution flow, components and dependency boundaries.
 - [Motor controller](controller.md): the control loop, trajectories, safety

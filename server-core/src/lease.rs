@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use portable_atomic::AtomicU64;
@@ -53,6 +53,7 @@ impl GenerationTicket {
         Arc::ptr_eq(&self.generation, generation).then_some(self.expected)
     }
 
+    #[cfg(test)]
     fn refresh_after_stop(&mut self) {
         self.expected = self.generation.load(Ordering::Acquire);
     }
@@ -119,11 +120,6 @@ struct TakeoverStopPlan {
     acknowledgements: Vec<StopAcknowledgement>,
 }
 
-pub(crate) struct PendingLeaseRevocation {
-    reservation: TakeoverReservation,
-    stop_plan: TakeoverStopPlan,
-}
-
 struct PendingArmStop {
     arm: ArmHandle,
     readiness: Receiver<Result<bool, Rejection>>,
@@ -167,6 +163,7 @@ fn poll_stops(pending: &mut Vec<PendingArmStop>) -> Settling {
 pub(crate) enum MotionClaim<'a> {
     Unleased,
     Token(&'a str),
+    Run(&'a Arc<[GenerationTicket]>),
 }
 
 impl<'a> From<Option<&'a str>> for MotionClaim<'a> {
@@ -308,9 +305,18 @@ pub struct Lease {
 struct AuthorityState {
     held: Option<Held>,
     controller: ControllerPresence,
+    runs: Vec<Weak<[GenerationTicket]>>,
 }
 
 impl AuthorityState {
+    fn reserved_for_run(&self, generation: &Arc<AtomicU64>) -> bool {
+        self.runs.iter().filter_map(Weak::upgrade).any(|tickets| {
+            tickets
+                .iter()
+                .any(|ticket| ticket.expected_for(generation).is_some())
+        })
+    }
+
     fn authorizes_captured_lease(&self, token: Option<&str>, now: Instant) -> bool {
         if self.controller.ready_epoch().is_none() {
             return false;
@@ -435,6 +441,7 @@ impl Lease {
             duration,
             authority: Mutex::new(AuthorityState {
                 held: None,
+                runs: Vec::new(),
                 controller: ControllerPresence::Ready(ControllerEpoch(0)),
             }),
             arms: Mutex::new(Vec::new()),
@@ -451,6 +458,7 @@ impl Lease {
         let mut lease = Self::new(duration);
         lease.authority = Mutex::new(AuthorityState {
             held: None,
+            runs: Vec::new(),
             controller: ControllerPresence::Lost(ControllerEpoch(0)),
         });
         lease.controller_groups =
@@ -559,12 +567,13 @@ impl Lease {
         {
             return false;
         }
-        self.stop_all_arms()
+        self.stop_all_arms(&authority)
     }
 
     // INVARIANT: Stop a lease holder's sequence without invalidating the command that
     // requested the stop. Any earlier stop still invalidates that command.
-    pub(crate) fn stop_leased_motion_for_submission(
+    #[cfg(test)]
+    fn stop_leased_motion_for_submission(
         &self,
         token: &str,
         generations: &mut [GenerationTicket],
@@ -586,7 +595,7 @@ impl Lease {
         if !cancel_sequence() {
             return Ok(());
         }
-        if !self.stop_all_arms() {
+        if !self.stop_all_arms(&authority) {
             return Err(crate::arm_requests::loop_not_running());
         }
         for ticket in generations {
@@ -595,7 +604,7 @@ impl Lease {
         Ok(())
     }
 
-    fn online_arms(&self) -> Vec<LeasedArm> {
+    fn online_lease_arms(&self, authority: &AuthorityState) -> Vec<LeasedArm> {
         let groups = self.controller_groups.lock_unpoisoned();
         self.arms
             .lock_unpoisoned()
@@ -605,12 +614,13 @@ impl Lease {
                     .as_ref()
                     .is_none_or(|group| groups.get(group) == Some(&true))
             })
+            .filter(|arm| !authority.reserved_for_run(&arm.generation))
             .cloned()
             .collect()
     }
 
-    fn stop_all_arms(&self) -> bool {
-        let arms = self.online_arms();
+    fn stop_all_arms(&self, authority: &AuthorityState) -> bool {
+        let arms = self.online_lease_arms(authority);
         let mut submitted = true;
         for arm in &arms {
             arm.generation.fetch_add(1, Ordering::AcqRel);
@@ -627,14 +637,52 @@ impl Lease {
         self.authority_changes.subscribe()
     }
 
-    pub(crate) fn execution_authorized(&self, token: &str, gates: &[ArmGate]) -> bool {
-        self.with_lease(token, || {
-            gates.iter().all(|gate| {
-                gate.expected_revision
-                    .is_none_or(|revision| gate.interlocks.lock_unpoisoned().revision == revision)
-            })
-        })
-        .unwrap_or(false)
+    pub(crate) fn reserve_run<E>(
+        &self,
+        arm_generations: &[GenerationTicket],
+        reserve: impl FnOnce() -> Result<Arc<[GenerationTicket]>, E>,
+    ) -> Result<Result<Arc<[GenerationTicket]>, E>, Rejection> {
+        let mut authority = self.authority.lock_unpoisoned();
+        Self::check_controller_generation(authority.controller, arm_generations)?;
+        authority.runs.retain(|run| run.strong_count() != 0);
+        if arm_generations
+            .iter()
+            .any(|ticket| authority.reserved_for_run(&ticket.generation))
+        {
+            return Err(crate::arm::rejection(
+                RejectionReason::ArmBusy,
+                "An arm is reserved by a running job",
+            ));
+        }
+        let reservation = reserve();
+        if let Ok(tickets) = &reservation {
+            authority.runs.push(Arc::downgrade(tickets));
+        }
+        Ok(reservation)
+    }
+
+    pub(crate) fn release_run(&self, generations: &Arc<[GenerationTicket]>) {
+        let reservation = Arc::downgrade(generations);
+        self.authority
+            .lock_unpoisoned()
+            .runs
+            .retain(|other| !other.ptr_eq(&reservation));
+    }
+
+    pub(crate) fn run_authorized(
+        &self,
+        generations: &Arc<[GenerationTicket]>,
+        gates: &[ArmGate],
+    ) -> bool {
+        self.admit_generation(
+            MotionClaim::Run(generations),
+            Instant::now,
+            gates,
+            generations,
+            LeaseAdmission::Normal,
+            || (),
+        )
+        .is_ok()
     }
 
     pub fn with_captured_lease<R>(
@@ -668,7 +716,7 @@ impl Lease {
                 AcquireMode::Takeover => TakeoverMode::Replace,
             },
             Instant::now(),
-            || Self::queue_handoff_stops(self.online_arms()),
+            |authority| Self::queue_handoff_stops(self.online_lease_arms(authority)),
         )?;
         let result = self.wait_for_takeover_stop(&reservation, stop_plan);
         let completion = if result.is_ok() {
@@ -691,63 +739,6 @@ impl Lease {
                 detail: refusal.detail,
             }),
         }
-    }
-
-    pub(crate) fn begin_revocation(
-        &self,
-        cancel_executions: impl FnOnce(&str),
-    ) -> Result<Option<PendingLeaseRevocation>, AcquireError> {
-        let mut authority = self.authority.lock_unpoisoned();
-        let controller = authority.controller;
-        let Some(claim) = authority.held.as_mut() else {
-            return Ok(None);
-        };
-        if !claim.phase.can_start_takeover(TakeoverMode::Replace) {
-            return Err(AcquireError::StopFailed {
-                reason: RejectionReason::ArmBusy,
-                detail: "A lease transfer is already in progress".to_owned(),
-            });
-        }
-        let controller_epoch = controller
-            .ready_epoch()
-            .ok_or_else(controller_unavailable)?;
-        let reservation = TakeoverReservation {
-            token: claim.token.clone(),
-            controller_epoch,
-        };
-        // ROBOT-SAFETY: Fence the old token and queue stops before releasing admission.
-        claim.phase = LeasePhase::Transferring;
-        cancel_executions(&reservation.token.0);
-        let stop_plan = Self::queue_handoff_stops(self.online_arms());
-        self.authority_changes.send_replace(());
-        Ok(Some(PendingLeaseRevocation {
-            reservation,
-            stop_plan,
-        }))
-    }
-
-    pub(crate) fn finish_revocation(
-        &self,
-        pending: PendingLeaseRevocation,
-    ) -> Result<(), AcquireError> {
-        let result = self.wait_for_takeover_stop(&pending.reservation, pending.stop_plan);
-        let completion = if result.is_ok() {
-            TakeoverResult::Settled
-        } else {
-            TakeoverResult::Failed
-        };
-        let revoked = self.finish_handoff(pending.reservation, completion, |held, _| {
-            *held = None;
-            Some(())
-        });
-        result.map_err(|refusal| AcquireError::StopFailed {
-            reason: refusal.reason,
-            detail: refusal.detail,
-        })?;
-        revoked.ok_or_else(|| AcquireError::StopFailed {
-            reason: RejectionReason::ArmBusy,
-            detail: "Lease revocation was interrupted".into(),
-        })
     }
 
     fn queue_handoff_stops(arms: Vec<LeasedArm>) -> TakeoverStopPlan {
@@ -809,26 +800,29 @@ impl Lease {
     // ROBOT-SAFETY: Keep expired manual control fenced until every arm confirms it has stopped.
     pub(crate) fn tick(&self, now: Instant) {
         let mut authority = self.authority.lock_unpoisoned();
-        let held = &mut authority.held;
-        let Some(claim) = held.as_mut() else {
+        let Some(mut claim) = authority.held.take() else {
             return;
         };
         let decision = match claim
             .phase
             .on_time(claim.request.holder, claim.expires_at, now)
         {
-            LeaseEffect::None => return,
+            LeaseEffect::None => {
+                authority.held = Some(claim);
+                return;
+            }
             LeaseEffect::StopExpired(policy) => {
-                let stops_submitted = self.stop_all_arms();
+                let stops_submitted = self.stop_all_arms(&authority);
                 if matches!(policy, ExpiryPolicy::ReleaseWhenSettled)
                     && stops_submitted
-                    && let Ok(pending) = self.request_stop_feedback()
+                    && let Ok(pending) = self.request_stop_feedback(&authority)
                 {
                     claim.phase = LeasePhase::ExpiredManual(pending);
                 }
                 self.authority_changes.send_replace(());
                 // WHY: Even a server with no registered arms has completed its stop.
                 let LeasePhase::ExpiredManual(pending) = &mut claim.phase else {
+                    authority.held = Some(claim);
                     return;
                 };
                 transition::expired_manual_stop(poll_stops(pending))
@@ -838,20 +832,23 @@ impl Lease {
             }
         };
         match decision {
-            SettlingDecision::KeepWaiting => {}
+            SettlingDecision::KeepWaiting => authority.held = Some(claim),
             SettlingDecision::Release => {
-                *held = None;
                 self.authority_changes.send_replace(());
             }
             SettlingDecision::Fence => {
                 claim.phase = LeasePhase::Interrupted;
+                authority.held = Some(claim);
                 self.authority_changes.send_replace(());
             }
         }
     }
 
-    fn request_stop_feedback(&self) -> Result<Vec<PendingArmStop>, Rejection> {
-        self.online_arms()
+    fn request_stop_feedback(
+        &self,
+        authority: &AuthorityState,
+    ) -> Result<Vec<PendingArmStop>, Rejection> {
+        self.online_lease_arms(authority)
             .into_iter()
             .map(|arm| {
                 Ok(PendingArmStop {
@@ -869,17 +866,6 @@ impl Lease {
             .held
             .as_ref()
             .map(|held| held.status(now))
-    }
-
-    pub(crate) fn job_operator(&self, token: &str) -> Option<hebbian_contracts::JobOperator> {
-        let authority = self.authority.lock_unpoisoned();
-        let held = authority.held.as_ref()?;
-        authority
-            .authorizes_captured_lease(Some(token), Instant::now())
-            .then(|| hebbian_contracts::JobOperator {
-                holder: held.request.holder,
-                label: held.request.label.clone(),
-            })
     }
 
     #[must_use]
@@ -933,7 +919,7 @@ impl Lease {
                 let mut interlocks = arm.interlocks.lock_unpoisoned();
                 interlocks.revision = interlocks.revision.saturating_add(1);
             }
-            self.stop_all_arms();
+            self.stop_all_arms(&authority);
             self.authority_changes.send_replace(());
         }
         Ok(())
@@ -1045,7 +1031,7 @@ impl Lease {
         request: LeaseRequest,
         mode: TakeoverMode,
         now: Instant,
-        enqueue_stops: impl FnOnce() -> T,
+        enqueue_stops: impl FnOnce(&AuthorityState) -> T,
     ) -> Result<(TakeoverReservation, T), AcquireError> {
         let mut authority = self.authority.lock_unpoisoned();
         let controller_epoch = authority
@@ -1072,7 +1058,7 @@ impl Lease {
         };
         *held = Some(reservation);
         self.authority_changes.send_replace(());
-        Ok((token, enqueue_stops()))
+        Ok((token, enqueue_stops(&authority)))
     }
 
     // ROBOT-SAFETY: Complete the reservation only after every arm has stopped. A failed
@@ -1140,24 +1126,6 @@ impl Lease {
         }
     }
 
-    pub(crate) fn release_with(&self, token: &str, cancel_sequence: impl FnOnce() -> bool) -> bool {
-        let mut authority = self.authority.lock_unpoisoned();
-        let held = &mut authority.held;
-        if !held
-            .as_mut()
-            .filter(|claim| claim.active_at(Instant::now()))
-            .is_some_and(|claim| claim.is_active_holder(Some(token)))
-        {
-            return false;
-        }
-        if cancel_sequence() {
-            self.stop_all_arms();
-        }
-        *held = None;
-        self.authority_changes.send_replace(());
-        true
-    }
-
     // INVARIANT: Queue the holder's disconnect stops before allowing another holder.
     pub(crate) fn return_after(&self, token: &str, now: Instant, stop: impl FnOnce()) {
         let mut authority = self.authority.lock_unpoisoned();
@@ -1194,7 +1162,9 @@ impl Lease {
     pub(crate) fn interrupt<T>(&self, generation: &AtomicU64, enqueue: impl FnOnce() -> T) -> T {
         let _held = self.authority.lock_unpoisoned();
         generation.fetch_add(1, Ordering::AcqRel);
-        enqueue()
+        let result = enqueue();
+        self.authority_changes.send_replace(());
+        result
     }
 
     pub(crate) fn interrupt_if_current<T>(
@@ -1206,7 +1176,9 @@ impl Lease {
         let authority = self.authority.lock_unpoisoned();
         Self::check_controller_generation(authority.controller, generations)?;
         arm_generation.fetch_add(1, Ordering::AcqRel);
-        Ok(enqueue())
+        let result = enqueue();
+        self.authority_changes.send_replace(());
+        Ok(result)
     }
 
     fn check_controller_generation(
@@ -1275,6 +1247,31 @@ impl Lease {
                 });
             }
         }
+        if let MotionClaim::Run(run) = claim {
+            let reservation = Arc::downgrade(run);
+            if !authority
+                .runs
+                .iter()
+                .any(|other| other.ptr_eq(&reservation))
+            {
+                return Err(crate::arm::rejection(
+                    RejectionReason::ArmBusy,
+                    "The job no longer reserves the arm",
+                ));
+            }
+            Self::check_controller_generation(authority.controller, run)?;
+            return Ok(act());
+        }
+        if matches!(admission, LeaseAdmission::Normal)
+            && generations
+                .iter()
+                .any(|ticket| authority.reserved_for_run(&ticket.generation))
+        {
+            return Err(crate::arm::rejection(
+                RejectionReason::ArmBusy,
+                "An arm is reserved by a running job",
+            ));
+        }
         // WHY: Sample after acquiring the authority and interlock locks: contention can outlast a lease.
         let now = clock();
         let permission = MotionPermission::check(held.as_ref(), claim, admission, now);
@@ -1299,7 +1296,21 @@ impl Lease {
                 detail: "The command was superseded by a stop".to_owned(),
             });
         }
-        permission.map(|_| act())
+        permission.map(|_| {
+            if matches!(admission, LeaseAdmission::Disable) {
+                let mut fenced_run = false;
+                for ticket in generations {
+                    if authority.reserved_for_run(&ticket.generation) {
+                        ticket.generation.fetch_add(1, Ordering::AcqRel);
+                        fenced_run = true;
+                    }
+                }
+                if fenced_run {
+                    self.authority_changes.send_replace(());
+                }
+            }
+            act()
+        })
     }
 }
 
@@ -1337,7 +1348,7 @@ mod tests {
 
     fn take(lease: &Lease, holder: LeaseHolder, label: &str, now: Instant) -> String {
         let (reservation, ()) = lease
-            .begin_takeover(request(holder, label), TakeoverMode::Replace, now, || ())
+            .begin_takeover(request(holder, label), TakeoverMode::Replace, now, |_| ())
             .unwrap();
         lease
             .finish_takeover(reservation, now, TakeoverResult::Settled)
@@ -1549,7 +1560,7 @@ mod tests {
                 request(LeaseHolder::Manual, "viewer"),
                 TakeoverMode::Recover,
                 lapsed,
-                || (),
+                |_| (),
             )
             .unwrap();
         assert!(
@@ -1609,7 +1620,7 @@ mod tests {
                 request(LeaseHolder::Manual, "viewer"),
                 TakeoverMode::Replace,
                 now,
-                || (),
+                |_| (),
             )
             .unwrap();
         for token in [
@@ -1628,7 +1639,7 @@ mod tests {
                     request(LeaseHolder::Agent, "other"),
                     TakeoverMode::Replace,
                     now,
-                    || ()
+                    |_| ()
                 )
                 .is_err()
         );
@@ -1649,7 +1660,7 @@ mod tests {
                 request(LeaseHolder::Manual, "viewer"),
                 TakeoverMode::Replace,
                 now,
-                || (),
+                |_| (),
             )
             .unwrap();
         lease.controller_lost();
@@ -1677,6 +1688,41 @@ mod tests {
                 .is_none()
         );
         assert!(lease.retain(Some(&fresh.lease_token), now));
+    }
+
+    #[test]
+    fn a_run_keeps_its_arm_after_client_lease_expiry_until_an_explicit_stop() {
+        let (lease, now) = lease();
+        let _token = acquire_agent(&lease, now);
+        let (arm, inbox) = crate::arm_requests::arm_channel();
+        let generation = Arc::new(AtomicU64::new(0));
+        lease.register_arm(arm, Arc::clone(&generation), SharedInterlocks::default());
+        let current = [GenerationTicket::capture(&generation)];
+        let run = lease
+            .reserve_run(&current, || {
+                Ok::<_, ()>(Arc::from([GenerationTicket::fence(&generation)]))
+            })
+            .unwrap()
+            .unwrap();
+
+        lease.tick(now + LEASE_FOR_TESTS * 2);
+        assert!(inbox.next().is_none());
+        assert!(lease.run_authorized(&run, &[]));
+        assert!(
+            lease
+                .reserve_run(&run, || Ok::<_, ()>(Arc::clone(&run)))
+                .is_err()
+        );
+
+        lease.interrupt(&generation, || ());
+        assert!(!lease.run_authorized(&run, &[]));
+        lease.release_run(&run);
+        let next = [GenerationTicket::capture(&generation)];
+        assert!(
+            lease
+                .reserve_run(&next, || Ok::<_, ()>(Arc::from(next.clone())))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1775,7 +1821,7 @@ mod tests {
                 request(LeaseHolder::Manual, "viewer"),
                 TakeoverMode::Replace,
                 now,
-                || (),
+                |_| (),
             )
             .unwrap();
         assert!(
@@ -1802,7 +1848,7 @@ mod tests {
                 request(LeaseHolder::Manual, "viewer"),
                 TakeoverMode::Recover,
                 later,
-                || (),
+                |_| (),
             )
             .unwrap();
         let grant = lease
@@ -1967,7 +2013,7 @@ mod tests {
                         }
                     }
                     1 if !matches!(authority, Authority::Offline) => {
-                        let answer = lease.begin_takeover(request(LeaseHolder::Agent, "generated-take"), TakeoverMode::Replace, now, || ());
+                        let answer = lease.begin_takeover(request(LeaseHolder::Agent, "generated-take"), TakeoverMode::Replace, now, |_| ());
                         prop_assert_eq!(answer.is_ok(), !matches!(authority, Authority::Transferring(_)));
                         if let Ok((reservation, ())) = answer {
                             pending.push_back((next_transfer, reservation));

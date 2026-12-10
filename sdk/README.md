@@ -19,7 +19,7 @@ Start the RUA server with [your SO-101 connected](../docs/getting-started.md).
 To try an agent first, use the [runnable examples](../examples/python/README.md);
 they do not require implementing a model loop or custom formatter.
 
-Async Rust client for RUA: acquire the lease, run commands and jobs, read
+Async Rust client for RUA: submit jobs, run direct commands, read
 state, preview poses, follow run telemetry, and use the server's HTTP routes
 (cameras, recordings, traces, phone invites). It depends on `hebbian-rua-contracts`
 and light networking crates only (tokio and reqwest), never on the
@@ -32,23 +32,19 @@ HTTPS uses the platform certificate verifier. If a private CA issues the
 server or proxy certificate, trust that CA on the machine running the SDK.
 
 ```rust
-use hebbian_rua::{LeaseRequest, RuaClient, contracts::LeaseHolder};
+use hebbian_rua::RuaClient;
 
 let client = RuaClient::connect("http://127.0.0.1:8792").await?;
-let lease = client
-    .acquire_lease(LeaseRequest::new(LeaseHolder::Agent, "my script"))
-    .await?; // Err(Error::LeaseHeldElsewhere(holder)) when someone else has it
-client.enable("arm").await?; // power needs no lease handle
-lease.move_to_joints("arm", vec![0.3, -0.4, 0.6, 0.1, 0.0], None).await?; // motion lives on the lease
-let state = client.state().await?; // pushed ten times a second, cached
+client.enable("arm").await?;
+client.move_to_joints("arm", vec![0.3, -0.4, 0.6, 0.1, 0.0], None).await?;
+let state = client.state().await?;
 println!("{:?}", state.arms[0].measured_joints);
-lease.return_lease().await?; // or drop it for a best-effort background release
 ```
 
 For explicit compilation, call `client.compile_job(&source).await?`.
 Match `contracts::CompilationOutcome::Compiled { artifact }` or
 `Rejected { diagnostics }`. `client.inspect_compiled_job(&artifact.compilation_id)`
-retrieves the retained artifact; `lease.run_compiled_job(id, revisions, purpose)`
+retrieves the retained artifact; `client.run_compiled_job(id, revisions, purpose)`
 runs it and waits for the outcome. `start_compiled_job_execution` returns a
 `JobRunHandle` bound to the admitting server with a `wait` method. Python and
 TypeScript also expose this handle. Pass an explicit `JobContinuation` to
@@ -57,17 +53,14 @@ recompiles a serialized inspection artifact against current configuration.
 See [compilation and artifact semantics](../docs/control-model.md#compile-before-running).
 
 Use `client.inspect_execution_trace(run_id).await?` to read the durable trace
-after reconnecting.
+after reconnecting. Supply `JobSubmissionOptions::operation_id` to retry a
+submission with the same ID after losing its response.
 
-- One method per command, generated from the contracts. `RuaClient` has the ones that
-  need no lease: `enable`, `approve_recovery`, `disable`, `stop`, `clear_fault`.
-  `LeaseGuard`, which `acquire_lease` and `take_lease` return, has every command that
-  moves the arm: `move_to_joints`, `move_to_pose`, `stream_joints`,
-  `set_gripper`, plus `run_arms`, `start_job`, `run_job`,
-  `move_to_pose_keeping_orientation` and `rehome`. Use
-  `GripperOpening::try_from(0.5)?` for a
-  half-open gripper target in a direct command or stream update, and
-  `JointSpeed::new(0.5)?` for a speed of 0.5 rad/s.
+- `RuaClient` provides immediate controls such as `enable`, `disable`, `stop`
+  and `approve_recovery`. Its `move_to_joints`, `move_to_pose`, `set_gripper`,
+  `rehome` and `run_arm_group` methods submit one-step jobs. Use
+  `GripperOpening::try_from(0.5)?` for a half-open gripper target and
+  `JointSpeed::new(0.5)?` for 0.5 rad/s.
 - Requests use HTTP; an event-stream task reconnects using the server cursor.
   Each command submission has an operation ID that the server uses to avoid
   executing a repeated submission twice. The server's completion endpoint
@@ -76,28 +69,19 @@ after reconnecting.
   sequence to reach its state cache. If the stream disconnects, the SDK can
   return the terminal records before its cache reflects the result. See
   [SDK recovery behavior](../docs/reference.md#sdk-recovery-behavior).
-- The SDK renews the lease until it is released or expires. `take_lease` takes it
-  from the holder; `revoke_lease` is the operator's override. `LeaseGuard::lost()`
-  resolves after a take, revoke, lapse, disconnect, or a return for an interruption
-  (`on_interruption: ReturnLease`); dropping the guard attempts a background release. See
-  [control leases](../docs/control-model.md#control-leases).
 - The commands return the finished `CommandRecord` or a typed error such as
   `Refused { reason }`, `Incomplete { outcome }`, `Timeout`, or `Connection`.
-  See [command outcomes](../docs/control-model.md#command-outcomes). Dropping a
-  `run` future requests a stop in the background and returns before confirmation.
+  See [command outcomes](../docs/control-model.md#command-outcomes). An accepted motion job continues if its caller stops waiting. Use its job ID to cancel it.
 - `RuaClient::connect_with(ConnectOptions { run_after, .. })` also returns the
   run telemetry stream (`RunUpdate`), resumed after a sequence number.
-- The `_with` variants (`move_to_joints_with`, `enable_with`, `run_arms_with`, ...) take `CommandOptions { trace_context,
+- The `_with` variants (`move_to_joints_with`, `enable_with`, ...) take `CommandOptions { trace_context,
   expected_revisions }` (arm to `ArmState::revision`); once an interlock has been
   raised on an arm since, the command is refused as `StaleRevision`. Motion is
   refused as `Interlocked` while an arm has an interlock.
 - `job_run_updates()` is a `watch` receiver fed by the server's updates (the newest
   value, including the snapshot after a reconnect). `cancel_job_run` waits for
   the HTTP response.
-- Lease-bound requests, on `LeaseGuard`: `report_camera(camera, available)` and
-  `stop_arm(arm)` use HTTP and are refused as `lease_held_elsewhere` once the lease
-  changed; `stop_recording()` is an HTTP route carrying the token. `RuaClient::ensure_recording`
-  starts or joins a recording.
+- `RuaClient::ensure_recording` starts or joins a recording.
 - `camera_names`, `camera_jpeg`,
   `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and
   `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.
@@ -151,7 +135,7 @@ See [history query examples](../docs/write-your-own-loop.md#let-a-model-query-sa
 
 ## Model-facing tools
 
-Use `RobotTools::new(&lease, "arm")` after acquiring a lease. Its
+Use `RobotTools::new(client.clone(), "arm")` on a connected client. Its
 `definitions()` returns provider-independent names, descriptions and JSON schemas;
 `with_descriptions` accepts a map of description overrides. `context().await`
 returns robot data and conventions for an application-owned prompt.
@@ -185,14 +169,14 @@ Model inputs use `position_mm`, `joints_degrees`, and
 the SDK generates and matches transport IDs internally. The direct `RuaClient::preview_poses`
 API retains SI units and caller-supplied IDs and labels.
 
-For an existing `lease`, a framework can adapt the definitions and submit a call:
+For an existing client, a framework can adapt the definitions and submit a call:
 
 ```rust,ignore
 use std::collections::BTreeMap;
 use hebbian_rua::{CommandOptions, RobotToolCall, RobotTools};
 use serde_json::json;
 
-let tools = RobotTools::new(&lease, "arm").with_descriptions(BTreeMap::from([
+let tools = RobotTools::new(client.clone(), "arm").with_descriptions(BTreeMap::from([
     ("run_job".into(), "Execute ordered robot actions.".into()),
 ]));
 let definitions = tools.definitions();
@@ -212,7 +196,7 @@ it, transform typed capability definitions before schema generation and parsing:
 ```rust,ignore
 use hebbian_rua::contracts::{filter_job_actions, JobAction};
 
-let tools = RobotTools::new(&lease, "arm")
+let tools = RobotTools::new(client.clone(), "arm")
     .map_tools(filter_job_actions(|action| action != JobAction::Joints))?;
 ```
 
@@ -221,7 +205,7 @@ Each mapping receives the previous mapping's capabilities, in the selected order
 definitions retain that order.
 Use iterator `filter` and `map` to select whole tools or change a job's
 `JobScope`. Invalid configurations return an error. Clone a view before
-mapping when both interfaces are needed; views borrow the same lease and do not
+mapping when both interfaces are needed; views share the same client and do not
 open another connection. To replace the preset, return a selection from
 `all_robot_tool_capabilities()`. Individual SDK methods remain available.
 

@@ -901,9 +901,6 @@ pub fn parse_job_tool_arguments(
             if matches!(action, crate::ArmCommand::Rehome { .. }) {
                 return Err("Use the dedicated rehome tool to restore the saved pose".into());
             }
-            if matches!(action, crate::ArmCommand::JointStream { .. }) {
-                return Err("Joint streaming is available through direct job submission".into());
-            }
             if let crate::ArmCommand::Move { waypoints, .. } = action {
                 for point in waypoints {
                     let capability = match point.at {

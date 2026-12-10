@@ -1,6 +1,4 @@
-use hebbian_contracts::{
-    CameraListing, CommandOutcome, CommandRecord, LeaseStatus, RejectionReason,
-};
+use hebbian_contracts::{CameraListing, CommandOutcome, CommandRecord, RejectionReason};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -13,8 +11,6 @@ pub enum Error {
     #[error("server connection: {0}")]
     Connection(String),
     /// Someone else holds the lease. `None` when the holder is not known.
-    #[error("the lease is held elsewhere: {}", describe_holder(.0.as_deref()))]
-    LeaseHeldElsewhere(Option<Box<LeaseStatus>>),
     /// The server refused a command, preview or message; nothing moved.
     #[error("refused ({reason:?}): {detail}")]
     Refused {
@@ -57,14 +53,6 @@ impl From<hebbian_contracts::InvalidCameraName> for Error {
         }
     }
 }
-
-fn describe_holder(status: Option<&LeaseStatus>) -> String {
-    status.map_or_else(
-        || "an unknown holder".to_owned(),
-        |status| format!("{:?} ({})", status.holder, status.label),
-    )
-}
-
 fn describe_cameras(listed: &[CameraListing]) -> String {
     if listed.is_empty() {
         return "the media service lists no cameras; check that the media service is running and \

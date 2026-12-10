@@ -69,7 +69,7 @@ uv run rua-dev contracts
 
 Use `--targets python` or `--targets python rust` for a partial run. Before
 merging a shared wire change, regenerate all affected SDKs and review hand-written
-adapters and callers, including lease requirements and retry behavior.
+adapters and callers, including reservation and retry behavior.
 
 After committing the generated files, run `uv run rua-dev contracts --check`.
 It regenerates the files in a scratch copy of the tree and compares the result

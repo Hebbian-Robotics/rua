@@ -3,8 +3,6 @@ use std::process::Output;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use hebbian_rua::LeaseRequest;
-use hebbian_rua::contracts::LeaseHolder;
 use hebbian_rua_core::plant::NoPhysicsStandIn;
 use serde_json::Value;
 
@@ -66,6 +64,10 @@ impl Run {
 fn cli_binary() -> &'static Path {
     static CLI_BINARY: OnceLock<PathBuf> = OnceLock::new();
     CLI_BINARY.get_or_init(|| {
+        if let Some(binary_path) = std::env::var_os("HEBBIAN_RUA_TEST_CLI") {
+            return PathBuf::from(binary_path);
+        }
+
         let build = std::process::Command::new(env!("CARGO"))
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
             .args([
@@ -435,32 +437,6 @@ async fn connecting_to_nothing_exits_3() {
     let run = cli("http://127.0.0.1:1", &["state"]).await;
     assert_eq!(run.code(), Some(3));
     assert_eq!(run.stderr_json()["error"]["kind"], "connection");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn lease_held_elsewhere_exits_4_with_the_holder() -> TestResult {
-    let server = TestServer::start().await?;
-    let holder = server.connect().await?;
-    let _guard = holder
-        .acquire_lease(LeaseRequest::new(LeaseHolder::Agent, "someone else"))
-        .await?;
-    let run = cli(&server.url, &["enable", ARM]).await;
-    assert_eq!(run.code(), Some(4));
-    let error = run.stderr_json();
-    assert_eq!(error["error"]["kind"], "lease_held_elsewhere");
-    assert_eq!(error["error"]["holder"]["label"], "someone else");
-    let state = cli(&server.url, &["state"]).await.stdout_json();
-    assert_eq!(state["lease"]["label"], "someone else");
-    let moved = cli(
-        &server.url,
-        &["move-joints", ARM, "--joints-radians", "0,0,0,0,0"],
-    )
-    .await;
-    assert_eq!(moved.code(), Some(4));
-
-    assert_eq!(cli(&server.url, &["lease", "revoke"]).await.code(), Some(0));
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

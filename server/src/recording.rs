@@ -1,5 +1,5 @@
 use crate::child_process_group::{ChildProcessGroup, ProcessExit};
-use crate::lease_routes::Refusal;
+use crate::web_types::Refusal;
 use axum::{
     Json, Router,
     extract::State,
@@ -7,8 +7,8 @@ use axum::{
     routing::{get, post},
 };
 use hebbian_contracts::{
-    CONTROLLER_INTERRUPTION_MARKER, LeaseToken, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE,
-    RecordingStatus, RecordingWarning,
+    CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingStatus,
+    RecordingWarning,
 };
 use nix::sys::signal::Signal;
 use std::{
@@ -500,29 +500,14 @@ impl RecordingManager {
     }
 
     pub fn stop_recording(&self) {
-        self.stop_recording_if(|stop| {
-            stop();
-            true
-        });
-    }
-
-    pub fn stop_recording_if(&self, authorize: impl FnOnce(&mut dyn FnMut()) -> bool) -> bool {
-        let mut signal = None;
-        let authorized = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            authorize(&mut || {
-                if let Some(stop) = state.stop() {
-                    signal = Some(stop);
-                }
-            })
-        };
+        let signal = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stop();
         if let Some(stop) = signal {
             let _ = stop.send(());
         }
-        authorized
     }
     // INVARIANT: Close admission and finish recording/announcement work before dropping the
     // server runtime so pending finalization is not abandoned.
@@ -608,33 +593,17 @@ impl RecordingManager {
     }
 }
 
-// INVARIANT: A lease-checked stop must not let a former holder stop the newer holder's recording.
-pub fn router(manager: RecordingManager, arms: crate::lease_routes::ServedArms) -> Router {
+pub fn router(manager: RecordingManager) -> Router {
     Router::new()
         .route("/recording/start", post(start_recording))
         .route("/recording/ensure", post(ensure_recording))
         .route("/recording/status", get(recording_status))
         .route("/recording/stop", post(stop_recording))
-        .route(
-            "/recording/stop-for-lease",
-            post(move |State(manager): State<RecordingManager>, Json(request): Json<LeaseToken>| async move {
-                let stopped = manager.stop_recording_if(|stop| {
-                    arms.get()
-                        .and_then(|arms| arms.values().next())
-                        .is_some_and(|link| link.with_lease(&request.lease_token, stop).is_some())
-                });
-                if stopped {
-                    Ok(Json(()))
-                } else {
-                    Err(conflict("The lease changed before recording stopped".into()))
-                }
-            }),
-        )
         .with_state(manager)
 }
 
 fn conflict(detail: String) -> Refusal {
-    crate::lease_routes::refusal(StatusCode::CONFLICT, detail)
+    crate::web_types::refusal(StatusCode::CONFLICT, detail)
 }
 
 async fn recording_status(State(manager): State<RecordingManager>) -> Json<RecordingStatus> {

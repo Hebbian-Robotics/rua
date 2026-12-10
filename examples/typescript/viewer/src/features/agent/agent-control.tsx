@@ -28,9 +28,7 @@ import {
   providerSchema,
   reasoningEffortSchema,
 } from "../../../shared/run-api.js";
-import { describeHolder, manualControlView } from "../../control-logic.js";
 import { errorMessage } from "../../errors.js";
-import { manualLease } from "../../manual-lease.js";
 import {
   decideStart,
   inferenceModeOptions,
@@ -147,11 +145,6 @@ export function AgentControl({
   const decision = decideStart(form, run, armNames, startingRun);
   const active = isRunActive(run);
   const runStopping = stoppingRun || run?.phase.state === "stopping";
-  const controlView = manualControlView(
-    serverState?.lease ?? null,
-    manualLease.holdsLease(),
-    manualLease.label,
-  );
   const settingsLocked = startingRun || active;
   const armNeedsEnable =
     selectedArmState?.mode === "disabled" ||
@@ -165,8 +158,6 @@ export function AgentControl({
     unavailable = `Could not load model providers: ${providersError}`;
   } else if (providers === null) {
     unavailable = "Checking model providers…";
-  } else if (controlView.kind === "elsewhere") {
-    unavailable = `${describeHolder(controlView.heldBy)} holds control. Release it there to start a task.`;
   } else if (selectedArmState?.mode !== "holding") {
     unavailable =
       selectedArmState?.mode === "disabled" ||

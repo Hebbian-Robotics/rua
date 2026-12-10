@@ -88,7 +88,7 @@ model_tools = OpenAIRobotTools(robot.with_output_formatter(format_for_task))
 
 Summarize or select fields before rendering converts units. A formatter can
 change the model's text and image selection. The configured capture, camera
-requirements, lease and command execution belong to the underlying tools.
+requirements and job execution belong to the underlying tools.
 A formatter error reaches the caller after execution without retrying the
 command.
 

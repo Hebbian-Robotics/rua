@@ -8,7 +8,6 @@ use pythonize::pythonize;
 pyo3::create_exception!(_native, HttpError, PyRuntimeError);
 pyo3::create_exception!(_native, CommandRefused, PyRuntimeError);
 pyo3::create_exception!(_native, CommandIncomplete, PyRuntimeError);
-pyo3::create_exception!(_native, LeaseHeld, PyRuntimeError);
 pyo3::create_exception!(_native, MissingCamera, PyRuntimeError);
 fn with_error_details(
     error: PyErr,
@@ -39,11 +38,6 @@ pub(crate) fn server_error(error: Error) -> PyErr {
         Error::Incomplete { record, .. } => {
             with_error_details(CommandIncomplete::new_err(message), |error| {
                 error.setattr("record", pythonize(error.py(), &record)?)
-            })
-        }
-        Error::LeaseHeldElsewhere(status) => {
-            with_error_details(LeaseHeld::new_err(message), |error| {
-                error.setattr("holder_status", pythonize(error.py(), &status)?)
             })
         }
         Error::CameraUnavailable {

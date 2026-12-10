@@ -51,7 +51,7 @@ to it, and opens the gripper after the move completes.
 
 The integration check runs this single-arm quickstart under the candidate wheel.
 It then connects the packed TypeScript SDK to the same server and verifies
-that it can capture the simulator overview camera while holding a lease.
+that it can capture the simulator overview camera while connected to the server.
 
 For two arms, restart the server with
 [`server-bimanual.json`](../examples/mujoco_sim/server-bimanual.json) in place of

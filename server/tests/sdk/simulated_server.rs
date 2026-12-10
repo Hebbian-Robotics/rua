@@ -139,7 +139,7 @@ impl SimulatedServer {
             .collect();
         if let Some(mounted) = mounted {
             mounted.attach_job_cameras(server.scope());
-            mounted.attach_arms(&server.runtime_handle(), &handles);
+            mounted.attach_arms(&handles);
         }
         server.attach_arms(handles);
         let shutdown = Arc::new(AtomicBool::new(false));

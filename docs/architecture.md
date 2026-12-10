@@ -37,9 +37,9 @@ flowchart TB
    and compiles them automatically. Clients can also compile first and start
    an execution from a retained compilation ID. The compiler checks structure
    and configured capabilities, including whether the arms in a coordinated
-   step share a controller. Compilation can happen before acquiring a lease.
+   step share a controller.
 2. The [runtime](../server-core/src/server_api/runtime.rs) owns each execution.
-   Under a current lease, it prepares each step from live feedback, submits
+   It reserves the job’s arms, prepares each step from live feedback, submits
    the step for coordinated admission, and waits for command outcomes before
    advancing. A cancellation, failed action, or interruption can end the run
    after earlier steps have already moved the robot.
@@ -62,8 +62,8 @@ history, and stream change notifications.
 
 ## Server and companion processes
 
-The server owns the HTTP API, control leases, compilation artifacts and
-recording sessions. Each of its controllers owns the motor buses and
+The server owns the HTTP API, job reservations, compilation artifacts and
+recording sessions.  Each of its controllers owns the motor buses and
 coordinated control loop for its assigned arms. Controller setup selects whether measured tracking lag
 slows an active trajectory and includes that pacing in its fault diagnostics.
 SO-101 hardware uses slowdown. Simulator and stand-in trajectories advance
@@ -109,9 +109,9 @@ publishing. See the
 
 The [reference agent](../examples/typescript/agent/README.md) and the
 [optional viewer](install-from-source.md#optional-viewer) are server clients.
-Several clients can observe at once. One lease holder can send motion commands.
+Several clients can observe and submit jobs. The server reserves arms for each active job.
 Use a trusted network because reachable clients can issue a stop. See the
-[control model](control-model.md) for lease and interlock behavior.
+[control model](control-model.md) for job ownership and interlock behavior.
 
 ## Components
 
@@ -136,11 +136,11 @@ path. The [simulator contract](simulators.md) describes how to attach an engine.
 
 ## Client SDKs
 
-The [Python SDK](../hebbian_rua/client/README.md) uses [PyO3 bindings](../python-bindings/src/lib.rs) to the [Rust client](../sdk/README.md). Both share server transport, leases, command execution and telemetry. The [TypeScript SDK](../typescript-client/README.md) uses the same contracts and runs on browsers and Node.js, with Promises and `AbortSignal` at the public boundary.
+The [Python SDK](../hebbian_rua/client/README.md) uses [PyO3 bindings](../python-bindings/src/lib.rs) to the [Rust client](../sdk/README.md). Both share server transport, job submission, command execution and telemetry. The [TypeScript SDK](../typescript-client/README.md) uses the same contracts and runs on browsers and Node.js, with Promises and `AbortSignal` at the public boundary.
 
-The SDKs own connection and lease cleanup. See the TypeScript
+The SDKs manage connections and resume event streams. See the TypeScript
 [server lifecycle](../typescript-client/src/server-lifecycle.ts) and Rust
-[lease guards](../sdk/src/server.rs) for their implementations.
+[connection handling](../sdk/src/server.rs) for their implementations.
 
 Provider adapters handle model-specific messages. See the
 [Python adapters](../hebbian_rua/client/llm/) and

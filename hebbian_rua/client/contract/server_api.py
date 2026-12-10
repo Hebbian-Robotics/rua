@@ -333,15 +333,6 @@ class ReportCamera(BaseModel):
 type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
 
 
-class CommandCancellationRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    lease_token: str
-    server_instance_id: str
-
-
 class CommandOutcome(StrEnum):
     completed = "completed"
     stopped = "stopped"
@@ -398,22 +389,7 @@ class CompiledArmCommand1(BaseModel):
     kind: Literal["rehome"] = "rehome"
 
 
-class CompiledArmCommand2(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    gripper_opening: Annotated[
-        StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
-    ] = None
-    joints: list[StrictFloat]
-    kind: Literal["joint_stream"] = "joint_stream"
-    max_joint_speed: Annotated[
-        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
-    ] = None
-
-
-class CompiledArmCommand4(BaseModel):
+class CompiledArmCommand3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -677,15 +653,6 @@ class RuntimeFailure(BaseModel):
     step: Annotated[int, Field(ge=0)]
 
 
-class FinishStreamRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    lease_token: str
-    server_instance_id: str
-
-
 class FixedJointOrigin(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -818,10 +785,6 @@ class JobRunCompleted(BaseModel):
     state: Literal["completed"] = "completed"
 
 
-class JointStreamKind(StrEnum):
-    joint_stream = "joint_stream"
-
-
 class KnownCommandOutcome(StrEnum):
     completed = "completed"
     stopped = "stopped"
@@ -851,51 +814,9 @@ class NotesUpdateEvent(BaseModel):
     type: Literal["notes_update"] = "notes_update"
 
 
-class LeaseCameraReport(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    available: bool
-    camera: Annotated[
-        str,
-        Field(
-            description="Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-        ),
-    ]
-    lease_token: str
-
-
 class LeaseHolder(StrEnum):
     agent = "agent"
     manual = "manual"
-
-
-class LeaseRefusal3(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    detail: str
-    kind: Literal["unavailable"] = "unavailable"
-
-
-class LeaseRevokeRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    request_id: str
-    server_instance_id: str
-
-
-class LeaseToken(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    lease_token: str
 
 
 class MediaState1(BaseModel):
@@ -1035,7 +956,6 @@ class ObservationWait(BaseModel):
         frozen=True,
     )
     arm: str
-    lease_token: str
     timeout_milliseconds: Annotated[
         int,
         Field(
@@ -1430,27 +1350,6 @@ class MoveToJointsCommand(BaseModel):
     ] = None
 
 
-class ServerStreamJointsCommand(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    gripper_opening: Annotated[
-        StrictFloat | None,
-        Field(
-            description="The initial gripper target, 0 closed to 1 open, if the stream drives it.",
-            ge=0.0,
-            le=1.0,
-            title="GripperOpening",
-        ),
-    ] = None
-    joints: list[StrictFloat]
-    kind: Literal["stream_joints"] = "stream_joints"
-    max_joint_speed: Annotated[
-        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
-    ] = None
-
-
 class ServerSetGripperCommand(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1646,27 +1545,6 @@ class SpanStatusCode(StrEnum):
     STATUS_CODE_ERROR = "STATUS_CODE_ERROR"
 
 
-class StreamGoalUpdateRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    expected_revision: Annotated[int | None, Field(ge=0)] = None
-    gripper_opening: Annotated[
-        StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
-    ] = None
-    joints: list[StrictFloat]
-    lease_token: str
-    sequence: Annotated[
-        int,
-        Field(
-            description="Strictly increasing within this operation. Older goals cannot replace newer ones.",
-            ge=0,
-        ),
-    ]
-    server_instance_id: str
-
-
 class SurfaceGuardConfig(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1768,21 +1646,6 @@ class JobRehome(BaseModel):
         frozen=True,
     )
     kind: RehomeKind
-
-
-class JobJointStream(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    gripper_opening: Annotated[
-        StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
-    ] = None
-    joints: list[StrictFloat]
-    kind: JointStreamKind
-    max_joint_speed: Annotated[
-        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
-    ] = None
 
 
 class AcquireLease(BaseModel):
@@ -2029,27 +1892,6 @@ class UsageUpdateEvent(BaseModel):
     usage: RunUsage
 
 
-class LeaseRefusal2(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    detail: str
-    kind: Literal["denied"] = "denied"
-    reason: RejectionReason
-
-
-class LeaseRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    holder: LeaseHolder
-    label: str
-    on_interruption: OnInterruption = OnInterruption.wait_for_approval
-    required_cameras: Annotated[list[RequiredCamera], Field(validate_default=True)] = []
-
-
 class LeaseStatus(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2082,9 +1924,7 @@ class ObservationRequest(BaseModel):
     required_cameras: Annotated[list[RequiredCamera], Field(validate_default=True)] = []
     wait: Annotated[
         ObservationWait | None,
-        Field(
-            description="Wait for a selected arm to recover under the current lease."
-        ),
+        Field(description="Wait for a selected arm and required cameras to recover."),
     ] = None
 
 
@@ -2323,12 +2163,15 @@ class RunCompiledJobRequest(BaseModel):
     compilation_id: str
     continuation: JobContinuation | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
-    lease_token: str
     purpose: Annotated[
         str,
         Field(description="A short description of what this job should accomplish."),
     ]
     request_id: str
+    required_cameras: Annotated[
+        list[RequiredCamera] | None,
+        Field(description="Cameras the server must verify before and during this run."),
+    ] = None
     server_instance_id: str
     trace_context: JobTraceContext | None = None
 
@@ -2456,7 +2299,6 @@ class ControllerArmCommand(BaseModel):
         | RehomeCommand
         | MoveToJointsCommand
         | MoveToPoseCommand
-        | ServerStreamJointsCommand
         | ServerSetGripperCommand,
         Field(description="A command for one arm."),
     ]
@@ -2557,17 +2399,10 @@ class CommandSubmissionRequest(BaseModel):
         | RehomeCommand
         | MoveToJointsCommand
         | MoveToPoseCommand
-        | ServerStreamJointsCommand
         | ServerSetGripperCommand,
         Field(description="A command for one arm."),
     ]
     expected_revision: Annotated[int | None, Field(ge=0)] = None
-    lease_token: Annotated[
-        str | None,
-        Field(
-            description="The active lease token, when one is required for this command."
-        ),
-    ] = None
     operation_id: Annotated[
         str, Field(description="A caller-generated UUID v4 identifying this operation.")
     ]
@@ -2733,27 +2568,6 @@ class PlanUpdateEvent(BaseModel):
     type: Literal["plan_update"] = "plan_update"
 
 
-class LeaseAcquireRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    request: LeaseRequest
-    request_id: Annotated[
-        str,
-        Field(
-            description="Caller-generated UUID v4, reused when retrying this acquisition."
-        ),
-    ]
-    server_instance_id: Annotated[
-        str,
-        Field(
-            description="The server process observed before this acquisition was created."
-        ),
-    ]
-    take: bool = False
-
-
 class LeaseHeld(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2771,25 +2585,6 @@ class LeaseGrant(BaseModel):
     lease_seconds: StrictFloat
     lease_token: str
     status: LeaseStatus
-
-
-class LeaseRefusal1(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["held"] = "held"
-    status: LeaseStatus
-
-
-class LeaseRefusal(RootModel[LeaseRefusal1 | LeaseRefusal2 | LeaseRefusal3]):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        LeaseRefusal1 | LeaseRefusal2 | LeaseRefusal3,
-        Field(description="Why the server could not acquire or revoke a lease."),
-    ]
 
 
 class LiveRun(BaseModel):
@@ -3118,7 +2913,7 @@ class CommandAccepted(BaseModel):
     status: Literal["accepted"] = "accepted"
 
 
-class CompiledArmCommand3(BaseModel):
+class CompiledArmCommand2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3165,28 +2960,8 @@ class CompiledOperation(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    action: (
-        CompiledArmCommand1
-        | CompiledArmCommand2
-        | CompiledArmCommand3
-        | CompiledArmCommand4
-    )
+    action: CompiledArmCommand1 | CompiledArmCommand2 | CompiledArmCommand3
     source_operation_id: str
-
-
-class GroupCommandSubmissionRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    command: MoveArmsCommand
-    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
-    lease_token: str | None = None
-    operation_id: Annotated[
-        str, Field(description="A caller-generated UUID v4 identifying this operation.")
-    ]
-    server_instance_id: str
-    trace_context: TraceContext | None = None
 
 
 class JobStep(BaseModel):
@@ -3194,7 +2969,7 @@ class JobStep(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arms: dict[str, JobRehome | JobJointStream | JobMove | JobGripper]
+    arms: dict[str, JobRehome | JobMove | JobGripper]
 
 
 class LeaseGranted(LeaseGrant):
@@ -3508,16 +3283,23 @@ class StartJobRequest(BaseModel):
     demonstration_label: Annotated[
         str | None,
         Field(
-            description="Explicit label for a human demonstration submitted under a manual lease."
+            description="Explicit label for a human demonstration submitted by an operator."
         ),
     ] = None
     job: Job
-    lease_token: str
+    operator: Annotated[
+        JobOperator | None,
+        Field(description="Operator attribution recorded with the run."),
+    ] = None
     purpose: Annotated[
         str,
         Field(description="A short description of what this job should accomplish."),
     ]
     request_id: str
+    required_cameras: Annotated[
+        list[RequiredCamera] | None,
+        Field(description="Cameras the server must verify before and during this run."),
+    ] = None
     server_instance_id: str
     trace_context: JobTraceContext | None = None
 
@@ -3599,7 +3381,6 @@ class ContinueJobRequest(BaseModel):
             description="Best-effort image capture for this execution. Empty disables capture."
         ),
     ] = None
-    lease_token: str
     prior_job_run_id: str
     purpose: Annotated[
         str,
@@ -3612,6 +3393,10 @@ class ContinueJobRequest(BaseModel):
         ),
     ]
     request_id: str
+    required_cameras: Annotated[
+        list[RequiredCamera] | None,
+        Field(description="Cameras the server must verify before and during this run."),
+    ] = None
     server_instance_id: str
     trace_context: JobTraceContext | None = None
 

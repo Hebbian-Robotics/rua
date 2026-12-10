@@ -11,13 +11,11 @@ use std::time::Duration;
 
 use backon::{ConstantBuilder, Retryable as _};
 use hebbian_contracts::{
-    ArmRecord, CommandAnswer, CommandCancellationRequest, CommandOutcome, CommandRecord,
-    CommandSubmissionRequest, ContinueJobRequest, GroupCommandSubmissionRequest, Job, JobRun,
-    LeaseCameraReport, LeaseHolder, LeaseRefusal, LeaseRevokeRequest, LeaseStatus, LeaseToken,
-    MoveArmsCommand, OnInterruption, PoseOrientation, PosePreviewBatchRequest,
-    PosePreviewCandidate, PoseProjection, PreviewAnswer, PreviewPose, RejectionReason,
-    RobotCommand, RobotState, RunCompiledJobRequest, RunEvent, ServerInstance, StartJobRequest,
-    TraceContext, TraceSpan,
+    ArmCommand, ArmRecord, CommandAnswer, CommandOutcome, CommandRecord, CommandSubmissionRequest,
+    ContinueJobRequest, Job, JobMoveGoal, JobRun, JobStep, MoveArmsCommand, PoseOrientation,
+    PosePreviewBatchRequest, PosePreviewCandidate, PoseProjection, PreviewAnswer, PreviewPose,
+    RejectionReason, RobotCommand, RobotState, RunCompiledJobRequest, RunEvent, ServerInstance,
+    StartJobRequest, TraceContext, TraceSpan, Waypoint,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -57,6 +55,8 @@ impl Default for ConnectOptions {
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommandOptions {
+    /// Camera availability required for motion jobs.
+    pub required_cameras: Vec<hebbian_contracts::SnapshotName>,
     /// The operation identity to use for retries, status, and cancellation.
     pub operation_id: Option<uuid::Uuid>,
     /// Optional joint acceleration cap for planned arm moves, in rad/s².
@@ -72,31 +72,8 @@ pub struct CommandOptions {
     pub expected_revisions: BTreeMap<String, u64>,
 }
 
-/// What a client asks for when it acquires or takes the lease on every arm.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct LeaseRequest {
-    pub holder: LeaseHolder,
-    pub label: String,
-    /// Cameras the holder cannot work without.
-    pub required_cameras: Vec<String>,
-    pub on_interruption: OnInterruption,
-}
-
-impl LeaseRequest {
-    #[must_use]
-    pub fn new(holder: LeaseHolder, label: impl Into<String>) -> Self {
-        Self {
-            holder,
-            label: label.into(),
-            required_cameras: Vec::new(),
-            on_interruption: OnInterruption::default(),
-        }
-    }
-}
-
 struct EventReader {
     task: tokio::task::JoinHandle<()>,
-    runtime: tokio::runtime::Handle,
 }
 
 impl Drop for EventReader {
@@ -106,7 +83,7 @@ impl Drop for EventReader {
 }
 
 /// A connection to a server. Cheap to clone; its event stream closes when the last
-/// clone (and every [`LeaseGuard`]) is dropped.
+/// clone is dropped.
 #[derive(Clone)]
 pub struct RuaClient {
     pub(crate) shared: Arc<Shared>,
@@ -116,8 +93,12 @@ pub struct RuaClient {
 }
 
 /// Optional metadata for a source job submission.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct JobSubmissionOptions {
+    pub required_cameras: Vec<hebbian_contracts::SnapshotName>,
+    pub operator: Option<hebbian_contracts::JobOperator>,
+    pub operation_id: Option<uuid::Uuid>,
     pub capture_cameras: Vec<hebbian_contracts::SnapshotName>,
     pub demonstration_label: Option<String>,
     pub trace_context: Option<hebbian_contracts::JobTraceContext>,
@@ -174,6 +155,262 @@ impl JobRunHandle {
 }
 
 impl RuaClient {
+    /// Start a job and wait until it ends; inspect `phase` for how.
+    ///
+    /// # Errors
+    /// As [`RuaClient::start_job`] and [`RuaClient::wait_for_job_run`].
+    pub async fn run_job(&self, job: Job, purpose: String) -> Result<JobRun> {
+        self.start_job_execution(job, Vec::new(), purpose)
+            .await?
+            .wait()
+            .await
+    }
+
+    /// Submit an ordered job and return its identifier.
+    ///
+    /// # Errors
+    /// [`Error::Refused`] when the server refuses the request.
+    pub async fn start_job(&self, job: Job, purpose: String) -> Result<String> {
+        self.start_job_with_cameras(job, Vec::new(), purpose).await
+    }
+
+    /// Start a job with best-effort server camera capture.
+    /// # Errors
+    /// The server refuses the request or the connection fails.
+    pub async fn start_job_with_cameras(
+        &self,
+        job: Job,
+        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+        purpose: String,
+    ) -> Result<String> {
+        Ok(self
+            .start_job_execution(job, capture_cameras, purpose)
+            .await?
+            .job_run_id)
+    }
+
+    /// Start a sequence and bind follow-up requests to its admitting instance.
+    /// # Errors
+    /// The server refused admission or could not be reached.
+    pub async fn start_job_execution(
+        &self,
+        job: Job,
+        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+        purpose: String,
+    ) -> Result<JobRunHandle> {
+        self.start_job_execution_with(
+            job,
+            purpose,
+            JobSubmissionOptions {
+                capture_cameras,
+                ..JobSubmissionOptions::default()
+            },
+        )
+        .await
+    }
+
+    /// Submit a job with optional recording and demonstration metadata.
+    ///
+    /// # Errors
+    /// The server rejected the job or could not be reached.
+    pub async fn start_job_execution_with(
+        &self,
+        job: Job,
+        purpose: String,
+        options: JobSubmissionOptions,
+    ) -> Result<JobRunHandle> {
+        let submission = StartJobRequest {
+            purpose,
+            trace_context: options.trace_context,
+            request_id: options
+                .operation_id
+                .unwrap_or_else(uuid::Uuid::new_v4)
+                .to_string(),
+            server_instance_id: self.get_server_instance().await?.id,
+            job,
+            capture_cameras: options.capture_cameras,
+            required_cameras: options.required_cameras,
+            await_first_admission: false,
+            demonstration_label: options.demonstration_label,
+            operator: options.operator,
+        };
+        let job_run_id = retry_operation_request(|| self.start_job_http(&submission)).await?;
+        Ok(JobRunHandle {
+            server: self.clone(),
+            instance_id: submission.server_instance_id,
+            job_run_id,
+        })
+    }
+
+    /// Replace a retained execution's unattempted steps and return a server-bound handle.
+    ///
+    /// # Errors
+    /// The prior execution is still running or unavailable, the replacement is invalid,
+    /// or the server refuses admission.
+    pub async fn continue_job_execution(
+        &self,
+        prior_job_run_id: &str,
+        remaining: Job,
+        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+        purpose: String,
+    ) -> Result<JobRunHandle> {
+        self.continue_job_execution_with_trace(
+            prior_job_run_id,
+            remaining,
+            capture_cameras,
+            None,
+            purpose,
+        )
+        .await
+    }
+
+    /// Continue a job with trace metadata for the new run.
+    ///
+    /// # Errors
+    /// The prior execution or replacement is invalid, or the server refuses admission.
+    pub async fn continue_job_execution_with_trace(
+        &self,
+        prior_job_run_id: &str,
+        remaining: Job,
+        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+        trace_context: Option<hebbian_contracts::JobTraceContext>,
+        purpose: String,
+    ) -> Result<JobRunHandle> {
+        let submission = ContinueJobRequest {
+            purpose,
+            required_cameras: Vec::new(),
+            trace_context,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            server_instance_id: self.get_server_instance().await?.id,
+            prior_job_run_id: prior_job_run_id.to_owned(),
+            remaining,
+            capture_cameras,
+        };
+        let job_run_id = retry_operation_request(|| self.continue_job_http(&submission)).await?;
+        Ok(JobRunHandle {
+            server: self.clone(),
+            instance_id: submission.server_instance_id,
+            job_run_id,
+        })
+    }
+
+    /// Submit a retained compilation with fresh authority and live admission checks.
+    ///
+    /// # Errors
+    /// The compilation expired, became incompatible, or admission was refused.
+    pub async fn start_compiled_job(
+        &self,
+        compilation_id: &str,
+        expected_revisions: BTreeMap<String, u64>,
+        purpose: String,
+    ) -> Result<String> {
+        self.submit_compiled_job(compilation_id, expected_revisions, None, purpose)
+            .await
+    }
+
+    /// Continue from an explicitly selected unattempted suffix of a finished execution.
+    ///
+    /// # Errors
+    /// The prefix changed, an attempted step would repeat, or normal submission checks fail.
+    pub async fn continue_compiled_job(
+        &self,
+        compilation_id: &str,
+        expected_revisions: BTreeMap<String, u64>,
+        continuation: hebbian_contracts::JobContinuation,
+        purpose: String,
+    ) -> Result<String> {
+        self.submit_compiled_job(
+            compilation_id,
+            expected_revisions,
+            Some(continuation),
+            purpose,
+        )
+        .await
+    }
+
+    ///
+    /// # Errors
+    /// The compilation is invalid or the server refused admission.
+    pub async fn submit_compiled_job(
+        &self,
+        compilation_id: &str,
+        expected_revisions: BTreeMap<String, u64>,
+        continuation: Option<hebbian_contracts::JobContinuation>,
+        purpose: String,
+    ) -> Result<String> {
+        Ok(self
+            .start_compiled_job_execution(compilation_id, expected_revisions, continuation, purpose)
+            .await?
+            .job_run_id)
+    }
+
+    /// Start a sequence and bind follow-up requests to its admitting instance.
+    /// # Errors
+    /// The server refused admission or could not be reached.
+    pub async fn start_compiled_job_execution(
+        &self,
+        compilation_id: &str,
+        expected_revisions: BTreeMap<String, u64>,
+        continuation: Option<hebbian_contracts::JobContinuation>,
+        purpose: String,
+    ) -> Result<JobRunHandle> {
+        self.start_compiled_job_execution_with_trace(
+            compilation_id,
+            expected_revisions,
+            continuation,
+            None,
+            purpose,
+        )
+        .await
+    }
+
+    /// Start a compiled job with trace metadata for the run.
+    ///
+    /// # Errors
+    /// The compilation is invalid or the server refuses admission.
+    pub async fn start_compiled_job_execution_with_trace(
+        &self,
+        compilation_id: &str,
+        expected_revisions: BTreeMap<String, u64>,
+        continuation: Option<hebbian_contracts::JobContinuation>,
+        trace_context: Option<hebbian_contracts::JobTraceContext>,
+        purpose: String,
+    ) -> Result<JobRunHandle> {
+        let submission = RunCompiledJobRequest {
+            purpose,
+            required_cameras: Vec::new(),
+            trace_context,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            server_instance_id: self.get_server_instance().await?.id,
+            compilation_id: compilation_id.to_owned(),
+            continuation,
+            expected_revisions,
+        };
+        let job_run_id =
+            retry_operation_request(|| self.run_compiled_job_http(&submission)).await?;
+        Ok(JobRunHandle {
+            server: self.clone(),
+            instance_id: submission.server_instance_id,
+            job_run_id,
+        })
+    }
+
+    /// Execute a retained compilation and wait for its actual outcome.
+    ///
+    /// # Errors
+    /// Submission fails, or the server cannot report the execution outcome.
+    pub async fn run_compiled_job(
+        &self,
+        compilation_id: &str,
+        expected_revisions: BTreeMap<String, u64>,
+        purpose: String,
+    ) -> Result<JobRun> {
+        self.start_compiled_job_execution(compilation_id, expected_revisions, None, purpose)
+            .await?
+            .wait()
+            .await
+    }
+
     /// Save an agent history event. Retries reuse its original event ID and payload.
     ///
     /// # Errors
@@ -292,29 +529,17 @@ impl RuaClient {
         let reader = runtime.spawn(async move { task.keep_connected().await });
         let server = Self {
             shared,
-            reader: Arc::new(EventReader {
-                task: reader,
-                runtime,
-            }),
+            reader: Arc::new(EventReader { task: reader }),
             http,
             server,
         };
         Ok((server, run_updates))
     }
 
-    /// Stop the event reader and lease renewal for this server and its clones.
-    /// A held lease is marked lost locally and expires on the server unless
-    /// explicitly returned. Direct HTTP operations remain available.
+    /// Stop the event reader for this server and its clones.
     pub fn close_event_stream(&self) {
-        let lease_lost = self.shared.close_event_stream();
+        self.shared.close_event_stream();
         self.reader.task.abort();
-        if lease_lost {
-            // WHY: The caller may hold a read borrow on the lease-loss watch.
-            let shared = Arc::clone(&self.shared);
-            self.reader.runtime.spawn(async move {
-                shared.publish_lease_loss_status();
-            });
-        }
     }
 
     /// Wait for the first usable stream handshake.
@@ -412,21 +637,6 @@ impl RuaClient {
             .await
     }
 
-    /// Who holds the lease now, if anyone.
-    ///
-    /// # Errors
-    /// As [`RuaClient::state`].
-    pub async fn lease_status(&self) -> Result<Option<LeaseStatus>> {
-        Ok(self.state().await?.lease)
-    }
-
-    /// Flips to true when this connection's lease ended: taken, revoked,
-    /// returned for an interruption, lapsed or disconnected.
-    #[must_use]
-    pub fn lease_lost(&self) -> watch::Receiver<bool> {
-        self.shared.subscribe_lease_lost()
-    }
-
     /// The current or most recent job, as the server pushes it. A slow reader
     /// sees the newest value, not every intermediate one. The channel closes
     /// when the event reader closes.
@@ -442,206 +652,12 @@ impl RuaClient {
         self.shared.subscribe_run()
     }
 
-    /// Acquire the lease on every arm for this connection. The server retains
-    /// it while the connection is alive, so holding the guard is enough;
-    /// await [`LeaseGuard::return_lease`] to return it; dropping the guard only
-    /// attempts a background release. The arms keep doing what they were told.
-    ///
-    /// # Errors
-    /// [`Error::LeaseHeldElsewhere`] when someone else holds the lease.
-    pub async fn acquire_lease(&self, request: LeaseRequest) -> Result<LeaseGuard> {
-        self.request_lease(request, false).await
-    }
-
-    /// Take the lease from whoever holds it, stopping every arm first.
-    ///
-    /// # Errors
-    /// Connection failures, or the arms could not be stopped.
-    pub async fn take_lease(&self, request: LeaseRequest) -> Result<LeaseGuard> {
-        self.request_lease(request, true).await
-    }
-
-    async fn request_lease(&self, request: LeaseRequest, take: bool) -> Result<LeaseGuard> {
-        let Some(acquisition_generation) = self.shared.reserve_lease_acquisition() else {
-            return Err(Error::Connection(
-                "this client already holds or is acquiring a lease, or is disconnected".into(),
-            ));
-        };
-        let mut acquisition = LeaseAcquisition {
-            server: self,
-            phase: LeaseAcquisitionPhase::Reserved,
-        };
-        let submission = hebbian_contracts::LeaseAcquireRequest {
-            request_id: uuid::Uuid::new_v4().to_string(),
-            server_instance_id: self.get_server_instance().await?.id,
-            request: hebbian_contracts::LeaseRequest {
-                holder: request.holder,
-                label: request.label,
-                required_cameras: request
-                    .required_cameras
-                    .into_iter()
-                    .map(hebbian_contracts::SnapshotName::try_from)
-                    .collect::<std::result::Result<_, _>>()?,
-                on_interruption: request.on_interruption,
-            },
-            take,
-        };
-        let deadline = tokio::time::Instant::now() + REPLY_TIMEOUT;
-        let grant = loop {
-            match self.acquire_lease_http(&submission).await {
-                Ok(grant) => break grant,
-                Err(Error::Http { status: 409, body }) => {
-                    if let Ok(LeaseRefusal::Held { status }) = serde_json::from_str(&body) {
-                        return Err(Error::LeaseHeldElsewhere(Some(Box::new(status))));
-                    }
-                    return Err(Error::Http { status: 409, body });
-                }
-                Err(Error::Connection(_)) if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        let token = LeaseToken {
-            lease_token: grant.lease_token.clone(),
-        };
-        acquisition.phase = LeaseAcquisitionPhase::Granted(grant.lease_token.clone());
-        let lease_duration = Duration::try_from_secs_f64(grant.lease_seconds)
-            .ok()
-            .filter(|duration| {
-                !duration.is_zero() && std::time::Instant::now().checked_add(*duration).is_some()
-            })
-            .ok_or_else(|| {
-                Error::Connection(format!(
-                    "invalid granted lease duration: {}",
-                    grant.lease_seconds
-                ))
-            })?;
-        let installation = self.renew_lease_http(&token).await.and_then(|()| {
-            if self
-                .shared
-                .install_lease(acquisition_generation, grant.lease_token.clone())
-            {
-                Ok(())
-            } else {
-                Err(Error::Connection(
-                    "the server connection was lost while acquiring the lease".into(),
-                ))
-            }
-        });
-        if let Err(error) = installation {
-            if self.release_lease_http(&token).await.is_ok() {
-                acquisition.phase = LeaseAcquisitionPhase::Reserved;
-            }
-            return Err(error);
-        }
-        acquisition.phase = LeaseAcquisitionPhase::Installed;
-        let renewal = self.start_lease_renewal(grant.lease_token.clone(), lease_duration);
-        Ok(LeaseGuard {
-            server: self.clone(),
-            lease_token: grant.lease_token,
-            lease_seconds: grant.lease_seconds,
-            status: grant.status,
-            renewal,
-        })
-    }
-
-    fn release_lease_in_background(&self, lease_token: String) {
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let server = self.clone();
-            runtime.spawn(async move {
-                let _ = server.release_lease_http(&LeaseToken { lease_token }).await;
-            });
-        }
-    }
-
-    fn start_lease_renewal(
-        &self,
-        token: String,
-        lease_duration: Duration,
-    ) -> tokio::task::JoinHandle<()> {
-        let server = self.clone();
-        tokio::spawn(async move {
-            let interval = (lease_duration / 3).max(Duration::from_millis(100));
-            let renew = async {
-                loop {
-                    tokio::time::sleep(interval).await;
-                    let Some(observable) = server.shared.observes_lease(&token) else {
-                        break;
-                    };
-                    let renewed = if observable {
-                        matches!(
-                            tokio::time::timeout(
-                                interval,
-                                server.renew_lease_http(&LeaseToken {
-                                    lease_token: token.clone()
-                                })
-                            )
-                            .await,
-                            Ok(Ok(()))
-                        )
-                    } else {
-                        false
-                    };
-                    if !renewed {
-                        server.shared.lose_lease_if_held_by(&token);
-                        break;
-                    }
-                }
-            };
-            tokio::select! {
-                () = server.shared.wait_for_lease_loss(&token) => {}
-                () = renew => {}
-            }
-        })
-    }
-
-    /// Revoke the current holder and wait for the server to confirm the stop.
-    ///
-    /// # Errors
-    /// The server could not be reached or refused to revoke the lease.
-    pub async fn revoke_lease(&self) -> Result<()> {
-        let held_token = self.shared.lease_token();
-        let request = LeaseRevokeRequest {
-            request_id: uuid::Uuid::new_v4().to_string(),
-            server_instance_id: self.get_server_instance().await?.id,
-        };
-        retry_operation_request(|| self.revoke_lease_http(&request)).await?;
-        if let Some(token) = held_token {
-            self.shared.lose_lease_if_held_by(&token);
-        }
-        Ok(())
-    }
-
     async fn run_single_submission(
         &self,
         arm: &str,
         command: RobotCommand,
         options: CommandOptions,
-        expected_lease: Option<&str>,
     ) -> Result<Vec<ArmRecord>> {
-        let lease_token = self.shared.lease_token();
-        if expected_lease.is_some_and(|expected| lease_token.as_deref() != Some(expected)) {
-            return Err(Error::Refused {
-                reason: RejectionReason::LeaseHeldElsewhere,
-                detail: "The lease is no longer held".into(),
-            });
-        }
-        if lease_token.is_none()
-            && !matches!(
-                command,
-                RobotCommand::Enable
-                    | RobotCommand::Disable
-                    | RobotCommand::Stop
-                    | RobotCommand::ClearFault
-                    | RobotCommand::ApproveRecovery
-            )
-        {
-            return Err(Error::Refused {
-                reason: RejectionReason::LeaseHeldElsewhere,
-                detail: "The lease is no longer held".into(),
-            });
-        }
         let submission = CommandSubmissionRequest {
             operation_id: options
                 .operation_id
@@ -650,23 +666,12 @@ impl RuaClient {
             server_instance_id: self.get_server_instance().await?.id,
             arm: arm.to_owned(),
             command,
-            lease_token,
             expected_revision: options.expected_revisions.get(arm).copied(),
             trace_context: options.trace_context,
         };
         self.submit_and_finish_command(
             &submission.operation_id,
             &submission.server_instance_id,
-            submission
-                .lease_token
-                .as_ref()
-                .map(|token| OperationCancellation {
-                    id: submission.operation_id.clone(),
-                    authorization: CommandCancellationRequest {
-                        server_instance_id: submission.server_instance_id.clone(),
-                        lease_token: token.clone(),
-                    },
-                }),
             || self.submit_command_http(&submission),
         )
         .await
@@ -678,24 +683,11 @@ impl RuaClient {
         &self,
         operation_id: &str,
         server_instance_id: &str,
-        cancellation: Option<OperationCancellation>,
         submit: impl Fn() -> SubmissionFuture + Send,
     ) -> Result<Vec<ArmRecord>> {
-        let mut pending = PendingHttpCommand::new(self, cancellation);
-        match retry_operation_request(submit).await {
-            Ok(CommandAnswer::Accepted { .. }) => {}
-            Ok(CommandAnswer::Refused { reason, detail }) => {
-                pending.disarm();
-                return Err(Error::Refused { reason, detail });
-            }
-            Err(error) => {
-                if matches!(error, Error::Http { .. }) {
-                    pending.disarm();
-                }
-                return Err(error);
-            }
+        if let CommandAnswer::Refused { reason, detail } = retry_operation_request(submit).await? {
+            return Err(Error::Refused { reason, detail });
         }
-
         let instance = ServerInstance {
             id: server_instance_id.to_owned(),
             supports_operation_completion: None,
@@ -708,7 +700,6 @@ impl RuaClient {
                 break completion;
             }
         };
-        pending.disarm();
         let sequence = completion.state_sequence.parse().map_err(|_| {
             Error::Connection("Invalid server completion event sequence".to_owned())
         })?;
@@ -722,69 +713,223 @@ impl RuaClient {
         Ok(completion.records)
     }
 
-    fn accepted_records(&self, answer: CommandAnswer) -> Result<Vec<ArmRecord>> {
-        match answer {
-            CommandAnswer::Refused { reason, detail } => Err(Error::Refused { reason, detail }),
-            CommandAnswer::Accepted { records } => {
-                self.shared.update(|inner| {
-                    for arm_record in &records {
-                        inner.keep_record(arm_record.clone());
-                    }
-                });
-                Ok(records)
-            }
-        }
-    }
-
-    /// [`RuaClient::run`] with a trace context and expected revisions.
+    /// Submit immediate control with a trace context and expected revision.
     ///
     /// # Errors
-    /// As [`RuaClient::run`].
+    /// Returns a server refusal or an incomplete outcome.
     pub(crate) async fn run_with(
         &self,
         arm: &str,
         command: RobotCommand,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
-        self.run_with_lease(arm, command, options, None).await
-    }
-
-    async fn run_with_lease(
-        &self,
-        arm: &str,
-        command: RobotCommand,
-        options: CommandOptions,
-        expected_lease: Option<&str>,
-    ) -> Result<CommandRecord> {
         let [finished]: [ArmRecord; 1] = self
-            .run_single_submission(arm, command, options, expected_lease)
+            .run_single_submission(arm, command, options)
             .await?
             .try_into()
             .map_err(|_| Error::Connection("expected one finished record".into()))?;
         completed(finished.record)
     }
 
-    /// Run one of the server's power or recovery commands.
+    /// Execute an arm control or submit a one-step motion job.
     ///
     /// # Errors
-    /// Motion requires a lease. Other failures are reported by the server.
+    /// Returns a server refusal or an incomplete outcome.
     pub async fn run_server_command(
         &self,
         arm: &str,
         command: RobotCommand,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
-        match command {
+        let action = match command {
             RobotCommand::Enable
             | RobotCommand::Disable
             | RobotCommand::Stop
             | RobotCommand::ClearFault
-            | RobotCommand::ApproveRecovery => self.run_with(arm, command, options).await,
-            _ => Err(Error::Refused {
-                reason: RejectionReason::LeaseHeldElsewhere,
-                detail: "Motion requires a lease guard".into(),
-            }),
+            | RobotCommand::ApproveRecovery => return self.run_with(arm, command, options).await,
+            RobotCommand::Rehome => ArmCommand::Rehome {
+                kind: hebbian_contracts::RehomeKind::Rehome,
+            },
+            RobotCommand::MoveToJoints {
+                joints,
+                max_joint_speed,
+                max_joint_acceleration,
+                max_joint_jerk,
+            } => planned_job_move(
+                JobMoveGoal::Joints {
+                    joints,
+                    max_joint_speed: max_joint_speed.map(f64::from),
+                },
+                max_joint_acceleration,
+                max_joint_jerk,
+            ),
+            RobotCommand::MoveToPose {
+                position,
+                orientation,
+                max_joint_speed,
+                max_joint_acceleration,
+                max_joint_jerk,
+            } => planned_job_move(
+                JobMoveGoal::Pose {
+                    position,
+                    orientation,
+                    max_joint_speed: max_joint_speed.map(f64::from),
+                },
+                max_joint_acceleration,
+                max_joint_jerk,
+            ),
+            RobotCommand::SetGripper {
+                opening,
+                max_joint_speed,
+            } => ArmCommand::Gripper {
+                gripper_opening: opening.into(),
+                max_joint_speed: max_joint_speed.map(f64::from),
+            },
+        };
+        let mut records = self
+            .run_motion_step(JobStep::single(arm, action), options)
+            .await?
+            .into_iter();
+        let record = records
+            .next()
+            .ok_or_else(|| Error::Connection("The run has no arm record".into()))?;
+        completed(record.record)
+    }
+
+    /// Run a coordinated move as one job step.
+    ///
+    /// # Errors
+    /// Returns a server refusal or an incomplete outcome.
+    pub async fn run_arm_group(
+        &self,
+        command: MoveArmsCommand,
+        options: CommandOptions,
+    ) -> Result<Vec<CommandRecord>> {
+        self.run_arm_group_records(command, options)
+            .await?
+            .into_iter()
+            .map(|entry| completed(entry.record))
+            .collect()
+    }
+
+    pub(crate) async fn run_arm_group_records(
+        &self,
+        command: MoveArmsCommand,
+        options: CommandOptions,
+    ) -> Result<Vec<ArmRecord>> {
+        let max_joint_speed = command.max_joint_speed.map(f64::from);
+        let arms = command
+            .goals
+            .into_iter()
+            .map(|(arm, waypoint)| {
+                let goal = match waypoint {
+                    Waypoint::Joints { joints } => JobMoveGoal::Joints {
+                        joints,
+                        max_joint_speed,
+                    },
+                    Waypoint::Pose {
+                        position,
+                        orientation,
+                    } => JobMoveGoal::Pose {
+                        position,
+                        orientation,
+                        max_joint_speed,
+                    },
+                };
+                (
+                    arm,
+                    planned_job_move(goal, options.max_joint_acceleration, options.max_joint_jerk),
+                )
+            })
+            .collect();
+        self.run_motion_step(JobStep { arms }, options).await
+    }
+
+    async fn run_motion_step(
+        &self,
+        step: JobStep,
+        options: CommandOptions,
+    ) -> Result<Vec<ArmRecord>> {
+        let expected_revisions = options
+            .expected_revisions
+            .into_iter()
+            .filter(|(arm, _)| step.arms.contains_key(arm))
+            .collect();
+        let handle = self
+            .start_job_execution_with(
+                Job {
+                    steps: vec![step],
+                    expected_revisions,
+                },
+                "Execute a motion command".into(),
+                JobSubmissionOptions {
+                    operation_id: options.operation_id,
+                    required_cameras: options.required_cameras,
+                    trace_context: options.job_trace_context.or_else(|| {
+                        options
+                            .trace_context
+                            .map(|trace| hebbian_contracts::JobTraceContext {
+                                trace: Some(trace),
+                                task_id: None,
+                                turn_id: None,
+                                tool_call_id: None,
+                            })
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                Error::Http { status: 422, body } => Error::Refused {
+                    reason: RejectionReason::InvalidTarget,
+                    detail: body,
+                },
+                other => other,
+            })?;
+        let run = handle.wait().await?;
+        let records = run.steps.into_iter().flatten().collect::<Vec<_>>();
+        if records.is_empty()
+            && let hebbian_contracts::JobRunPhase::Stopped { failure } = run.phase
+        {
+            return Err(Error::Refused {
+                reason: match &failure {
+                    hebbian_contracts::ExecutionFailure::Preparation { reason, .. }
+                    | hebbian_contracts::ExecutionFailure::Admission { reason, .. } => *reason,
+                    _ => RejectionReason::ArmBusy,
+                },
+                detail: failure.detail().to_owned(),
+            });
         }
+        // WHY: The completion reply can reach the client ahead of its arm-state event.
+        let _ = tokio::time::timeout(
+            REPLY_TIMEOUT,
+            self.shared.wait_for(|inner| {
+                if !inner.is_connected() {
+                    return Some(());
+                }
+                let state = inner.state.as_ref()?;
+                records
+                    .iter()
+                    .filter(|entry| !entry.record.is_pending())
+                    .all(|entry| {
+                        state.arms.iter().any(|arm| {
+                            arm.arm == entry.arm
+                                && arm.active_command.as_ref().is_none_or(|active| {
+                                    active.command_id != entry.record.command_id
+                                })
+                                && (arm.sampled_unix_nano.is_none()
+                                    || arm.last_command.as_ref().is_some_and(|last| {
+                                        last.command_id == entry.record.command_id
+                                            || last.finished_unix_nano()
+                                                >= entry.record.finished_unix_nano()
+                                    }))
+                        })
+                    })
+                    .then_some(())
+            }),
+        )
+        .await;
+        Ok(records)
     }
 
     /// Wait for a command's record to finish, across reconnects.
@@ -924,7 +1069,11 @@ impl RuaClient {
             })
     }
 
-    async fn current_orientation(&self, arm: &str) -> Result<PoseOrientation> {
+    /// Read the arm's current tool orientation.
+    ///
+    /// # Errors
+    /// The arm has no tool feedback or the state is unavailable.
+    pub async fn current_orientation(&self, arm: &str) -> Result<PoseOrientation> {
         let tool = self.arm_state(arm).await?.tool;
         tool.map(|tool| PoseOrientation::Quaternion {
             quaternion: tool.quaternion,
@@ -980,622 +1129,6 @@ impl RuaClient {
     }
 }
 
-/// The lease on the arms, held by one connection. Dropping it attempts to return
-/// the lease in the background; use [`Self::return_lease`] to await its release.
-pub struct LeaseGuard {
-    pub(crate) server: RuaClient,
-    lease_token: String,
-    lease_seconds: f64,
-    status: LeaseStatus,
-    renewal: tokio::task::JoinHandle<()>,
-}
-
-impl LeaseGuard {
-    ///
-    /// # Errors
-    /// The lease is stale, the server refused the command, or the command did not complete.
-    pub async fn run_with_lease(
-        &self,
-        arm: &str,
-        command: RobotCommand,
-        options: CommandOptions,
-    ) -> Result<CommandRecord> {
-        self.server
-            .run_with_lease(arm, command, options, Some(&self.lease_token))
-            .await
-    }
-    /// Move several arms together, planned before any moves; one refusal refuses
-    /// all, and if one arm does not complete the others stop. Dropping the
-    /// future requests cancellation of the submitted group in the background.
-    ///
-    /// # Errors
-    /// As [`RuaClient::run_with`]; the first arm that did not complete is reported.
-    pub async fn run_arms(&self, command: MoveArmsCommand) -> Result<Vec<ArmRecord>> {
-        self.run_arms_with(command, CommandOptions::default()).await
-    }
-
-    /// [`RuaClient::run_arms`] with a trace context and expected revisions.
-    ///
-    /// # Errors
-    /// As [`RuaClient::run_arms`].
-    pub async fn run_arms_with(
-        &self,
-        command: MoveArmsCommand,
-        options: CommandOptions,
-    ) -> Result<Vec<ArmRecord>> {
-        let finished = self.run_arms_records(command, options).await?;
-        for arm_record in &finished {
-            completed(arm_record.record.clone())?;
-        }
-        Ok(finished)
-    }
-
-    ///
-    /// # Errors
-    /// The server refused the group or the connection failed before all outcomes arrived.
-    pub async fn run_arms_records(
-        &self,
-        command: MoveArmsCommand,
-        options: CommandOptions,
-    ) -> Result<Vec<ArmRecord>> {
-        let submission = GroupCommandSubmissionRequest {
-            operation_id: options
-                .operation_id
-                .unwrap_or_else(uuid::Uuid::new_v4)
-                .to_string(),
-            server_instance_id: self.server.get_server_instance().await?.id,
-            command,
-            lease_token: Some(self.lease_token.clone()),
-            trace_context: options.trace_context,
-            expected_revisions: options.expected_revisions,
-        };
-        self.server
-            .submit_and_finish_command(
-                &submission.operation_id,
-                &submission.server_instance_id,
-                Some(OperationCancellation {
-                    id: submission.operation_id.clone(),
-                    authorization: CommandCancellationRequest {
-                        server_instance_id: submission.server_instance_id.clone(),
-                        lease_token: self.lease_token.clone(),
-                    },
-                }),
-                || self.server.submit_group_command_http(&submission),
-            )
-            .await
-    }
-
-    /// As [`RuaClient::move_to_pose`], but `None` keeps the tool's current orientation.
-    /// # Errors
-    /// As [`RuaClient::run_with`].
-    pub async fn move_to_pose_keeping_orientation(
-        &self,
-        arm: &str,
-        position: [f64; 3],
-        orientation: Option<PoseOrientation>,
-        max_joint_speed: Option<hebbian_contracts::JointSpeed>,
-    ) -> Result<CommandRecord> {
-        self.move_to_pose_keeping_orientation_with(
-            arm,
-            position,
-            orientation,
-            max_joint_speed,
-            CommandOptions::default(),
-        )
-        .await
-    }
-
-    /// As [`Self::move_to_pose_keeping_orientation`], with the command's options.
-    /// # Errors
-    /// As [`RuaClient::run_with`].
-    pub async fn move_to_pose_keeping_orientation_with(
-        &self,
-        arm: &str,
-        position: [f64; 3],
-        orientation: Option<PoseOrientation>,
-        max_joint_speed: Option<hebbian_contracts::JointSpeed>,
-        options: CommandOptions,
-    ) -> Result<CommandRecord> {
-        let orientation = match orientation {
-            Some(orientation) => orientation,
-            None => self.server.current_orientation(arm).await?,
-        };
-        self.move_to_pose_with(arm, position, orientation, max_joint_speed, options)
-            .await
-    }
-
-    /// Start a job and wait until it ends; inspect `phase` for how.
-    ///
-    /// # Errors
-    /// As [`RuaClient::start_job`] and [`RuaClient::wait_for_job_run`].
-    pub async fn run_job(&self, job: Job, purpose: String) -> Result<JobRun> {
-        self.start_job_execution(job, Vec::new(), purpose)
-            .await?
-            .wait()
-            .await
-    }
-
-    /// Submit an ordered job under this connection's lease and
-    /// return its server-assigned identifier.
-    ///
-    /// # Errors
-    /// [`Error::Refused`] when the server refuses the request.
-    pub async fn start_job(&self, job: Job, purpose: String) -> Result<String> {
-        self.start_job_with_cameras(job, Vec::new(), purpose).await
-    }
-
-    /// Start a job with best-effort server camera capture.
-    /// # Errors
-    /// The server refuses the request or the connection fails.
-    pub async fn start_job_with_cameras(
-        &self,
-        job: Job,
-        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
-        purpose: String,
-    ) -> Result<String> {
-        Ok(self
-            .start_job_execution(job, capture_cameras, purpose)
-            .await?
-            .job_run_id)
-    }
-
-    /// Start a sequence and bind follow-up requests to its admitting instance.
-    /// # Errors
-    /// The server refused admission or could not be reached.
-    pub async fn start_job_execution(
-        &self,
-        job: Job,
-        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
-        purpose: String,
-    ) -> Result<JobRunHandle> {
-        self.start_job_execution_with(
-            job,
-            purpose,
-            JobSubmissionOptions {
-                capture_cameras,
-                ..JobSubmissionOptions::default()
-            },
-        )
-        .await
-    }
-
-    /// Submit a job with optional recording and demonstration metadata.
-    ///
-    /// # Errors
-    /// The server rejected the job or could not be reached.
-    pub async fn start_job_execution_with(
-        &self,
-        job: Job,
-        purpose: String,
-        options: JobSubmissionOptions,
-    ) -> Result<JobRunHandle> {
-        let submission = StartJobRequest {
-            purpose,
-            trace_context: options.trace_context,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            server_instance_id: self.server.get_server_instance().await?.id,
-            lease_token: self.lease_token.clone(),
-            job,
-            capture_cameras: options.capture_cameras,
-            await_first_admission: false,
-            demonstration_label: options.demonstration_label,
-        };
-        let job_run_id =
-            retry_operation_request(|| self.server.start_job_http(&submission)).await?;
-        Ok(JobRunHandle {
-            server: self.server.clone(),
-            instance_id: submission.server_instance_id,
-            job_run_id,
-        })
-    }
-
-    /// Replace a retained execution's unattempted steps and return a server-bound handle.
-    ///
-    /// # Errors
-    /// The prior execution is still running or unavailable, the replacement is invalid,
-    /// or the server refuses admission.
-    pub async fn continue_job_execution(
-        &self,
-        prior_job_run_id: &str,
-        remaining: Job,
-        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
-        purpose: String,
-    ) -> Result<JobRunHandle> {
-        self.continue_job_execution_with_trace(
-            prior_job_run_id,
-            remaining,
-            capture_cameras,
-            None,
-            purpose,
-        )
-        .await
-    }
-
-    /// Continue a job with trace metadata for the new run.
-    ///
-    /// # Errors
-    /// The prior execution or replacement is invalid, or the server refuses admission.
-    pub async fn continue_job_execution_with_trace(
-        &self,
-        prior_job_run_id: &str,
-        remaining: Job,
-        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
-        trace_context: Option<hebbian_contracts::JobTraceContext>,
-        purpose: String,
-    ) -> Result<JobRunHandle> {
-        let submission = ContinueJobRequest {
-            purpose,
-            trace_context,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            server_instance_id: self.server.get_server_instance().await?.id,
-            lease_token: self.lease_token.clone(),
-            prior_job_run_id: prior_job_run_id.to_owned(),
-            remaining,
-            capture_cameras,
-        };
-        let job_run_id =
-            retry_operation_request(|| self.server.continue_job_http(&submission)).await?;
-        Ok(JobRunHandle {
-            server: self.server.clone(),
-            instance_id: submission.server_instance_id,
-            job_run_id,
-        })
-    }
-
-    /// Submit a retained compilation with fresh authority and live admission checks.
-    ///
-    /// # Errors
-    /// The compilation expired, became incompatible, or the lease is no longer current.
-    pub async fn start_compiled_job(
-        &self,
-        compilation_id: &str,
-        expected_revisions: BTreeMap<String, u64>,
-        purpose: String,
-    ) -> Result<String> {
-        self.submit_compiled_job(compilation_id, expected_revisions, None, purpose)
-            .await
-    }
-
-    /// Continue from an explicitly selected unattempted suffix of a finished execution.
-    ///
-    /// # Errors
-    /// The prefix changed, an attempted step would repeat, or normal submission checks fail.
-    pub async fn continue_compiled_job(
-        &self,
-        compilation_id: &str,
-        expected_revisions: BTreeMap<String, u64>,
-        continuation: hebbian_contracts::JobContinuation,
-        purpose: String,
-    ) -> Result<String> {
-        self.submit_compiled_job(
-            compilation_id,
-            expected_revisions,
-            Some(continuation),
-            purpose,
-        )
-        .await
-    }
-
-    ///
-    /// # Errors
-    /// The compilation or lease is no longer valid, or the server refused admission.
-    pub async fn submit_compiled_job(
-        &self,
-        compilation_id: &str,
-        expected_revisions: BTreeMap<String, u64>,
-        continuation: Option<hebbian_contracts::JobContinuation>,
-        purpose: String,
-    ) -> Result<String> {
-        Ok(self
-            .start_compiled_job_execution(compilation_id, expected_revisions, continuation, purpose)
-            .await?
-            .job_run_id)
-    }
-
-    /// Start a sequence and bind follow-up requests to its admitting instance.
-    /// # Errors
-    /// The server refused admission or could not be reached.
-    pub async fn start_compiled_job_execution(
-        &self,
-        compilation_id: &str,
-        expected_revisions: BTreeMap<String, u64>,
-        continuation: Option<hebbian_contracts::JobContinuation>,
-        purpose: String,
-    ) -> Result<JobRunHandle> {
-        self.start_compiled_job_execution_with_trace(
-            compilation_id,
-            expected_revisions,
-            continuation,
-            None,
-            purpose,
-        )
-        .await
-    }
-
-    /// Start a compiled job with trace metadata for the run.
-    ///
-    /// # Errors
-    /// The compilation or lease is invalid, or the server refuses admission.
-    pub async fn start_compiled_job_execution_with_trace(
-        &self,
-        compilation_id: &str,
-        expected_revisions: BTreeMap<String, u64>,
-        continuation: Option<hebbian_contracts::JobContinuation>,
-        trace_context: Option<hebbian_contracts::JobTraceContext>,
-        purpose: String,
-    ) -> Result<JobRunHandle> {
-        let submission = RunCompiledJobRequest {
-            purpose,
-            trace_context,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            server_instance_id: self.server.get_server_instance().await?.id,
-            compilation_id: compilation_id.to_owned(),
-            continuation,
-            lease_token: self.lease_token.clone(),
-            expected_revisions,
-        };
-        let job_run_id =
-            retry_operation_request(|| self.server.run_compiled_job_http(&submission)).await?;
-        Ok(JobRunHandle {
-            server: self.server.clone(),
-            instance_id: submission.server_instance_id,
-            job_run_id,
-        })
-    }
-
-    /// Execute a retained compilation and wait for its actual outcome.
-    ///
-    /// # Errors
-    /// Submission fails, or the server cannot report the execution outcome.
-    pub async fn run_compiled_job(
-        &self,
-        compilation_id: &str,
-        expected_revisions: BTreeMap<String, u64>,
-        purpose: String,
-    ) -> Result<JobRun> {
-        self.start_compiled_job_execution(compilation_id, expected_revisions, None, purpose)
-            .await?
-            .wait()
-            .await
-    }
-
-    /// Submit a command with a caller-selected identity and return its admission answer.
-    ///
-    /// # Errors
-    /// Returns an error if the server cannot be reached or refuses the command.
-    pub async fn send_operation(
-        &self,
-        arm: &str,
-        operation_id: uuid::Uuid,
-        command: RobotCommand,
-        expected_revision: Option<u64>,
-    ) -> Result<Vec<ArmRecord>> {
-        let submission = CommandSubmissionRequest {
-            operation_id: operation_id.to_string(),
-            server_instance_id: self.server.get_server_instance().await?.id,
-            arm: arm.to_owned(),
-            command,
-            lease_token: Some(self.lease_token.clone()),
-            expected_revision,
-            trace_context: None,
-        };
-        let mut pending = PendingHttpCommand::new(
-            self.client(),
-            Some(OperationCancellation {
-                id: submission.operation_id.clone(),
-                authorization: CommandCancellationRequest {
-                    server_instance_id: submission.server_instance_id.clone(),
-                    lease_token: self.lease_token.clone(),
-                },
-            }),
-        );
-        let answer =
-            retry_operation_request(|| self.server.submit_command_http(&submission)).await?;
-        pending.disarm();
-        self.server.accepted_records(answer)
-    }
-
-    /// Update a stream with a strictly increasing sequence within the operation.
-    ///
-    /// # Errors
-    /// Returns an error if the server cannot be reached or refuses the goal.
-    pub async fn update_stream_goal(
-        &self,
-        operation_id: uuid::Uuid,
-        sequence: u32,
-        joints: Vec<f64>,
-        gripper_opening: Option<hebbian_contracts::GripperOpening>,
-        expected_revision: Option<u64>,
-    ) -> Result<Vec<ArmRecord>> {
-        let answer = self
-            .server
-            .update_stream_goal_http(
-                &operation_id.to_string(),
-                &hebbian_contracts::StreamGoalUpdateRequest {
-                    server_instance_id: self.server.get_server_instance().await?.id,
-                    lease_token: self.lease_token.clone(),
-                    sequence,
-                    joints,
-                    gripper_opening,
-                    expected_revision,
-                },
-            )
-            .await?;
-        self.server.accepted_records(answer)
-    }
-
-    /// Release a streaming job step. Wait for the job to confirm that braking succeeded.
-    ///
-    /// # Errors
-    /// The server is unavailable or the stream cannot be released by this lease.
-    pub async fn finish_stream(&self, operation_id: uuid::Uuid) -> Result<Vec<ArmRecord>> {
-        let answer = self
-            .server
-            .finish_stream_http(
-                &operation_id.to_string(),
-                &hebbian_contracts::FinishStreamRequest {
-                    server_instance_id: self.server.get_server_instance().await?.id,
-                    lease_token: self.lease_token.clone(),
-                },
-            )
-            .await?;
-        self.server.accepted_records(answer)
-    }
-
-    /// Cancel the exact operation, including while admission is pending.
-    ///
-    /// # Errors
-    /// Returns an error if the lease or the operation is no longer recognized.
-    pub async fn cancel_operation(&self, operation_id: uuid::Uuid) -> Result<()> {
-        self.server
-            .cancel_operation_http(
-                &operation_id.to_string(),
-                &CommandCancellationRequest {
-                    server_instance_id: self.server.get_server_instance().await?.id,
-                    lease_token: self.lease_token.clone(),
-                },
-            )
-            .await
-    }
-
-    /// The server this guard's lease lives on; commands sent through it run
-    /// under the lease.
-    #[must_use]
-    pub fn client(&self) -> &RuaClient {
-        &self.server
-    }
-
-    #[must_use]
-    pub fn lease_seconds(&self) -> f64 {
-        self.lease_seconds
-    }
-
-    #[must_use]
-    pub fn status(&self) -> &LeaseStatus {
-        &self.status
-    }
-
-    /// Resolves when the lease was taken, revoked, returned for an
-    /// interruption, lapsed, or the connection dropped.
-    pub async fn lost(&self) {
-        self.server
-            .shared
-            .wait_for_lease_loss(&self.lease_token)
-            .await;
-    }
-
-    /// Wait for a revision-stamped observation under this lease.
-    ///
-    /// # Errors
-    /// As [`LeaseGuard::report_camera`].
-    pub async fn wait_for_observation(
-        &self,
-        mut selection: hebbian_contracts::ObservationRequest,
-        arm: &str,
-        timeout_milliseconds: u32,
-    ) -> Result<hebbian_contracts::ObservationAnswer> {
-        selection.wait = Some(hebbian_contracts::ObservationWait {
-            arm: arm.to_owned(),
-            lease_token: self.lease_token.clone(),
-            timeout_milliseconds,
-        });
-        self.server
-            .capture_observation_http(&selection)
-            .await
-            .map_err(lease_checked_http_error)
-    }
-
-    /// Report whether a camera the lease requires gives frames; a fresh frame
-    /// clears its interlock.
-    ///
-    /// # Errors
-    /// [`Error::Refused`] as `lease_held_elsewhere` once this lease is not
-    /// current, or [`Error::Connection`].
-    pub async fn report_camera(&self, camera: &str, available: bool) -> Result<()> {
-        self.server
-            .report_lease_camera_http(&LeaseCameraReport {
-                lease_token: self.lease_token.clone(),
-                camera: hebbian_contracts::SnapshotName::try_from(camera.to_owned())?,
-                available,
-            })
-            .await
-            .map_err(lease_checked_http_error)
-    }
-
-    /// Stop an arm only while this lease is current; refused as
-    /// `lease_held_elsewhere` once it is not.
-    ///
-    /// # Errors
-    /// As [`LeaseGuard::report_camera`].
-    pub async fn stop_arm(&self, arm: &str) -> Result<()> {
-        self.server
-            .stop_leased_arm_http(
-                arm,
-                &LeaseToken {
-                    lease_token: self.lease_token.clone(),
-                },
-            )
-            .await
-            .map_err(lease_checked_http_error)
-    }
-
-    /// Stop the recording only while this lease is current.
-    ///
-    /// # Errors
-    /// As [`LeaseGuard::report_camera`].
-    pub async fn stop_recording(&self) -> Result<()> {
-        self.server
-            .stop_recording_for_lease(&LeaseToken {
-                lease_token: self.lease_token.clone(),
-            })
-            .await
-    }
-
-    /// Give the lease up and wait for the server to acknowledge it.
-    /// The arms keep doing what they were told.
-    ///
-    /// # Errors
-    /// Returns an error if the release request fails. The local lease is cleared
-    /// and a single best-effort release retry runs in the background.
-    pub async fn return_lease(&self) -> Result<()> {
-        self.renewal.abort();
-        let result = self
-            .server
-            .release_lease_http(&LeaseToken {
-                lease_token: self.lease_token.clone(),
-            })
-            .await;
-        self.clear_local_lease();
-        match result {
-            Ok(()) | Err(Error::Http { status: 409, .. }) => Ok(()),
-            Err(error) => {
-                self.release_in_background();
-                Err(error)
-            }
-        }
-    }
-
-    fn release_in_background(&self) {
-        self.server
-            .release_lease_in_background(self.lease_token.clone());
-    }
-
-    fn clear_local_lease(&self) -> bool {
-        self.server
-            .shared
-            .release_lease_if_held_by(&self.lease_token)
-    }
-}
-
-impl Drop for LeaseGuard {
-    fn drop(&mut self) {
-        self.renewal.abort();
-        if self.clear_local_lease() {
-            self.release_in_background();
-        }
-    }
-}
-
 async fn retry_operation_request<Reply, RequestFuture: Future<Output = Result<Reply>> + Send>(
     request: impl Fn() -> RequestFuture + Send,
 ) -> Result<Reply> {
@@ -1623,67 +1156,19 @@ async fn retry_operation_request<Reply, RequestFuture: Future<Output = Result<Re
         .await
 }
 
-struct OperationCancellation {
-    id: String,
-    authorization: CommandCancellationRequest,
-}
-
-/// Cancel a leased submission if the caller stops waiting for completion.
-struct PendingHttpCommand {
-    server: RuaClient,
-    cancellation: Option<OperationCancellation>,
-}
-
-impl PendingHttpCommand {
-    fn new(server: &RuaClient, cancellation: Option<OperationCancellation>) -> Self {
-        Self {
-            server: server.clone(),
-            cancellation,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.cancellation = None;
-    }
-}
-
-impl Drop for PendingHttpCommand {
-    fn drop(&mut self) {
-        if let Some(cancellation) = self.cancellation.take()
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            let server = self.server.clone();
-            runtime.spawn(async move {
-                let _ = server
-                    .cancel_operation_http(&cancellation.id, &cancellation.authorization)
-                    .await;
-            });
-        }
-    }
-}
-
-enum LeaseAcquisitionPhase {
-    Reserved,
-    Granted(String),
-    Installed,
-}
-
-/// A grant stays owned by its acquisition until the connection installs it.
-struct LeaseAcquisition<'a> {
-    server: &'a RuaClient,
-    phase: LeaseAcquisitionPhase,
-}
-
-impl Drop for LeaseAcquisition<'_> {
-    fn drop(&mut self) {
-        match std::mem::replace(&mut self.phase, LeaseAcquisitionPhase::Installed) {
-            LeaseAcquisitionPhase::Reserved => self.server.shared.finish_lease_acquisition(),
-            LeaseAcquisitionPhase::Granted(token) => {
-                self.server.shared.finish_lease_acquisition();
-                self.server.release_lease_in_background(token);
-            }
-            LeaseAcquisitionPhase::Installed => {}
-        }
+fn planned_job_move(
+    goal: JobMoveGoal,
+    max_joint_acceleration: Option<f64>,
+    max_joint_jerk: Option<f64>,
+) -> ArmCommand {
+    ArmCommand::Move {
+        goal,
+        waypoints: Vec::new(),
+        at_seconds: None,
+        gripper_opening: None,
+        max_joint_speed: None,
+        max_joint_acceleration,
+        max_joint_jerk,
     }
 }
 
@@ -1696,15 +1181,5 @@ fn completed(record: CommandRecord) -> Result<CommandRecord> {
             record: Box::new(record),
         }),
         None => Err(Error::Connection("the command never finished".to_owned())),
-    }
-}
-
-fn lease_checked_http_error(error: Error) -> Error {
-    match error {
-        Error::Http { status: 403, body } => Error::Refused {
-            reason: RejectionReason::LeaseHeldElsewhere,
-            detail: body,
-        },
-        other => other,
     }
 }

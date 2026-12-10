@@ -14,8 +14,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
-use crate::lease_routes::{Refusal, ServedArms, refusal};
 use crate::recording::{RecordingConfiguration, RecordingManager, SharedRecordingNotice};
+use crate::web_types::{Refusal, ServedArms, refusal};
 use hebbian_contracts::{
     CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, SharedCameraAccess,
 };
@@ -258,7 +258,6 @@ pub struct Mounted {
     pub recording: RecordingManager,
     pub arms: ServedArms,
     camera_proxy: Option<Arc<crate::camera_proxy::CameraProxy>>,
-    media_connect_address: Option<SocketAddr>,
 }
 
 impl Mounted {
@@ -281,19 +280,8 @@ impl Mounted {
         }
     }
 
-    pub fn attach_arms(
-        &self,
-        runtime: &tokio::runtime::Handle,
-        arms: &BTreeMap<String, LinkHandle>,
-    ) {
+    pub fn attach_arms(&self, arms: &BTreeMap<String, LinkHandle>) {
         let _ = self.arms.set(arms.clone());
-        if let Some(link) = arms.values().next() {
-            runtime.spawn(crate::lease_routes::monitor_required_cameras(
-                link.clone(),
-                self.media_connect_address
-                    .map(crate::camera_proxy::camera_list_url),
-            ));
-        }
     }
 }
 
@@ -413,7 +401,7 @@ pub fn mount_at_url(
                 media_status_response(&media_status, status_proxy.as_deref()).await
             }),
         )
-        .merge(crate::recording::router(manager.clone(), arms.clone()))
+        .merge(crate::recording::router(manager.clone()))
         .merge(recordings::router(recording_library));
     let router = if settings.disable_camera_forwarding {
         router.merge(crate::camera_proxy::observation_router(arms.clone(), None))
@@ -431,7 +419,6 @@ pub fn mount_at_url(
             recording: manager,
             arms,
             camera_proxy: proxy,
-            media_connect_address,
         },
     )
 }

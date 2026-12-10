@@ -14,34 +14,18 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::{CommandFactory, FromArgMatches};
 use hebbian_rua::contracts::{
     CompilationOutcome, CompiledJob, Job, JobContinuation, JobRun, JobRunPhase, JointSpeed,
-    LeaseHolder, MoveArmsCommand, ObservationAnswer, ObservationFrame, ObservationRequest,
-    PhoneInviteRequest, PreviewPose, SnapshotName,
+    MoveArmsCommand, ObservationAnswer, ObservationFrame, ObservationRequest, PhoneInviteRequest,
+    PreviewPose, RobotCommand, SnapshotName,
 };
-use hebbian_rua::{CommandOptions, ConnectOptions, Error, LeaseGuard, LeaseRequest, RuaClient};
+use hebbian_rua::{CommandOptions, ConnectOptions, Error, RuaClient};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use commands::{
-    CameraCommand, Cli, Command, CompilationCommand, JobCommand, LeaseCommand, MotionFileArgs,
-    RecordCommand, TracesCommand, TrajectoryArgs, duplicate_expected_revision,
+    CameraCommand, Cli, Command, CompilationCommand, JobCommand, MotionFileArgs, RecordCommand,
+    TracesCommand, TrajectoryArgs, duplicate_expected_revision,
 };
 use output::{Failure, json_value, print_compactable};
-
-// WHY: Release even when the operation fails; preserve the original operation error.
-macro_rules! with_motion_lease {
-    ($server:expr, $session:expr, $lease:ident, $operation:expr) => {{
-        let $lease = motion_lease($server, $session).await?;
-        let result: Result<_, Failure> = async { $operation }.await;
-        let release_result = $lease.return_lease().await;
-        match result {
-            Ok(value) => {
-                release_result?;
-                Ok(value)
-            }
-            Err(error) => Err(error),
-        }
-    }};
-}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -144,29 +128,12 @@ async fn execute_connected(server: &RuaClient, cli: Cli) -> Result<Value, Failur
             expected_revisions: cli.expected_revision.into_iter().collect(),
             ..CommandOptions::default()
         },
-        take_lease: cli.take_lease,
     };
-    match dispatch(server, &session, cli.command).await {
-        Err(Failure::Sdk {
-            error: error @ Error::Refused { .. },
-            ..
-        }) => {
-            // WHY: A refusal for the lease names the holder; looking it up is best effort.
-            let holder = server
-                .get_state()
-                .await
-                .ok()
-                .and_then(|state| state.lease)
-                .map(Box::new);
-            Err(Failure::Sdk { error, holder })
-        }
-        result => result,
-    }
+    dispatch(server, &session, cli.command).await
 }
 
 struct Session {
     options: CommandOptions,
-    take_lease: bool,
 }
 
 async fn dispatch(
@@ -192,50 +159,53 @@ async fn dispatch(
         Command::Disable { arm } => json_value(&server.disable_with(&arm, options()).await?),
         Command::Stop { arm } => json_value(&server.stop(&arm).await?),
         Command::ClearFault { arm } => json_value(&server.clear_fault_with(&arm, options()).await?),
-        Command::Rehome { arm } => json_value(&with_motion_lease!(server, session, lease, {
-            Ok(lease.rehome_with(&arm, options()).await?)
-        })?),
+        Command::Rehome { arm } => json_value(
+            &server
+                .run_server_command(&arm, RobotCommand::Rehome, options())
+                .await?,
+        ),
         Command::MoveJoints {
             arm,
             joints,
             trajectory,
         } => {
-            let move_options = motion_options(session, &trajectory);
-            let speed = requested_speed(trajectory.speed_radians())?;
-            json_value(&with_motion_lease!(server, session, lease, {
-                Ok(lease
-                    .move_to_joints_with(&arm, joints.into_radians(), speed, move_options)
-                    .await?)
-            })?)
+            let options = motion_options(session, &trajectory);
+            let command = RobotCommand::MoveToJoints {
+                joints: joints.into_radians(),
+                max_joint_speed: requested_speed(trajectory.speed_radians())?,
+                max_joint_acceleration: options.max_joint_acceleration,
+                max_joint_jerk: options.max_joint_jerk,
+            };
+            json_value(&server.run_server_command(&arm, command, options).await?)
         }
         Command::MovePose {
             arm,
             pose,
             trajectory,
         } => {
-            let move_options = motion_options(session, &trajectory);
-            let speed = requested_speed(trajectory.speed_radians())?;
-            json_value(&with_motion_lease!(server, session, lease, {
-                Ok(lease
-                    .move_to_pose_keeping_orientation_with(
-                        &arm,
-                        pose.position_metres(),
-                        pose.orientation(),
-                        speed,
-                        move_options,
-                    )
-                    .await?)
-            })?)
+            let options = motion_options(session, &trajectory);
+            let orientation = match pose.orientation() {
+                Some(orientation) => orientation,
+                None => server.current_orientation(&arm).await?,
+            };
+            let command = RobotCommand::MoveToPose {
+                position: pose.position_metres(),
+                orientation,
+                max_joint_speed: requested_speed(trajectory.speed_radians())?,
+                max_joint_acceleration: options.max_joint_acceleration,
+                max_joint_jerk: options.max_joint_jerk,
+            };
+            json_value(&server.run_server_command(&arm, command, options).await?)
         }
         Command::MoveArms { input } => move_arms(server, session, &input).await,
         Command::Gripper { arm, opening } => {
             let opening = hebbian_rua::contracts::GripperOpening::try_from(opening)
                 .map_err(|error| Failure::Usage(error.to_string()))?;
-            json_value(&with_motion_lease!(server, session, lease, {
-                Ok(lease
-                    .set_gripper_with(&arm, opening, None, options())
-                    .await?)
-            })?)
+            let command = RobotCommand::SetGripper {
+                opening,
+                max_joint_speed: None,
+            };
+            json_value(&server.run_server_command(&arm, command, options()).await?)
         }
         Command::PreviewPose {
             arm,
@@ -257,11 +227,6 @@ async fn dispatch(
             json_value(&server.preview_pose_candidates(&arm, candidates).await?)
         }
         Command::Job(command) => job(server, session, command).await,
-        Command::Lease(LeaseCommand::Status) => json_value(&server.lease_status().await?),
-        Command::Lease(LeaseCommand::Revoke) => {
-            server.revoke_lease().await?;
-            json_value(&json!({"revoked": true}))
-        }
         Command::Record(command) => record(server, command).await,
         Command::PhoneInvite { label } => {
             json_value(&server.phone_invite(&PhoneInviteRequest { label }).await?)
@@ -277,11 +242,11 @@ async fn move_arms(
     input: &MotionFileArgs,
 ) -> Result<Value, Failure> {
     let command: MoveArmsCommand = read_json(input)?;
-    json_value(&with_motion_lease!(server, session, lease, {
-        Ok(lease
-            .run_arms_with(command, session.options.clone())
-            .await?)
-    })?)
+    json_value(
+        &server
+            .run_arm_group(command, session.options.clone())
+            .await?,
+    )
 }
 
 async fn capture_observation(
@@ -379,21 +344,18 @@ async fn compilation(
                     ));
                 }
             };
-            let record = with_motion_lease!(server, session, lease, {
-                let record = lease
-                    .start_compiled_job_execution_with_trace(
-                        &id,
-                        session.options.expected_revisions.clone(),
-                        continuation,
-                        None,
-                        purpose,
-                    )
-                    .await?
-                    .wait()
-                    .await?;
-                require_completed_job_run(&record)?;
-                Ok(record)
-            })?;
+            let record = server
+                .start_compiled_job_execution_with_trace(
+                    &id,
+                    session.options.expected_revisions.clone(),
+                    continuation,
+                    None,
+                    purpose,
+                )
+                .await?
+                .wait()
+                .await?;
+            require_completed_job_run(&record)?;
             Ok(json!({"job_run_id": record.id, "result": record}))
         }
     }
@@ -423,15 +385,6 @@ fn motion_options(session: &Session, trajectory: &TrajectoryArgs) -> CommandOpti
         max_joint_jerk: trajectory.jerk_radians(),
         ..session.options.clone()
     }
-}
-
-async fn motion_lease(server: &RuaClient, session: &Session) -> Result<LeaseGuard, Failure> {
-    let request = LeaseRequest::new(LeaseHolder::Agent, "hebbian-rua");
-    Ok(if session.take_lease {
-        server.take_lease(request).await?
-    } else {
-        server.acquire_lease(request).await?
-    })
 }
 
 #[derive(serde::Deserialize)]
@@ -464,22 +417,19 @@ async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Resu
             }
             let cameras = parse_camera_names(camera)?;
             let capture_requested = !cameras.is_empty();
-            let record = with_motion_lease!(server, session, lease, {
-                let record = lease
-                    .start_job_execution_with(
-                        request,
-                        purpose,
-                        hebbian_rua::JobSubmissionOptions {
-                            capture_cameras: cameras,
-                            ..Default::default()
-                        },
-                    )
-                    .await?
-                    .wait()
-                    .await?;
-                require_completed_job_run(&record)?;
-                Ok(record)
-            })?;
+            let record = server
+                .start_job_execution_with(
+                    request,
+                    purpose,
+                    hebbian_rua::JobSubmissionOptions {
+                        capture_cameras: cameras,
+                        ..Default::default()
+                    },
+                )
+                .await?
+                .wait()
+                .await?;
+            require_completed_job_run(&record)?;
             if capture_requested {
                 Ok(json!({"job_run_id": record.id, "result": record}))
             } else {

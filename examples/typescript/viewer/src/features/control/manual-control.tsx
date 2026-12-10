@@ -8,13 +8,11 @@ import {
   type RobotState,
 } from "hebbian-rua";
 import {
-  type RefObject,
   useCallback,
   useEffect,
   useEffectEvent,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { MathUtils } from "three";
 import { Button } from "@/components/ui/button.js";
@@ -23,19 +21,11 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select.js";
-import { Switch } from "@/components/ui/switch.js";
 import { DEMONSTRATION_LABEL_LIMIT } from "../../../shared/manual-session.js";
 import type { MotionLimits } from "../../../shared/run-api.js";
-import {
-  type CommandResult,
-  commandMessage,
-  manualControlBlockedReason,
-  manualControlView,
-} from "../../control-logic.js";
+import { type CommandResult, commandMessage } from "../../control-logic.js";
 import { errorMessage } from "../../errors.js";
-import { createLiveGripper } from "../../live-gripper.js";
-import { createLivePoseFollow } from "../../live-pose-follow.js";
-import { manualLease, sendArmCommand } from "../../manual-lease.js";
+import { manualJobs } from "../../manual-jobs.js";
 import {
   type Orientation,
   type ProposedPose,
@@ -45,7 +35,6 @@ import {
 import {
   describeApproach,
   moveCommandForPreview,
-  movePreviewedGripper,
   syncCurrentPosePreview,
   unreachableYawLines,
 } from "../../preview-move.js";
@@ -79,19 +68,23 @@ type ManualProps = {
   setProjection: (projection: SceneProjection | null) => void;
   projectionValidity: boolean | null;
   dragging: boolean;
-  globalStopHandler: RefObject<(() => void) | null>;
 };
 
-type Follow = ReturnType<typeof createLivePoseFollow>;
-type Gripper = ReturnType<typeof createLiveGripper>;
 type ProjectionController = ReturnType<typeof createProjectionController>;
 
 async function requestManualCommand(
   arm: string,
   command: RobotCommand,
+  expectedRevision: number,
+  gripperOpening?: number,
 ): Promise<CommandResult> {
   try {
-    const answer = await sendArmCommand(arm, command);
+    const answer = await manualJobs.send(
+      arm,
+      command,
+      expectedRevision,
+      gripperOpening,
+    );
     if (answer.status === "refused")
       return { kind: "rejected", message: answer.detail };
     const limited = commandPlan(answer.records[0]?.record)?.pose_limited;
@@ -115,12 +108,7 @@ export function ManualControl({
   setProjection,
   projectionValidity,
   dragging,
-  globalStopHandler,
 }: ManualProps) {
-  const held = useSyncExternalStore(
-    manualLease.onChange,
-    manualLease.holdsLease,
-  );
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [previewStatus, setPreviewStatus] = useState(
@@ -145,22 +133,15 @@ export function ManualControl({
     "",
     "",
   ]);
-  const [followEnabled, setFollowEnabled] = useState(false);
-  const [followStatus, setFollowStatus] = useState("");
   const arm = serverState?.arms.find((candidate) => candidate.arm === armName);
   const armCanBeManuallyControlled = armAcceptsManualControl(arm?.mode ?? null);
-  const manualView = manualControlView(
-    serverState?.lease ?? null,
-    held,
-    manualLease.label,
-  );
   const blockedReason = changingArmPower
     ? "Wait for the arm power change to finish."
     : !arm
       ? "Waiting for the selected arm."
       : !armCanBeManuallyControlled
         ? "Enable the arm to use manual control."
-        : manualControlBlockedReason(manualView);
+        : null;
   const latestArm = useRef<ArmState | undefined>(arm);
   const latestTarget = useRef<Position | null>(target);
   const latestOrientation = useRef<Orientation | null>(orientation);
@@ -168,18 +149,11 @@ export function ManualControl({
   const latestOpening = useRef(opening);
   const requestedLimits = arm?.controller === "ik" ? motionLimits : undefined;
   const latestMotionLimits = useRef(requestedLimits);
-  const follow = useRef<Follow | null>(null);
-  const gripper = useRef<Gripper | null>(null);
   const projectionActor = useRef<ProjectionController | null>(null);
   const commandInFlight = useRef(false);
-  // INVARIANT: Bumped when motion is cancelled; a move started under an older value is stale.
-  const motionEpoch = useRef(0);
   // INVARIANT: Bumped when the orientation changes; a late orientation read is stale.
   const orientationEpoch = useRef(0);
-  const pendingGripper = useRef<number | null>(null);
-  const lastValidOpening = useRef(0);
   const initializedGripperArm = useRef<string | null>(null);
-  const yawTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   latestArm.current = arm;
   latestTarget.current = target;
   latestOrientation.current = orientation;
@@ -188,15 +162,6 @@ export function ManualControl({
   latestMotionLimits.current = requestedLimits;
 
   useEffect(() => {
-    const liveFollow = createLivePoseFollow(
-      () => latestArm.current,
-      setFollowStatus,
-      () => latestMotionLimits.current?.max_joint_speed,
-      () => setFollowEnabled(false),
-    );
-    const liveGripper = createLiveGripper(() => latestArm.current, setMessage);
-    follow.current = liveFollow;
-    gripper.current = liveGripper;
     const actor = createProjectionController({
       currentRequest: () => {
         const currentArm = latestArm.current;
@@ -224,7 +189,6 @@ export function ManualControl({
         setConfirmed(null);
         setChosenOrientation(null);
         setJawRanges([]);
-        liveFollow.setGoal(null);
         setProjection(null);
         setPreviewUnavailable(false);
         setPreviewStatus("Set a goal to preview its reachable arm pose.");
@@ -232,7 +196,6 @@ export function ManualControl({
       onFailure: (detail) => {
         setPreviewUnavailable(true);
         setConfirmed(null);
-        liveFollow.setGoal(null);
         setProjection(
           latestProjection.current
             ? { ...latestProjection.current, stale: true }
@@ -251,7 +214,6 @@ export function ManualControl({
         if (result.kind === "unavailable") {
           setPreviewUnavailable(true);
           setConfirmed(null);
-          liveFollow.setGoal(null);
           setProjection(
             latestProjection.current
               ? { ...latestProjection.current, stale: true }
@@ -285,11 +247,6 @@ export function ManualControl({
     projectionActor.current = actor;
     return () => {
       actor.destroy();
-      if (yawTimer.current !== null) clearTimeout(yawTimer.current);
-      liveFollow.destroy();
-      liveGripper.destroy();
-      follow.current = null;
-      gripper.current = null;
       projectionActor.current = null;
     };
   }, [setProjection]);
@@ -314,36 +271,6 @@ export function ManualControl({
   }, [target]);
 
   useEffect(() => {
-    follow.current?.setDragging(dragging);
-  }, [dragging]);
-
-  useEffect(() => {
-    if (projection?.stale) {
-      follow.current?.setGoal(null);
-      pendingGripper.current = null;
-      return;
-    }
-    if (projectionValidity === true && projection) {
-      lastValidOpening.current = projection.opening;
-      follow.current?.setGoal(projection.joints);
-      if (followEnabled && pendingGripper.current === projection.opening) {
-        gripper.current?.setOpening(projection.opening);
-        pendingGripper.current = null;
-      }
-    } else if (projectionValidity === false) {
-      follow.current?.setGoal(null);
-      if (pendingGripper.current !== null && projection) {
-        pendingGripper.current = null;
-        setOpening(lastValidOpening.current);
-        setProjection({ ...projection, opening: lastValidOpening.current });
-        setMessage(
-          "Gripper preview blocked: the jaw would go below the table surface.",
-        );
-      }
-    }
-  }, [followEnabled, projectionValidity, projection, setProjection]);
-
-  useEffect(() => {
     if (
       arm?.gripper_opening !== null &&
       arm?.gripper_opening !== undefined &&
@@ -351,50 +278,17 @@ export function ManualControl({
     ) {
       initializedGripperArm.current = arm.arm;
       const measuredOpening = MathUtils.clamp(arm.gripper_opening, 0, 1);
-      lastValidOpening.current = measuredOpening;
       setOpening(measuredOpening);
     }
   }, [arm]);
 
-  useEffect(() => {
-    if (!followEnabled) return;
-    if (
-      blockedReason !== null ||
-      !arm ||
-      arm.controller === "policy" ||
-      !["holding", "moving"].includes(arm.mode)
-    ) {
-      setFollowEnabled(false);
-      follow.current?.disarm(
-        `Follow stopped: ${blockedReason ?? `arm is ${arm?.mode ?? "unavailable"}`}`,
-      );
-      gripper.current?.hold();
-    }
-  }, [arm, blockedReason, followEnabled]);
-
-  const stopFollowing = useCallback((): void => {
-    motionEpoch.current += 1;
-    pendingGripper.current = null;
-    setFollowEnabled(false);
-    follow.current?.setEnabled(false);
-    gripper.current?.hold();
-  }, []);
-
-  useEffect(() => {
-    globalStopHandler.current = stopFollowing;
-    return () => {
-      if (globalStopHandler.current === stopFollowing)
-        globalStopHandler.current = null;
-    };
-  }, [globalStopHandler, stopFollowing]);
-
   const submit = useCallback(
-    async (armToCommand: string, command: RobotCommand): Promise<boolean> => {
-      if (command.kind === "stop" || command.kind === "disable") {
-        const result = await requestManualCommand(armToCommand, command);
-        setMessage(commandMessage(result));
-        return result.kind !== "rejected";
-      }
+    async (
+      armToCommand: string,
+      command: RobotCommand,
+      expectedRevision: number,
+      gripperOpening?: number,
+    ): Promise<boolean> => {
       // INVARIANT: A second command while one is out is refused, not queued.
       if (commandInFlight.current) {
         setMessage("Waiting for the previous command to be submitted.");
@@ -403,7 +297,12 @@ export function ManualControl({
       commandInFlight.current = true;
       setPending(true);
       try {
-        const result = await requestManualCommand(armToCommand, command);
+        const result = await requestManualCommand(
+          armToCommand,
+          command,
+          expectedRevision,
+          gripperOpening,
+        );
         setMessage(commandMessage(result));
         return result.kind !== "rejected";
       } finally {
@@ -432,7 +331,6 @@ export function ManualControl({
   function changeApproach(value: string): void {
     orientationEpoch.current += 1;
     setApproach(value);
-    follow.current?.stop();
     if (value === "solver") setOrientation(null);
     else if (value === "current" && arm?.tool) {
       const loadEpoch = orientationEpoch.current;
@@ -490,13 +388,11 @@ export function ManualControl({
       );
       return;
     }
-    const epoch = motionEpoch.current;
-    void movePreviewedGripper(
-      () => submit(arm.arm, command),
-      () => epoch === motionEpoch.current && latestArm.current?.arm === arm.arm,
-      arm.gripper_opening !== null,
-      opening,
-      (value) => gripper.current?.setOpening(value),
+    void submit(
+      arm.arm,
+      command,
+      arm.revision,
+      arm.gripper_opening == null ? undefined : opening,
     );
   }
 
@@ -521,7 +417,7 @@ export function ManualControl({
   });
   return (
     <section className="manual-control" aria-label="Manual control">
-      {!held && !armCanBeManuallyControlled && !changingArmPower && (
+      {!armCanBeManuallyControlled && !changingArmPower && (
         <p>
           {arm?.mode === "disabled" || arm?.mode === "reconnected" ? (
             <>
@@ -540,15 +436,15 @@ export function ManualControl({
           id="demonstration-label"
           type="text"
           maxLength={DEMONSTRATION_LABEL_LIMIT}
-          defaultValue={manualLease.demonstrationLabel}
+          defaultValue={manualJobs.demonstrationLabel}
           onChange={(event) =>
-            manualLease.setDemonstrationLabel(event.currentTarget.value)
+            manualJobs.setDemonstrationLabel(event.currentTarget.value)
           }
         />
       </div>
       <fieldset
         className="grid gap-3 border-0 p-0"
-        disabled={!held || !armCanBeManuallyControlled || changingArmPower}
+        disabled={!armCanBeManuallyControlled || changingArmPower}
       >
         <legend className="sr-only">Manual controls</legend>
         <h3>Goal</h3>
@@ -564,7 +460,6 @@ export function ManualControl({
             <Button
               variant="outline"
               onClick={() => {
-                stopFollowing();
                 setTarget(null);
                 setProjection(null);
               }}
@@ -586,12 +481,7 @@ export function ManualControl({
               onChange={(event) => {
                 const next = Number(event.currentTarget.value) / 100;
                 setOpening(next);
-                if (projection) {
-                  pendingGripper.current = followEnabled ? next : null;
-                  setProjection({ ...projection, opening: next });
-                } else if (followEnabled) {
-                  gripper.current?.setOpening(next);
-                }
+                if (projection) setProjection({ ...projection, opening: next });
               }}
             />
           </label>
@@ -681,12 +571,6 @@ export function ManualControl({
                 value={displayedYawDegrees}
                 onChange={(event) => {
                   orientationEpoch.current += 1;
-                  follow.current?.setDragging(true);
-                  if (yawTimer.current !== null) clearTimeout(yawTimer.current);
-                  yawTimer.current = setTimeout(
-                    () => follow.current?.setDragging(false),
-                    1000,
-                  );
                   setOrientation({
                     kind: "grasp",
                     approach: displayedOrientation.approach,
@@ -726,28 +610,9 @@ export function ManualControl({
                   : "Drag a goal in the robot view or use the current pose.",
           )}
         </p>
-        <label className="flex items-center gap-2" htmlFor="follow-target">
-          <Switch
-            id="follow-target"
-            checked={followEnabled}
-            disabled={
-              !arm ||
-              arm.controller === "policy" ||
-              blockedReason !== null ||
-              !["holding", "moving"].includes(arm.mode)
-            }
-            onCheckedChange={(enabled) => {
-              setFollowEnabled(enabled);
-              gripper.current?.hold();
-              follow.current?.setEnabled(enabled);
-            }}
-          />
-          Follow goal while dragging
-        </label>
       </fieldset>
       <div className="empty:hidden" role="status">
         {message && <p>{formatMotionDetail(message)}</p>}
-        {followStatus && <p>{formatMotionDetail(followStatus)}</p>}
       </div>
     </section>
   );

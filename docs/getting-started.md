@@ -67,12 +67,10 @@ Choose a provider in Agent Run. If it needs a key, open **Settings**, save the k
 
 If the arm is enabled in **Manual**, follow the
 [disable procedure](so101-manual-control.md#controls) and wait for the arm to
-show **disabled**. The viewer releases the manual lease when the last enabled
-arm is disabled.
+show **disabled**.
 
 Under **Control mode**, select **Agent**, then select **Enable arm** and wait
-for the arm to show **holding**. Enabling in Agent mode leaves the lease
-available for the program that runs the task.
+for the arm to show **holding**.
 
 ### Start a task in the viewer
 

@@ -22,6 +22,7 @@ use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Plant, PlantWritePermi
 use hebbian_rua_core::server_api::DiscardTelemetry;
 use hebbian_rua_core::server_api::HttpServer;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 mod support;
 use support::{LinkClient, RunningArms};
@@ -57,34 +58,18 @@ fn wait_for_state(address: SocketAddr, predicate: impl Fn(&Value) -> bool) {
     }
 }
 
-fn acquire(address: SocketAddr, instance: &str, label: &str, take: bool) -> Value {
-    let (status, grant) = request(
-        address,
-        "POST",
-        "/leases",
-        Some(&json!({
-            "request_id": uuid::Uuid::new_v4().to_string(), "server_instance_id": instance,
-            "request": {"holder":"agent", "label":label}, "take":take
-        })),
-    );
-    assert_eq!(status, 200, "{grant}");
-    grant
-}
-
-fn submit(address: SocketAddr, instance: &str, token: &str, arm: &str, command: &Value) -> Value {
-    let operation_id = uuid::Uuid::new_v4().to_string();
-    let (status, mut answer) = request(
+fn enable_arm(address: SocketAddr, instance: &str, arm: &str) {
+    let (status, answer) = request(
         address,
         "POST",
         "/commands",
         Some(&json!({
-            "operation_id":operation_id, "server_instance_id":instance,
-            "lease_token":token, "arm":arm, "command":command
+            "operation_id": Uuid::new_v4(), "server_instance_id": instance,
+            "arm": arm, "command": {"kind":"enable"}
         })),
     );
     assert_eq!(status, 200, "{answer}");
-    answer["operation_id"] = json!(operation_id);
-    answer
+    assert_eq!(answer["status"], "accepted", "{answer}");
 }
 
 struct OverloadedPlant {
@@ -181,14 +166,28 @@ fn server_state_reports_and_clears_a_non_hardware_protective_trip() {
     });
 }
 
+fn grouped_arm_config(x: f64) -> ControllerConfig {
+    let mut input = ControllerConfig::parse(CONFIG).unwrap().into_input();
+    input.urdf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/two_joint.urdf").into();
+    input.tool_link = Some("lower".into());
+    input.self_collision = Some(hebbian_contracts::SelfCollisionConfig {
+        penetration_tolerance_meters: 0.001,
+        allowed_collision_pairs: vec![["upper".into(), "lower".into()]],
+    });
+    input.base_pose = Some(hebbian_contracts::BasePose {
+        position_meters: [x, 0.0, 0.0],
+        yaw_radians: 0.0,
+    });
+    ControllerConfig::try_from(input).unwrap()
+}
+
 #[test]
-fn taking_control_stops_both_arms_before_grant_and_fences_the_old_holder() {
-    let config = ControllerConfig::parse(CONFIG).unwrap();
+fn cancelling_a_job_stops_both_reserved_arms() {
+    let first_config = grouped_arm_config(0.0);
+    let second_config = grouped_arm_config(1.0);
     let control = Arc::new(Lease::new(LEASE));
-    let (first, first_endpoint) = Link::new(&config, Arc::clone(&control)).unwrap();
-    let mut first_endpoint = Some(first_endpoint);
-    let (second, second_endpoint) = Link::new(&config, control).unwrap();
-    let mut second_endpoint = Some(second_endpoint);
+    let (first, first_endpoint) = Link::new(&first_config, Arc::clone(&control)).unwrap();
+    let (second, second_endpoint) = Link::new(&second_config, control).unwrap();
     let server = HttpServer::start(
         "127.0.0.1:0",
         vec![],
@@ -205,18 +204,18 @@ fn taking_control_stops_both_arms_before_grant_and_fences_the_old_holder() {
         (
             ArmSetup::new(
                 "first".into(),
-                config.clone(),
+                first_config,
                 NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02),
-                first_endpoint.take().unwrap(),
+                first_endpoint,
             ),
             first,
         ),
         (
             ArmSetup::new(
                 "second".into(),
-                config,
+                second_config,
                 NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02),
-                second_endpoint.take().unwrap(),
+                second_endpoint,
             ),
             second,
         ),
@@ -229,51 +228,137 @@ fn taking_control_stops_both_arms_before_grant_and_fences_the_old_holder() {
     });
     let (_, identity) = request(address, "GET", "/instance", None);
     let instance = identity["id"].as_str().unwrap();
-    let grant = acquire(address, instance, "first", false);
-    let old_token = grant["lease_token"].as_str().unwrap();
     for arm in ["first", "second"] {
-        assert_eq!(
-            submit(address, instance, old_token, arm, &json!({"kind":"enable"}))["status"],
-            "accepted"
-        );
+        enable_arm(address, instance, arm);
     }
     wait_for_state(address, |state| {
         state["arms"]
             .as_array()
             .is_some_and(|arms| arms.iter().all(|arm| arm["mode"] == "holding"))
     });
-    let mut commands = Vec::new();
-    for arm in ["first", "second"] {
-        let answer = submit(
-            address,
-            instance,
-            old_token,
-            arm,
-            &json!({"kind":"stream_joints", "joints":[1.5,-1.5], "max_joint_speed":0.2}),
-        );
-        assert_eq!(answer["status"], "accepted", "{answer}");
-        commands.push(answer["operation_id"].as_str().unwrap().to_owned());
-    }
+    let (status, _) = request(
+        address,
+        "POST",
+        "/commands",
+        Some(&json!({
+            "operation_id": Uuid::new_v4(), "server_instance_id": instance,
+            "arm": "first", "command": {"kind":"move_to_joints", "joints":[1.5,-1.5]}
+        })),
+    );
+    assert_eq!(status, 400);
+    let run_id = Uuid::new_v4();
+    let movement = json!({
+        "goal": {"kind":"joints", "joints":[1.5,-1.5]}, "max_joint_speed":0.2
+    });
+    let (status, response) = request(
+        address,
+        "POST",
+        "/jobs",
+        Some(&json!({
+            "request_id": run_id, "server_instance_id": instance,
+            "purpose": "Cancel coordinated motion",
+            "job": {"steps":[{"arms":{"first":movement,"second":movement}}]}
+        })),
+    );
+    assert_eq!(status, 200, "{response}");
     wait_for_state(address, |state| {
         state["arms"]
             .as_array()
             .is_some_and(|arms| arms.iter().all(|arm| arm["mode"] == "moving"))
     });
-    let replacement = acquire(address, instance, "replacement", true);
-    assert_ne!(replacement["lease_token"], grant["lease_token"]);
-    for id in commands {
-        let (status, record) = request(address, "GET", &format!("/operations/{id}"), None);
-        assert_eq!(status, 200);
-        assert_eq!(
-            record["records"][0]["record"]["phase"]["completion"]["outcome"], "stopped",
-            "{record}"
-        );
-    }
-    let old_stop = request(
+    let (status, _) = request(address, "POST", &format!("/job-runs/{run_id}/cancel"), None);
+    assert_eq!(status, 204);
+    let (status, run) = request(
+        address,
+        "GET",
+        &format!("/job-runs/{run_id}/completion"),
+        None,
+    );
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(run["phase"]["state"], "stopped", "{run}");
+    wait_for_state(address, |state| {
+        state["arms"]
+            .as_array()
+            .is_some_and(|arms| arms.iter().all(|arm| arm["mode"] == "holding"))
+    });
+}
+
+#[test]
+fn a_job_stops_when_its_required_camera_becomes_unavailable() {
+    let mut input = ControllerConfig::parse(CONFIG).unwrap().into_input();
+    input.urdf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/two_joint.urdf").into();
+    input.tool_link = Some("lower".into());
+    let config = ControllerConfig::try_from(input).unwrap();
+    let (link, endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+    let server = HttpServer::start(
+        "127.0.0.1:0",
+        vec![],
+        Arc::new(DiscardTelemetry),
+        Arc::default(),
+        |_, _| Ok(axum::Router::new()),
+    )
+    .unwrap();
+    server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]));
+    let camera_available = Arc::new(AtomicBool::new(true));
+    server.attach_camera_inventory(Arc::new({
+        let camera_available = Arc::clone(&camera_available);
+        move || {
+            let available = camera_available.load(Ordering::Relaxed);
+            Box::pin(async move {
+                Some(vec![hebbian_contracts::CameraListing {
+                    name: "overhead".into(),
+                    available,
+                }])
+            })
+        }
+    }));
+    let _arms = RunningArms::start(vec![(
+        ArmSetup::new(
+            "arm".into(),
+            config,
+            NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02),
+            endpoint,
+        ),
+        link,
+    )]);
+    let address = server.local_address();
+    wait_for_state(address, |state| {
+        !state["arms"][0]["sampled_unix_nano"].is_null()
+    });
+    let (_, identity) = request(address, "GET", "/instance", None);
+    let instance = identity["id"].as_str().unwrap();
+    enable_arm(address, instance, "arm");
+    wait_for_state(address, |state| state["arms"][0]["mode"] == "holding");
+    let run_id = Uuid::new_v4();
+    let (status, response) = request(
         address,
         "POST",
-        "/arms/first/stop",
-        Some(&json!({"lease_token":old_token})),
+        "/jobs",
+        Some(&json!({
+            "server_instance_id": instance,
+            "request_id": run_id,
+            "purpose": "Monitor a required simulator camera during motion",
+            "required_cameras": ["overhead"],
+            "job": { "steps": [{ "arms": { "arm": {
+                "goal": { "kind": "joints", "joints": [1.5, -1.5] },
+                "max_joint_speed": 0.15
+            } } }] }
+        })),
     );
-    assert_eq!(old_stop.0, 403);
+    assert_eq!(status, 200, "{response}");
+    wait_for_state(address, |state| state["arms"][0]["mode"] == "moving");
+    camera_available.store(false, Ordering::Relaxed);
+    let (status, run) = request(
+        address,
+        "GET",
+        &format!("/job-runs/{run_id}/completion"),
+        None,
+    );
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(run["phase"]["state"], "stopped", "{run}");
+    assert_eq!(
+        run["phase"]["failure"]["detail"],
+        "Required camera overhead is unavailable"
+    );
+    wait_for_state(address, |state| state["arms"][0]["mode"] == "holding");
 }

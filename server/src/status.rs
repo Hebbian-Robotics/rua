@@ -185,13 +185,13 @@ async fn check_livekit(client: &Client, server: &Url) -> Result<LiveKitStatus> {
         .send()
         .await?;
     if response.status() == StatusCode::CONFLICT {
-        let refusal: hebbian_rua_server::lease_routes::RefusalBody =
+        let refusal: hebbian_rua_server::web_types::RefusalBody =
             response.json().await.context("Could not get room access")?;
         return Ok(LiveKitStatus::Off(refusal.detail));
     }
     if response.status() == StatusCode::SERVICE_UNAVAILABLE {
         // WHY: Older servers reported disabled remote cameras through a legacy detail string.
-        let refusal: hebbian_rua_server::lease_routes::RefusalBody =
+        let refusal: hebbian_rua_server::web_types::RefusalBody =
             response.json().await.context("Could not get room access")?;
         if let Some(reason) = refusal.detail.strip_prefix("Cameras are off: ") {
             return Ok(LiveKitStatus::Off(reason.to_owned()));

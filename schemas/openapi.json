@@ -316,46 +316,6 @@
           {
             "additionalProperties": false,
             "properties": {
-              "gripper_opening": {
-                "default": null,
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "title": "GripperOpening",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "joints": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "$ref": "#/components/schemas/JointStreamKind"
-              },
-              "max_joint_speed": {
-                "default": null,
-                "exclusiveMinimum": 0.0,
-                "title": "JointSpeed",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "joints"
-            ],
-            "title": "JobJointStream",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
               "at_seconds": {
                 "description": "Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
                 "format": "double",
@@ -1472,23 +1432,6 @@
           }
         ]
       },
-      "CommandCancellationRequest": {
-        "additionalProperties": false,
-        "description": "Cancel the operation identified by the route while its lease is current.",
-        "properties": {
-          "lease_token": {
-            "type": "string"
-          },
-          "server_instance_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "server_instance_id",
-          "lease_token"
-        ],
-        "type": "object"
-      },
       "CommandCompletion": {
         "description": "The outcome and timestamp for a command with a known end.",
         "properties": {
@@ -1740,14 +1683,6 @@
               "null"
             ]
           },
-          "lease_token": {
-            "default": null,
-            "description": "The active lease token, when one is required for this command.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "operation_id": {
             "description": "A caller-generated UUID v4 identifying this operation.",
             "type": "string"
@@ -1889,44 +1824,6 @@
             },
             "required": [
               "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "gripper_opening": {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "title": "GripperOpening",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "joints": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "const": "joint_stream",
-                "type": "string"
-              },
-              "max_joint_speed": {
-                "exclusiveMinimum": 0.0,
-                "title": "JointSpeed",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "joints"
             ],
             "type": "object"
           },
@@ -2226,9 +2123,6 @@
             },
             "type": "array"
           },
-          "lease_token": {
-            "type": "string"
-          },
           "prior_job_run_id": {
             "type": "string"
           },
@@ -2246,6 +2140,15 @@
           },
           "request_id": {
             "type": "string"
+          },
+          "required_cameras": {
+            "description": "Cameras the server must verify before and during this run.",
+            "items": {
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
           },
           "server_instance_id": {
             "type": "string"
@@ -2265,7 +2168,6 @@
           "purpose",
           "request_id",
           "server_instance_id",
-          "lease_token",
           "prior_job_run_id",
           "remaining"
         ],
@@ -2962,23 +2864,6 @@
         ],
         "type": "object"
       },
-      "FinishStreamRequest": {
-        "additionalProperties": false,
-        "description": "Release a live job stream and hold at the braked position.",
-        "properties": {
-          "lease_token": {
-            "type": "string"
-          },
-          "server_instance_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "server_instance_id",
-          "lease_token"
-        ],
-        "type": "object"
-      },
       "FixedJointOrigin": {
         "description": "A named arm joint origin fixed in the server world frame.",
         "properties": {
@@ -3112,55 +2997,6 @@
             "type": "object"
           }
         ]
-      },
-      "GroupCommandSubmissionRequest": {
-        "additionalProperties": false,
-        "description": "Submit a coordinated multi-arm move with retry-safe request identity.",
-        "properties": {
-          "command": {
-            "$ref": "#/components/schemas/MoveArmsCommand"
-          },
-          "expected_revisions": {
-            "additionalProperties": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "default": {},
-            "type": "object"
-          },
-          "lease_token": {
-            "default": null,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "operation_id": {
-            "description": "A caller-generated UUID v4 identifying this operation.",
-            "type": "string"
-          },
-          "server_instance_id": {
-            "type": "string"
-          },
-          "trace_context": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TraceContext"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          }
-        },
-        "required": [
-          "operation_id",
-          "server_instance_id",
-          "command"
-        ],
-        "type": "object"
       },
       "HistoryJobMatch": {
         "properties": {
@@ -3895,12 +3731,6 @@
         ],
         "type": "object"
       },
-      "JointStreamKind": {
-        "enum": [
-          "joint_stream"
-        ],
-        "type": "string"
-      },
       "KnownCommandOutcome": {
         "description": "A command outcome established by the controller.",
         "enum": [
@@ -3997,33 +3827,6 @@
           }
         ]
       },
-      "LeaseAcquireRequest": {
-        "additionalProperties": false,
-        "description": "Acquire a server lease, optionally taking it from the current holder.",
-        "properties": {
-          "request": {
-            "$ref": "#/components/schemas/LeaseRequest"
-          },
-          "request_id": {
-            "description": "Caller-generated UUID v4, reused when retrying this acquisition.",
-            "type": "string"
-          },
-          "server_instance_id": {
-            "description": "The server process observed before this acquisition was created.",
-            "type": "string"
-          },
-          "take": {
-            "default": false,
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "request_id",
-          "server_instance_id",
-          "request"
-        ],
-        "type": "object"
-      },
       "LeaseAnswer": {
         "description": "What a request about the lease answers.",
         "oneOf": [
@@ -4073,29 +3876,6 @@
           }
         ]
       },
-      "LeaseCameraReport": {
-        "additionalProperties": false,
-        "description": "Report a required camera's availability under the current lease.",
-        "properties": {
-          "available": {
-            "type": "boolean"
-          },
-          "camera": {
-            "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-            "type": "string"
-          },
-          "lease_token": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "lease_token",
-          "camera",
-          "available"
-        ],
-        "type": "object"
-      },
       "LeaseGrant": {
         "description": "Proof of the lease: send the token with every command.",
         "properties": {
@@ -4132,115 +3912,6 @@
           }
         ]
       },
-      "LeaseRefusal": {
-        "description": "Why the server could not acquire or revoke a lease.",
-        "oneOf": [
-          {
-            "description": "The holder observed when the server refused the request.",
-            "properties": {
-              "kind": {
-                "const": "held",
-                "type": "string"
-              },
-              "status": {
-                "$ref": "#/components/schemas/LeaseStatus"
-              }
-            },
-            "required": [
-              "kind",
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "detail": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "denied",
-                "type": "string"
-              },
-              "reason": {
-                "$ref": "#/components/schemas/RejectionReason"
-              }
-            },
-            "required": [
-              "kind",
-              "reason",
-              "detail"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "detail": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "unavailable",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "detail"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "LeaseRequest": {
-        "additionalProperties": false,
-        "description": "The requested holder and interruption policy for a server lease.",
-        "properties": {
-          "holder": {
-            "$ref": "#/components/schemas/LeaseHolder"
-          },
-          "label": {
-            "type": "string"
-          },
-          "on_interruption": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/OnInterruption"
-              }
-            ],
-            "default": "wait_for_approval"
-          },
-          "required_cameras": {
-            "default": [],
-            "items": {
-              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "holder",
-          "label"
-        ],
-        "type": "object"
-      },
-      "LeaseRevokeRequest": {
-        "additionalProperties": false,
-        "description": "Revoke the server lease using an identity stable across retries.",
-        "properties": {
-          "request_id": {
-            "type": "string"
-          },
-          "server_instance_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "request_id",
-          "server_instance_id"
-        ],
-        "type": "object"
-      },
       "LeaseStatus": {
         "description": "The current lease, as everyone may see it.",
         "properties": {
@@ -4274,19 +3945,6 @@
           "required_cameras",
           "on_interruption",
           "expires_in_seconds"
-        ],
-        "type": "object"
-      },
-      "LeaseToken": {
-        "additionalProperties": false,
-        "description": "A lease token, for routes that act only while it is current.",
-        "properties": {
-          "lease_token": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "lease_token"
         ],
         "type": "object"
       },
@@ -4629,7 +4287,7 @@
                 "type": "null"
               }
             ],
-            "description": "Wait for a selected arm to recover under the current lease."
+            "description": "Wait for a selected arm and required cameras to recover."
           }
         },
         "type": "object"
@@ -4638,9 +4296,6 @@
         "additionalProperties": false,
         "properties": {
           "arm": {
-            "type": "string"
-          },
-          "lease_token": {
             "type": "string"
           },
           "timeout_milliseconds": {
@@ -4653,7 +4308,6 @@
         },
         "required": [
           "arm",
-          "lease_token",
           "timeout_milliseconds"
         ],
         "type": "object"
@@ -5986,7 +5640,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "End the active motion with outcome stopped and hold where the arm is.\nAnyone may send it, whoever holds the lease.",
+            "description": "End the active motion with outcome stopped and hold where the arm is.",
             "properties": {
               "kind": {
                 "const": "stop",
@@ -6138,49 +5792,6 @@
               "orientation"
             ],
             "title": "MoveToPoseCommand",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Start streaming joint destinations while the arm is holding. Send\nlater goals to the operation's goal endpoint. The stream ends when\ngoals stop arriving, on stop, or on a trip.",
-            "properties": {
-              "gripper_opening": {
-                "default": null,
-                "description": "The initial gripper target, 0 closed to 1 open, if the stream drives it.",
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "title": "GripperOpening",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "joints": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "const": "stream_joints",
-                "type": "string"
-              },
-              "max_joint_speed": {
-                "default": null,
-                "exclusiveMinimum": 0.0,
-                "title": "JointSpeed",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "joints"
-            ],
-            "title": "ServerStreamJointsCommand",
             "type": "object"
           },
           {
@@ -6378,15 +5989,21 @@
             "default": {},
             "type": "object"
           },
-          "lease_token": {
-            "type": "string"
-          },
           "purpose": {
             "description": "A short description of what this job should accomplish.",
             "type": "string"
           },
           "request_id": {
             "type": "string"
+          },
+          "required_cameras": {
+            "description": "Cameras the server must verify before and during this run.",
+            "items": {
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
           },
           "server_instance_id": {
             "type": "string"
@@ -6406,8 +6023,7 @@
           "purpose",
           "request_id",
           "server_instance_id",
-          "compilation_id",
-          "lease_token"
+          "compilation_id"
         ],
         "type": "object"
       },
@@ -7067,7 +6683,7 @@
       },
       "StartJobRequest": {
         "additionalProperties": false,
-        "description": "Start a job under an explicit server lease.",
+        "description": "Start a job with a server-owned arm reservation.",
         "properties": {
           "await_first_admission": {
             "default": false,
@@ -7084,7 +6700,7 @@
             "type": "array"
           },
           "demonstration_label": {
-            "description": "Explicit label for a human demonstration submitted under a manual lease.",
+            "description": "Explicit label for a human demonstration submitted by an operator.",
             "type": [
               "string",
               "null"
@@ -7093,8 +6709,16 @@
           "job": {
             "$ref": "#/components/schemas/Job"
           },
-          "lease_token": {
-            "type": "string"
+          "operator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobOperator"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Operator attribution recorded with the run."
           },
           "purpose": {
             "description": "A short description of what this job should accomplish.",
@@ -7102,6 +6726,15 @@
           },
           "request_id": {
             "type": "string"
+          },
+          "required_cameras": {
+            "description": "Cameras the server must verify before and during this run.",
+            "items": {
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
           },
           "server_instance_id": {
             "type": "string"
@@ -7121,59 +6754,7 @@
           "purpose",
           "request_id",
           "server_instance_id",
-          "lease_token",
           "job"
-        ],
-        "type": "object"
-      },
-      "StreamGoalUpdateRequest": {
-        "additionalProperties": false,
-        "description": "Update a live joint stream at its original speed.",
-        "properties": {
-          "expected_revision": {
-            "default": null,
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "gripper_opening": {
-            "default": null,
-            "maximum": 1.0,
-            "minimum": 0.0,
-            "title": "GripperOpening",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "joints": {
-            "items": {
-              "format": "double",
-              "type": "number"
-            },
-            "type": "array"
-          },
-          "lease_token": {
-            "type": "string"
-          },
-          "sequence": {
-            "description": "Strictly increasing within this operation. Older goals cannot replace newer ones.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "server_instance_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "server_instance_id",
-          "lease_token",
-          "sequence",
-          "joints"
         ],
         "type": "object"
       },
@@ -7394,57 +6975,6 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/arms/{arm}/stop": {
-      "post": {
-        "operationId": "stop_leased_arm_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "arm",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseToken"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Stop one arm while holding the lease.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
     "/cameras": {
       "get": {
         "operationId": "list_cameras",
@@ -7815,54 +7345,6 @@
         },
         "summary": "Stream server events with resumable event IDs.",
         "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/group_commands": {
-      "post": {
-        "operationId": "submit_group_command_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/GroupCommandSubmissionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CommandAnswer"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Submit a coordinated arm command.",
-        "x-sdk": true,
         "x-server": "server"
       }
     },
@@ -8638,7 +8120,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Start a job under a lease.",
+        "summary": "Start a job with a server-owned arm reservation.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -8879,258 +8361,6 @@
           }
         },
         "summary": "Continue a retained execution with replacement steps for its unattempted suffix.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/leases": {
-      "post": {
-        "operationId": "acquire_lease_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseAcquireRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseGrant"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseRefusal"
-                }
-              }
-            },
-            "description": "Lease refused"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseRefusal"
-                }
-              }
-            },
-            "description": "Lease service unavailable"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Acquire or take the server lease.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/leases/camera": {
-      "post": {
-        "operationId": "report_lease_camera_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseCameraReport"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Report a required camera's availability.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/leases/release": {
-      "post": {
-        "operationId": "release_lease_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseToken"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Release a current server lease.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/leases/renew": {
-      "post": {
-        "operationId": "renew_lease_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseToken"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Renew a current server lease.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/leases/revoke": {
-      "post": {
-        "operationId": "revoke_lease_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseRevokeRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseRefusal"
-                }
-              }
-            },
-            "description": "Lease refused"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseRefusal"
-                }
-              }
-            },
-            "description": "Lease service unavailable"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Stop the current lease holder and revoke the server lease.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -9507,57 +8737,6 @@
         "x-server": "server"
       }
     },
-    "/operations/{id}/cancel": {
-      "post": {
-        "operationId": "cancel_operation_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CommandCancellationRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Cancel an operation while holding its lease.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
     "/operations/{id}/completion": {
       "post": {
         "operationId": "wait_operation_http",
@@ -9619,122 +8798,6 @@
           }
         },
         "summary": "Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/operations/{id}/finish-stream": {
-      "post": {
-        "operationId": "finish_stream_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FinishStreamRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CommandAnswer"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Release a live job stream and hold at the braked position.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/operations/{id}/goal": {
-      "post": {
-        "operationId": "update_stream_goal_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StreamGoalUpdateRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CommandAnswer"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Update a live stream using its operation identifier and a newer goal sequence.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -9973,54 +9036,6 @@
           }
         },
         "summary": "Stop recording.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/recording/stop-for-lease": {
-      "post": {
-        "operationId": "stop_recording_for_lease",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseToken"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Stop recording only while the token still holds the lease.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -10567,65 +9582,6 @@
         "x-server": "server"
       }
     },
-    "/v1/controllers/{controller_id}/arms/{arm}/stop": {
-      "post": {
-        "operationId": "controller_stop_leased_arm_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "arm",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseToken"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Stop one arm while holding the lease.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
     "/v1/controllers/{controller_id}/cameras": {
       "get": {
         "operationId": "controller_list_cameras",
@@ -10838,64 +9794,6 @@
           }
         },
         "summary": "Stream server events with resumable event IDs.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/group_commands": {
-      "post": {
-        "operationId": "controller_submit_group_command_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/GroupCommandSubmissionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CommandAnswer"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Submit a coordinated arm command.",
         "x-sdk": false,
         "x-server": "server"
       }
@@ -11814,7 +10712,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Start a job under a lease.",
+        "summary": "Start a job with a server-owned arm reservation.",
         "x-sdk": false,
         "x-server": "server"
       }
@@ -12103,308 +11001,6 @@
           }
         },
         "summary": "Continue a retained execution with replacement steps for its unattempted suffix.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/leases": {
-      "post": {
-        "operationId": "controller_acquire_lease_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseAcquireRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseGrant"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseRefusal"
-                }
-              }
-            },
-            "description": "Lease refused"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseRefusal"
-                }
-              }
-            },
-            "description": "Lease service unavailable"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Acquire or take the server lease.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/leases/camera": {
-      "post": {
-        "operationId": "controller_report_lease_camera_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseCameraReport"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Report a required camera's availability.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/leases/release": {
-      "post": {
-        "operationId": "controller_release_lease_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseToken"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Release a current server lease.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/leases/renew": {
-      "post": {
-        "operationId": "controller_renew_lease_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseToken"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Renew a current server lease.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/leases/revoke": {
-      "post": {
-        "operationId": "controller_revoke_lease_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseRevokeRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseRefusal"
-                }
-              }
-            },
-            "description": "Lease refused"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseRefusal"
-                }
-              }
-            },
-            "description": "Lease service unavailable"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Stop the current lease holder and revoke the server lease.",
         "x-sdk": false,
         "x-server": "server"
       }
@@ -12857,65 +11453,6 @@
         "x-server": "server"
       }
     },
-    "/v1/controllers/{controller_id}/operations/{id}/cancel": {
-      "post": {
-        "operationId": "controller_cancel_operation_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CommandCancellationRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Cancel an operation while holding its lease.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
     "/v1/controllers/{controller_id}/operations/{id}/completion": {
       "post": {
         "operationId": "controller_wait_operation_http",
@@ -12985,138 +11522,6 @@
           }
         },
         "summary": "Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/operations/{id}/finish-stream": {
-      "post": {
-        "operationId": "controller_finish_stream_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FinishStreamRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CommandAnswer"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Release a live job stream and hold at the braked position.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/operations/{id}/goal": {
-      "post": {
-        "operationId": "controller_update_stream_goal_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StreamGoalUpdateRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CommandAnswer"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Update a live stream using its operation identifier and a newer goal sequence.",
         "x-sdk": false,
         "x-server": "server"
       }
@@ -13415,64 +11820,6 @@
           }
         },
         "summary": "Stop recording.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/recording/stop-for-lease": {
-      "post": {
-        "operationId": "controller_stop_recording_for_lease",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LeaseToken"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Stop recording only while the token still holds the lease.",
         "x-sdk": false,
         "x-server": "server"
       }

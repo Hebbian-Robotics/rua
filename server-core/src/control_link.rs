@@ -126,23 +126,47 @@ impl LinkHandle {
         )
     }
 
-    pub(crate) fn cancel_leased_command(
+    pub(crate) fn stop_run(
         &self,
-        token: &str,
-        command_id: hebbian_contracts::CommandId,
-    ) -> hebbian_contracts::LeasedStopOutcome {
-        use hebbian_contracts::LeasedStopOutcome;
-        self.with_lease(token, || {
-            if self.shared.arm.cancel_command(command_id).is_ok() {
-                LeasedStopOutcome::Submitted
-            } else {
-                LeasedStopOutcome::Unavailable
-            }
-        })
-        .unwrap_or(LeasedStopOutcome::LeaseLost)
+        ticket: &GenerationTicket,
+    ) -> Option<tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::arm::Rejection>>> {
+        self.shared
+            .lease
+            .interrupt_if_current(
+                &self.shared.generation,
+                std::slice::from_ref(ticket),
+                || {
+                    self.shared
+                        .arm
+                        .submit_async(hebbian_contracts::Command::Stop, None)
+                },
+            )
+            .ok()?
+            .ok()
     }
 
-    pub(crate) fn stop_execution(
+    pub(crate) fn reserve_run<E>(
+        &self,
+        generations: &[GenerationTicket],
+        reserve: impl FnOnce() -> Result<Arc<[GenerationTicket]>, E>,
+    ) -> Result<Result<Arc<[GenerationTicket]>, E>, crate::arm::Rejection> {
+        self.shared.lease.reserve_run(generations, reserve)
+    }
+
+    pub(crate) fn release_run(&self, generations: &Arc<[GenerationTicket]>) {
+        self.shared.lease.release_run(generations);
+    }
+
+    pub(crate) fn run_authorized(
+        &self,
+        generations: &Arc<[GenerationTicket]>,
+        gates: &[ArmGate],
+    ) -> bool {
+        self.shared.lease.run_authorized(generations, gates)
+    }
+
+    #[cfg(test)]
+    fn stop_execution(
         &self,
         token: &str,
         ticket: &GenerationTicket,
@@ -216,17 +240,6 @@ impl LinkHandle {
     #[must_use]
     pub fn stop_leased_motion(&self, token: &str) -> bool {
         self.shared.lease.stop_leased_motion(token)
-    }
-
-    pub(crate) fn stop_leased_motion_for_submission(
-        &self,
-        token: &str,
-        generations: &mut [GenerationTicket],
-        cancel_sequence: impl FnOnce() -> bool,
-    ) -> Result<(), crate::arm::Rejection> {
-        self.shared
-            .lease
-            .stop_leased_motion_for_submission(token, generations, cancel_sequence)
     }
 
     #[must_use]
@@ -341,11 +354,6 @@ impl LinkHandle {
         self.shared.lease.authority_changes()
     }
 
-    pub(crate) fn execution_authorized(&self, token: &str, gates: &[ArmGate]) -> bool {
-        self.shared.lease.execution_authorized(token, gates)
-    }
-
-    // CONSTRAINT: Waiting for the writer blocks; call this outside the async runtime.
     pub(crate) fn wait_for_fresh_sample(&self, timeout: Duration) -> Option<Sample> {
         let (answer, answered) = sync_channel(1);
         let deadline = Instant::now() + timeout;
@@ -381,11 +389,6 @@ impl LinkHandle {
         self.shared.lease.status(Instant::now())
     }
 
-    pub(crate) fn job_operator(&self, token: &str) -> Option<hebbian_contracts::JobOperator> {
-        self.shared.lease.job_operator(token)
-    }
-
-    #[must_use]
     pub(crate) fn fixed_joint_origins(&self) -> &[FixedJointOrigin] {
         &self.shared.fixed_joint_origins
     }
@@ -569,32 +572,9 @@ impl LinkHandle {
         self.shared.lease.acquire_stopping_arms(request, mode)
     }
 
-    pub(crate) fn begin_lease_revocation(
-        &self,
-        cancel_executions: impl FnOnce(&str),
-    ) -> Result<Option<crate::lease::PendingLeaseRevocation>, AcquireError> {
-        self.shared.lease.begin_revocation(cancel_executions)
-    }
-
-    pub(crate) fn finish_lease_revocation(
-        &self,
-        pending: crate::lease::PendingLeaseRevocation,
-    ) -> Result<(), AcquireError> {
-        self.shared.lease.finish_revocation(pending)
-    }
-
     #[must_use]
     pub fn retain_lease(&self, token: &str) -> bool {
         self.shared.lease.retain(Some(token), Instant::now())
-    }
-
-    // INVARIANT: Release a current lease and cancel its jobs under the lease lock.
-    pub(crate) fn release_lease_with(
-        &self,
-        token: &str,
-        cancel_sequence: impl FnOnce() -> bool,
-    ) -> bool {
-        self.shared.lease.release_with(token, cancel_sequence)
     }
 
     pub fn return_lease(&self, token: &str) {

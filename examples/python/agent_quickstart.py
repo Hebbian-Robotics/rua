@@ -51,7 +51,7 @@ from hebbian_rua.client.contract.server_api import (
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.robot_tools import CallWrapper
 from hebbian_rua.client.rua_client import commands_parented_to
-from hebbian_rua.client.server_types import LeaseLost, jobs_traced_with
+from hebbian_rua.client.server_types import jobs_traced_with
 
 CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 
@@ -341,8 +341,6 @@ class AgentRobotTools(RobotTools):
         ]
 
     async def observation_is_stale(self, revisions: Mapping[str, int]) -> bool:
-        if self.server.lease_lost.is_set():
-            raise LeaseLost
         arm = await self.server.arm(self.arm).state()
         return arm.revision != revisions.get(self.arm) or arm.mode in {
             ArmMode.disconnected,
@@ -700,45 +698,44 @@ async def run_task(
         server, task_id, {"kind": "task_started", "description": task}
     )
     try:
-        async with server.holding_lease(task, required_cameras=cameras) as lease:
-            robot = AgentRobotTools(
-                server, lease, arm_name, cameras, optional_cameras=optional_cameras
-            ).map_tools(filter_job_actions(lambda action: action != "joints"))
-            robot.tracer_provider = tracer_provider
-            robot.task_id = task_id
-            instructions = (
-                "Use the robot tools to carry out the task. You are operating in a "
-                "supervised development workspace. Operate the configured SO-101 using "
-                "Cartesian targets and gripper actions. Pose targets are in the server "
-                "world frame. In the standard SO-101 layout, +X is forward, +Y is left "
-                "when facing +X, and +Z is up. Camera image directions depend on the camera "
-                "pose. Choose the next useful action for the task. Preview "
-                "answers a specific feasibility question without moving the arm. The loop "
-                "supplies arm state and available camera images after action batches when "
-                "the run continues. Observe can supply an additional view or wait for a "
-                "scene change. For a limited move, pose_limited.advice, when present, "
-                "describes the shortfall, where the arm went, and a reachable alternative. "
-                "A stopped_short move settled outside tolerance. Its completion detail "
-                "describes the remaining error, which does not identify the cause on its "
-                "own. Use the outcome and observations to decide whether to revise the "
-                "target or finish. Use task_progress to keep the task plan and the run's "
-                "notes; it may accompany robot tools in the same turn. Call it with no "
-                "fields to read both back if earlier turns were summarized away. "
-                "Call finish alone to report the task outcome. "
-                "Robot context: " + json.dumps(await robot.context())
-            )
-            arm = server.arm(arm_name)
-            if (await arm.state()).mode != ArmMode.holding:
-                enabled = await arm.enable()
-                if not enabled.completed:
-                    raise RuntimeError(f"Could not enable the arm: {enabled}")
-            match provider:
-                case "openai":
-                    await run_openai(robot, task, model, instructions)
-                case "anthropic":
-                    await run_anthropic(robot, task, model, instructions)
-                case "gemini":
-                    await run_gemini(robot, task, model, instructions)
+        robot = AgentRobotTools(
+            server, arm_name, cameras, optional_cameras=optional_cameras
+        ).map_tools(filter_job_actions(lambda action: action != "joints"))
+        robot.tracer_provider = tracer_provider
+        robot.task_id = task_id
+        instructions = (
+            "Use the robot tools to carry out the task. You are operating in a "
+            "supervised development workspace. Operate the configured SO-101 using "
+            "Cartesian targets and gripper actions. Pose targets are in the server "
+            "world frame. In the standard SO-101 layout, +X is forward, +Y is left "
+            "when facing +X, and +Z is up. Camera image directions depend on the camera "
+            "pose. Choose the next useful action for the task. Preview "
+            "answers a specific feasibility question without moving the arm. The loop "
+            "supplies arm state and available camera images after action batches when "
+            "the run continues. Observe can supply an additional view or wait for a "
+            "scene change. For a limited move, pose_limited.advice, when present, "
+            "describes the shortfall, where the arm went, and a reachable alternative. "
+            "A stopped_short move settled outside tolerance. Its completion detail "
+            "describes the remaining error, which does not identify the cause on its "
+            "own. Use the outcome and observations to decide whether to revise the "
+            "target or finish. Use task_progress to keep the task plan and the run's "
+            "notes; it may accompany robot tools in the same turn. Call it with no "
+            "fields to read both back if earlier turns were summarized away. "
+            "Call finish alone to report the task outcome. "
+            "Robot context: " + json.dumps(await robot.context())
+        )
+        arm = server.arm(arm_name)
+        if (await arm.state()).mode != ArmMode.holding:
+            enabled = await arm.enable()
+            if not enabled.completed:
+                raise RuntimeError(f"Could not enable the arm: {enabled}")
+        match provider:
+            case "openai":
+                await run_openai(robot, task, model, instructions)
+            case "anthropic":
+                await run_anthropic(robot, task, model, instructions)
+            case "gemini":
+                await run_gemini(robot, task, model, instructions)
     except asyncio.CancelledError:
         await save_agent_history(
             server, task_id, {"kind": "task_finished", "outcome": "abandoned"}

@@ -26,7 +26,6 @@ export function armPowerCommands<Result>(
     },
     /**
      * End the active motion with outcome stopped and hold where the arm is.
-     * Anyone may send it, whoever holds the lease.
      */
     stop(expectedRevision?: number): Result {
       return send({ kind: "stop" }, expectedRevision);
@@ -131,33 +130,6 @@ export function armMotionCommands<Result>(
           ...(motionLimits?.maxJointJerk == null
             ? {}
             : { max_joint_jerk: motionLimits.maxJointJerk }),
-        },
-        expectedRevision,
-      );
-    },
-    /**
-     * Start streaming joint destinations while the arm is holding. Send
-     * later goals to the operation's goal endpoint. The stream ends when
-     * goals stop arriving, on stop, or on a trip.
-     *
-     * `gripper_opening`: The initial gripper target, 0 closed to 1 open, if the stream drives it.
-     */
-    streamJoints(
-      joints: Extract<RobotCommand, { kind: "stream_joints" }>["joints"],
-      gripperOpening?: NonNullable<
-        Extract<RobotCommand, { kind: "stream_joints" }>["gripper_opening"]
-      >,
-      maxJointSpeed?: NonNullable<
-        Extract<RobotCommand, { kind: "stream_joints" }>["max_joint_speed"]
-      >,
-      expectedRevision?: number,
-    ): Result {
-      return send(
-        {
-          kind: "stream_joints",
-          joints: joints,
-          gripper_opening: gripperOpening ?? null,
-          max_joint_speed: maxJointSpeed ?? null,
         },
         expectedRevision,
       );

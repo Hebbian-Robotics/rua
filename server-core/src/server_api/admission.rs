@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
-use hebbian_contracts::{JobRun, LeaseCameraReport, OperationStatus, ServerMessage};
+use hebbian_contracts::{JobRun, OperationStatus, ServerMessage};
 use tokio::sync::{mpsc, oneshot, watch};
-
-use crate::{control_link::LinkHandle, lease::CameraReportRefusal};
 
 use super::{
     events::EventJournal,
@@ -92,30 +90,10 @@ impl AdmissionOwner {
     }
 
     pub async fn cancel_job_run(&self, id: String) -> Result<bool, AdmissionClosed> {
-        self.decide(move |state| state.executions.cancel(&id)).await
-    }
-
-    pub async fn report_lease_camera(
-        &self,
-        link: LinkHandle,
-        report: LeaseCameraReport,
-    ) -> Result<Result<(), CameraReportRefusal>, AdmissionClosed> {
-        self.decide(move |_| {
-            link.report_camera(
-                &report.lease_token,
-                report.camera.as_str(),
-                report.available,
-            )
+        self.decide(move |state| {
+            OperationId::parse(&id).is_some_and(|id| state.operations.cancel_job(id))
         })
         .await
-    }
-
-    pub async fn renew_lease(
-        &self,
-        link: LinkHandle,
-        lease_token: String,
-    ) -> Result<bool, AdmissionClosed> {
-        self.decide(move |_| link.retain_lease(&lease_token)).await
     }
 
     // CONSTRAINT: A decision may enqueue controller work, but must return

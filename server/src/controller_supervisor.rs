@@ -566,7 +566,7 @@ fn serve_connected_controller(
 }
 
 pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Router {
-    use crate::lease_routes::refusal;
+    use crate::web_types::refusal;
     use axum::extract::Path;
 
     async fn statuses(
@@ -583,14 +583,14 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
     async fn group_status(
         State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
         Path(group): Path<String>,
-    ) -> Result<Json<ControllerStatus>, crate::lease_routes::Refusal> {
+    ) -> Result<Json<ControllerStatus>, crate::web_types::Refusal> {
         supervisors
             .get(&group)
             .map(|supervisor| Json(supervisor.status()))
             .ok_or_else(unknown_controller_group)
     }
 
-    fn unknown_controller_group() -> crate::lease_routes::Refusal {
+    fn unknown_controller_group() -> crate::web_types::Refusal {
         refusal(StatusCode::NOT_FOUND, "Unknown controller group")
     }
 
@@ -598,7 +598,7 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
         Path(group): Path<String>,
         headers: axum::http::HeaderMap,
-    ) -> Result<axum::response::Response, crate::lease_routes::Refusal> {
+    ) -> Result<axum::response::Response, crate::web_types::Refusal> {
         let issuer = supervisors
             .get(&group)
             .and_then(|supervisor| supervisor.pairing_issuer.as_ref())
@@ -610,7 +610,7 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
         Path(group): Path<String>,
         Json(request): Json<ReconnectRequest>,
-    ) -> Result<Json<ControllerStatus>, crate::lease_routes::Refusal> {
+    ) -> Result<Json<ControllerStatus>, crate::web_types::Refusal> {
         let supervisor = supervisors
             .get(&group)
             .ok_or_else(unknown_controller_group)?;

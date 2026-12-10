@@ -5,8 +5,6 @@ import {
   createRuaClient,
   type Job,
   type JobRun,
-  type Lease,
-  LeaseHeldElsewhereError,
   type RobotCommand,
 } from "hebbian-rua";
 import { Hono } from "hono";
@@ -18,7 +16,6 @@ import {
 
 interface ManualSession {
   connection: ReturnType<typeof createRuaClient>;
-  grant: { id: string; lease: Lease } | null;
   lastHeartbeat: number;
 }
 
@@ -36,6 +33,7 @@ function finishedJobAnswer(run: JobRun): CommandAnswer {
 
 function manualJobCommand(
   command: RobotCommand,
+  gripperOpening: number | undefined,
 ):
   | { action: Job["steps"][number]["arms"][string]; purpose: string }
   | undefined {
@@ -58,7 +56,7 @@ function manualJobCommand(
       return {
         action: {
           goal,
-          gripper_opening: null,
+          gripper_opening: gripperOpening ?? null,
           max_joint_speed: command.max_joint_speed,
           max_joint_acceleration: command.max_joint_acceleration,
           max_joint_jerk: command.max_joint_jerk,
@@ -76,11 +74,6 @@ function manualJobCommand(
           max_joint_speed: command.max_joint_speed,
         },
         purpose: "Set the gripper to the opening selected by the operator.",
-      };
-    case "stream_joints":
-      return {
-        action: { ...command, kind: "joint_stream" },
-        purpose: "Follow the operator’s live joint targets.",
       };
     case "rehome":
       return {
@@ -104,12 +97,11 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
       const id = randomUUID();
       const connection = createRuaClient(
         serverUrl,
-        "manual",
+
         bearerToken === undefined ? {} : { bearerToken },
       );
       const session: ManualSession = {
         connection,
-        grant: null,
         lastHeartbeat: Date.now(),
       };
       sessions.set(id, session);
@@ -137,11 +129,6 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
       connection.onConnectionChange((connected) =>
         publish({ kind: "connected", connected }),
       );
-      connection.onLeaseLost(() => {
-        if (session.grant)
-          publish({ kind: "leaseLost", leaseId: session.grant.id });
-        session.grant = null;
-      });
       const timer = setInterval(() => {
         if (Date.now() - session.lastHeartbeat > 12000) {
           close();
@@ -195,87 +182,17 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
             })
             [request.action](),
         );
-      case "acquire": {
-        try {
-          const lease = await (request.take
-            ? connection.takeLease(request.label)
-            : connection.acquireLease(request.label));
-          if (!sessions.has(sessionId) || !lease.isHeld()) {
-            if (lease.isHeld()) await lease.return();
-            return context.json(
-              { detail: "Viewer session ended during acquisition" },
-              409,
-            );
-          }
-          const id = randomUUID();
-          session.grant = { id, lease };
-          return context.json({
-            leaseId: id,
-            leaseSeconds: lease.leaseSeconds,
-          });
-        } catch (error) {
-          if (error instanceof LeaseHeldElsewhereError)
-            return context.json(error.answer, 409);
-          throw error;
-        }
-      }
-    }
-    const grant = session.grant;
-    if (!grant || grant.id !== request.leaseId || !grant.lease.isHeld())
-      return context.json({ detail: "Manual lease ended" }, 409);
-    switch (request.kind) {
-      case "return":
-        await grant.lease.return();
-        return context.body(null, 204);
       case "cancel":
-        await grant.lease.cancelOperation(request.operationId);
+        await connection.cancelJobRun(request.operationId);
         return context.body(null, 204);
-      case "finishStream": {
-        const signal = context.req.raw.signal;
-        const answer = await grant.lease.finishStream(
-          request.operationId,
-          signal,
-        );
-        if (answer.status === "accepted") {
-          await session.connection.waitForJobRun(request.operationId, {
-            signal,
-            timeoutMilliseconds: 2_000,
-          });
-        }
-        return context.json(answer);
-      }
-      case "goal":
-        return context.json(
-          await grant.lease.updateStreamGoal(
-            request.operationId,
-            request.goal,
-            context.req.raw.signal,
-          ),
-        );
-      case "rehome": {
-        const signal = context.req.raw.signal;
-        const execution = await grant.lease.startJobExecution(
-          {
-            steps: [{ arms: { [request.arm]: { kind: "rehome" } } }],
-            expected_revisions: {},
-          },
-          "Return the arm to its saved home pose.",
-          undefined,
-          {
-            operationId: request.operationId,
-            signal,
-            demonstrationLabel: request.demonstrationLabel,
-          },
-        );
-        return context.json(
-          finishedJobAnswer(await execution.wait({ signal })),
-        );
-      }
       case "send": {
         const signal = context.req.raw.signal;
-        const armCommand = manualJobCommand(request.command);
+        const armCommand = manualJobCommand(
+          request.command,
+          request.gripperOpening,
+        );
         if (armCommand) {
-          const execution = await grant.lease.startJobExecution(
+          const execution = await connection.startJobExecution(
             {
               steps: [
                 {
@@ -284,36 +201,36 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
                   },
                 },
               ],
-              expected_revisions: {},
+              expected_revisions:
+                request.expectedRevision === undefined
+                  ? {}
+                  : { [request.arm]: request.expectedRevision },
             },
             armCommand.purpose,
             undefined,
             {
               operationId: request.operationId,
               signal,
-              awaitFirstAdmission: true,
+              awaitFirstAdmission: !request.waitForOutcome,
               demonstrationLabel: request.demonstrationLabel,
+              operator: { holder: "manual", label: "Viewer" },
             },
           );
-          const operation = await session.connection.getOperation(execution.id);
-          if (operation.state === "active")
-            return context.json({
-              status: "accepted",
-              records: operation.records,
-            });
+          if (!request.waitForOutcome) {
+            const operation = await connection.getOperation(execution.id);
+            if (operation.state === "active")
+              return context.json({
+                status: "accepted",
+                records: operation.records,
+              });
+          }
           return context.json(
             finishedJobAnswer(await execution.wait({ signal })),
           );
         }
         return context.json(
-          await grant.lease.sendCommand(
-            request.arm,
-            request.command,
-            undefined,
-            undefined,
-            signal,
-            request.operationId,
-          ),
+          { detail: "Use the arm power route for this action" },
+          400,
         );
       }
     }

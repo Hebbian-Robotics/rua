@@ -275,7 +275,7 @@ export class ScriptedServer {
     }
     if (path === "/recording/status") return Response.json({ state: "idle" });
     if (path === "/recording/ensure") return Response.json("recording-1");
-    if (path === "/recording/stop-for-lease") return Response.json({});
+    if (path === "/recording/stop") return new Response(null, { status: 204 });
     if (path.startsWith("/cameras/"))
       return new Response(new Uint8Array([1, 2, 3]));
     return new Response("not found", { status: 404 });

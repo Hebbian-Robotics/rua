@@ -2,10 +2,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 
-import pytest
-
 from hebbian_rua.client.contract.server_api import RunEventRecord
-from hebbian_rua.client.rua_client import LeaseHeldElsewhere, RuaClient
+from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server_http import (
     SERVER_ID,
     command_record,
@@ -58,75 +56,6 @@ def test_http_stream_resumes_and_command_outcome_waits_for_state() -> None:
             assert not pending.done()
             await server.event("server", state_message(sampled_at=3, last="c"))
             assert (await pending).command_id == "c"
-
-    run(exercise)
-
-
-def test_overlapping_acquisitions_are_rejected_and_disconnect_loses_the_lease() -> None:
-    async def exercise() -> None:
-        async with (
-            scripted_http_server() as server,
-            RuaClient(server.url) as client,
-        ):
-            acquired = asyncio.Event()
-
-            async def acquire() -> None:
-                async with client.holding_lease("test"):
-                    acquired.set()
-                    await client.lease_lost.wait()
-
-            first = asyncio.create_task(acquire())
-            await server.lease_requested.wait()
-            with pytest.raises(ConnectionError, match="acquiring"):
-                async with client.holding_lease("other"):
-                    pass
-            server.grant_lease.set()
-            await acquired.wait()
-            with pytest.raises(ConnectionError, match="acquiring"):
-                async with client.holding_lease("while-held"):
-                    pytest.fail("a held lease cannot be acquired again")
-            await server.drop_stream()
-            await first
-            assert server.lease_released.is_set()
-
-    run(exercise)
-
-
-def test_lease_granted_after_stream_disconnect_is_released() -> None:
-    async def exercise() -> None:
-        async with (
-            scripted_http_server() as server,
-            RuaClient(server.url) as client,
-        ):
-
-            async def acquire() -> None:
-                async with client.holding_lease("test"):
-                    pytest.fail(
-                        "a lease cannot be handed out after losing its event stream"
-                    )
-
-            acquiring = asyncio.create_task(acquire())
-            await server.lease_requested.wait()
-            await server.drop_stream()
-            await server.wait_for_stream(2)
-            server.grant_lease.set()
-            with pytest.raises(ConnectionError, match="lost while acquiring"):
-                await acquiring
-            assert server.lease_released.is_set()
-
-    run(exercise)
-
-
-def test_refused_lease_reports_the_holder_at_refusal() -> None:
-    async def exercise() -> None:
-        async with (
-            scripted_http_server() as server,
-            RuaClient(server.url) as client,
-        ):
-            server.refuse_lease = True
-            with pytest.raises(LeaseHeldElsewhere, match="agent 'x'"):
-                async with client.holding_lease("test"):
-                    pytest.fail("the server refused the lease")
 
     run(exercise)
 

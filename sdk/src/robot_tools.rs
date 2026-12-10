@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::job_images::{JobImageSelection, JobImages};
 use crate::tool_operations::{ToolOperation, ToolOperationAnswer};
-use crate::{CommandOptions, Error, LeaseGuard};
+use crate::{CommandOptions, Error, RuaClient};
 
 /// A model-produced call. Arguments are parsed before any server operation.
 #[derive(Debug, Clone)]
@@ -97,28 +97,30 @@ pub struct RobotContext {
     pub server: Value,
 }
 
-/// A tool controller bound to an existing lease and default arm.
+/// Robot tools for a server and default arm.
 #[derive(Clone)]
-pub struct RobotTools<Guard> {
-    lease: Guard,
+pub struct RobotTools {
+    server: RuaClient,
     arm: String,
     descriptions: BTreeMap<String, String>,
     job: JobToolConfiguration,
     capabilities: Vec<hebbian_contracts::RobotToolCapability>,
     cameras: Vec<String>,
     optional_cameras: Vec<String>,
+    required_cameras: Vec<hebbian_contracts::SnapshotName>,
     job_images: JobImages,
 }
 
-impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
+impl RobotTools {
     #[must_use]
-    pub fn new(lease: Guard, arm: impl Into<String>) -> Self {
+    pub fn new(server: RuaClient, arm: impl Into<String>) -> Self {
         Self {
-            lease,
+            server,
             arm: arm.into(),
             descriptions: BTreeMap::new(),
             cameras: Vec::new(),
             optional_cameras: Vec::new(),
+            required_cameras: Vec::new(),
             job_images: JobImages::default(),
             job: JobToolConfiguration::default(),
             capabilities: hebbian_contracts::default_robot_tool_mapping(
@@ -142,6 +144,13 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
     #[must_use]
     pub fn with_optional_cameras(mut self, cameras: Vec<String>) -> Self {
         self.optional_cameras = cameras;
+        self
+    }
+
+    /// Require these cameras during motion jobs.
+    #[must_use]
+    pub fn with_required_cameras(mut self, cameras: Vec<hebbian_contracts::SnapshotName>) -> Self {
+        self.required_cameras = cameras;
         self
     }
 
@@ -180,7 +189,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         self
     }
 
-    /// Transform capabilities while sharing the same server and lease.
+    /// Transform capabilities while sharing the same server.
     ///
     /// # Errors
     /// The transformation repeats a tool or leaves an invalid job definition.
@@ -244,10 +253,17 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         Ok(RobotContext {
             conventions: robot_tool_context(),
             server: crate::response_format::concise_response(
-                serde_json::to_value(self.lease.client().state().await?)
+                serde_json::to_value(self.server.state().await?)
                     .map_err(|error| Error::Connection(error.to_string()))?,
             ),
         })
+    }
+
+    fn motion_options(&self, options: CommandOptions) -> CommandOptions {
+        CommandOptions {
+            required_cameras: self.required_cameras.clone(),
+            ..options
+        }
     }
 
     /// Execute one call and wait for its individual operation to finish.
@@ -259,6 +275,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         call: RobotToolCall,
         options: CommandOptions,
     ) -> crate::Result<RobotToolResult> {
+        let options = self.motion_options(options);
         let operation = match normalize_robot_tool_arguments(call.arguments.clone())
             .and_then(|arguments| self.parse_operation(&call.name, arguments, &options))
         {
@@ -272,7 +289,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                 });
             }
         };
-        let server = self.lease.client();
+        let server = &self.server;
         let answer = match operation {
             ToolOperation::PosePreviews { poses } => ToolOperationAnswer::PosePreviews {
                 results: server
@@ -283,7 +300,11 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
                     .await?,
             },
             ToolOperation::MoveArms { command, .. } => {
-                match self.lease.run_arms_records(command, options.clone()).await {
+                match self
+                    .server
+                    .run_arm_group_records(command, options.clone())
+                    .await
+                {
                     Ok(records) => {
                         return Ok(RobotToolResult {
                             job_images: None,
@@ -369,7 +390,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
             }
             return Ok(self.history_observation(call_id));
         }
-        let server = self.lease.client();
+        let server = &self.server;
         let (state, frames) = match server
             .capture_observation_http(&ObservationRequest {
                 arms: Vec::new(),
@@ -513,12 +534,13 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         let capture = !cameras.is_empty();
         let submission = self.job_images.begin_submission(call_id);
         let execution = match self
-            .lease
+            .server
             .start_job_execution_with(
                 request,
                 purpose,
                 crate::JobSubmissionOptions {
                     capture_cameras: cameras,
+                    required_cameras: self.required_cameras.clone(),
                     trace_context: Some(trace_context),
                     ..Default::default()
                 },
@@ -546,10 +568,7 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
     }
 
     async fn refresh_job_images(&self, selection: &JobImageSelection) {
-        let history = self
-            .lease
-            .client()
-            .get_job_camera_history(selection.job_run_id());
+        let history = self.server.get_job_camera_history(selection.job_run_id());
         if let Ok(Ok(Some(history))) =
             tokio::time::timeout(std::time::Duration::from_secs(2), history).await
         {
@@ -558,7 +577,12 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
     }
 
     async fn rehome(&self, arm: &str, options: CommandOptions) -> crate::Result<RobotToolOutcome> {
-        single_command_outcome(arm, self.lease.rehome_with(arm, options).await)
+        single_command_outcome(
+            arm,
+            self.server
+                .run_server_command(arm, RobotCommand::Rehome, options)
+                .await,
+        )
     }
 
     async fn run_single_command(
@@ -567,7 +591,10 @@ impl<Guard: std::ops::Deref<Target = LeaseGuard>> RobotTools<Guard> {
         command: RobotCommand,
         options: CommandOptions,
     ) -> crate::Result<RobotToolOutcome> {
-        single_command_outcome(arm, self.lease.run_with_lease(arm, command, options).await)
+        single_command_outcome(
+            arm,
+            self.server.run_server_command(arm, command, options).await,
+        )
     }
 
     /// Execute model calls concurrently and return results in input order.

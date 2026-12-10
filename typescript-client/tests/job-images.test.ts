@@ -5,7 +5,7 @@ import { renderOutput } from "../src/output-format.js";
 test("retained job images are optional and only exposed on request", async () => {
   const { createRobotTools, createRuaClient, jobRunSchema, robotStateSchema } =
     await import("../src/index.js");
-  const { fakeLease, stateMessage } = await import("./server-fakes.js");
+  const { stateMessage } = await import("./server-fakes.js");
   const state = robotStateSchema.parse(stateMessage([{}]).state);
   let retainedImageBase64 = "AQID";
   const server = createServer((request, response) => {
@@ -54,10 +54,7 @@ test("retained job images are optional and only exposed on request", async () =>
   const address = server.address();
   if (!address || typeof address === "string")
     throw new Error("Missing server address");
-  const connection = createRuaClient(
-    `http://127.0.0.1:${address.port}`,
-    "agent",
-  );
+  const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
   const stateSpy = vi
     .spyOn(connection, "waitForState")
     .mockResolvedValue(state);
@@ -70,17 +67,15 @@ test("retained job images are optional and only exposed on request", async () =>
     continuation: null,
     steps: [],
   });
+  vi.spyOn(connection, "startJobExecution").mockImplementation(async () => ({
+    id: sequence.id,
+    serverInstanceId: "server",
+    wait: async () => sequence,
+    status: async () => sequence,
+    cancel: async () => {},
+  }));
   const robot = createRobotTools({
     connection,
-    lease: fakeLease({
-      startJobExecution: async () => ({
-        id: sequence.id,
-        serverInstanceId: "server",
-        wait: async () => sequence,
-        status: async () => sequence,
-        cancel: async () => {},
-      }),
-    }),
     arm: "follower",
     cameras: ["front"],
   });
@@ -206,8 +201,8 @@ test("retained job images are optional and only exposed on request", async () =>
 test("a delayed sequence submission reply cannot replace newer image history", async () => {
   const { createRobotTools, createRuaClient, jobRunSchema, robotStateSchema } =
     await import("../src/index.js");
-  const { fakeLease, stateMessage } = await import("./server-fakes.js");
-  const connection = createRuaClient("http://unused.invalid", "agent");
+  const { stateMessage } = await import("./server-fakes.js");
+  const connection = createRuaClient("http://unused.invalid");
   const state = robotStateSchema.parse(stateMessage([{}]).state);
   vi.spyOn(connection, "waitForState").mockResolvedValue(state);
   vi.spyOn(connection, "getJobCameraHistory").mockImplementation(
@@ -248,18 +243,16 @@ test("a delayed sequence submission reply cannot replace newer image history", a
     resolveOlderReply = resolve;
   });
   let submitted = 0;
+  vi.spyOn(connection, "startJobExecution").mockImplementation(async () => {
+    submitted += 1;
+    if (submitted === 1) {
+      notifyOlderStarted();
+      return olderReply;
+    }
+    return execution("newer");
+  });
   const robot = createRobotTools({
     connection,
-    lease: fakeLease({
-      startJobExecution: async () => {
-        submitted += 1;
-        if (submitted === 1) {
-          notifyOlderStarted();
-          return olderReply;
-        }
-        return execution("newer");
-      },
-    }),
     arm: "follower",
     cameras: ["front"],
   });

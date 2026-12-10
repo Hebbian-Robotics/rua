@@ -503,7 +503,7 @@ impl RunningApi {
             .map(|(name, link)| (name.clone(), link.handle()))
             .collect();
         mounted.attach_job_cameras(&scope);
-        mounted.attach_arms(runtime, &handles);
+        mounted.attach_arms(&handles);
         scope.attach_arms(handles);
         let routes = scope
             .routes()

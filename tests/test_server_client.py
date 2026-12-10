@@ -1,34 +1,26 @@
 import asyncio
 import math
 from pathlib import Path
-from uuid import UUID, uuid4
 
 import pytest
 
 from hebbian_rua.client.contract.server_api import (
-    CommandAccepted,
     CommandRefused,
-    EnableCommand,
     Job,
     JobCompiled,
     JobContinuation,
     JobJointsGoal,
     JobMove,
     JobStep,
-    LeaseHolder,
-    MoveToJointsCommand,
-    ObservationRequest,
     PosePreviewCandidate,
     PreviewPose,
     RecordedGripper,
     RecordedMove,
-    RejectionReason,
 )
 from hebbian_rua.client.llm.robot_tools import RobotTools
 from hebbian_rua.client.llm.tool_catalog import RobotToolConfiguration
 from hebbian_rua.client.llm.types import RobotToolCall
-from hebbian_rua.client.rua_client import LeaseHeldElsewhere, RuaClient
-from hebbian_rua.client.server_types import LeaseLost, command_record_outcome
+from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
     ARM,
     running_server,
@@ -44,24 +36,20 @@ def test_model_can_return_to_the_enable_time_pose(server_binary: Path) -> None:
     with running_server(server_binary) as server:
 
         async def exercise() -> None:
-            async with (
-                RuaClient(server.server) as client,
-                client.holding_lease("rest tool test") as lease,
-            ):
+            async with RuaClient(server.server) as client:
                 enabled = await client.arm(ARM).state()
                 original = enabled.rest_pose
                 assert original is not None
                 assert enabled.gripper_opening is not None
                 displaced = list(original)
                 displaced[0] += 0.15
-                assert (await lease.arm(ARM).move_to_joints(displaced)).completed
-                assert (await lease.arm(ARM).set_gripper(1.0)).completed
+                assert (await client.arm(ARM).move_to_joints(displaced)).completed
+                assert (await client.arm(ARM).set_gripper(1.0)).completed
                 opened = (await client.arm(ARM).state()).gripper_opening
                 assert opened == pytest.approx(1.0, abs=0.02)
                 assert opened != pytest.approx(enabled.gripper_opening, abs=0.02)
                 tools = RobotTools(
                     client,
-                    lease,
                     ARM,
                     configuration=RobotToolConfiguration(
                         tools=(
@@ -101,19 +89,18 @@ def test_job_results_remain_available_after_a_new_job(
     with running_server(server_binary) as server:
 
         async def exercise() -> None:
-            async with (
-                RuaClient(server.server) as client,
-                client.holding_lease("job test") as lease,
-            ):
+            async with RuaClient(server.server) as client:
                 joints = list((await client.arm(ARM).state()).measured_joints)
                 request = Job(
                     steps=[
                         JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))})
                     ],
                 )
-                first = await lease.start_job(request, purpose="Verify job execution")
-                assert (await client.wait_for_job_run(first)).phase.state == "completed"
-                second = await lease.arm(ARM).run_job(
+                first = await client.start_job_execution(
+                    request, purpose="Verify job execution"
+                )
+                assert (await first.wait()).phase.state == "completed"
+                second = await client.arm(ARM).run_job(
                     [step.arms[ARM] for step in request.steps],
                     purpose="Verify job execution",
                 )
@@ -122,33 +109,33 @@ def test_job_results_remain_available_after_a_new_job(
                 assert isinstance(compiled, JobCompiled)
                 imported = await client.import_compiled_job(compiled.artifact)
                 assert isinstance(imported, JobCompiled)
-                explicit_id = await lease.start_compiled_job(
+                explicit_execution = await client.start_compiled_job_execution(
                     imported.artifact.compilation_id,
                     purpose="Verify job execution",
                 )
-                explicit = await client.wait_for_job_run(explicit_id)
+                explicit = await explicit_execution.wait()
                 assert explicit.compilation_id == imported.artifact.compilation_id
                 assert explicit.phase.state == "completed"
                 revised = await client.compile_job(
                     request.model_copy(update={"steps": request.steps * 2})
                 )
                 assert isinstance(revised, JobCompiled)
-                continued_id = await lease.start_compiled_job(
+                continued_execution = await client.start_compiled_job_execution(
                     revised.artifact.compilation_id,
                     continuation=JobContinuation(
-                        prior_job_run_id=explicit_id, next_step=1
+                        prior_job_run_id=explicit_execution.id, next_step=1
                     ),
                     purpose="Verify job execution",
                 )
-                continued = await client.wait_for_job_run(continued_id)
+                continued = await continued_execution.wait()
                 assert continued.phase.state == "completed"
                 assert len(continued.steps) == 1
                 assert continued.continuation is not None
-                assert continued.continuation.prior_job_run_id == explicit_id
-                retained = await client.inspect_run(first)
+                assert continued.continuation.prior_job_run_id == explicit_execution.id
+                retained = await first.status()
                 assert retained.phase.state == "completed"
                 assert retained.requested_steps == request.steps
-                assert (await client.wait_for_job_run(first)).id == first
+                assert (await first.wait()).id == first.id
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=30))
 
@@ -160,10 +147,7 @@ def test_canceled_sequence_releases_the_arm_for_the_next_sequence(
     with running_server(server_binary) as server:
 
         async def exercise() -> None:
-            async with (
-                RuaClient(server.server) as client,
-                client.holding_lease("job cancellation") as lease,
-            ):
+            async with RuaClient(server.server) as client:
                 initial_joints = list((await client.arm(ARM).state()).measured_joints)
                 target_joints = initial_joints.copy()
                 target_joints[0] += 0.5
@@ -183,7 +167,7 @@ def test_canceled_sequence_releases_the_arm_for_the_next_sequence(
                         ]
                     )
 
-                execution = await lease.start_job_execution(
+                execution = await client.start_job_execution(
                     sequence(target_joints), purpose="Verify job execution"
                 )
                 await execution.cancel()
@@ -191,24 +175,23 @@ def test_canceled_sequence_releases_the_arm_for_the_next_sequence(
                 assert canceled.phase.state == "stopped"
                 assert canceled.phase.failure.stage == "cancellation"
 
-                next_id = await lease.start_job(
+                next_execution = await client.start_job_execution(
                     sequence(initial_joints), purpose="Verify job execution"
                 )
-                next_result = await client.wait_for_job_run(next_id)
+                next_result = await next_execution.wait()
                 assert next_result.phase.state == "completed", next_result.phase
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=15))
 
 
 @pytest.mark.server
-def test_revoking_the_lease_stops_a_job(server_binary: Path) -> None:
+def test_another_client_can_cancel_an_accepted_job(server_binary: Path) -> None:
     with running_server(server_binary) as server:
 
         async def exercise() -> None:
             async with (
                 RuaClient(server.server) as client,
                 RuaClient(server.server) as operator,
-                client.holding_lease("job test") as lease,
             ):
                 joints = list((await client.arm(ARM).state()).measured_joints)
                 joints[0] += 0.5
@@ -226,106 +209,16 @@ def test_revoking_the_lease_stops_a_job(server_binary: Path) -> None:
                         JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))}),
                     ],
                 )
-                job_run_id = await lease.start_job(
+                execution = await client.start_job_execution(
                     request, purpose="Verify job execution"
                 )
-                await operator.revoke_lease()
+                job_run_id = execution.id
+                await operator.cancel_job_run(job_run_id)
                 result = await client.wait_for_job_run(job_run_id)
                 assert result.phase.state == "stopped"
                 assert len(result.steps) < 2
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=30))
-
-
-@pytest.mark.server
-def test_required_camera_loss_stops_a_job(server_binary: Path) -> None:
-    with running_server(server_binary) as server:
-
-        async def exercise() -> None:
-            async with (
-                RuaClient(server.server) as client,
-                client.holding_lease("job test", required_cameras=["front"]) as lease,
-            ):
-                await lease.report_camera("front", True)
-                joints = list((await client.arm(ARM).state()).measured_joints)
-                joints[0] += 0.5
-                request = Job(
-                    steps=[
-                        JobStep(
-                            arms={
-                                ARM: JobMove(
-                                    goal=JobJointsGoal(
-                                        joints=joints, max_joint_speed=0.1
-                                    )
-                                )
-                            }
-                        ),
-                        JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))}),
-                    ],
-                )
-                job_run_id = await lease.start_job(
-                    request, purpose="Verify job execution"
-                )
-                await lease.report_camera("front", False)
-                result = await client.wait_for_job_run(job_run_id)
-                assert result.phase.state == "stopped"
-                assert len(result.steps) < 2
-
-        asyncio.run(asyncio.wait_for(exercise(), timeout=30))
-
-
-@pytest.mark.server
-def test_required_camera_interlock_ends_with_the_lease(server_binary: Path) -> None:
-    with running_server(server_binary) as server:
-
-        async def exercise() -> None:
-            async with (
-                RuaClient(server.server) as agent,
-                RuaClient(server.server) as replacement,
-                agent.holding_lease(
-                    "agent", required_cameras=["missing_test_camera"]
-                ) as agent_lease,
-            ):
-                arm = agent.arm(ARM)
-                await agent_lease.report_camera("missing_test_camera", True)
-                await agent.wait_for_state(
-                    lambda state: all(
-                        interlock.kind != "required_camera_unavailable"
-                        for interlock in state.arms[0].interlocks
-                    )
-                )
-                observed_revision = (await arm.state()).revision
-                await agent_lease.report_camera("missing_test_camera", False)
-                stale_command = await agent_lease.send(
-                    ARM, EnableCommand(), expected_revision=observed_revision
-                )
-                assert isinstance(stale_command, CommandRefused)
-                assert stale_command.reason is RejectionReason.stale_revision
-                assert (await arm.stop(expected_revision=observed_revision)).completed
-
-                await asyncio.wait_for(
-                    agent.wait_for_state(
-                        lambda state: any(
-                            interlock.kind == "required_camera_unavailable"
-                            for interlock in state.arms[0].interlocks
-                        )
-                    ),
-                    timeout=5,
-                )
-                joints = list((await agent.arm(ARM).state()).measured_joints)
-                answer = await agent_lease.send(ARM, MoveToJointsCommand(joints=joints))
-                assert isinstance(answer, CommandRefused)
-                assert answer.reason is RejectionReason.interlocked
-                async with replacement.holding_lease(
-                    "replacement", take=True, holder=LeaseHolder.manual
-                ) as replacement_lease:
-                    assert replacement_lease.status.holder is LeaseHolder.manual
-                    await asyncio.wait_for(agent.lease_lost.wait(), timeout=5)
-                    with pytest.raises(LeaseLost):
-                        await agent_lease.report_camera("missing_test_camera", True)
-                    assert not await arm_interlocks(replacement)
-
-        asyncio.run(asyncio.wait_for(exercise(), timeout=20))
 
 
 @pytest.mark.server
@@ -353,10 +246,9 @@ def test_unresponsive_optional_camera_does_not_stall_observation(
             ) as server:
                 async with (
                     RuaClient(server.server) as client,
-                    client.holding_lease("camera test") as lease,
                 ):
                     assert (await client.arm(ARM).enable()).completed
-                    robot = RobotTools(client, lease, ARM, optional_cameras=["front"])
+                    robot = RobotTools(client, ARM, optional_cameras=["front"])
                     observation = await asyncio.wait_for(robot.observe(), timeout=3)
                     assert requested.is_set()
                     assert "Arm state:" in observation.text
@@ -366,381 +258,14 @@ def test_unresponsive_optional_camera_does_not_stall_observation(
 
 
 @pytest.mark.server
-def test_observation_reports_revision_changed_during_camera_capture(
-    server_binary: Path,
-) -> None:
-    async def exercise() -> None:
-        camera_requested = asyncio.Event()
-        release_frame = asyncio.Event()
-
-        async def media(
-            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-        ) -> None:
-            try:
-                request = await reader.readuntil(b"\r\n\r\n")
-                if request.split(b" ")[1] == b"/cameras":
-                    mime = b"application/json"
-                    body = b'[{"name":"front","available":true}]'
-                else:
-                    camera_requested.set()
-                    await release_frame.wait()
-                    mime = b"image/jpeg"
-                    body = b"test camera frame"
-                writer.write(
-                    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: "
-                    + mime
-                    + b"\r\nContent-Length: "
-                    + str(len(body)).encode()
-                    + b"\r\n\r\n"
-                    + body
-                )
-                await writer.drain()
-            finally:
-                writer.close()
-                await writer.wait_closed()
-
-        camera = await asyncio.start_server(media, "127.0.0.1", 0)
-        async with camera:
-            port = camera.sockets[0].getsockname()[1]
-            with running_server(
-                server_binary, enabled=False, media_address=f"127.0.0.1:{port}"
-            ) as server:
-                async with (
-                    RuaClient(server.server) as client,
-                    client.holding_lease(
-                        "revision test", required_cameras=["front"]
-                    ) as lease,
-                ):
-                    assert (await client.arm(ARM).enable()).completed
-                    selection = ObservationRequest(
-                        arms=[ARM], required_cameras=["front"]
-                    )
-                    async with asyncio.TaskGroup() as tasks:
-                        pending = tasks.create_task(
-                            client.capture_observation(selection)
-                        )
-                        try:
-                            await asyncio.wait_for(camera_requested.wait(), timeout=1)
-                            await lease.report_camera("front", False)
-                        finally:
-                            release_frame.set()
-                    assert (
-                        pending.result().root.status == "observation_revision_changed"
-                    )
-                    recovered = (
-                        await lease.wait_for_observation(selection, ARM, 5000)
-                    ).root
-                    assert recovered.status == "observation_captured"
-                    assert not recovered.state.arms[0].interlocks
-                    recovered_revision = recovered.state.arms[0].revision
-                    await client.wait_for_state(
-                        lambda state: (
-                            state.arms[0].revision == recovered_revision
-                            and not state.arms[0].interlocks
-                        )
-                    )
-                    assert recovered.cameras["front"].jpeg_base64
-
-    asyncio.run(asyncio.wait_for(exercise(), timeout=10))
-
-
-@pytest.mark.server
-def test_taking_the_lease_notifies_the_previous_holder(server_binary: Path) -> None:
-    with running_server(server_binary, enabled=False) as server:
-
-        async def exercise_takeover() -> None:
-            async with (
-                RuaClient(server.server) as first,
-                RuaClient(server.server) as second,
-                first.holding_lease("first") as first_lease,
-            ):
-                with pytest.raises(LeaseHeldElsewhere, match="first"):
-                    async with second.holding_lease("second"):
-                        pass
-                async with second.holding_lease("second", take=True):
-                    # WHY: Renewal runs every third of the advertised 15-second lease;
-                    # a five-second deadline races the first renewal itself.
-                    await asyncio.wait_for(
-                        first.lease_lost.wait(),
-                        timeout=first_lease.status.expires_in_seconds,
-                    )
-                    with pytest.raises(LeaseLost):
-                        await first_lease.stop_arm(ARM)
-                    answer = await first_lease.send(ARM, EnableCommand())
-                    assert isinstance(answer, CommandRefused)
-                    assert answer.reason == RejectionReason.lease_held_elsewhere
-                # INVARIANT: The first connection must not regain authority merely because
-                # the newer holder returned its lease.
-                await asyncio.wait_for(
-                    first.wait_for_state(lambda state: state.lease is None), timeout=5
-                )
-                answer = await first_lease.send(ARM, EnableCommand())
-                assert isinstance(answer, CommandRefused)
-                assert answer.reason == RejectionReason.lease_held_elsewhere
-
-            async with RuaClient(server.server) as client:
-
-                async def crash_with_held_lease() -> None:
-                    async with client.holding_lease("crashing"):
-                        await asyncio.wait_for(
-                            client.wait_for_state(
-                                lambda state: (
-                                    state.lease is not None
-                                    and state.lease.label == "crashing"
-                                )
-                            ),
-                            timeout=5,
-                        )
-                        raise RuntimeError("model loop crashed")
-
-                with pytest.raises(RuntimeError, match="model loop crashed"):
-                    await crash_with_held_lease()
-                await asyncio.wait_for(
-                    client.wait_for_state(lambda state: state.lease is None), timeout=5
-                )
-
-        asyncio.run(asyncio.wait_for(exercise_takeover(), timeout=20))
-
-
-@pytest.mark.server
-def test_disconnect_returns_the_lease_and_signals_loss(server_binary: Path) -> None:
-    with running_server(server_binary, enabled=False) as server:
-
-        async def exercise_disconnect() -> None:
-            async with (
-                RuaClient(server.server) as first,
-                RuaClient(server.server) as second,
-                first.holding_lease("disconnecting"),
-            ):
-                await first.close()
-                assert first.lease_lost.is_set()
-                await asyncio.wait_for(
-                    second.wait_for_state(lambda state: state.lease is None), timeout=5
-                )
-                async with second.holding_lease("replacement"):
-                    assert (await second.arm(ARM).enable()).completed
-
-        asyncio.run(asyncio.wait_for(exercise_disconnect(), timeout=20))
-
-
-@pytest.mark.server
-def test_late_command_cancellation_leaves_a_new_move_running(
-    server_binary: Path,
-) -> None:
-    with running_server(server_binary) as server:
-
-        async def exercise() -> None:
-            async with (
-                RuaClient(server.server) as client,
-                client.holding_lease("late cancellation") as lease,
-            ):
-                joints = list((await client.arm(ARM).state()).measured_joints)
-
-                async def submit_move(operation_id: UUID, displacement: float) -> str:
-                    response = await lease.send(
-                        ARM,
-                        MoveToJointsCommand(
-                            joints=[joints[0] + displacement, *joints[1:]],
-                            max_joint_speed=0.2,
-                        ),
-                        operation_id=operation_id,
-                    )
-                    assert isinstance(response, CommandAccepted)
-                    return response.records[0].record.command_id
-
-                async def wait_for_completion(command_id: str) -> str:
-                    state = await client.wait_for_state(
-                        lambda state: (
-                            (record := state.arms[0].last_command) is not None
-                            and record.command_id == command_id
-                            and record.phase.kind != "pending"
-                        )
-                    )
-                    record = state.arms[0].last_command
-                    assert record is not None
-                    outcome = command_record_outcome(record)
-                    assert outcome is not None
-                    return outcome.value
-
-                original = uuid4()
-                assert (
-                    await wait_for_completion(await submit_move(original, 0.08))
-                    == "completed"
-                )
-                newer = await submit_move(uuid4(), 0.35)
-                await client.wait_for_state(
-                    lambda state: (
-                        (record := state.arms[0].active_command) is not None
-                        and record.command_id == newer
-                    )
-                )
-                await lease.cancel_operation(original)
-                assert await wait_for_completion(newer) == "completed"
-
-        asyncio.run(asyncio.wait_for(exercise(), timeout=15))
-
-
-@pytest.mark.server
-def test_one_operation_can_fence_admission_and_order_stream_updates(
-    server_binary: Path,
-) -> None:
-    async def exercise(server_url: str) -> None:
-        async with (
-            RuaClient(server_url) as client,
-            client.holding_lease("stream operation") as lease,
-        ):
-            from hebbian_rua.client.contract.server_api import (
-                ServerStreamJointsCommand,
-            )
-
-            joints = list((await client.arm(ARM).state()).measured_joints)
-            target = [joints[0] + 0.2, *joints[1:]]
-            command = ServerStreamJointsCommand(joints=target, max_joint_speed=0.1)
-            fenced = uuid4()
-            await lease.cancel_operation(fenced)
-            response = await lease.send(ARM, command, operation_id=fenced)
-            assert isinstance(response, CommandRefused)
-            assert (
-                await client.get_operation(fenced)
-            ).root.state == "cancelled_before_admission"
-
-            operation = uuid4()
-            admitted = await lease.send(ARM, command, operation_id=operation)
-            assert isinstance(admitted, CommandAccepted)
-            assert await lease.send(ARM, command, operation_id=operation) == admitted
-            updated = await lease.update_stream_goal(operation, 8, target)
-            assert isinstance(updated, CommandAccepted)
-            assert (
-                updated.records[0].record.command_id
-                == admitted.records[0].record.command_id
-            )
-            delayed = await lease.update_stream_goal(operation, 7, joints)
-            assert isinstance(delayed, CommandRefused)
-            assert delayed.reason is RejectionReason.invalid_target
-            await lease.cancel_operation(operation)
-            await client.wait_for_state(
-                lambda state: (
-                    state.arms[0].last_command is not None
-                    and state.arms[0].last_command.command_id
-                    == admitted.records[0].record.command_id
-                    and state.arms[0].last_command.phase.kind != "pending"
-                )
-            )
-            final = (await client.get_operation(operation)).root
-            assert final.state == "finished"
-            assert command_record_outcome(final.records[0].record) == "stopped"
-
-    with running_server(server_binary) as server:
-        asyncio.run(asyncio.wait_for(exercise(server.server), timeout=10))
-
-
-@pytest.mark.server
-def test_cancelling_a_move_stops_the_simulated_arm(server_binary: Path) -> None:
-    with running_server(server_binary) as server:
-
-        async def exercise_cancellation() -> None:
-            async with (
-                RuaClient(server.server) as client,
-                client.holding_lease("cancellation test") as lease,
-            ):
-                arm = client.arm(ARM)
-                joints = list((await arm.state()).measured_joints)
-                joints[0] += 0.4
-                motion = asyncio.create_task(
-                    lease.arm(ARM).move_to_joints(joints, max_joint_speed=0.1)
-                )
-
-                await asyncio.wait_for(
-                    client.wait_for_state(
-                        lambda state: state.arms[0].active_command is not None
-                    ),
-                    timeout=10,
-                )
-                motion.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await motion
-                await asyncio.wait_for(
-                    client.wait_for_state(
-                        lambda state: state.arms[0].active_command is None
-                    ),
-                    timeout=5,
-                )
-                assert (await arm.state()).last_command is not None
-
-                joints = list((await arm.state()).measured_joints)
-                joints[0] += 0.4
-                tools = RobotTools(
-                    client,
-                    lease,
-                    ARM,
-                    configuration=RobotToolConfiguration(
-                        tools=(
-                            "run_job",
-                            "preview_pose",
-                            "move_arms",
-                            "set_arm_gripper",
-                            "rehome",
-                            "stop",
-                            "observe_robot",
-                        )
-                    ),
-                )
-                batch = asyncio.create_task(
-                    tools.execute(
-                        [
-                            RobotToolCall(
-                                "move",
-                                "move_arms",
-                                {
-                                    "goals": {
-                                        ARM: {
-                                            "joints_degrees": [
-                                                math.degrees(joint) for joint in joints
-                                            ]
-                                        }
-                                    },
-                                    "max_joint_speed_degrees_per_second": math.degrees(
-                                        0.1
-                                    ),
-                                },
-                            ),
-                            RobotToolCall(
-                                "observe_robot", "observe_robot", {"wait_seconds": 0.1}
-                            ),
-                        ]
-                    )
-                )
-                await asyncio.wait_for(
-                    client.wait_for_state(
-                        lambda state: state.arms[0].active_command is not None
-                    ),
-                    timeout=10,
-                )
-                batch.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await batch
-                await asyncio.wait_for(
-                    client.wait_for_state(
-                        lambda state: state.arms[0].active_command is None
-                    ),
-                    timeout=5,
-                )
-
-        asyncio.run(asyncio.wait_for(exercise_cancellation(), timeout=30))
-
-
-@pytest.mark.server
 def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
     server_binary: Path,
 ) -> None:
     with running_server(server_binary) as server:
 
         async def exercise() -> None:
-            async with (
-                RuaClient(server.server) as client,
-                client.holding_lease("gripper speed test") as lease,
-            ):
-                arm = lease.arm(ARM)
+            async with RuaClient(server.server) as client:
+                arm = client.arm(ARM)
                 direct = await arm.set_gripper(0.005, max_joint_speed=0.04)
                 assert direct.completed
                 assert not isinstance(direct.record, CommandRefused)
@@ -803,11 +328,9 @@ def test_python_gripper_tool_exposes_server_and_model_speed(
         async def exercise() -> None:
             async with (
                 RuaClient(server.server) as client,
-                client.holding_lease("gripper tool test") as lease,
             ):
                 tools = RobotTools(
                     client,
-                    lease,
                     ARM,
                     configuration=RobotToolConfiguration(tools=("set_arm_gripper",)),
                 )

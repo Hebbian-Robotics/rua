@@ -6,12 +6,10 @@ import {
 import {
   createRobotTools,
   createRuaClient,
-  type Lease,
-  LeaseLostError,
   type RobotState,
   type RuaClient,
 } from "../src/index.js";
-import { fakeLease, stateMessage } from "./server-fakes.js";
+import { stateMessage } from "./server-fakes.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -22,7 +20,7 @@ type Mode = "holding" | "disconnected" | "faulted";
 
 /** A connection whose state is whatever the test sets, and wakes state waiters on demand. */
 function steerableConnection() {
-  const connection: RuaClient = createRuaClient("http://server", "agent");
+  const connection: RuaClient = createRuaClient("http://server");
   let mode: Mode = "holding";
   let interlocks: { kind: string }[] = [];
   const listeners = new Set<(state: RobotState) => void>();
@@ -79,10 +77,9 @@ function stubCameras() {
   });
 }
 
-function toolsFor(connection: RuaClient, lease: Lease = fakeLease()) {
+function toolsFor(connection: RuaClient) {
   return createRobotTools({
     connection,
-    lease,
     arm: "follower",
   });
 }
@@ -121,7 +118,6 @@ test("an observation carries the note and extra lines above the state, and names
   stubCameras();
   const robot = createRobotTools({
     connection,
-    lease: fakeLease(),
     arm: "follower",
     optionalCameras: ["phone"],
   });
@@ -142,21 +138,5 @@ test("an observation carries the note and extra lines above the state, and names
   ]);
   expect(lines.filter((line) => line.includes('"arms"'))).toHaveLength(1);
   expect(lines.at(-1)).toBe("Optional cameras unavailable: phone");
-  robot.close();
-});
-
-test("waiting for recovery after the lease was lost raises LeaseLostError", async () => {
-  const { connection } = steerableConnection();
-  let ended: (() => void) | undefined;
-  vi.spyOn(connection, "onLeaseLost").mockImplementation((listener) => {
-    ended = listener;
-    return () => {};
-  });
-  stubCameras();
-  const robot = toolsFor(connection);
-  ended?.();
-  await expect(robot.waitForArmRecovery()).rejects.toBeInstanceOf(
-    LeaseLostError,
-  );
   robot.close();
 });

@@ -1,17 +1,16 @@
-//! Exercise the connection and lease lifecycles against a loopback HTTP server.
+//! Exercise the event stream lifecycle against a loopback HTTP server.
 
 use std::convert::Infallible;
 use std::time::Duration;
 
+use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::routing::get;
 use futures_util::{StreamExt, stream};
-use hebbian_rua::contracts::LeaseHolder;
-use hebbian_rua::{ConnectOptions, Error, LeaseRequest, RuaClient};
-use serde_json::{Value, json};
+use hebbian_rua::{ConnectOptions, Error, RuaClient};
+use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -181,109 +180,6 @@ async fn closing_the_reader_ends_existing_and_future_subscriptions() -> TestResu
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum GrantFailure {
-    RenewalRefused,
-    AcquisitionCancelled,
-    InvalidDuration,
-}
-
-async fn assert_uninstalled_grant_is_released(failure: GrantFailure) -> TestResult {
-    let (report_renewal, mut renewal_requested) = mpsc::unbounded_channel();
-    let (report_release, mut release_requested) = mpsc::unbounded_channel();
-    let app = Router::new()
-        .route(
-            "/events",
-            get(|| async {
-                let snapshot = Event::default().event("snapshot").data(
-                    r#"{"server_instance_id":"server","sequence":0,"items":[],"run_sequence":0}"#,
-                );
-                Sse::new(
-                    stream::once(async { Ok::<_, Infallible>(snapshot) }).chain(stream::pending()),
-                )
-            }),
-        )
-        .route(
-            "/instance",
-            get(|| async { Json(json!({"id": "server"})) }),
-        )
-        .route(
-            "/leases",
-            post(move || async move {
-                Json(json!({
-                    "lease_token": "uninstalled-token",
-                    "lease_seconds": if matches!(failure, GrantFailure::InvalidDuration) { 1e300 } else { 15.0 },
-                    "status": {
-                        "holder": "agent",
-                        "label": "test",
-                        "required_cameras": [],
-                        "on_interruption": "wait_for_approval",
-                        "expires_in_seconds": 15.0,
-                    }
-                }))
-            }),
-        )
-        .route(
-            "/leases/renew",
-            post(move || {
-                let report_renewal = report_renewal.clone();
-                async move {
-                    let _ = report_renewal.send(());
-                    if matches!(failure, GrantFailure::AcquisitionCancelled) {
-                        std::future::pending().await
-                    } else {
-                        (StatusCode::SERVICE_UNAVAILABLE, "renewal failed")
-                    }
-                }
-            }),
-        )
-        .route(
-            "/leases/release",
-            post(move |Json(body): Json<Value>| async move {
-                let _ = report_release.send(body);
-                StatusCode::NO_CONTENT
-            }),
-        );
-    let server = connect_to_router(app).await?;
-    let acquire = server.acquire_lease(LeaseRequest::new(LeaseHolder::Agent, "test"));
-    if matches!(failure, GrantFailure::AcquisitionCancelled) {
-        tokio::select! {
-            biased;
-            _ = acquire => return Err("acquisition finished before interruption".into()),
-            started = renewal_requested.recv() => assert_eq!(started, Some(())),
-        }
-    } else if matches!(failure, GrantFailure::InvalidDuration) {
-        assert!(
-            matches!(acquire.await, Err(Error::Connection(message)) if message.contains("lease duration"))
-        );
-    } else {
-        assert!(matches!(
-            acquire.await,
-            Err(Error::Http { status: 503, body }) if body == "renewal failed"
-        ));
-    }
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(2), release_requested.recv()).await?,
-        Some(json!({"lease_token": "uninstalled-token"})),
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_grant_is_released_when_its_initial_renewal_fails() -> TestResult {
-    assert_uninstalled_grant_is_released(GrantFailure::RenewalRefused).await
-}
-
-#[tokio::test]
-async fn a_grant_is_released_when_acquisition_is_cancelled_during_renewal() -> TestResult {
-    assert_uninstalled_grant_is_released(GrantFailure::AcquisitionCancelled).await
-}
-
-#[tokio::test]
-async fn a_grant_with_an_unusable_duration_is_released() -> TestResult {
-    assert_uninstalled_grant_is_released(GrantFailure::InvalidDuration).await
-}
-
 fn rotation_test_snapshot() -> Event {
     Event::default().id("server:1").event("snapshot").data(
         json!({
@@ -306,86 +202,37 @@ fn rotation_test_snapshot() -> Event {
 }
 
 #[tokio::test]
-async fn planned_rotation_preserves_renewal_until_the_reader_is_closed() -> TestResult {
-    let (report_renewal, mut renewal_requested) = mpsc::unbounded_channel();
+async fn planned_rotation_resumes_the_cursor_until_the_reader_is_closed() -> TestResult {
     let (report_resume, mut resume_requested) = mpsc::unbounded_channel();
     let rotate = std::sync::Arc::new(tokio::sync::Notify::new());
     let request_rotation = rotate.clone();
-    let app = Router::new()
-        .route(
-            "/events",
-            get(move |headers: HeaderMap| {
-                let rotate = rotate.clone();
-                let report_resume = report_resume.clone();
-                async move {
-                    let snapshot = rotation_test_snapshot();
-                    let next = stream::once(async move {
-                        if let Some(cursor) = headers.get("last-event-id") {
-                            let _ = report_resume.send(cursor.clone());
-                            std::future::pending().await
-                        } else {
-                            rotate.notified().await;
-                            Ok::<_, Infallible>(
-                                Event::default().event("rua_stream_rotate").data("{}"),
-                            )
-                        }
-                    });
-                    Sse::new(stream::iter([Ok::<_, Infallible>(snapshot)]).chain(next))
-                }
-            }),
-        )
-        .route("/instance", get(|| async { Json(json!({"id": "server"})) }))
-        .route(
-            "/leases",
-            post(|| async {
-                Json(json!({
-                    "lease_token": "held-token",
-                    "lease_seconds": 0.45,
-                    "status": {
-                        "holder": "agent",
-                        "label": "test",
-                        "required_cameras": [],
-                        "on_interruption": "wait_for_approval",
-                        "expires_in_seconds": 0.45
+    let app = Router::new().route(
+        "/events",
+        get(move |headers: HeaderMap| {
+            let rotate = rotate.clone();
+            let report_resume = report_resume.clone();
+            async move {
+                let snapshot = rotation_test_snapshot();
+                let next = stream::once(async move {
+                    if let Some(cursor) = headers.get("last-event-id") {
+                        let _ = report_resume.send(cursor.clone());
+                        std::future::pending().await
+                    } else {
+                        rotate.notified().await;
+                        Ok::<_, Infallible>(Event::default().event("rua_stream_rotate").data("{}"))
                     }
-                }))
-            }),
-        )
-        .route(
-            "/leases/renew",
-            post(move || {
-                let report_renewal = report_renewal.clone();
-                async move {
-                    let _ = report_renewal.send(());
-                    StatusCode::NO_CONTENT
-                }
-            }),
-        );
+                });
+                Sse::new(stream::iter([Ok::<_, Infallible>(snapshot)]).chain(next))
+            }
+        }),
+    );
     let server = connect_to_router(app).await?;
     assert_eq!(server.state().await?.robot.as_deref(), Some("test-server"));
-    let lease = server
-        .acquire_lease(LeaseRequest::new(LeaseHolder::Agent, "test"))
-        .await?;
-    for _ in 0..2 {
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), renewal_requested.recv()).await?,
-            Some(()),
-        );
-    }
-
     request_rotation.notify_one();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), resume_requested.recv()).await?,
         Some("server:1".parse()?),
     );
-    tokio::time::timeout(Duration::from_secs(2), renewal_requested.recv()).await?;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), lease.lost())
-            .await
-            .is_err(),
-        "the planned rotation ended the lease",
-    );
-
     server.clone().close_event_stream();
     assert!(matches!(
         server.wait_until_connected().await,
@@ -395,12 +242,5 @@ async fn planned_rotation_preserves_renewal_until_the_reader_is_closed() -> Test
         tokio::time::timeout(Duration::from_secs(1), server.state()).await?,
         Err(Error::Connection(message)) if message.contains("closed")
     ));
-    tokio::time::timeout(Duration::from_secs(1), lease.lost()).await?;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(450), renewal_requested.recv())
-            .await
-            .is_err(),
-        "renewal continued after closing the reader",
-    );
     Ok(())
 }

@@ -13,7 +13,7 @@ from hebbian_rua import RobotTools, RuaClient
 from hebbian_rua.client.contract.server_api import ArmMode
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.openai import OpenAIRobotTools
-from hebbian_rua.client.rua_client import LeasedArm
+from hebbian_rua.client.rua_client import Arm
 from hebbian_rua.client.server_types import CommandResult
 
 CLI_HELP = """Inspect Blocks: yes/no questions about blocks on the table.
@@ -117,7 +117,7 @@ def save_frames(observation: Mapping[str, Any], prefix: Path) -> None:
         prefix.with_name(f"{prefix.name}-{index}.jpg").write_bytes(jpeg)
 
 
-async def gesture(moving: LeasedArm, answer: str) -> None:
+async def gesture(moving: Arm, answer: str) -> None:
     joint, swing = (3, NOD_RADIANS) if answer == "YES" else (0, SHAKE_RADIANS)
     poses = [PRESENT_JOINTS]
     for _ in range(3):
@@ -144,21 +144,20 @@ async def ask(
     camera_name: str,
 ) -> None:
     arm_name = await server.resolve_arm_name()
-    arm = server.arm(arm_name)
-    async with server.holding_lease(question, required_cameras=[camera_name]) as lease:
-        if (await arm.state()).mode != ArmMode.holding:
-            await expect(arm.enable())  # the rest pose becomes the rehome target
-        try:
-            robot = RobotTools(server, lease, arm_name, [camera_name])
-            answer, text = await inspect_and_decide(
-                client, robot, model, workspace, question
-            )
-            print(f"\n{text.strip()}\n")
-            if answer:
-                await gesture(lease.arm(arm_name), answer)
-        finally:
-            await expect(lease.arm(arm_name).rehome())
-            await expect(arm.disable())  # the rest pose is supported by the table
+    arm = server.arm(arm_name, required_cameras=(camera_name,))
+    if (await arm.state()).mode != ArmMode.holding:
+        await expect(arm.enable())  # the rest pose becomes the rehome target
+    try:
+        robot = RobotTools(server, arm_name, [camera_name])
+        answer, text = await inspect_and_decide(
+            client, robot, model, workspace, question
+        )
+        print(f"\n{text.strip()}\n")
+        if answer:
+            await gesture(arm, answer)
+    finally:
+        await expect(arm.rehome())
+        await expect(arm.disable())  # the rest pose is supported by the table
 
 
 command_line = App(help=CLI_HELP, version_flags=())
@@ -177,7 +176,7 @@ async def main(
     async with RuaClient() as server, AsyncOpenAI() as client:
         await server.camera_jpeg(camera)
         while True:
-            # No lease is held here; main-thread stdin lets Ctrl-C exit promptly.
+            # Main-thread stdin lets Ctrl-C exit promptly.
             question = input(  # noqa: ASYNC250
                 "Ask a yes/no question about the blocks (blank to quit): "
             )

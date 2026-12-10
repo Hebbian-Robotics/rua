@@ -217,9 +217,7 @@ export function parseRobotToolCall(
                     });
                     if ("kind" in action)
                       throw new Error(
-                        action.kind === "rehome"
-                          ? "Use the dedicated rehome tool to restore the saved pose"
-                          : "Joint streaming is available through direct job submission",
+                        "Use the dedicated rehome tool to restore the saved pose",
                       );
                     if (
                       ("goal" in action &&

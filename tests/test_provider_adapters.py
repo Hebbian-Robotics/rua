@@ -157,7 +157,6 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
             server.grant_lease.set()
             async with (
                 RuaClient(server.url) as client,
-                client.holding_lease("provider adapter test") as lease,
             ):
                 selected_images = {
                     "Job run move image 1: table, +0.250s, motion": b"first",
@@ -184,7 +183,6 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
 
                 robot = RobotTools(
                     client,
-                    lease,
                     "follower",
                     configuration=RobotToolConfiguration(
                         tools=(
@@ -372,7 +370,6 @@ def test_stored_provider_turn_sends_only_new_results_and_camera_frames(
             server.grant_lease.set()
             async with (
                 RuaClient(server.url) as client,
-                client.holding_lease("stored provider adapter test") as lease,
             ):
 
                 def format_observation(output: RobotOutput) -> ModelContent:
@@ -386,7 +383,7 @@ def test_stored_provider_turn_sends_only_new_results_and_camera_frames(
                         )
                     return default_formatter(output)
 
-                robot = RobotTools(client, lease, "follower").with_output_formatter(
+                robot = RobotTools(client, "follower").with_output_formatter(
                     format_observation
                 )
                 revisions = (await robot.observe()).revisions

@@ -163,7 +163,7 @@ test("explicit model settings are preserved in the run record", async () => {
   await untilEnded(runs, started.id);
 });
 
-test("stop aborts the loop, stops the arm and records the run stopped", async () => {
+test("stop aborts the loop and records the task stopped", async () => {
   const model = new ScriptedConversation([
     () => {
       runs.stop("run-1");
@@ -175,8 +175,7 @@ test("stop aborts the loop, stops the arm and records the run stopped", async ()
   const run = runs.start(request);
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "stopped" } });
-  expect(server.leaseStops).toContain("follower");
-  expect(server.returned).toBe(true);
+  expect(server.requests).not.toContain("POST /leases");
 });
 
 test("a loop that throws is a failed run and the manager keeps working", async () => {
@@ -203,25 +202,6 @@ test("a loop that throws is a failed run and the manager keeps working", async (
   );
   const next = await untilEnded(runs, runs.start(request).id);
   expect(next.phase).toMatchObject({ outcome: { kind: "completed" } });
-});
-
-test("a run whose lease was lost is recorded incomplete", async () => {
-  conversations.push(
-    new ScriptedConversation([
-      () => {
-        server.loseLease();
-        return turn(["stop", {}]);
-      },
-    ]),
-  );
-  const runs = manager();
-  const ended = await untilEnded(runs, runs.start(request).id);
-  expect(ended.phase).toMatchObject({
-    outcome: {
-      kind: "incomplete",
-      detail: expect.stringContaining("The lease was lost"),
-    },
-  });
 });
 
 test("a missing API key fails the run without touching the server", () => {
@@ -310,7 +290,7 @@ test("shutdown while stopping records the run as interrupted", async () => {
   const run = runs.start(request);
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "interrupted" } });
-  expect(server.returned).toBe(true);
+  expect(server.requests).not.toContain("POST /leases");
 });
 
 test("the viewer retains only the most recent session", async () => {

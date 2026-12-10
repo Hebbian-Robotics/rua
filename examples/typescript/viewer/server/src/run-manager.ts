@@ -218,7 +218,6 @@ export class RunManager {
           model,
           reasoningEffort,
           inferenceMode,
-          onInterruption: "wait_for_approval",
           record: false,
           serverUrl: this.options.serverUrl,
           ...(this.options.bearerToken === undefined

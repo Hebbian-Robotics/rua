@@ -1,7 +1,6 @@
 # SO-101 manual viewer control
 
-The viewer controls the selected SO-101 arm. The viewer holds the server’s
-control lease while operating in Manual mode.
+The viewer submits one-step jobs for manual moves on the selected SO-101 arm.
 
 Manual and agent operation use the same motor controller, hardware driver, feedback,
 joint limits, trajectory checks and watchdogs.
@@ -145,22 +144,18 @@ profiles inherit a 0.5-second timeout by default.
 
 From the checkout root, use `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state`
 to read the same arms. Replace `state` with `enable <arm>` or `stop <arm>`
-for power or stop commands. While the viewer holds the lease, motion commands
-exit 4 and report the holder. See the [CLI guide](../cli/README.md) for the
-command installed by the release wheel.
+for power or stop commands. See the [CLI guide](../cli/README.md) for the command
+installed by the release wheel.
 
 Choose **Manual** while the arm is disabled, then select and enable the arm.
-Enabling acquires the manual lease when control is available. If another viewer
-or agent holds it, choose **Take control** and confirm the handoff. The server
-stops active motion before granting the new lease. Disabling the last enabled
-arm releases the lease and clears the goal and preview. To continue in Agent mode, follow the
+The server reserves the arm for an active job. Use **Stop arms** to interrupt
+motion or wait for the run to finish before starting another move.
+To continue in Agent mode, follow the
 [viewer handoff](getting-started.md#enable-the-arm-in-agent-mode).
-If the viewer loses its lease while the arm is still enabled, the goal clears.
-Use **Reconnect manual control** when control is available again.
 The server checks [interlocks and command requirements](control-model.md).
 
 - **Enable arm** saves and holds the measured starting pose. **Stop arms**
-  stops motion and is available even when another client holds the control lease.
+  stops motion regardless of which client submitted the job.
 - **Disable arm** with **Rehome first** selected returns the arm to its saved
   pose before releasing torque. Use this when the path is clear and the saved
   pose supports the arm. A saved joint angle just beyond its limit is clamped
@@ -180,20 +175,14 @@ The server checks [interlocks and command requirements](control-model.md).
   not a globally closest-pose guarantee. An IK arm moves to the previewed
   joints; a policy arm receives the requested pose. The ghost is a prediction,
   not proof of physical tracking or object clearance.
-- **Follow goal while dragging** is opt-in for IK arms. Dragging streams
-  previewed destinations through the server's motion smoother; releasing,
-  losing focus or stale feedback stops following. The gripper slider sends
-  coalesced updates while follow is enabled. On release, the viewer waits for
-  any in-flight command before stopping the arm that received it.
-- **Speed** sets the joint-speed cap for the next movement or drag. It does not
+- **Speed** sets the joint-speed cap for the next move. It does not
   retime a movement already accepted by the server. Learned motion uses the
   profile's joint-speed limit.
-- **Clear goal** removes the goal and preview and stops following. An old
+- **Clear goal** removes the goal and preview. An old
   preview response cannot authorize a move after the goal changes or clears.
 
 The preview checks the robot display meshes against the server's configured
-surface plane and leeway. A blocked preview cannot be used for a move or follow
-goal, and the last valid ghost remains visible. The server enforces its own
+surface plane and leeway. A blocked preview cannot be used for a move, and the last valid ghost remains visible. The server enforces its own
 limits for every client. Verify physical clearance from objects and other arms
 before moving. See the [surface guard reference](control-invariants.md#table-surface-guard)
 for configuration.
@@ -214,9 +203,7 @@ fresh observation. If a motor lost torque or a recovery check fails, the arm rai
 the `recovery_approval_required` interlock and waits for an operator. Inspect and
 support the arm, check that the workspace is clear, and approve recovery only when it
 is safe; anyone may send `approve_recovery`. The server rechecks the arm and verifies
-a hold before clearing the interlock. A lease acquired with
-`on_interruption: return_lease` is returned instead of kept; see the
-[control model](control-model.md).
+a hold before clearing the interlock. Inspect the outcome of the interrupted job.
 
 If the server reports a fault, inspect the arm and resolve the cause first. The
 viewer offers **Clear fault** when an arm is faulted. It only clears the
@@ -236,8 +223,7 @@ separately when it is safe to do so.
 
 If reconnect fails, inspect the displayed reason and guard report. Check the USB
 connection and power; with the arm supported, power cycle it if needed and retry.
-The controller's previous fault and leases do not survive reconnect. Inspect the
-original fault before enabling, and acquire a new lease before sending motion.
+Inspect the original fault before enabling and submitting another job.
 For a server or profile change, support and disable the arm before restarting
 the server as described in [server operation](reference.md#rua-server).
 

@@ -237,7 +237,7 @@ for phone controls and custom hosting.
 
 LiveKit camera names use 1–40 lowercase ASCII letters, digits or underscores.
 Simulator snapshots use `sim_` followed by the renderer's view name. Use the
-name returned by the camera list for snapshot, observation and lease requests.
+name returned by the camera list for snapshot, observation and job requests.
 
 With the server running, list available camera names and save a JPEG from
 the checkout root:
@@ -254,8 +254,8 @@ Use the [hosted room viewer](#watch-a-usb-camera) for live playback.
 
 Use LiveKit Cloud for normal operation. If the server cannot reach it, the
 viewer loses live video and agents lose USB and phone camera snapshots, because
-both are read from the LiveKit room. A lease that requires a camera stops the
-arms within a few seconds and refuses motion until frames return. The options
+both are read from the LiveKit room. A job that requires an unavailable camera
+stops, and jobs requiring the camera can start once it returns. The options
 below apply to the server from this checkout.
 
 | | Local LiveKit server | Local camera fallback |
@@ -299,7 +299,7 @@ Restart the server with `rua serve --local-only-no-remote-cameras` and keep
 your existing `--camera NAME=DEVICE` arguments. Open or reload the
 [example viewer](http://127.0.0.1:8793/viewer/) to see the local feeds under
 **Cameras**. You can watch while a CLI command or Python agent controls the arm.
-Watching cameras requires neither a model-provider key nor a control lease.
+You can watch cameras without configuring a model provider.
 [Example viewer setup](../examples/typescript/viewer/README.md)
 
 Phone camera invites, remote feeds, and recording are disabled in this mode.

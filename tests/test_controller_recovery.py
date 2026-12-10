@@ -16,10 +16,10 @@ import pytest
 
 from hebbian_rua.client.contract.server_api import (
     ArmMode,
-    CommandAccepted,
-    CommandRefused,
-    EnableCommand,
-    MoveToJointsCommand,
+    Job,
+    JobJointsGoal,
+    JobMove,
+    JobStep,
 )
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
@@ -81,7 +81,6 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
                 "request_id": str(uuid4()),
                 "compilation_id": str(uuid4()),
                 "purpose": "Check shutdown admission",
-                "lease_token": "unused",
             }
             original = client.post("/jobs/compiled/run", json=request)
             assert original.status_code == 404, original.text
@@ -173,38 +172,33 @@ def test_server_reconnects_disabled_using_its_running_binary(
         configuration = configuration_path.read_bytes()
 
         async def exercise() -> None:
-            async with (
-                RuaClient(server) as client,
-                client.holding_lease("recovery test") as lease,
-            ):
+            async with RuaClient(server) as client:
                 assert (await client.arm(ARM).enable()).completed
                 target = list((await client.arm(ARM).state()).measured_joints)
                 target[0] += 0.3
-                from uuid import uuid4
-
-                operation = uuid4()
-                motion = await lease.send(
-                    ARM,
-                    MoveToJointsCommand(joints=target, max_joint_speed=0.05),
-                    operation_id=operation,
+                execution = await client.start_job_execution(
+                    Job(
+                        steps=[
+                            JobStep(
+                                arms={
+                                    ARM: JobMove(
+                                        goal=JobJointsGoal(joints=target),
+                                        max_joint_speed=0.05,
+                                    )
+                                }
+                            )
+                        ]
+                    ),
+                    purpose="Verify that controller interruption stops an active job",
                 )
-                assert isinstance(motion, CommandAccepted)
+                await client.wait_for_state(
+                    lambda state: state.arms[0].mode is ArmMode.moving
+                )
                 os.kill(process_id, signal.SIGKILL)
-                await asyncio.wait_for(client.lease_lost.wait(), timeout=10)
                 assert running_server.process.poll() is None
                 assert httpx2.get(f"{server}/health").status_code == 200
-                assert isinstance(
-                    await lease.send(ARM, EnableCommand()), CommandRefused
-                )
-
-                async def command_interrupted() -> bool:
-                    response = httpx2.get(f"{server}/operations/{operation}")
-                    if response.status_code != 200:
-                        return False
-                    phase = response.json()["records"][0]["record"]["phase"]
-                    return phase["kind"] == "outcome_unknown"
-
-                await wait_until_async(command_interrupted, timeout=10)
+                run = await asyncio.wait_for(execution.wait(), timeout=10)
+                assert run.phase.state == "stopped", run
 
                 async def unavailable() -> bool:
                     return (
@@ -263,13 +257,6 @@ def test_server_reconnects_disabled_using_its_running_binary(
                 await wait_until_async(disabled, timeout=10)
                 await asyncio.sleep(0.2)
                 assert (await client.arm(ARM).state()).mode == ArmMode.disabled
-                assert isinstance(
-                    await lease.send(ARM, EnableCommand()), CommandRefused
-                )
-                assert isinstance(
-                    await lease.send(ARM, MoveToJointsCommand(joints=target)),
-                    CommandRefused,
-                )
 
             async with RuaClient(server) as operator:
                 assert (await operator.arm(ARM).enable()).completed

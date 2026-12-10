@@ -1,4 +1,4 @@
-use hebbian_contracts::{LeasedStopOutcome, ServerMessage, TraceFile};
+use hebbian_contracts::{ServerMessage, TraceFile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -25,13 +25,9 @@ use tokio_util::io::ReaderStream;
 use crate::control_link::LinkHandle;
 
 use super::admission::AdmissionClosed;
-use super::command_service::{
-    self, CancellationFailure, SubmissionFailure, lease_refusal, lease_unavailable,
-};
+use super::command_service::{self, SubmissionFailure};
 use super::http_state::{CameraInventorySource, ServerHttpState, SnapshotSubscription};
-use super::submissions::{
-    OperationId, RequestReservation, SubmissionCompletion, TerminalMotion, wait_for_outcome,
-};
+use super::submissions::{OperationId, TerminalMotion};
 use super::{SHUTTING_DOWN, parse_operation_id};
 
 const WORKER_THREADS: usize = 2;
@@ -279,13 +275,7 @@ async fn reject_while_shutting_down(
 fn router(server_state: Arc<ServerHttpState>) -> Router {
     let admission_routes = Router::new()
         .route("/commands", post(submit_command))
-        .route("/group_commands", post(submit_group_command))
-        .route("/operations/{id}/goal", post(update_stream_goal))
-        .route("/operations/{id}/finish-stream", post(finish_stream))
         .route("/pose_previews", post(preview_poses))
-        .route("/leases", post(acquire_lease))
-        .route("/leases/renew", post(renew_lease))
-        .route("/leases/revoke", post(revoke_lease))
         .route("/jobs/compile", post(super::job_http::compile_job))
         .route(
             "/jobs/compiled/import",
@@ -310,12 +300,8 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/events", get(stream_events))
         .route("/run/events", post(record_run_event))
         .route("/run/spans", post(record_run_spans))
-        .route("/operations/{id}/cancel", post(cancel_operation))
         .route("/traces", get(list_traces))
         .route("/traces/{id}", get(download_trace))
-        .route("/leases/release", post(release_lease))
-        .route("/leases/camera", post(report_lease_camera))
-        .route("/arms/{arm}/stop", post(stop_leased_arm))
         .route("/jobs", post(super::job_http::execute_source))
         .route("/jobs/continue", post(super::job_http::continue_execution))
         .route(
@@ -688,170 +674,6 @@ async fn cancel_job_run_by_id(
     }
 }
 
-async fn report_lease_camera(
-    State(server_state): State<Arc<ServerHttpState>>,
-    Json(input): Json<hebbian_contracts::LeaseCameraReport>,
-) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
-    use crate::lease::CameraReportRefusal;
-
-    let link = lease_link(&server_state)?.clone();
-    let camera = input.camera.clone();
-    match server_state
-        .admission
-        .report_lease_camera(link, input)
-        .await
-        .map_err(admission_unavailable)?
-    {
-        Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(CameraReportRefusal::LeaseLost) => Err((
-            StatusCode::FORBIDDEN,
-            "This token does not hold the lease".to_owned(),
-        )),
-        Err(CameraReportRefusal::CameraNotRequired) => Err((
-            StatusCode::CONFLICT,
-            format!("The lease does not require camera {camera}"),
-        )),
-    }
-}
-
-async fn stop_leased_arm(
-    State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(arm): UrlPath<String>,
-    Json(input): Json<hebbian_contracts::LeaseToken>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let link = server_state
-        .arms()
-        .ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Robot arms are not ready".to_owned(),
-        ))?
-        .get(&arm)
-        .ok_or((StatusCode::NOT_FOUND, "Unknown arm".to_owned()))?;
-    leased_stop_response(
-        stop_leased_arms([link], &input.lease_token),
-        StatusCode::FORBIDDEN,
-    )
-}
-
-fn stop_leased_arms<'a>(
-    links: impl IntoIterator<Item = &'a LinkHandle>,
-    lease_token: &str,
-) -> LeasedStopOutcome {
-    let mut outcome = LeasedStopOutcome::Submitted;
-    for link in links {
-        match link.stop_if_leased(Some(lease_token)) {
-            LeasedStopOutcome::Submitted => {}
-            LeasedStopOutcome::LeaseLost => return LeasedStopOutcome::LeaseLost,
-            LeasedStopOutcome::Unavailable => outcome = LeasedStopOutcome::Unavailable,
-        }
-    }
-    outcome
-}
-
-fn leased_stop_response(
-    outcome: LeasedStopOutcome,
-    lease_lost_status: StatusCode,
-) -> Result<StatusCode, (StatusCode, String)> {
-    match outcome {
-        LeasedStopOutcome::Submitted => Ok(StatusCode::NO_CONTENT),
-        LeasedStopOutcome::LeaseLost => Err((lease_lost_status, "Lease lost".to_owned())),
-        LeasedStopOutcome::Unavailable => Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Stop could not be submitted".to_owned(),
-        )),
-    }
-}
-
-fn lease_link(server: &ServerHttpState) -> Result<&LinkHandle, (StatusCode, String)> {
-    server.lease_link().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Robot arms are not ready".to_owned(),
-    ))
-}
-
-async fn release_lease(
-    State(server_state): State<Arc<ServerHttpState>>,
-    Json(input): Json<hebbian_contracts::LeaseToken>,
-) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
-    let link = lease_link(&server_state)?.clone();
-    if command_service::release_lease(&server_state, link, input.lease_token)
-        .await
-        .map_err(admission_unavailable)?
-    {
-        Ok(axum::http::StatusCode::NO_CONTENT)
-    } else {
-        Err((
-            axum::http::StatusCode::CONFLICT,
-            "The lease has expired or is no longer held".to_owned(),
-        ))
-    }
-}
-
-async fn renew_lease(
-    State(server_state): State<Arc<ServerHttpState>>,
-    Json(input): Json<hebbian_contracts::LeaseToken>,
-) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
-    let link = lease_link(&server_state)?.clone();
-    if server_state
-        .admission
-        .renew_lease(link, input.lease_token)
-        .await
-        .map_err(admission_unavailable)?
-    {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err((
-            StatusCode::CONFLICT,
-            "The lease has expired or is no longer held".to_owned(),
-        ))
-    }
-}
-
-async fn cancel_operation(
-    State(server): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
-    Json(input): Json<hebbian_contracts::CommandCancellationRequest>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let id = parse_operation_id(&id)?;
-    server.require_server_instance(&input.server_instance_id)?;
-    command_service::cancel_operation(server, id, input.lease_token)
-        .await
-        .map(|()| StatusCode::NO_CONTENT)
-        .map_err(cancellation_failure_response)
-}
-
-fn cancellation_failure_response(failure: CancellationFailure) -> (StatusCode, String) {
-    let (status, detail) = match failure {
-        CancellationFailure::ArmsUnavailable => {
-            (StatusCode::SERVICE_UNAVAILABLE, "Robot arms are not ready")
-        }
-        CancellationFailure::AdmissionUnavailable(error) => return admission_unavailable(error),
-        CancellationFailure::LeaseLost => (StatusCode::CONFLICT, "Lease lost"),
-        CancellationFailure::Expired => {
-            (StatusCode::GONE, "Operation outcome is no longer retained")
-        }
-        CancellationFailure::WrongLease => {
-            (StatusCode::CONFLICT, "Operation belongs to another lease")
-        }
-        CancellationFailure::AdmissionOutcomeLost => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Command outcome is unknown",
-        ),
-        CancellationFailure::CommandOutcome(error) => {
-            return (StatusCode::SERVICE_UNAVAILABLE, error.to_string());
-        }
-        CancellationFailure::StopUnavailable => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Stop could not be submitted",
-        ),
-        CancellationFailure::WorkerOutcomeLost => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Cancellation outcome is unknown",
-        ),
-    };
-    (status, detail.to_owned())
-}
-
 fn admission_unavailable(_: AdmissionClosed) -> (StatusCode, String) {
     (
         StatusCode::SERVICE_UNAVAILABLE,
@@ -891,48 +713,23 @@ async fn submit_command(
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
     server.require_server_instance(&input.server_instance_id)?;
     let id = parse_operation_id(&input.operation_id)?;
+    if !matches!(
+        input.command,
+        hebbian_contracts::RobotCommand::Enable
+            | hebbian_contracts::RobotCommand::Disable
+            | hebbian_contracts::RobotCommand::ApproveRecovery
+            | hebbian_contracts::RobotCommand::ClearFault
+            | hebbian_contracts::RobotCommand::Stop
+    ) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Use /jobs for motion and /commands for immediate controls".to_owned(),
+        ));
+    }
     command_service::submit_command(server, id, input)
         .await
         .map(Json)
         .map_err(submission_failure_response)
-}
-
-async fn submit_group_command(
-    State(server): State<Arc<ServerHttpState>>,
-    Json(input): Json<hebbian_contracts::GroupCommandSubmissionRequest>,
-) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
-    server.require_server_instance(&input.server_instance_id)?;
-    let id = parse_operation_id(&input.operation_id)?;
-    command_service::submit_group_command(server, id, input)
-        .await
-        .map(Json)
-        .map_err(submission_failure_response)
-}
-
-async fn update_stream_goal(
-    State(server): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
-    Json(input): Json<hebbian_contracts::StreamGoalUpdateRequest>,
-) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
-    server.require_server_instance(&input.server_instance_id)?;
-    let id = parse_operation_id(&id)?;
-    command_service::update_stream_goal(&server, id, input)
-        .await
-        .map(Json)
-        .map_err(|failure| (StatusCode::SERVICE_UNAVAILABLE, failure.to_string()))
-}
-
-async fn finish_stream(
-    State(server): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
-    Json(input): Json<hebbian_contracts::FinishStreamRequest>,
-) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
-    server.require_server_instance(&input.server_instance_id)?;
-    let id = parse_operation_id(&id)?;
-    command_service::finish_stream(&server, id, input)
-        .await
-        .map(Json)
-        .map_err(|failure| (StatusCode::SERVICE_UNAVAILABLE, failure.to_string()))
 }
 
 async fn record_run_event(
@@ -1180,120 +977,6 @@ async fn server_instance(
         id: server_state.instance_id.clone(),
         supports_operation_completion: Some(true),
     })
-}
-
-async fn acquire_lease(
-    State(server_state): State<Arc<ServerHttpState>>,
-    Json(input): Json<hebbian_contracts::LeaseAcquireRequest>,
-) -> Result<Response, (StatusCode, String)> {
-    let id = server_state.validate_submission_id(&input.server_instance_id, &input.request_id)?;
-    let links = server_state
-        .arms()
-        .ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Robot arms are not ready".to_owned(),
-        ))?
-        .values()
-        .cloned()
-        .collect::<Vec<_>>();
-    let link = links.first().cloned().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Robot arms are not ready".to_owned(),
-    ))?;
-    let reservation = server_state.lease_submissions.reserve(id, input.clone());
-    let outcome = run_lease_request(reservation, move |completion| {
-        tokio::task::spawn_blocking(move || {
-            let result = (|| {
-                if input.request.holder == hebbian_contracts::LeaseHolder::Manual {
-                    super::interlocks::manual_control_ready_without_waiting(&links).map_err(
-                        |detail| hebbian_contracts::LeaseRefusal::Denied {
-                            reason: hebbian_contracts::RejectionReason::ArmBusy,
-                            detail,
-                        },
-                    )?;
-                }
-                let mode = if input.take {
-                    crate::lease::AcquireMode::Takeover
-                } else {
-                    crate::lease::AcquireMode::WaitOrFail
-                };
-                link.acquire_lease(input.request, mode)
-                    .map_err(lease_refusal)
-            })();
-            completion.publish(result);
-        });
-    })
-    .await?;
-    Ok(match outcome {
-        Ok(grant) => Json(grant).into_response(),
-        Err(refusal) => lease_refusal_response(refusal),
-    })
-}
-
-async fn revoke_lease(
-    State(server_state): State<Arc<ServerHttpState>>,
-    Json(input): Json<hebbian_contracts::LeaseRevokeRequest>,
-) -> Result<Response, (StatusCode, String)> {
-    let id = server_state.validate_submission_id(&input.server_instance_id, &input.request_id)?;
-    let link = lease_link(&server_state)?.clone();
-    let reservation = server_state.lease_revocations.reserve(id, input);
-    let outcome = run_lease_request(reservation, move |completion| {
-        tokio::spawn(async move {
-            let result = command_service::revoke_current_lease(&server_state, link).await;
-            completion.publish(result);
-        });
-    })
-    .await?;
-    Ok(match outcome {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(refusal) => lease_refusal_response(refusal),
-    })
-}
-
-async fn run_lease_request<Reply: Clone>(
-    reservation: RequestReservation<Reply, hebbian_contracts::LeaseRefusal>,
-    start: impl FnOnce(SubmissionCompletion<Reply, hebbian_contracts::LeaseRefusal>),
-) -> Result<Result<Reply, hebbian_contracts::LeaseRefusal>, (StatusCode, String)> {
-    let response = match reservation {
-        RequestReservation::Conflict => {
-            return Ok(Err(hebbian_contracts::LeaseRefusal::Denied {
-                reason: hebbian_contracts::RejectionReason::Malformed,
-                detail: "Request ID already used for a different lease request".to_owned(),
-            }));
-        }
-        RequestReservation::Expired => {
-            return Err((
-                StatusCode::GONE,
-                "Lease request outcome is no longer retained".to_owned(),
-            ));
-        }
-        RequestReservation::Full => {
-            return Ok(Err(lease_unavailable(
-                "Too many lease requests are still in flight".to_owned(),
-            )));
-        }
-        RequestReservation::Existing(response) => response,
-        RequestReservation::New(sender) => SubmissionCompletion::start(
-            sender,
-            lease_unavailable("Lease worker failed; outcome is unknown".to_owned()),
-            start,
-        ),
-    };
-    wait_for_outcome(response).await.map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Lease outcome is unknown".to_owned(),
-        )
-    })
-}
-
-fn lease_refusal_response(refusal: hebbian_contracts::LeaseRefusal) -> Response {
-    let status = match refusal {
-        hebbian_contracts::LeaseRefusal::Held { .. }
-        | hebbian_contracts::LeaseRefusal::Denied { .. } => StatusCode::CONFLICT,
-        hebbian_contracts::LeaseRefusal::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
-    };
-    (status, Json(refusal)).into_response()
 }
 
 pub(crate) async fn execute_pose_previews(

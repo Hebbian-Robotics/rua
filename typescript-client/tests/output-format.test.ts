@@ -14,7 +14,7 @@ import {
   selectOutputCameras,
   summarizeOutput,
 } from "../src/index.js";
-import { commandRecord, fakeLease, stateMessage } from "./server-fakes.js";
+import { commandRecord, stateMessage } from "./server-fakes.js";
 
 test("formatting views retain full history and measured progress from a failed motion", async () => {
   const record = commandRecordSchema.parse({
@@ -58,15 +58,16 @@ test("formatting views retain full history and measured progress from a failed m
       },
     ],
   });
-  const connection = createRuaClient("http://server", "agent");
+  const connection = createRuaClient("http://server");
+  vi.spyOn(connection, "arm").mockReturnValue({
+    ...connection.arm("follower"),
+    stop: async () => ({
+      status: "accepted",
+      records: [{ arm: "follower", record }],
+    }),
+  });
   const robot = createRobotTools({
     connection,
-    lease: fakeLease({
-      runCommand: async () => ({
-        status: "accepted",
-        records: [{ arm: "follower", record }],
-      }),
-    }),
     arm: "follower",
   });
   const calls: RobotToolCall[] = [
@@ -164,7 +165,7 @@ test("output transforms compose before rendering without changing the source dat
 });
 
 test("observation views select presentation while retaining complete server data", async () => {
-  const connection = createRuaClient("http://server", "agent");
+  const connection = createRuaClient("http://server");
   const state = robotStateSchema.parse(stateMessage([{}]).state);
   const arm = state.arms[0];
   if (!arm) throw new Error("Missing fixture arm");
@@ -180,7 +181,6 @@ test("observation views select presentation while retaining complete server data
   );
   const robot = createRobotTools({
     connection,
-    lease: fakeLease(),
     arm: "follower",
   });
   try {

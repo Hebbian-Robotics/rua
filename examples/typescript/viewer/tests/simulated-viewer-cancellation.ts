@@ -50,48 +50,43 @@ try {
   assert.ok(arm.measured_joints);
   const [firstJoint, ...otherJoints] = arm.measured_joints;
   assert.ok(firstJoint !== undefined);
-  const lease = await serverConnection.acquireLease("viewer cancellation");
-  try {
-    const cancellation = new AbortController();
-    const admission = await lease.sendCommand(
-      arm.arm,
-      {
-        kind: "move_to_joints",
-        joints: [firstJoint + 0.2, ...otherJoints],
-        max_joint_speed: 0.05,
-      },
-      {
-        signal: cancellation.signal,
-        operationId,
-        demonstrationLabel: "cancelled demonstration",
-      },
-    );
-    assert.equal(admission.status, "accepted");
-    assert.equal((await operationStatus()).state, "active");
-    cancellation.abort();
+  const cancellation = new AbortController();
+  const admission = await serverConnection.sendCommand(
+    arm.arm,
+    {
+      kind: "move_to_joints",
+      joints: [firstJoint + 0.2, ...otherJoints],
+      max_joint_speed: 0.05,
+    },
+    {
+      signal: cancellation.signal,
+      operationId,
+      demonstrationLabel: "cancelled demonstration",
+    },
+  );
+  assert.equal(admission.status, "accepted");
+  assert.equal((await operationStatus()).state, "active");
+  cancellation.abort();
 
-    const stopped = await waitFor(async () => {
-      const operation = await operationStatus();
-      return operation.state === "finished" ? operation : undefined;
-    });
-    const phase = stopped.records[0]?.record.phase;
-    assert.ok(phase?.kind === "finished");
-    assert.equal(phase.completion.outcome, "stopped");
-    const trace = await waitFor(async () => {
-      const response = await fetchFromNode(
-        new URL(`/job-runs/${operationId}/trace`, serverUrl),
-      );
-      if (!response.ok) throw new Error(await response.text());
-      const saved = executionTraceSchema.parse(await response.json());
-      return saved.run?.phase.state === "stopped" ? saved : undefined;
-    });
-    assert.equal(
-      trace.submission?.demonstration_label,
-      "cancelled demonstration",
+  const stopped = await waitFor(async () => {
+    const operation = await operationStatus();
+    return operation.state === "finished" ? operation : undefined;
+  });
+  const phase = stopped.records[0]?.record.phase;
+  assert.ok(phase?.kind === "finished");
+  assert.equal(phase.completion.outcome, "stopped");
+  const trace = await waitFor(async () => {
+    const response = await fetchFromNode(
+      new URL(`/job-runs/${operationId}/trace`, serverUrl),
     );
-  } finally {
-    await lease.return();
-  }
+    if (!response.ok) throw new Error(await response.text());
+    const saved = executionTraceSchema.parse(await response.json());
+    return saved.run?.phase.state === "stopped" ? saved : undefined;
+  });
+  assert.equal(
+    trace.submission?.demonstration_label,
+    "cancelled demonstration",
+  );
 } finally {
   for (const stream of openStreams) stream.close();
 }

@@ -20,7 +20,6 @@ const loopConfig: LoopConfig = {
   provider: "anthropic",
   model: "claude-fable-5-2",
   reasoningEffort: "high",
-  onInterruption: "wait_for_approval",
   record: false,
 };
 const config: AgentConfig = {
@@ -92,25 +91,7 @@ test("a task with no arm name on a multi-arm server requires selection", async (
   expect(server.requests).not.toContain("POST /leases");
 });
 
-test("a lost lease is an incomplete run, not a completed one", async () => {
-  const outcome = await server.run(
-    runAgent(config, {
-      openConversation: () =>
-        new ScriptedConversation([
-          () => {
-            server.loseLease();
-            return turn(["stop", {}]);
-          },
-        ]),
-    }),
-  );
-  expect(outcome).toMatchObject({
-    kind: "incomplete",
-    result: expect.stringContaining("The lease was lost"),
-  });
-});
-
-test("aborting stops the arm and ends the run as stopped", async () => {
+test("aborting ends the agent task as stopped", async () => {
   const cancellation = new AbortController();
   const outcome = await server.run(
     runAgent(config, {
@@ -125,8 +106,7 @@ test("aborting stops the arm and ends the run as stopped", async () => {
     }),
   );
   expect(outcome.kind).toBe("stopped");
-  expect(server.leaseStops).toContain("follower");
-  expect(server.returned).toBe(true);
+  expect(server.requests).not.toContain("POST /leases");
 });
 
 test("a loop that throws is a failed outcome, not a rejection", async () => {

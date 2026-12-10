@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::lease_routes::ServedArms;
+use crate::web_types::ServedArms;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
@@ -15,7 +15,7 @@ use hebbian_contracts::{ArmMode, ObservationAnswer, ObservationFrame, Observatio
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::Semaphore;
 
-use crate::lease_routes::refusal;
+use crate::web_types::refusal;
 
 const MAX_IN_FLIGHT: usize = 4;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -333,14 +333,14 @@ async fn observe(
         return Err((StatusCode::BAD_REQUEST, format!("Unknown arm {arm}")));
     }
     if let Some(wait) = wait {
-        let link = links
+        links
             .get(&wait.arm)
             .filter(|_| selection.arms.is_empty() || selection.arms.contains(&wait.arm))
             .ok_or((
                 StatusCode::BAD_REQUEST,
                 format!("Unknown or unselected arm {}", wait.arm),
             ))?;
-        return wait_for_observation(&source, links, &selection, &wait, link)
+        return wait_for_observation(&source, links, &selection, &wait)
             .await
             .map(Json);
     }
@@ -352,19 +352,11 @@ async fn observe(
 type ObservationResult = Result<ObservationAnswer, (StatusCode, String)>;
 type ObservationLinks = BTreeMap<String, hebbian_rua_core::control_link::LinkHandle>;
 
-fn lease_lost() -> (StatusCode, String) {
-    (
-        StatusCode::FORBIDDEN,
-        "Observation lease is no longer held".to_owned(),
-    )
-}
-
 async fn wait_for_observation(
     source: &ObservationSource,
     links: &ObservationLinks,
     selection: &ObservationSelection,
     wait: &hebbian_contracts::ObservationWait,
-    link: &hebbian_rua_core::control_link::LinkHandle,
 ) -> ObservationResult {
     if !(1..=5000).contains(&wait.timeout_milliseconds) {
         return Err((
@@ -372,19 +364,8 @@ async fn wait_for_observation(
             "Observation wait must be 1–5000 ms".to_owned(),
         ));
     }
-    let token = &wait.lease_token;
-    let mut changes = link.authority_changes();
-    link.with_lease(token, || ()).ok_or_else(lease_lost)?;
-    let lost = async {
-        while changes.changed().await.is_ok() {
-            if link.with_lease(token, || ()).is_none() {
-                break;
-            }
-        }
-    };
     let capture = async {
         loop {
-            link.with_lease(token, || ()).ok_or_else(lease_lost)?;
             let answer = capture_observation(source, links, selection, Some(&wait.arm)).await;
             match answer {
                 Ok(ObservationAnswer::ObservationCaptured {
@@ -392,14 +373,6 @@ async fn wait_for_observation(
                     cameras,
                     missing_optional_cameras,
                 }) => {
-                    for name in cameras.keys() {
-                        if selection.cameras.iter().any(|(camera, importance)| {
-                            camera.as_str() == name
-                                && matches!(importance, CameraImportance::Required)
-                        }) {
-                            report_observation_camera(link, token, name, true)?;
-                        }
-                    }
                     let Some(latest) = hebbian_rua_core::server_api::server_state(links).await
                     else {
                         continue;
@@ -428,7 +401,6 @@ async fn wait_for_observation(
                             .iter()
                             .any(|arm| arm.arm == wait.arm && arm.interlocks.is_empty())
                     {
-                        link.with_lease(token, || ()).ok_or_else(lease_lost)?;
                         return Ok(ObservationAnswer::ObservationCaptured {
                             state,
                             cameras,
@@ -436,11 +408,9 @@ async fn wait_for_observation(
                         });
                     }
                 }
-                Ok(ObservationAnswer::ObservationRequiredCameraUnavailable { camera }) => {
-                    report_observation_camera(link, token, &camera, false)?;
-                }
                 Ok(
-                    ObservationAnswer::ObservationArmDisconnected { .. }
+                    ObservationAnswer::ObservationRequiredCameraUnavailable { .. }
+                    | ObservationAnswer::ObservationArmDisconnected { .. }
                     | ObservationAnswer::ObservationRevisionChanged { .. },
                 )
                 | Err((StatusCode::SERVICE_UNAVAILABLE, _)) => {}
@@ -449,27 +419,12 @@ async fn wait_for_observation(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    tokio::select! {
-        biased;
-        () = lost => Err(lease_lost()),
-        answer = tokio::time::timeout(Duration::from_millis(u64::from(wait.timeout_milliseconds)), capture) => {
-            link.with_lease(token, || ()).ok_or_else(lease_lost)?;
-            answer.unwrap_or(Ok(ObservationAnswer::ObservationWaitTimedOut))
-        }
-    }
-}
-
-fn report_observation_camera(
-    link: &hebbian_rua_core::control_link::LinkHandle,
-    token: &str,
-    name: &str,
-    available: bool,
-) -> Result<(), (StatusCode, String)> {
-    use hebbian_rua_core::lease::CameraReportRefusal;
-    match link.report_camera(token, name, available) {
-        Ok(()) | Err(CameraReportRefusal::CameraNotRequired) => Ok(()),
-        Err(CameraReportRefusal::LeaseLost) => Err(lease_lost()),
-    }
+    tokio::time::timeout(
+        Duration::from_millis(u64::from(wait.timeout_milliseconds)),
+        capture,
+    )
+    .await
+    .unwrap_or(Ok(ObservationAnswer::ObservationWaitTimedOut))
 }
 
 fn arm_recovery_outcome(arm: &hebbian_contracts::ArmState) -> Option<ObservationAnswer> {
