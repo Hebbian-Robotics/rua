@@ -84,6 +84,12 @@ For a local-only HTTP origin, set `camera_publish_issuer` to
 to its room. A group defaults to `"require_gateway"`, which requires
 the issuer token used by the authenticated Cloud gateway.
 
+On a Cloud origin, set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to
+require the gateway’s expected arm set on canonical controller routes
+and disable root inventory access. Restrict the origin to trusted
+gateway traffic. The private legacy group mount also serves local
+media and health checks.
+
 Use `GET /v1/controllers` to list controllers and their arm IDs, and
 `GET /v1/arms` to look up the controller for each arm. The root paths
 list the server inventory. Requests under a group prefix list only that

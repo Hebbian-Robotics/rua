@@ -570,8 +570,14 @@ fn arm_state_routes(arms: BTreeMap<String, Arc<Link>>) -> Router {
         .with_state(Arc::new(arms))
 }
 
+#[derive(Clone)]
+enum ControllerMembership {
+    Optional(Arc<BTreeSet<String>>),
+    Required(Arc<BTreeSet<String>>),
+}
+
 async fn check_expected_controller_arms(
-    State(controller_arms): State<Arc<BTreeSet<String>>>,
+    State(membership): State<ControllerMembership>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -579,13 +585,20 @@ async fn check_expected_controller_arms(
     // of the running controller, including when the origin was reconfigured.
     let expected_memberships = request.headers().get_all("x-rua-expected-controller-arms");
     let mut expected_memberships = expected_memberships.iter();
-    if let Some(expected) = expected_memberships.next()
-        && (expected_memberships.next().is_some()
-            || serde_json::from_slice::<BTreeSet<String>>(expected.as_bytes())
-                .as_ref()
-                .ok()
-                != Some(controller_arms.as_ref()))
-    {
+    let controller_arms = match &membership {
+        ControllerMembership::Optional(arms) | ControllerMembership::Required(arms) => arms,
+    };
+    let matches_membership = match expected_memberships.next() {
+        None => matches!(membership, ControllerMembership::Optional(_)),
+        Some(expected) => {
+            expected_memberships.next().is_none()
+                && serde_json::from_slice::<BTreeSet<String>>(expected.as_bytes())
+                    .as_ref()
+                    .ok()
+                    == Some(controller_arms.as_ref())
+        }
+    };
+    if !matches_membership {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({"detail": "Controller membership changed"})),
@@ -600,41 +613,67 @@ pub(crate) fn run_supervised(
     http_address: &str,
     capabilities: &web::MediaCapabilities,
 ) -> anyhow::Result<()> {
+    let require_gateway_membership = match std::env::var("RUA_REQUIRE_CONTROLLER_MEMBERSHIP") {
+        Ok(value) => value
+            .parse::<bool>()
+            .context("RUA_REQUIRE_CONTROLLER_MEMBERSHIP must be true or false")?,
+        Err(std::env::VarError::NotPresent) => false,
+        Err(error) => return Err(error).context("Read RUA_REQUIRE_CONTROLLER_MEMBERSHIP"),
+    };
     let shutdown_requested = shutdown_flag()?;
     let mut apis = deployments
         .into_iter()
         .map(|deployment| RunningApi::start(deployment, &shutdown_requested))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let (server, mounted) = HttpListener::start(http_address, |runtime, bound| {
-        let mut listener_routes = discovery_routes(
-            apis.iter()
-                .flat_map(|api| api.topology.iter().cloned())
-                .collect(),
-        );
-        listener_routes = listener_routes.merge(arm_state_routes(
-            apis.iter()
-                .flat_map(|api| api.controllers.links.iter())
-                .map(|(id, link)| (id.clone(), Arc::clone(link)))
-                .collect(),
-        ));
+        let mut listener_routes = Router::new();
+        if !require_gateway_membership {
+            listener_routes = listener_routes
+                .merge(discovery_routes(
+                    apis.iter()
+                        .flat_map(|api| api.topology.iter().cloned())
+                        .collect(),
+                ))
+                .merge(arm_state_routes(
+                    apis.iter()
+                        .flat_map(|api| api.controllers.links.iter())
+                        .map(|(id, link)| (id.clone(), Arc::clone(link)))
+                        .collect(),
+                ));
+        }
         let mut mounted_apis = Vec::new();
         for api in &apis {
             let (routes, mounted) = api.mount(runtime, bound, capabilities.clone())?;
             if let [controller] = api.topology.as_slice() {
+                let controller_arms =
+                    Arc::new(controller.arm_ids.iter().cloned().collect::<BTreeSet<_>>());
                 let controller_routes = routes
                     .clone()
                     .merge(discovery_routes(api.topology.clone()))
-                    .merge(arm_state_routes(api.controllers.links.clone()))
-                    .layer(middleware::from_fn_with_state(
-                        Arc::new(controller.arm_ids.iter().cloned().collect::<BTreeSet<_>>()),
-                        check_expected_controller_arms,
-                    ));
+                    .merge(arm_state_routes(api.controllers.links.clone()));
+                let canonical_membership = if require_gateway_membership {
+                    ControllerMembership::Required(Arc::clone(&controller_arms))
+                } else {
+                    ControllerMembership::Optional(Arc::clone(&controller_arms))
+                };
                 listener_routes = listener_routes.nest(
                     &format!("/v1/controllers/{}", controller.id),
-                    controller_routes.clone(),
+                    controller_routes
+                        .clone()
+                        .layer(middleware::from_fn_with_state(
+                            canonical_membership,
+                            check_expected_controller_arms,
+                        )),
                 );
                 if let Some(prefix) = &api.prefix {
-                    listener_routes = listener_routes.nest(prefix, controller_routes);
+                    // WHY: The private legacy group mount also serves origin-local media and health.
+                    listener_routes = listener_routes.nest(
+                        prefix,
+                        controller_routes.layer(middleware::from_fn_with_state(
+                            ControllerMembership::Optional(controller_arms),
+                            check_expected_controller_arms,
+                        )),
+                    );
                 }
             }
             if api.prefix.is_none() {
