@@ -21,6 +21,7 @@ use hebbian_rua_core::control_loop::{
     ArmSetup, Report, TrajectoryTracking, run_arms, validate_group_frequency, validate_group_pacing,
 };
 use hebbian_rua_core::controller_service::{ControllerConnection, controller_connection_closed};
+use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::lease::{LEASE, Lease};
 use hebbian_rua_core::plant::{CommunicationFailure, NoPhysicsStandIn, Pacing, Plant};
 use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
@@ -868,13 +869,14 @@ impl ConnectedController {
             arm.settle_for_controller_reconnect(deadline),
             "Arm did not settle for reconnect"
         );
+        let reconnect_instance = ControllerInstanceId(*Uuid::new_v4().as_bytes());
         let socket = self.runtime.block_on(async {
             tokio::time::timeout(
                 deadline.saturating_duration_since(Instant::now()),
                 connect_controller(
                     self.target.endpoint.clone(),
                     &self.target.credential,
-                    self.target.instance,
+                    reconnect_instance,
                     self.arms.keys().cloned().collect(),
                     self.configuration_id,
                 ),
@@ -894,7 +896,7 @@ impl ConnectedController {
         }
         hebbian_rua_core::controller_service::serve_controller_reconnect(
             socket,
-            self.target.instance,
+            reconnect_instance,
             &self.arms,
             &self.shutdown_requested,
         )?;
