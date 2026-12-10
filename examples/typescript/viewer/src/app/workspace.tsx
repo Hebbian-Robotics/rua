@@ -520,7 +520,12 @@ export function WorkspaceApp({
                 aria-describedby="control-mode-hint"
                 disabled={controlModeLocked !== null}
               >
-                <legend>Control mode</legend>
+                <legend>
+                  Control mode{" "}
+                  <span className="font-normal text-xs text-muted-foreground">
+                    (disable arm before changing)
+                  </span>
+                </legend>
                 <div className="control-mode-toggle">
                   {CONTROL_MODES.map(({ value, label, Icon }) => (
                     <label key={value} className="control-mode-option">
