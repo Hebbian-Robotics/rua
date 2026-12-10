@@ -734,7 +734,7 @@ fn the_loop_answers_a_bounded_number_of_requests_each_cycle_and_the_rest_next_cy
     let (handle, inbox) = crate::arm_requests::arm_channel();
     runner.inbox = inbox;
     let excess = 6;
-    let answers: Vec<_> = (0..super::MAXIMUM_REQUESTS_PER_CYCLE + excess)
+    let answers: Vec<_> = (0..crate::control_loop::MAXIMUM_REQUESTS_PER_CYCLE + excess)
         .map(|_| handle.submit_unawaited(Command::Stop, None).unwrap())
         .collect();
     let answered = |answers: &[std::sync::mpsc::Receiver<_>]| {
@@ -744,14 +744,17 @@ fn the_loop_answers_a_bounded_number_of_requests_each_cycle_and_the_rest_next_cy
             .count()
     };
 
-    let mut clearance = super::GroupClearanceWorker::new();
+    let mut clearance = crate::control_loop::GroupClearanceWorker::new();
     crate::control_loop::serve_requests(
         std::slice::from_mut(&mut runner),
         Duration::from_millis(10),
         &mut 0,
         &mut clearance,
     );
-    assert_eq!(answered(&answers), super::MAXIMUM_REQUESTS_PER_CYCLE);
+    assert_eq!(
+        answered(&answers),
+        crate::control_loop::MAXIMUM_REQUESTS_PER_CYCLE
+    );
     crate::control_loop::serve_requests(
         std::slice::from_mut(&mut runner),
         Duration::from_millis(10),

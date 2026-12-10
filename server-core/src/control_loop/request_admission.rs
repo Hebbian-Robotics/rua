@@ -178,56 +178,6 @@ impl GroupClearanceWorker {
     }
 }
 
-#[cfg(test)]
-#[cfg(feature = "host")]
-fn admit_test_action_step(
-    mut cores: BTreeMap<&str, &mut ArmCore>,
-    actions: Vec<PreparedArmAction>,
-    now: Now,
-) -> Result<Vec<ArmRecord>, Rejection> {
-    let mut worker = GroupClearanceWorker::new();
-    let (reply, answer) = channel();
-    worker.apply(
-        GroupRequest::ActionStep {
-            actions,
-            trace_context: None,
-            now,
-            reply: CommandReply::Blocking(reply),
-        },
-        cores
-            .iter_mut()
-            .map(|(name, core)| (*name, &mut **core))
-            .collect(),
-    );
-    if worker.pending_arms.is_some() {
-        let (work, result) = worker
-            .checked
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        worker.commit(work, result, || cores);
-    }
-    answer.recv().unwrap()
-}
-
-#[cfg(test)]
-#[cfg(feature = "host")]
-fn admit_group(
-    cores: BTreeMap<&str, &mut ArmCore>,
-    label: &str,
-    moves: Vec<ArmMove>,
-    now: Now,
-) -> Result<Vec<CommandRecord>, Rejection> {
-    admit_test_action_step(
-        cores,
-        moves
-            .into_iter()
-            .map(|part| PreparedArmAction::from_group_move(label, part))
-            .collect(),
-        now,
-    )
-    .map(|records| records.into_iter().map(|record| record.record).collect())
-}
-
 enum AdmittedMovement {
     Trajectory {
         label: String,
@@ -581,9 +531,55 @@ mod tests {
     use crate::arm_requests::arm_channel;
     use crate::lease::{AcquireMode, GenerationTicket, Lease, LeaseAdmission, SharedInterlocks};
     use hebbian_contracts::{
-        ArmMove, Command, CommandOutcome, CornerPlan, LeaseHolder, LeaseRequest, OnInterruption,
-        Segment,
+        ArmMove, Command, CommandOutcome, CommandRecord, CornerPlan, LeaseHolder, LeaseRequest,
+        OnInterruption, Segment,
     };
+
+    fn admit_test_action_step(
+        mut cores: BTreeMap<&str, &mut ArmCore>,
+        actions: Vec<PreparedArmAction>,
+        now: Now,
+    ) -> Result<Vec<ArmRecord>, Rejection> {
+        let mut worker = GroupClearanceWorker::new();
+        let (reply, answer) = channel();
+        worker.apply(
+            GroupRequest::ActionStep {
+                actions,
+                trace_context: None,
+                now,
+                reply: CommandReply::Blocking(reply),
+            },
+            cores
+                .iter_mut()
+                .map(|(name, core)| (*name, &mut **core))
+                .collect(),
+        );
+        if worker.pending_arms.is_some() {
+            let (work, result) = worker
+                .checked
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            worker.commit(work, result, || cores);
+        }
+        answer.recv().unwrap()
+    }
+
+    fn admit_group(
+        cores: BTreeMap<&str, &mut ArmCore>,
+        label: &str,
+        moves: Vec<ArmMove>,
+        now: Now,
+    ) -> Result<Vec<CommandRecord>, Rejection> {
+        admit_test_action_step(
+            cores,
+            moves
+                .into_iter()
+                .map(|part| PreparedArmAction::from_group_move(label, part))
+                .collect(),
+            now,
+        )
+        .map(|records| records.into_iter().map(|record| record.record).collect())
+    }
 
     fn core() -> ArmCore {
         ArmCore::new(
