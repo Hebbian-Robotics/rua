@@ -11,6 +11,10 @@ pub struct ServeArguments {
     /// Publish native cameras to this room and subscribe for snapshots.
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub room: Option<String>,
+    #[arg(long = "subscribe-room")]
+    pub subscribe_rooms: Vec<String>,
+    #[arg(long = "publish-room")]
+    publish_room_mappings: Vec<String>,
     #[command(flatten)]
     pub publishing: livekit_camera_publisher::config::PublishingOptions,
     #[arg(long, default_value = "http://127.0.0.1:8792")]
@@ -71,6 +75,14 @@ impl CameraInput {
 }
 
 impl ServeArguments {
+    pub(crate) fn publish_rooms(&self) -> Result<BTreeMap<String, String>, PublisherError> {
+        let mut rooms = BTreeMap::new();
+        for specification in &self.publish_room_mappings {
+            configure_camera(&mut rooms, specification)?;
+        }
+        Ok(rooms)
+    }
+
     pub(crate) fn cameras(&self) -> Result<Vec<CameraInput>, PublisherError> {
         let mut automatic = BTreeMap::new();
         let mut explicit = BTreeMap::new();

@@ -156,8 +156,8 @@ Supabase project origin, and the registered public OAuth client ID. Supply
 these with `--api-url`, `--auth-url`, and `--client-id`, or set
 `RUA_API_URL`, `RUA_AUTH_URL`, and `RUA_OAUTH_CLIENT_ID`. Open the browser
 and approve the CLI sign-in. `rua arms list` uses your saved session to
-show assigned arms. Use an arm ID from the list to connect with
-`rua client --server "$RUA_API_URL/v1/arms/ARM_ID" state`.
+show assigned arms. Run `rua arms controllers` to find controller IDs,
+then use `rua client --server "$RUA_API_URL/v1/controllers/CONTROLLER_ID" state`.
 `rua auth logout` removes the saved session from this computer.
 
 An explicit account access token in `HEBBIAN_RUA_BEARER_TOKEN` can also be

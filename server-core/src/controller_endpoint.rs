@@ -3,8 +3,8 @@ use std::sync::mpsc::Receiver;
 
 use hebbian_contracts::{LoggedEvent, Sample};
 
+use crate::arm_requests::{ArmInbox, arm_channel};
 use crate::controller_bridge::LoopArm;
-use crate::handoff::{ArmInbox, arm_channel};
 
 pub struct ControllerEndpoint {
     pub(crate) inbox: ArmInbox,

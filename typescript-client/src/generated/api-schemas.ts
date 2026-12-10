@@ -349,6 +349,18 @@ export const armCommandSchema = z
 export type ArmCommandSchemaType = z.infer<typeof armCommandSchema>;
 
 /**
+ * A configured arm and the controller that owns it.
+ */
+export const armDescriptorSchema = z
+  .object({
+    controller_id: z.string(),
+    id: z.string(),
+  })
+  .describe("A configured arm and the controller that owns it.");
+
+export type ArmDescriptorSchemaType = z.infer<typeof armDescriptorSchema>;
+
+/**
  * Where the arm stands.
  */
 export const armModeSchema = z
@@ -1791,6 +1803,20 @@ export type ContinueJobRequestSchemaType = z.infer<
 >;
 
 /**
+ * A configured controller and its coordinated set of arms.
+ */
+export const controllerDescriptorSchema = z
+  .object({
+    arm_ids: z.array(z.string()),
+    id: z.string(),
+  })
+  .describe("A configured controller and its coordinated set of arms.");
+
+export type ControllerDescriptorSchemaType = z.infer<
+  typeof controllerDescriptorSchema
+>;
+
+/**
  * A one-time code for enrolling a controller.
  */
 export const controllerPairingCodeSchema = z
@@ -3140,8 +3166,22 @@ export const robotDescriptionSchema = z
 
 export type RobotDescriptionSchemaType = z.infer<typeof robotDescriptionSchema>;
 
+export const sharedCameraAccessSchema = z.object({
+  name: z
+    .string()
+    .regex(/^[a-z0-9_]{1,40}$/)
+    .describe("A camera participant and recording-path name."),
+  server_url: z.string(),
+  token: z.string(),
+});
+
+export type SharedCameraAccessSchemaType = z.infer<
+  typeof sharedCameraAccessSchema
+>;
+
 export const roomAccessSchema = z.object({
   server_url: z.string(),
+  shared_cameras: z.array(sharedCameraAccessSchema).optional(),
   token: z.string(),
 });
 

@@ -19,6 +19,7 @@ use super::compiled_jobs::{
     ArtifactLookup, CompilationRetention, CompiledJobStore, JobCompilation, RetainedJobArtifact,
 };
 use super::events::{EventJournal, EventSubscription, ServerEvent, StreamPayload};
+use super::job_service::JobService;
 use super::submissions::{JobSubmissionError, LeaseRevocations, LeaseSubmissions};
 use super::telemetry::RunTelemetry;
 
@@ -29,8 +30,6 @@ pub(super) type CameraInventorySource = Arc<
         + Sync,
 >;
 
-pub(super) const SHUTTING_DOWN: &str = "Server is shutting down";
-
 pub(super) struct SnapshotSubscription {
     pub(super) sequence: u64,
     pub(super) items: Vec<Arc<StreamPayload>>,
@@ -39,10 +38,9 @@ pub(super) struct SnapshotSubscription {
 
 pub(super) struct ServerHttpState {
     shutdown_requested: Arc<AtomicBool>,
-    pub(super) job_cameras: OnceLock<super::JobCameraSource>,
+    pub(super) jobs: Arc<JobService>,
     pub(super) camera_inventory: OnceLock<CameraInventorySource>,
     pub(super) job_history: Arc<OnceLock<super::job_history::JobHistory>>,
-    pub(super) job_images: super::job_images::JobImages,
     compiled_jobs: CompiledJobStore,
     compilation_targets: OnceLock<Result<BTreeMap<String, CompilationTarget>, String>>,
     pub(super) trace_directories: Vec<PathBuf>,
@@ -65,14 +63,12 @@ impl ServerHttpState {
         telemetry: Arc<dyn RunTelemetry>,
     ) -> Self {
         let events = Arc::new(EventJournal::default());
-        let job_images = super::job_images::JobImages::default();
-        job_images.start_cleanup(runtime);
+        let jobs = Arc::new(JobService::new(runtime, Arc::clone(&shutdown_requested)));
         Self {
             shutdown_requested,
-            job_cameras: OnceLock::new(),
+            jobs,
             camera_inventory: OnceLock::new(),
             job_history: Arc::new(OnceLock::new()),
-            job_images,
             compiled_jobs: CompiledJobStore::default(),
             compilation_targets: OnceLock::new(),
             trace_directories,

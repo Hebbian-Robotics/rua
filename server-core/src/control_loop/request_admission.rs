@@ -1,233 +1,35 @@
-// INVARIANT: Only the control loop mutates ArmCore. Readers send requests through per-arm channels; each cycle drains a bounded number without waiting on readers.
-
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 
 use crate::action_step::{PreparedArmAction, PreparedMovement};
 use crate::arm::{
     ArmCore, GripperTarget, GroupMembership, MotionScope, MoveDecision, Now, ReachGoal, Rejection,
     ShortOfTarget,
 };
-use crate::sync::LockUnpoisoned;
-#[cfg(test)]
-#[cfg(feature = "host")]
-use hebbian_contracts::ArmMove;
-use hebbian_contracts::{ArmRecord, Command, CommandRecord, RejectionReason, TraceContext};
+use crate::arm_requests::{CommandReply, GroupRequest, SingleArmRequest, loop_not_running};
+use hebbian_contracts::{ArmRecord, RejectionReason, TraceContext};
 
-// CONSTRAINT: Bound per-arm admissions per cycle so a request flood cannot stretch the control deadline.
-pub(crate) const MAXIMUM_REQUESTS_PER_CYCLE: usize = 64;
-
-pub(crate) enum CommandReply<T> {
-    Blocking(Sender<T>),
-    #[cfg(feature = "host")]
-    Async(tokio::sync::oneshot::Sender<T>),
-}
-
-impl<T> CommandReply<T> {
-    pub(crate) fn send(self, value: T) {
-        match self {
-            Self::Blocking(sender) => {
-                let _ = sender.send(value);
-            }
-            #[cfg(feature = "host")]
-            Self::Async(sender) => {
-                let _ = sender.send(value);
-            }
+// INVARIANT: The control loop owns ArmCore mutation and applies requests from the inbox.
+pub(super) fn apply_arm_request(request: SingleArmRequest, arm: &mut ArmCore) {
+    match request {
+        SingleArmRequest::ControlHandoffReadiness { reply } => {
+            let _ = reply.send(arm.ready_for_control_handoff());
         }
-    }
-}
-
-pub(crate) enum ArmRequest {
-    Single(SingleArmRequest),
-    Group(GroupRequest),
-}
-
-pub(crate) enum SingleArmRequest {
-    ControlHandoffReadiness {
-        reply: Sender<Result<bool, Rejection>>,
-    },
-    CancelCommand {
-        command_id: hebbian_contracts::CommandId,
-        reply: Sender<Result<(), Rejection>>,
-    },
-    Submit {
-        command: Box<Command>,
-        trace_context: Option<TraceContext>,
-        now: Now,
-        reply: CommandReply<Result<CommandRecord, Rejection>>,
-    },
-}
-
-pub(crate) enum GroupRequest {
-    ActionStep {
-        actions: Vec<PreparedArmAction>,
-        trace_context: Option<TraceContext>,
-        now: Now,
-        reply: CommandReply<Result<Vec<ArmRecord>, Rejection>>,
-    },
-}
-
-#[derive(Clone)]
-pub(crate) struct ArmHandle {
-    requests: Sender<ArmRequest>,
-    available: Arc<Mutex<bool>>,
-}
-
-pub(crate) struct ArmInbox {
-    requests: Receiver<ArmRequest>,
-    available: Arc<Mutex<bool>>,
-}
-
-#[must_use]
-pub(crate) fn arm_channel() -> (ArmHandle, ArmInbox) {
-    let (requests, received) = channel();
-    let available = Arc::new(Mutex::new(true));
-    (
-        ArmHandle {
-            requests,
-            available: Arc::clone(&available),
-        },
-        ArmInbox {
-            requests: received,
-            available,
-        },
-    )
-}
-
-pub(crate) fn loop_not_running() -> Rejection {
-    Rejection {
-        reason: RejectionReason::NotEnabled,
-        detail: "The control loop is not running".into(),
-    }
-}
-
-impl ArmHandle {
-    fn enqueue(&self, request: ArmRequest) -> Result<(), Rejection> {
-        let available = self.available.lock_unpoisoned();
-        if !*available {
-            return Err(loop_not_running());
+        SingleArmRequest::CancelCommand { command_id, reply } => {
+            arm.cancel_command(&command_id, Now::current());
+            let _ = reply.send(Ok(()));
         }
-        self.requests.send(request).map_err(|_| loop_not_running())
-    }
-
-    pub(crate) fn control_handoff_readiness(
-        &self,
-    ) -> Result<Receiver<Result<bool, Rejection>>, Rejection> {
-        let (reply, answer) = channel();
-        self.enqueue(ArmRequest::Single(
-            SingleArmRequest::ControlHandoffReadiness { reply },
-        ))?;
-        Ok(answer)
-    }
-
-    pub(crate) fn cancel_command(
-        &self,
-        command_id: hebbian_contracts::CommandId,
-    ) -> Result<Receiver<Result<(), Rejection>>, Rejection> {
-        let (reply, answer) = channel();
-        self.enqueue(ArmRequest::Single(SingleArmRequest::CancelCommand {
-            command_id,
+        SingleArmRequest::Submit {
+            command,
+            trace_context,
+            now,
             reply,
-        }))?;
-        Ok(answer)
-    }
-
-    pub(crate) fn submit_unawaited(
-        &self,
-        command: Command,
-        trace_context: Option<TraceContext>,
-    ) -> Result<Receiver<Result<CommandRecord, Rejection>>, Rejection> {
-        let (reply, answer) = channel();
-        self.enqueue(ArmRequest::Single(SingleArmRequest::Submit {
-            command: Box::new(command),
-            trace_context,
-            now: Now::current(),
-            reply: CommandReply::Blocking(reply),
-        }))?;
-        Ok(answer)
-    }
-
-    #[cfg(feature = "host")]
-    pub(crate) fn submit_async(
-        &self,
-        command: Command,
-        trace_context: Option<TraceContext>,
-    ) -> Result<tokio::sync::oneshot::Receiver<Result<CommandRecord, Rejection>>, Rejection> {
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        self.enqueue(ArmRequest::Single(SingleArmRequest::Submit {
-            command: Box::new(command),
-            trace_context,
-            now: Now::current(),
-            reply: CommandReply::Async(reply),
-        }))?;
-        Ok(answer)
-    }
-
-    #[cfg(feature = "host")]
-    pub(crate) fn action_step_async(
-        &self,
-        actions: Vec<PreparedArmAction>,
-        trace_context: Option<TraceContext>,
-    ) -> Result<tokio::sync::oneshot::Receiver<Result<Vec<ArmRecord>, Rejection>>, Rejection> {
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        self.enqueue(ArmRequest::Group(GroupRequest::ActionStep {
-            actions,
-            trace_context,
-            now: Now::current(),
-            reply: CommandReply::Async(reply),
-        }))?;
-        Ok(answer)
-    }
-
-    pub(crate) fn action_step_unawaited(
-        &self,
-        actions: Vec<PreparedArmAction>,
-        trace_context: Option<TraceContext>,
-    ) -> Result<Receiver<Result<Vec<ArmRecord>, Rejection>>, Rejection> {
-        let (reply, answer) = channel();
-        self.enqueue(ArmRequest::Group(GroupRequest::ActionStep {
-            actions,
-            trace_context,
-            now: Now::current(),
-            reply: CommandReply::Blocking(reply),
-        }))?;
-        Ok(answer)
-    }
-}
-
-impl ArmInbox {
-    // INVARIANT: Fence new requests before draining a disconnected controller's queue.
-    pub(crate) fn set_available(&self, available: bool) {
-        *self.available.lock_unpoisoned() = available;
-    }
-
-    pub(crate) fn next(&self) -> Option<ArmRequest> {
-        self.requests.try_recv().ok()
-    }
-}
-
-impl SingleArmRequest {
-    pub(crate) fn apply(self, arm: &mut ArmCore) {
-        match self {
-            Self::ControlHandoffReadiness { reply } => {
-                let _ = reply.send(arm.ready_for_control_handoff());
-            }
-            Self::CancelCommand { command_id, reply } => {
-                arm.cancel_command(&command_id, Now::current());
-                let _ = reply.send(Ok(()));
-            }
-            Self::Submit {
-                command,
-                trace_context,
-                now,
-                reply,
-            } => {
-                arm.set_trace_context(trace_context);
-                let answer = arm.submit(*command, now);
-                arm.set_trace_context(None);
-                reply.send(answer);
-            }
+        } => {
+            arm.set_trace_context(trace_context);
+            let answer = arm.submit(*command, now);
+            arm.set_trace_context(None);
+            reply.send(answer);
         }
     }
 }
@@ -241,14 +43,14 @@ struct ClearanceWork {
     reply: GroupReply,
 }
 
-pub(crate) struct GroupClearanceWorker {
+pub(super) struct GroupClearanceWorker {
     work: std::sync::mpsc::SyncSender<ClearanceWork>,
     checked: Receiver<(ClearanceWork, Result<(), Rejection>)>,
     pending_arms: Option<Vec<String>>,
 }
 
 impl GroupClearanceWorker {
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (work, queued) = std::sync::mpsc::sync_channel::<ClearanceWork>(1);
         let (finished, checked) = channel();
         std::thread::spawn(move || {
@@ -267,7 +69,7 @@ impl GroupClearanceWorker {
         }
     }
 
-    pub(crate) fn apply(&mut self, request: GroupRequest, mut cores: BTreeMap<&str, &mut ArmCore>) {
+    pub(super) fn apply(&mut self, request: GroupRequest, mut cores: BTreeMap<&str, &mut ArmCore>) {
         let GroupRequest::ActionStep {
             actions,
             trace_context,
@@ -321,14 +123,14 @@ impl GroupClearanceWorker {
         }
     }
 
-    pub(crate) fn pending_for(&self, arm: &str) -> bool {
+    pub(super) fn pending_for(&self, arm: &str) -> bool {
         self.pending_arms
             .as_ref()
             .is_some_and(|arms| arms.iter().any(|member| member == arm))
     }
 
     // INVARIANT: A later command can overtake a check on the worker.
-    pub(crate) fn invalidate(&mut self, arm: Option<&str>) {
+    pub(super) fn invalidate(&mut self, arm: Option<&str>) {
         if let Some(arms) = &mut self.pending_arms
             && arm.is_none_or(|arm| arms.iter().any(|member| member == arm))
         {
@@ -336,7 +138,7 @@ impl GroupClearanceWorker {
         }
     }
 
-    pub(crate) fn finish<'a>(
+    pub(super) fn finish<'a>(
         &mut self,
         cores: impl FnOnce() -> BTreeMap<&'a str, &'a mut ArmCore>,
     ) {
@@ -374,56 +176,6 @@ impl GroupClearanceWorker {
         };
         work.reply.send(result);
     }
-}
-
-#[cfg(test)]
-#[cfg(feature = "host")]
-fn admit_test_action_step(
-    mut cores: BTreeMap<&str, &mut ArmCore>,
-    actions: Vec<PreparedArmAction>,
-    now: Now,
-) -> Result<Vec<ArmRecord>, Rejection> {
-    let mut worker = GroupClearanceWorker::new();
-    let (reply, answer) = channel();
-    worker.apply(
-        GroupRequest::ActionStep {
-            actions,
-            trace_context: None,
-            now,
-            reply: CommandReply::Blocking(reply),
-        },
-        cores
-            .iter_mut()
-            .map(|(name, core)| (*name, &mut **core))
-            .collect(),
-    );
-    if worker.pending_arms.is_some() {
-        let (work, result) = worker
-            .checked
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        worker.commit(work, result, || cores);
-    }
-    answer.recv().unwrap()
-}
-
-#[cfg(test)]
-#[cfg(feature = "host")]
-pub(crate) fn admit_group(
-    cores: BTreeMap<&str, &mut ArmCore>,
-    label: &str,
-    moves: Vec<ArmMove>,
-    now: Now,
-) -> Result<Vec<CommandRecord>, Rejection> {
-    admit_test_action_step(
-        cores,
-        moves
-            .into_iter()
-            .map(|part| PreparedArmAction::from_group_move(label, part))
-            .collect(),
-        now,
-    )
-    .map(|records| records.into_iter().map(|record| record.record).collect())
 }
 
 enum AdmittedMovement {
@@ -761,11 +513,11 @@ impl AdmittedArmAction<'_> {
 }
 
 #[cfg(test)]
-pub(crate) fn apply_single_request(request: ArmRequest, arm: &mut ArmCore) {
-    let ArmRequest::Single(request) = request else {
+pub(crate) fn apply_single_request(request: crate::arm_requests::ArmRequest, arm: &mut ArmCore) {
+    let crate::arm_requests::ArmRequest::Single(request) = request else {
         panic!("Expected a single-arm request");
     };
-    request.apply(arm);
+    apply_arm_request(request, arm);
 }
 
 #[cfg(test)]
@@ -776,10 +528,58 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::arm::Limits;
+    use crate::arm_requests::arm_channel;
     use crate::lease::{AcquireMode, GenerationTicket, Lease, LeaseAdmission, SharedInterlocks};
     use hebbian_contracts::{
-        CommandOutcome, CornerPlan, LeaseHolder, LeaseRequest, OnInterruption, Segment,
+        ArmMove, Command, CommandOutcome, CommandRecord, CornerPlan, LeaseHolder, LeaseRequest,
+        OnInterruption, Segment,
     };
+
+    fn admit_test_action_step(
+        mut cores: BTreeMap<&str, &mut ArmCore>,
+        actions: Vec<PreparedArmAction>,
+        now: Now,
+    ) -> Result<Vec<ArmRecord>, Rejection> {
+        let mut worker = GroupClearanceWorker::new();
+        let (reply, answer) = channel();
+        worker.apply(
+            GroupRequest::ActionStep {
+                actions,
+                trace_context: None,
+                now,
+                reply: CommandReply::Blocking(reply),
+            },
+            cores
+                .iter_mut()
+                .map(|(name, core)| (*name, &mut **core))
+                .collect(),
+        );
+        if worker.pending_arms.is_some() {
+            let (work, result) = worker
+                .checked
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            worker.commit(work, result, || cores);
+        }
+        answer.recv().unwrap()
+    }
+
+    fn admit_group(
+        cores: BTreeMap<&str, &mut ArmCore>,
+        label: &str,
+        moves: Vec<ArmMove>,
+        now: Now,
+    ) -> Result<Vec<CommandRecord>, Rejection> {
+        admit_test_action_step(
+            cores,
+            moves
+                .into_iter()
+                .map(|part| PreparedArmAction::from_group_move(label, part))
+                .collect(),
+            now,
+        )
+        .map(|records| records.into_iter().map(|record| record.record).collect())
+    }
 
     fn core() -> ArmCore {
         ArmCore::new(

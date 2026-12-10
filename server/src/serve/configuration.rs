@@ -4,13 +4,15 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
+use hebbian_contracts::CameraName;
 use hebbian_rua_core::config::{BasePose, SimPlantConfig};
 use hebbian_rua_core::control_loop::validate_group_frequency;
 use hebbian_rua_core::profile::{self, JointLimitSource, RobotProfile};
 use hebbian_rua_server::controller_pairing::PairingIssuer;
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
-use hebbian_rua_server::web::{MediaCapabilities, WebSettings};
+use hebbian_rua_server::recording::SharedRecordingNotice;
+use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRoom, WebSettings};
 use serde::Deserialize;
 use server_access::new_room_name;
 
@@ -34,6 +36,8 @@ struct ServerConfiguration {
     controllers: BTreeMap<String, GroupConfiguration>,
     api_groups: Option<BTreeMap<String, GroupMediaConfiguration>>,
     #[serde(default)]
+    shared_cameras: BTreeMap<CameraName, SharedCameraConfiguration>,
+    #[serde(default)]
     cameras: BTreeMap<String, String>,
     #[serde(default)]
     usb_cameras: BTreeMap<String, String>,
@@ -41,8 +45,17 @@ struct ServerConfiguration {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SharedCameraConfiguration {
+    publisher_group: String,
+    viewer_groups: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GroupMediaConfiguration {
     media_address: SocketAddr,
+    #[serde(default)]
+    camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy,
     #[serde(default)]
     cameras: BTreeMap<String, String>,
     #[serde(default)]
@@ -187,6 +200,7 @@ impl ServerConfiguration {
                 },
             )]),
             api_groups: None,
+            shared_cameras: BTreeMap::new(),
             cameras: profile.cameras.clone(),
             usb_cameras: profile.usb_cameras.clone(),
         }
@@ -258,8 +272,38 @@ impl ServerConfiguration {
         web: &WebSettings,
     ) -> anyhow::Result<()> {
         let Some(api_groups) = &self.api_groups else {
+            ensure!(
+                self.shared_cameras.is_empty(),
+                "Shared cameras require API groups"
+            );
             return Ok(());
         };
+        ensure!(
+            self.shared_cameras.is_empty() || !web.local_cameras_only,
+            "Shared cameras require LiveKit"
+        );
+        for (camera, sharing) in &self.shared_cameras {
+            ensure!(
+                api_groups.contains_key(&sharing.publisher_group)
+                    && sharing
+                        .viewer_groups
+                        .iter()
+                        .all(|group| api_groups.contains_key(group)),
+                "Shared camera {} refers to an unknown API group",
+                camera.as_str()
+            );
+            for group in &sharing.viewer_groups {
+                if group != &sharing.publisher_group {
+                    let media = &api_groups[group];
+                    ensure!(
+                        !media.cameras.contains_key(camera.as_str())
+                            && !media.usb_cameras.contains_key(camera.as_str()),
+                        "API group {group} already has a camera named {}",
+                        camera.as_str()
+                    );
+                }
+            }
+        }
         ensure!(
             api_groups.keys().eq(self.controllers.keys()),
             "API groups must match the configured controller groups"
@@ -274,10 +318,6 @@ impl ServerConfiguration {
         let mut ports = BTreeSet::new();
         let mut remote_credentials = BTreeSet::new();
         for (name, media) in api_groups {
-            ensure!(
-                self.controllers[name].arms.len() == 1,
-                "API group {name} must have exactly one arm"
-            );
             ensure!(
                 media.media_address.ip().is_loopback()
                     && media.media_address.port() != 0
@@ -634,12 +674,24 @@ fn prepare_simulator(directory: &Path, groups: &[ControllerGroup]) -> anyhow::Re
 fn group_api_deployments(
     groups: Vec<ControllerGroup>,
     mut api_groups: BTreeMap<String, GroupMediaConfiguration>,
+    shared_cameras: BTreeMap<CameraName, SharedCameraConfiguration>,
     web: &WebSettings,
 ) -> anyhow::Result<Vec<ApiDeployment>> {
     let recordings_root = web
         .recordings_directory
         .join("api-groups")
         .join("recordings");
+    let camera_rooms: Vec<_> = shared_cameras
+        .into_iter()
+        .map(|(camera, configuration)| {
+            (
+                camera,
+                configuration,
+                new_room_name(),
+                SharedRecordingNotice::default(),
+            )
+        })
+        .collect();
     groups
         .into_iter()
         .map(|group| {
@@ -648,10 +700,26 @@ fn group_api_deployments(
                 .remove(&name)
                 .context("Missing validated API group")?;
             let room = new_room_name();
+            let shared_cameras: BTreeMap<_, _> = camera_rooms
+                .iter()
+                .filter_map(|(camera, configuration, room, recording_notice)| {
+                    let can_publish = configuration.publisher_group == name;
+                    (can_publish || configuration.viewer_groups.contains(&name)).then(|| {
+                        (
+                            camera.clone(),
+                            SharedCameraRoom {
+                                room: room.clone(),
+                                can_publish,
+                                recording_notice: recording_notice.clone(),
+                            },
+                        )
+                    })
+                })
+                .collect();
             let group_web = WebSettings {
-                camera_publish_issuer:
-                    hebbian_rua_server::web::CameraPublishIssuerPolicy::RequireGateway,
+                camera_publish_issuer: media_config.camera_publish_issuer,
                 room: Some(room.clone()),
+                shared_cameras: shared_cameras.clone(),
                 media_address: Some(media_config.media_address),
                 recordings_directory: isolated_directory(&recordings_root, &name)?,
                 media_status: hebbian_rua_server::media_status::MediaStatus::default(),
@@ -661,6 +729,7 @@ fn group_api_deployments(
                 executable: web.media_executable.clone(),
                 address: media_config.media_address,
                 room,
+                shared_cameras,
                 cameras: media_config.cameras,
                 usb_cameras: media_config.usb_cameras,
                 simulator_camera_socket: None,
@@ -746,7 +815,8 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
     }
     let has_simulator = prepare_simulator(directory, &groups)?;
     if let Some(api_groups) = configuration.api_groups {
-        let deployments = group_api_deployments(groups, api_groups, &web)?;
+        let deployments =
+            group_api_deployments(groups, api_groups, configuration.shared_cameras, &web)?;
         return run_supervised(deployments, &arguments.http_address, &capabilities);
     }
     let room = web.room.get_or_insert_with(new_room_name).clone();
@@ -757,6 +827,7 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         executable: web.media_executable.clone(),
         address: arguments.media_address,
         room,
+        shared_cameras: BTreeMap::new(),
         cameras,
         usb_cameras,
         simulator_camera_socket: has_simulator.then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),

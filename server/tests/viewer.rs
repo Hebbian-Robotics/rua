@@ -255,6 +255,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         disable_camera_forwarding: false,
         media_executable: media_executable(&scratch),
         room: Some("server-test".into()),
+        shared_cameras: std::collections::BTreeMap::new(),
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
         media_status: media_status.clone(),
     };

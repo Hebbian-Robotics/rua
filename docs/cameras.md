@@ -101,6 +101,23 @@ To publish to a hosted arm, sign in with `rua auth login`, then find its ID with
 rua camera publish --arm ARM_ID --name wrist --device DEVICE
 ```
 
+For a controller with multiple arms, publish to its room using the controller
+ID returned by `GET /v1/controllers`.
+
+```sh
+rua camera publish --controller CONTROLLER_ID --name overview --device DEVICE
+```
+
+To send a camera to several separate arm rooms on the same LiveKit server,
+repeat `--arm`. RUA requests publishing access for each arm through
+the saved cloud session before starting one camera capture. Arms that share a
+LiveKit room receive one publication in that room.
+
+```sh
+rua camera publish --arm ARM_A --arm ARM_B --name overview --device DEVICE
+```
+
+
 For a RUA server with LiveKit configured on the same computer, omit `--arm`.
 Use `--server http://127.0.0.1:PORT` if it listens on a different port.
 
@@ -109,6 +126,41 @@ For a room outside RUA, use the bundled LiveKit command directly. Set
 token issued for that room. Then run `rua camera livekit --name wrist --device DEVICE`
 with the identifier returned by `rua camera devices`. Keep the publishing token
 private and prefer the environment variable over passing it on the command line.
+
+### Share a camera across arm groups
+
+On a server with API groups, declare which group publishes each shared camera
+and which other groups can watch it. Add this entry to the server JSON alongside
+`api_groups`:
+
+```json
+{
+  "shared_cameras": {
+    "overview": {
+      "publisher_group": "arm-a",
+      "viewer_groups": ["arm-b", "arm-c"]
+    }
+  }
+}
+```
+
+The keys under `shared_cameras` are camera names. Any native or external RUA
+publisher can use a configured name. For a webcam attached to the camera host,
+request a publishing grant for the publisher group only:
+
+```sh
+rua camera publish --arm ARM_A --name overview --device DEVICE
+```
+
+If the camera is configured as a native input of the publisher group, the
+server sends it to the shared room automatically. To share an invited phone
+camera, configure its `phone_<label>` name and create the invite from its
+publisher group. The publishing group and the
+listed viewer groups receive separate subscribe-only grants for that room.
+Hosted RUA still authorizes access to each arm before forwarding requests.
+Viewers, snapshot services and recordings include the shared feed alongside the
+group's own cameras. Cameras absent from `shared_cameras` remain in their arm
+group's room.
 
 ### Configure hosted camera publishing
 

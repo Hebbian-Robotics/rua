@@ -770,10 +770,10 @@ fn the_loop_answers_a_bounded_number_of_requests_each_cycle_and_the_rest_next_cy
     let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &calls);
     let link = test_link(&config);
     let mut runner = runner(&mut plant, &config, &link);
-    let (handle, inbox) = crate::handoff::arm_channel();
+    let (handle, inbox) = crate::arm_requests::arm_channel();
     runner.inbox = inbox;
     let excess = 6;
-    let answers: Vec<_> = (0..crate::handoff::MAXIMUM_REQUESTS_PER_CYCLE + excess)
+    let answers: Vec<_> = (0..crate::control_loop::MAXIMUM_REQUESTS_PER_CYCLE + excess)
         .map(|_| handle.submit_unawaited(Command::Stop, None).unwrap())
         .collect();
     let answered = |answers: &[std::sync::mpsc::Receiver<_>]| {
@@ -783,7 +783,7 @@ fn the_loop_answers_a_bounded_number_of_requests_each_cycle_and_the_rest_next_cy
             .count()
     };
 
-    let mut clearance = crate::handoff::GroupClearanceWorker::new();
+    let mut clearance = crate::control_loop::GroupClearanceWorker::new();
     crate::control_loop::serve_requests(
         std::slice::from_mut(&mut runner),
         Duration::from_millis(10),
@@ -792,7 +792,7 @@ fn the_loop_answers_a_bounded_number_of_requests_each_cycle_and_the_rest_next_cy
     );
     assert_eq!(
         answered(&answers),
-        crate::handoff::MAXIMUM_REQUESTS_PER_CYCLE
+        crate::control_loop::MAXIMUM_REQUESTS_PER_CYCLE
     );
     crate::control_loop::serve_requests(
         std::slice::from_mut(&mut runner),

@@ -15,12 +15,9 @@ import {
   FINISH_TOOL,
   type FinishInput,
   finishInputSchema,
-  isMemoryTool,
-  type MemoryToolName,
-  UPDATE_NOTES_TOOL,
-  type UpdatePlanInput,
-  updateNotesInputSchema,
-  updatePlanInputSchema,
+  isProgressTool,
+  type TASK_PROGRESS_TOOL,
+  taskProgressInputSchema,
 } from "./tools.js";
 import {
   KIND_ATTRIBUTE,
@@ -28,15 +25,15 @@ import {
   traceContextForSpan,
 } from "./tracing.js";
 
-type MemoryToolCall = RobotToolCall & { name: MemoryToolName };
+type ProgressToolCall = RobotToolCall & { name: typeof TASK_PROGRESS_TOOL };
 
 interface IndexedCall<Call extends RobotToolCall = RobotToolCall> {
   index: number;
   call: Call;
 }
 
-function isMemoryToolCall(call: RobotToolCall): call is MemoryToolCall {
-  return isMemoryTool(call.name);
+function isProgressToolCall(call: RobotToolCall): call is ProgressToolCall {
+  return isProgressTool(call.name);
 }
 
 type BatchPlan =
@@ -44,7 +41,7 @@ type BatchPlan =
   | { kind: "finish"; call: RobotToolCall }
   | {
       kind: "run";
-      memoryCalls: IndexedCall<MemoryToolCall>[];
+      progressCalls: IndexedCall<ProgressToolCall>[];
       robotCalls: IndexedCall[];
     };
 
@@ -58,11 +55,11 @@ function planToolBatch(calls: readonly RobotToolCall[]): BatchPlan {
       : { kind: "reject_finish" };
   const plan: BatchPlan = {
     kind: "run",
-    memoryCalls: [],
+    progressCalls: [],
     robotCalls: [],
   };
   for (const [index, call] of calls.entries()) {
-    if (isMemoryToolCall(call)) plan.memoryCalls.push({ index, call });
+    if (isProgressToolCall(call)) plan.progressCalls.push({ index, call });
     else plan.robotCalls.push({ index, call });
   }
   return plan;
@@ -94,69 +91,43 @@ function invalidInput(call: RobotToolCall, error: z.ZodError): RobotToolResult {
   );
 }
 
-function runMemoryTool(
+function runProgressTool(
   environment: RunEnvironment,
-  call: MemoryToolCall,
+  call: ProgressToolCall,
   span: Span,
 ): RobotToolResult {
-  const update = parseMemoryUpdate(call.name, call.arguments);
+  const parsed = taskProgressInputSchema.safeParse(call.arguments);
+  if (!parsed.success) return invalidInput(call, parsed.error);
+  const { plan, notes } = parsed.data;
+  const { connection, progress } = environment;
+  if (plan == null && notes == null)
+    return createAgentToolResult(call, progress.modelSnapshot(), "success");
   const timestamp = (BigInt(Date.now()) * 1_000_000n).toString();
   const coordinates = { timestamp_unix_ns: timestamp, tool_call_id: call.id };
-  const { connection, memory } = environment;
-  switch (update.kind) {
-    case "invalid":
-      return invalidInput(call, update.error);
-    case "notes_update":
-      memory.notes = update.notes;
-      span.setAttributes({
-        "hebbian.notes": update.notes,
-        "hebbian.notes.updated_at_unix_ns": timestamp,
-        "hebbian.memory": memory.viewerSnapshot(),
-      });
-      reportEvent(connection, {
-        type: update.kind,
-        notes: update.notes,
-        ...coordinates,
-      });
-      break;
-    case "plan_update":
-      memory.plan = update.plan;
-      span.setAttributes({
-        "hebbian.plan.steps": JSON.stringify(update.plan.steps),
-        "hebbian.plan.note": update.plan.note ?? "",
-        "hebbian.plan.updated_at_unix_ns": timestamp,
-        "hebbian.memory": memory.viewerSnapshot(),
-      });
-      reportEvent(connection, {
-        type: update.kind,
-        steps: update.plan.steps,
-        note: update.plan.note ?? null,
-        ...coordinates,
-      });
-      break;
+  if (notes != null) {
+    progress.notes = notes;
+    span.setAttributes({
+      "hebbian.notes": notes,
+      "hebbian.notes.updated_at_unix_ns": timestamp,
+    });
+    reportEvent(connection, { type: "notes_update", notes, ...coordinates });
   }
+  if (plan != null) {
+    progress.plan = plan;
+    span.setAttributes({
+      "hebbian.plan.steps": JSON.stringify(plan.steps),
+      "hebbian.plan.note": plan.note ?? "",
+      "hebbian.plan.updated_at_unix_ns": timestamp,
+    });
+    reportEvent(connection, {
+      type: "plan_update",
+      steps: plan.steps,
+      note: plan.note ?? null,
+      ...coordinates,
+    });
+  }
+  span.setAttribute("hebbian.progress", progress.viewerSnapshot());
   return createAgentToolResult(call, "ok", "success");
-}
-
-type MemoryUpdate =
-  | { kind: "invalid"; error: z.ZodError }
-  | { kind: "notes_update"; notes: string[] }
-  | { kind: "plan_update"; plan: UpdatePlanInput };
-
-function parseMemoryUpdate(
-  name: MemoryToolName,
-  argumentsValue: unknown,
-): MemoryUpdate {
-  if (name === UPDATE_NOTES_TOOL) {
-    const parsed = updateNotesInputSchema.safeParse(argumentsValue);
-    return parsed.success
-      ? { kind: "notes_update", notes: parsed.data.notes }
-      : { kind: "invalid", error: parsed.error };
-  }
-  const parsed = updatePlanInputSchema.safeParse(argumentsValue);
-  return parsed.success
-    ? { kind: "plan_update", plan: parsed.data }
-    : { kind: "invalid", error: parsed.error };
 }
 
 function tracedCall(
@@ -221,11 +192,11 @@ export async function runToolBatch(
     if (parsed.success) finish = parsed.data;
   } else {
     const resultsByCallIndex = new Map<number, RobotToolResult>();
-    for (const { index, call } of plan.memoryCalls) {
+    for (const { index, call } of plan.progressCalls) {
       resultsByCallIndex.set(
         index,
         await tracedCall(environment, call, async (span) =>
-          runMemoryTool(environment, call, span),
+          runProgressTool(environment, call, span),
         ),
       );
     }

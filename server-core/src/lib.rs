@@ -1,6 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 pub mod action_step;
 pub mod arm;
+pub(crate) mod arm_requests;
 #[cfg(feature = "host")]
 mod compiler;
 pub mod config;
@@ -18,7 +19,6 @@ pub(crate) mod cycle;
 pub(crate) mod gripper;
 #[cfg(feature = "host")]
 pub mod guard;
-pub(crate) mod handoff;
 pub mod ik;
 pub(crate) mod joint_limits;
 pub mod kinematics;

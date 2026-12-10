@@ -15,8 +15,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use crate::lease_routes::{Refusal, ServedArms, refusal};
-use crate::recording::{RecordingConfiguration, RecordingManager};
-use hebbian_contracts::{CameraPublishRequest, PhoneInvite, PhoneInviteRequest};
+use crate::recording::{RecordingConfiguration, RecordingManager, SharedRecordingNotice};
+use hebbian_contracts::{
+    CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, SharedCameraAccess,
+};
 use hebbian_rua_core::control_link::LinkHandle;
 use server_access::{CameraLifetime, Credentials, WatcherRole, new_room_name};
 use subtle::ConstantTimeEq;
@@ -37,10 +39,19 @@ pub fn local_http_url(address: SocketAddr) -> String {
     format!("http://{}", connectable_local_address(address))
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CameraPublishIssuerPolicy {
     AllowLocal,
+    #[default]
     RequireGateway,
+}
+
+#[derive(Debug, Clone)]
+pub struct SharedCameraRoom {
+    pub room: String,
+    pub can_publish: bool,
+    pub recording_notice: SharedRecordingNotice,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +65,7 @@ pub struct WebSettings {
     pub disable_camera_forwarding: bool,
     pub media_executable: PathBuf,
     pub room: Option<String>,
+    pub shared_cameras: BTreeMap<CameraName, SharedCameraRoom>,
     pub phone_page_url: String,
     pub media_status: crate::media_status::MediaStatus,
 }
@@ -107,6 +119,7 @@ struct Access {
     publisher: CameraPublisherAccess,
     cameras: MediaCapabilities,
     room: String,
+    shared_cameras: BTreeMap<CameraName, SharedCameraRoom>,
     phone_page_url: String,
 }
 
@@ -121,9 +134,20 @@ fn credentials(access: &Access) -> Result<&Credentials, Refusal> {
 }
 
 async fn create_token(State(access): State<Arc<Access>>) -> Result<Response, Refusal> {
-    let granted = credentials(&access)?
+    let credentials = credentials(&access)?;
+    let mut granted = credentials
         .watcher_access(&access.room, WatcherRole::Viewer)
         .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    for (name, camera) in &access.shared_cameras {
+        let subscription = credentials
+            .watcher_access(&camera.room, WatcherRole::Viewer)
+            .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        granted.shared_cameras.push(SharedCameraAccess {
+            name: name.clone(),
+            server_url: subscription.server_url,
+            token: subscription.token,
+        });
+    }
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(granted),
@@ -180,18 +204,26 @@ async fn create_camera_publish_token(
             }
         }
     }
+    let room = publishing_room(&access, request.name.as_str())?;
     let granted = credentials(&access)?
-        .camera_access(
-            &access.room,
-            request.name.as_str(),
-            CameraLifetime::Publisher,
-        )
+        .camera_access(room, request.name.as_str(), CameraLifetime::Publisher)
         .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(granted),
     )
         .into_response())
+}
+
+fn publishing_room<'a>(access: &'a Access, name: &str) -> Result<&'a str, Refusal> {
+    match access.shared_cameras.get(name) {
+        Some(camera) if camera.can_publish => Ok(&camera.room),
+        Some(_) => Err(refusal(
+            StatusCode::FORBIDDEN,
+            "This arm can only view the shared camera",
+        )),
+        None => Ok(&access.room),
+    }
 }
 
 async fn create_phone_invite(
@@ -205,8 +237,9 @@ async fn create_phone_invite(
             "Create phone camera invites from the server itself",
         ));
     }
+    let room = publishing_room(&access, &format!("phone_{}", request.label))?;
     let invite: PhoneInvite = credentials(&access)?
-        .phone_invite(&access.room, &request.label, &access.phone_page_url)
+        .phone_invite(room, &request.label, &access.phone_page_url)
         .map_err(|error| {
             let status = match error {
                 server_access::AccessError::PhoneCannotReachServer(_) => StatusCode::CONFLICT,
@@ -315,6 +348,11 @@ pub fn mount_at_url(
         } => Some(RecordingConfiguration {
             credentials: credentials.clone(),
             room: room.clone(),
+            camera_rooms: settings
+                .shared_cameras
+                .values()
+                .map(|camera| (camera.room.clone(), camera.recording_notice.clone()))
+                .collect(),
             directory: settings.recordings_directory,
             executable: settings.media_executable,
             archive: settings.recording_archive,
@@ -351,6 +389,7 @@ pub fn mount_at_url(
         publisher,
         cameras: capabilities,
         room,
+        shared_cameras: settings.shared_cameras,
         phone_page_url: settings.phone_page_url,
     });
     let media_status = settings.media_status;
@@ -415,6 +454,7 @@ mod tests {
             publisher: CameraPublisherAccess::Gateway(issuer),
             cameras: MediaCapabilities::LocalOnly,
             room: "test-room".to_owned(),
+            shared_cameras: BTreeMap::new(),
             phone_page_url: String::new(),
         });
         let mut authenticated_headers = local_headers();
@@ -460,6 +500,7 @@ mod tests {
                 recording: false,
             },
             room: "test-room".to_owned(),
+            shared_cameras: BTreeMap::new(),
             phone_page_url: String::new(),
         });
         let response = create_camera_publish_token(
@@ -482,11 +523,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_camera_grants_follow_the_groups_read_and_publish_access() -> anyhow::Result<()>
+    {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use hebbian_contracts::RoomAccess;
+
+        fn video_claims(token: &str) -> anyhow::Result<serde_json::Value> {
+            let payload = token.split('.').nth(1).context("missing token payload")?;
+            Ok(serde_json::from_slice::<serde_json::Value>(&URL_SAFE_NO_PAD.decode(payload)?)?["video"].clone())
+        }
+
+        let camera = CameraName::try_from("overview")?;
+        let credentials = Credentials::from_values([
+            Some("wss://camera.example".into()),
+            Some("test-api-key".into()),
+            Some("test-api-secret".into()),
+        ])?;
+        for (group, permission) in [
+            ("owner", Some(true)),
+            ("viewer", Some(false)),
+            ("unassigned", None),
+        ] {
+            let access = Arc::new(Access {
+                publisher: CameraPublisherAccess::Local,
+                cameras: MediaCapabilities::LiveKit {
+                    credentials: credentials.clone(),
+                    recording: false,
+                },
+                room: group.to_owned(),
+                shared_cameras: permission
+                    .into_iter()
+                    .map(|can_publish| {
+                        (
+                            camera.clone(),
+                            SharedCameraRoom {
+                                room: "shared-overview".into(),
+                                can_publish,
+                                recording_notice: SharedRecordingNotice::default(),
+                            },
+                        )
+                    })
+                    .collect(),
+                phone_page_url: String::new(),
+            });
+            let response = create_token(State(access.clone())).await.into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 8192).await?;
+            let grants: RoomAccess = serde_json::from_slice(&body)?;
+            assert_eq!(video_claims(&grants.token)?["room"], group);
+            assert_eq!(
+                grants.shared_cameras.len(),
+                usize::from(permission.is_some())
+            );
+            if let Some(grant) = grants.shared_cameras.first() {
+                assert_eq!(grant.name, camera);
+                let video = video_claims(&grant.token)?;
+                assert_eq!(video["room"], "shared-overview");
+                assert_eq!(video["canPublish"], false);
+                assert_eq!(video["canSubscribe"], true);
+            }
+
+            let response = create_camera_publish_token(
+                State(access),
+                ConnectInfo("127.0.0.1:1234".parse()?),
+                local_headers(),
+                Json(CameraPublishRequest {
+                    name: camera.clone(),
+                }),
+            )
+            .await
+            .into_response();
+            if permission == Some(false) {
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            } else {
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), 8192).await?;
+                let grant: RoomAccess = serde_json::from_slice(&body)?;
+                let video = video_claims(&grant.token)?;
+                assert_eq!(
+                    video["room"],
+                    if permission == Some(true) {
+                        "shared-overview"
+                    } else {
+                        group
+                    }
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn camera_publish_credentials_require_loopback_and_livekit() -> anyhow::Result<()> {
         let access = Arc::new(Access {
             publisher: CameraPublisherAccess::Local,
             cameras: MediaCapabilities::LocalOnly,
             room: "test-room".to_owned(),
+            shared_cameras: BTreeMap::new(),
             phone_page_url: String::new(),
         });
         for (peer, expected_status) in [

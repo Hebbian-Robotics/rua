@@ -253,7 +253,7 @@ test("output keeps the last lines and reaches subscribers", async () => {
   const noteUpdates = Array.from(
     { length: RUN_OUTPUT_LINE_LIMIT + 5 },
     (_, line): [string, unknown] => [
-      "update_notes",
+      "task_progress",
       { notes: [`line ${line}`] },
     ],
   );

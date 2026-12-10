@@ -45,6 +45,7 @@ fn server(media_address: SocketAddr, disable_camera_forwarding: bool) -> HttpSer
                     disable_camera_forwarding,
                     media_executable: "unused".into(),
                     room: None,
+                    shared_cameras: std::collections::BTreeMap::new(),
                     phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
                     media_status,
                 },

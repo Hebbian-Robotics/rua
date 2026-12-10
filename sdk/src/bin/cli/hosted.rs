@@ -2,8 +2,8 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
-use hebbian_rua::Error;
 use hebbian_rua::hosted::list_assigned_arms;
+use hebbian_rua::{ConnectOptions, Error, RuaClient};
 use reqwest::{Method, redirect::Policy};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -32,6 +32,12 @@ enum ArmsCommand {
         #[arg(long, env = "RUA_API_URL")]
         api_url: Option<String>,
     },
+    /// List the controllers the signed-in account can operate.
+    Controllers {
+        /// The hosted RUA API origin.
+        #[arg(long, env = "RUA_API_URL")]
+        api_url: Option<String>,
+    },
 }
 
 pub(super) async fn run(arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
@@ -41,9 +47,27 @@ pub(super) async fn run(arguments: impl IntoIterator<Item = OsString>) -> ExitCo
     let arguments =
         HostedArms::from_arg_matches_mut(&mut parsed).unwrap_or_else(|error| error.exit());
     let result: Result<_, Failure> = async {
-        let ArmsCommand::List { api_url } = arguments.command;
-        let (origin, bearer) = hosted_session::resolve_account(api_url.as_deref()).await?;
-        json_value(&list_assigned_arms(origin.as_str(), &bearer).await?)
+        let api_url = match &arguments.command {
+            ArmsCommand::List { api_url } | ArmsCommand::Controllers { api_url } => {
+                api_url.as_deref()
+            }
+        };
+        let (origin, bearer) = hosted_session::resolve_account(api_url).await?;
+        match arguments.command {
+            ArmsCommand::List { .. } => {
+                json_value(&list_assigned_arms(origin.as_str(), &bearer).await?)
+            }
+            ArmsCommand::Controllers { .. } => {
+                let (client, _) = RuaClient::open_with_token(
+                    ConnectOptions {
+                        server: origin.into(),
+                        ..ConnectOptions::default()
+                    },
+                    Some(&bearer),
+                )?;
+                json_value(&client.list_controllers().await?)
+            }
+        }
     }
     .await;
     print_result(result)

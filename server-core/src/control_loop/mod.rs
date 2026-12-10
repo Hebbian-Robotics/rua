@@ -3,6 +3,7 @@ mod cycle;
 mod group;
 mod inter_arm;
 mod recovery;
+mod request_admission;
 mod runner;
 mod tool_pose;
 
@@ -24,20 +25,23 @@ use anyhow::{Context, ensure};
 use hdrhistogram::Histogram;
 
 use crate::arm::{ArmCore, Now};
+use crate::arm_requests::{ArmRequest, SingleArmRequest};
 use crate::config::ControllerConfig;
 use crate::controller_endpoint::ControllerEndpoint;
 use crate::cycle::CycleTimer;
-use crate::handoff::{
-    ArmRequest, GroupClearanceWorker, MAXIMUM_REQUESTS_PER_CYCLE, SingleArmRequest,
-};
 use crate::plant::{Pacing, Plant};
 use crate::trace::TraceSummary;
 use hebbian_contracts::Command;
+#[cfg(test)]
+pub(crate) use request_admission::apply_single_request;
+use request_admission::{GroupClearanceWorker, apply_arm_request};
 
 // CONSTRAINT: Cycle times are recorded in microseconds up to a minute, to three
 // significant digits: a fixed few kilobytes however long the loop runs.
 pub(super) const LONGEST_RECORDED_CYCLE_MICROSECONDS: u64 = 60_000_000;
 const CYCLE_TIME_SIGNIFICANT_DIGITS: u8 = 3;
+// CONSTRAINT: Bound per-arm admissions per cycle so a request flood cannot stretch the control deadline.
+const MAXIMUM_REQUESTS_PER_CYCLE: usize = 64;
 pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct Report {
@@ -350,7 +354,7 @@ fn serve_requests<P: Plant>(
                 }
                 ArmRequest::Single(request) => {
                     clearance.invalidate(Some(&runners[index].name));
-                    request.apply(runners[index].state.arm());
+                    apply_arm_request(request, runners[index].state.arm());
                 }
                 ArmRequest::Group(request) => {
                     clearance.apply(request, admission_cores(runners));

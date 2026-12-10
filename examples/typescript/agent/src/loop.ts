@@ -44,7 +44,7 @@ import {
   type TokenUsage,
 } from "./providers/types.js";
 import type { FinishInput } from "./tools.js";
-import { AGENT_TOOLS, systemPrompt, TaskMemory } from "./tools.js";
+import { AGENT_TOOLS, systemPrompt, TaskProgress } from "./tools.js";
 import { KIND_ATTRIBUTE, markSpanError, withServerTrace } from "./tracing.js";
 import { estimateModelCost, RunUsage, type UsageSnapshot } from "./usage.js";
 
@@ -266,7 +266,7 @@ async function driveTask(
           lease,
           withSpan,
           tracerProvider,
-          memory: new TaskMemory(config.task),
+          progress: new TaskProgress(config.task),
           arm: config.arm,
           cameras: config.cameras,
           leaseLost: () => leaseLost,
@@ -280,7 +280,7 @@ async function driveTask(
             taskOutcome = ending.finish.outcome;
             return ending.finish.reason;
           },
-          (error: unknown) => {
+          async (error: unknown) => {
             if (error instanceof ArmRecoveryEndedError) {
               taskEnded = true;
               incomplete = true;
@@ -288,7 +288,14 @@ async function driveTask(
             }
             if (error instanceof LeaseLostError) {
               incomplete = true;
-              return "The lease was lost: taken, revoked, returned for an interruption or lapsed";
+              const state = await connection.state().catch(() => undefined);
+              const arm = state?.arms.find(
+                (snapshot) => snapshot.arm === config.arm,
+              );
+              if (arm?.mode === "faulted" && arm.sampled_unix_nano === null) {
+                return `The lease was lost. Arm ${config.arm} has no feedback. Start a new run after it reconnects.`;
+              }
+              return "The lease was lost. If the arm disconnected, wait for feedback to return before starting a new run.";
             }
             if (error instanceof RunCancelledError) {
               cancelled = true;
@@ -357,7 +364,10 @@ async function runLoop(
   const settings: ConversationSettings = {
     tracerProvider: environment.tracerProvider,
     model: config.model,
-    systemPrompt: systemPrompt(JSON.stringify(await robot.context())),
+    systemPrompt: systemPrompt(
+      JSON.stringify(await robot.context()),
+      config.maxModelTurns,
+    ),
     tools: [
       ...robot.tools.map((tool) => ({
         name: tool.name,
@@ -383,6 +393,7 @@ async function runLoop(
       usage,
       first,
       options.signal,
+      settings.tools.map((tool) => tool.name),
     );
   } catch (error) {
     if (options.signal?.aborted) {
@@ -487,6 +498,7 @@ async function runTurns(
   usage: RunUsage,
   firstObservation: RevisedObservation,
   signal: AbortSignal | undefined,
+  toolNames: readonly string[],
 ): Promise<LoopEnding> {
   const { connection, lease, withSpan, arm } = environment;
   let lastObservation = firstObservation;
@@ -577,7 +589,7 @@ async function runTurns(
     if (turn.toolCalls.length === 0) {
       lastObservation = await observe(
         environment,
-        "Call a tool: run_job, preview_pose, update_plan, observe_robot, stop or finish.",
+        `Call a tool: ${toolNames.join(", ")}.`,
       );
       conversation.addObservation(lastObservation.observation);
       continue;

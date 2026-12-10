@@ -141,6 +141,7 @@ exec "$(dirname "$0")/media" "$@"
         media_address: None,
         disable_camera_forwarding: false,
         room: Some("scoped-test".into()),
+        shared_cameras: std::collections::BTreeMap::new(),
         phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
         media_status: hebbian_rua_server::media_status::MediaStatus::default(),
     };

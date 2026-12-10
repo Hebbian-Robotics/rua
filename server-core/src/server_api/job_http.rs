@@ -302,7 +302,7 @@ async fn execute_submission(
     request: JobSubmissionRequest,
     cancellation: tokio::sync::watch::Sender<bool>,
 ) -> Result<String, JobSubmissionError> {
-    server_state.check_job_admission()?;
+    server_state.jobs.check_accepting_jobs()?;
     let links = server_links(&server_state)?.clone();
     let await_first_admission = matches!(&request,
         JobSubmissionRequest::Source(source) if source.await_first_admission
@@ -319,8 +319,9 @@ async fn execute_submission(
             .await
             .map_err(|error| history_unavailable(&error))?;
     }
-    let first_admission = server_state
-        .admit_job(
+    Arc::clone(&server_state.jobs)
+        .start_job(
+            &server_state.admission,
             links,
             super::runtime::JobStart {
                 operation_id,
@@ -336,10 +337,6 @@ async fn execute_submission(
             prepared.capture_cameras,
         )
         .await?;
-    if let Some(first_admission) = first_admission {
-        // INVARIANT: The worker drops the notification after publishing a terminal failure.
-        let _ = first_admission.await;
-    }
     Ok(operation_id.canonical_string())
 }
 
