@@ -319,7 +319,8 @@ pub fn authenticated_request<T>(message: T, credential: &str) -> anyhow::Result<
 }
 
 pub const CONFIGURATION_LIMIT: usize = 32 * 1024 * 1024;
-const CONFIGURATION_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+const CONFIGURATION_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+const MODEL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub async fn redeem_controller_pairing_code(
     endpoint: tonic::transport::Endpoint,
@@ -347,16 +348,53 @@ pub async fn fetch_configuration_with_limit(
     credential: &str,
     limit: usize,
 ) -> anyhow::Result<wire::ControllerConfiguration> {
+    fetch_configuration(endpoint, credential, limit, false).await
+}
+
+pub async fn fetch_controller_manifest(
+    endpoint: tonic::transport::Endpoint,
+    credential: &str,
+) -> anyhow::Result<wire::ControllerConfiguration> {
+    fetch_configuration(endpoint, credential, CONFIGURATION_LIMIT, true).await
+}
+
+async fn fetch_configuration(
+    endpoint: tonic::transport::Endpoint,
+    credential: &str,
+    limit: usize,
+    manifest_only: bool,
+) -> anyhow::Result<wire::ControllerConfiguration> {
     let mut client = ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT))
         .await?
         .max_decoding_message_size(limit);
-    let request = authenticated_request(wire::ConfigurationRequest {}, credential)?;
+    let request = authenticated_request(wire::ConfigurationRequest { manifest_only }, credential)?;
     Ok(tokio::time::timeout(
         CONFIGURATION_DOWNLOAD_TIMEOUT,
         client.get_configuration(request),
     )
     .await??
     .into_inner())
+}
+
+pub async fn fetch_controller_model(
+    endpoint: tonic::transport::Endpoint,
+    credential: &str,
+    digest: &[u8; 32],
+) -> anyhow::Result<wire::ControllerModel> {
+    let mut client = ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT))
+        .await?
+        .max_decoding_message_size(CONFIGURATION_LIMIT);
+    let request = authenticated_request(
+        wire::ModelRequest {
+            digest: digest.to_vec(),
+        },
+        credential,
+    )?;
+    Ok(
+        tokio::time::timeout(MODEL_DOWNLOAD_TIMEOUT, client.get_model(request))
+            .await??
+            .into_inner(),
+    )
 }
 
 pub async fn connect_controller(

@@ -16,11 +16,18 @@ pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
 use std::path::PathBuf;
 
 use anyhow::{bail, ensure};
+use hebbian_rua_controller_cloud::{
+    CONFIGURATION_LIMIT, fetch_controller_manifest, fetch_controller_model,
+    wire::{AssignedArm, ControllerModel},
+};
 use hebbian_rua_core::config::{ControllerConfigInput, FeetechConfig};
 use hebbian_rua_core::so101::discovery::{
     ControllerMatch, ControllerSerial, default_arm_config_directory, discover,
 };
-use hebbian_rua_server::controller_grpc::{fetch_controller_configuration, wire::AssignedArm};
+use hebbian_rua_server::controller_bootstrap::model_digest;
+use prost::Message;
+use std::fmt::Write as _;
+use std::io::{Read, Write};
 
 pub(crate) struct DownloadedArms {
     pub arms: Vec<(String, PathBuf)>,
@@ -36,8 +43,8 @@ pub(crate) fn download_arms(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let configuration = runtime
-        .block_on(fetch_controller_configuration(endpoint.clone(), credential))
+    let mut configuration = runtime
+        .block_on(fetch_controller_manifest(endpoint.clone(), credential))
         .context("Cannot fetch the assigned controller configuration")?;
     hebbian_rua_core::profile::validate_arm_names(
         configuration.arms.iter().map(|arm| arm.name.as_str()),
@@ -49,6 +56,33 @@ pub(crate) fn download_arms(
     let id = uuid::Uuid::from_slice(&configuration.configuration_id)
         .context("Invalid controller configuration ID")?;
     let directory = tempfile::tempdir()?;
+    let cache_directory = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|directory| !directory.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .map_or_else(
+            || directory.path().join("models"),
+            |cache| cache.join("rua/controller-models"),
+        );
+    for arm in &mut configuration.arms {
+        if !arm.assets.is_empty() {
+            // Older servers return the inline configuration regardless of the manifest flag.
+            continue;
+        }
+        let digest: [u8; 32] = arm
+            .model_digest
+            .as_slice()
+            .try_into()
+            .context("Invalid assigned controller model digest")?;
+        arm.assets = runtime
+            .block_on(cached_controller_model(
+                endpoint,
+                credential,
+                &cache_directory,
+                digest,
+            ))?
+            .assets;
+    }
     let arms = configuration
         .arms
         .into_iter()
@@ -64,6 +98,66 @@ pub(crate) fn download_arms(
         id,
         _directory: directory,
     })
+}
+
+async fn cached_controller_model(
+    endpoint: &tonic::transport::Endpoint,
+    credential: &str,
+    cache: &Path,
+    digest: [u8; 32],
+) -> anyhow::Result<ControllerModel> {
+    std::fs::create_dir_all(cache).context("Cannot create the controller model cache")?;
+    let mut name = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(name, "{byte:02x}")?;
+    }
+    let model_file = cache.join(format!("{name}.pb"));
+    let lock_path = cache.join(format!("{name}.lock"));
+    // The lock covers the cold download so different controller processes do not
+    // fetch the same model at once. The OS releases it if a process exits.
+    let _lock = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        lock.lock()?;
+        Ok(lock)
+    })
+    .await?
+    .context("Cannot lock the controller model cache")?;
+    if let Some(model) = read_cached_model(&model_file, &digest)? {
+        return Ok(model);
+    }
+
+    let model = fetch_controller_model(endpoint.clone(), credential, &digest)
+        .await
+        .context("Cannot download the assigned controller model")?;
+    ensure!(
+        model_digest(&model.assets) == digest,
+        "Downloaded controller model does not match its digest"
+    );
+    let mut temporary = tempfile::NamedTempFile::new_in(cache)?;
+    temporary.write_all(&model.encode_to_vec())?;
+    temporary.persist(model_file)?;
+    Ok(model)
+}
+
+fn read_cached_model(path: &Path, digest: &[u8; 32]) -> anyhow::Result<Option<ControllerModel>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(CONFIGURATION_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > CONFIGURATION_LIMIT {
+        return Ok(None);
+    }
+    Ok(ControllerModel::decode(bytes.as_slice())
+        .ok()
+        .filter(|model| &model_digest(&model.assets) == digest))
 }
 
 fn install_arm(
@@ -204,8 +298,25 @@ mod tests {
             name: "arm".into(),
             config_json: serde_json::to_vec(&config)?,
             usb_serial: None,
+            model_digest: Vec::new(),
             assets,
         })
+    }
+
+    #[test]
+    fn model_cache_rejects_corrupt_content() -> anyhow::Result<()> {
+        let cache = tempfile::tempdir()?;
+        let model_file = cache.path().join("model.pb");
+        let model = ControllerModel {
+            assets: bundle()?.assets,
+        };
+        let digest = model_digest(&model.assets);
+        assert!(read_cached_model(&model_file, &digest)?.is_none());
+        std::fs::write(&model_file, model.encode_to_vec())?;
+        assert_eq!(read_cached_model(&model_file, &digest)?, Some(model));
+        std::fs::write(&model_file, ControllerModel::default().encode_to_vec())?;
+        assert!(read_cached_model(&model_file, &digest)?.is_none());
+        Ok(())
     }
 
     #[test]

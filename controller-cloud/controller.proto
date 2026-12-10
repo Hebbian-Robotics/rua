@@ -6,6 +6,7 @@ service ControllerLink {
   rpc UploadTrace(stream TraceUploadFrame) returns (TraceUploadReceipt);
   rpc Attach(stream ControllerFrame) returns (stream ServerFrame);
   rpc GetConfiguration(ConfigurationRequest) returns (ControllerConfiguration);
+  rpc GetModel(ModelRequest) returns (ControllerModel);
   rpc RedeemPairingCode(PairingRequest) returns (PairingResponse);
 }
 
@@ -52,7 +53,10 @@ message Feedback {
   optional double rest_gripper_angle = 3;
 }
 
-message ConfigurationRequest {}
+message ConfigurationRequest {
+  // Older clients omit this field and receive the inline model.
+  bool manifest_only = 1;
+}
 
 message ControllerConfiguration {
   repeated AssignedArm arms = 1;
@@ -64,6 +68,15 @@ message AssignedArm {
   bytes config_json = 2;
   optional string usb_serial = 3;
   repeated ModelAsset assets = 4;
+  bytes model_digest = 5;
+}
+
+message ModelRequest {
+  bytes digest = 1;
+}
+
+message ControllerModel {
+  repeated ModelAsset assets = 1;
 }
 
 message ModelAsset {

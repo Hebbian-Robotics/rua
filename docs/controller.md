@@ -198,8 +198,13 @@ set the group credential and start the controller.
 hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
 ```
 
-The controller downloads its configuration and model assets, then matches the
-USB adapter by serial. See [server configuration](#configuring-the-server)
+The controller downloads its arm configuration and matches the USB adapter by
+serial. On Unix, controllers under the same OS account share a model cache at
+`$XDG_CACHE_HOME/rua/controller-models` (default
+`~/.cache/rua/controller-models`). The server sends a model digest with the
+configuration. A controller downloads the assets only on a cache miss and
+checks the digest before reusing or saving them. Arms using the same assets
+share one cache entry even when their calibration and USB serials differ. See [server configuration](#configuring-the-server)
 for manual setup and supported model files.
 
 The controller initiates the connection, so it needs outbound TCP access to the
