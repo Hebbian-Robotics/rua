@@ -214,7 +214,7 @@ fn plan_server_movement(
     };
     let planner = planner_or_refuse(planner)?;
     let mut holding = HoldingFeedback::try_from(sample)?;
-    // The arm travels with the jaw open until the saved opening is restored.
+    // WHY: Check the path with the jaw geometry that will be present during travel.
     if let Some(angle) = release_angle {
         holding.gripper_angle = Some(angle.radians());
     }

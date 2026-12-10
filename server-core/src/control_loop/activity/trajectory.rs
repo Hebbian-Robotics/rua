@@ -315,7 +315,7 @@ impl Loop<'_> {
         let Activity::Motion(active) = &mut self.activity else {
             return Err(Trip::Trajectory("No motion is running".into()));
         };
-        // Keep the initial joint reference and leave the trajectory clock stopped
+        // ROBOT-SAFETY: Keep the initial joint reference and leave the trajectory clock stopped
         // until the jaw reaches the release target.
         if let Some(angle) = active.initial_gripper_angle {
             let Some(command_id) = &active.waypoint_gripper_command else {
