@@ -417,6 +417,7 @@ jobs:
     needs: publish
     runs-on: ubuntu-24.04
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     env:
@@ -448,7 +449,7 @@ jobs:
             examples/python/pyproject.toml examples/mujoco_sim/pyproject.toml
           env -u UV_EXCLUDE_NEWER uv lock --project examples/python
           env -u UV_EXCLUDE_NEWER uv lock --project examples/mujoco_sim
-      - name: Open the example pin pull request
+      - name: Open the example pin pull request and start CI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -462,10 +463,11 @@ jobs:
           git switch -c "${branch}"
           git commit -am "Pin the examples to ${RELEASE_TAG}"
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${branch}"
-          if [ -n "$(gh pr list --head "${branch}" --state open --json number --jq '.[].number')" ]; then
-            printf 'Updated the open pull request for %s\n' "${branch}"
-            exit 0
+          if [ -z "$(gh pr list --head "${branch}" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "${branch}" \
+              --title "Pin the examples to ${RELEASE_TAG}" \
+              --body "Pins the Python examples to the published ${RELEASE_TAG} package on PyPI and refreshes their lockfiles."
           fi
-          gh pr create --base main --head "${branch}" \
-            --title "Pin the examples to ${RELEASE_TAG}" \
-            --body "Pins the Python examples to the published ${RELEASE_TAG} package on PyPI and refreshes their lockfiles."
+
+          # GitHub restricts event-triggered CI for PRs opened with GITHUB_TOKEN.
+          gh workflow run check.yml --ref "${branch}"
