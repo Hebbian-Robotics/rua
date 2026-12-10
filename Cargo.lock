@@ -2412,7 +2412,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-invite"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b900f9c69760f8ac4a20c047f9e12cc4347ff14e#b900f9c69760f8ac4a20c047f9e12cc4347ff14e"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
 dependencies = [
  "base64 0.23.1",
  "qrcode",
