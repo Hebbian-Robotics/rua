@@ -100,6 +100,6 @@ def stage_so101_from_source(
         for notice in (
             source / "LICENSE",
             source / "NOTICE",
-            source / "setup/src/so101_setup/assets/web/THIRD_PARTY_NOTICES.txt",
+            source / "setup/assets/web/THIRD_PARTY_NOTICES.txt",
         ):
             shutil.copy2(notice, payload_directory / notice.name)
