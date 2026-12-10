@@ -189,13 +189,13 @@ test("the status line shows elapsed time against now, or the run's own duration 
       ended({ kind: "failed", detail: "no key" }, startedAt + 34_000),
       9999,
     ),
-  ).toBe("failed · 34 s · no key");
+  ).toBe("Last run failed · 34 s");
   expect(
     runStatusLine(
       ended({ kind: "incomplete", detail: "no server" }, startedAt + 5000),
       9999,
     ),
-  ).toBe("incomplete · 5 s · no server");
+  ).toBe("Last run incomplete · 5 s");
 });
 
 test("elapsed time formats minutes and hours and never goes negative", () => {

@@ -293,9 +293,9 @@ async function driveTask(
                 (snapshot) => snapshot.arm === config.arm,
               );
               if (arm?.mode === "faulted" && arm.sampled_unix_nano === null) {
-                return `The lease was lost. Arm ${config.arm} has no feedback. Start a new run after it reconnects.`;
+                return `The lease was lost. Arm ${config.arm} had no feedback when the run ended.`;
               }
-              return "The lease was lost. If the arm disconnected, wait for feedback to return before starting a new run.";
+              return "The lease was lost, so the agent run ended.";
             }
             if (error instanceof RunCancelledError) {
               cancelled = true;

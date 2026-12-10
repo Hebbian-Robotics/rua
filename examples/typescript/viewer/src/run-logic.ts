@@ -152,12 +152,7 @@ function elapsedSeconds(run: Run, nowSeconds: number): number | null {
 export function runStatusLine(run: Run | null, nowSeconds: number): string {
   if (run === null) return "No run yet.";
   const elapsed = elapsedSeconds(run, nowSeconds);
-  const failure =
-    run.phase.state === "ended" &&
-    (run.phase.outcome.kind === "failed" ||
-      run.phase.outcome.kind === "incomplete")
-      ? run.phase.outcome
-      : null;
-  const detail = failure === null ? "" : ` · ${failure.detail}`;
-  return `${runState(run)}${elapsed === null ? "" : ` · ${formatElapsed(elapsed)}`}${detail}`;
+  const label =
+    run.phase.state === "ended" ? `Last run ${runState(run)}` : runState(run);
+  return `${label}${elapsed === null ? "" : ` · ${formatElapsed(elapsed)}`}`;
 }
