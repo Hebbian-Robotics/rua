@@ -1,8 +1,9 @@
 # Python examples
 
-Start a server with [a real arm connected](../../docs/getting-started.md)
-whenever available. Reserve [simulation](../../docs/simulation.md) for testing
-without hardware. The examples connect to the server at `HEBBIAN_RUA_SERVER_URL`
+For an assigned arm, follow the [RUA Cloud Quickstart](../../docs/cloud-quickstart.md)
+and use its [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent). For your own
+arm, [start a local server](../../docs/getting-started.md). Use
+[simulation](../../docs/simulation.md) for testing without hardware. The examples connect to the server at `HEBBIAN_RUA_SERVER_URL`
 or the local default.
 The example environment installs the published Python SDK pinned in
 `pyproject.toml`. Run a server of the same version. From the repository root:
@@ -57,9 +58,11 @@ Run `uv run agent_quickstart.py --help` for arm, camera, server, and model
 options. See [Write your own loop](../../docs/write-your-own-loop.md) and
 [Model output](../../docs/model-output.md) when adapting the example.
 
-For an authenticated RUA gateway, set `HEBBIAN_RUA_SERVER_URL` to its HTTPS
-URL and `HEBBIAN_RUA_BEARER_TOKEN` to the team key in the environment or
-`.env`. The agent quickstart passes the token to the SDK.
+For RUA Cloud, follow the [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent)
+to set `HEBBIAN_RUA_SERVER_URL` to your controller URL and export a fresh
+`HEBBIAN_RUA_BEARER_TOKEN` from `rua auth token`. The example passes the
+exported token to the SDK for the run. For another authenticated gateway,
+use its HTTPS URL and the credential supplied by its administrator.
 
 The agent continues each run using OpenAI Responses, Claude Message Threads,
 or Gemini Interactions. Each provider holds the conversation history. Subsequent

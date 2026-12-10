@@ -25,6 +25,10 @@ check the installed CLI's `--help` if your server uses an older release.
 
 ## Install and run the CLI
 
+If you have a cloud-assigned arm, follow the
+[RUA Cloud Quickstart](../docs/cloud-quickstart.md) to install the CLI, sign in,
+and find the controller URL. The commands below use a local server by default.
+
 On native Windows x64, download `rua-client-windows-amd64.zip` from the
 [GitHub release](https://github.com/Hebbian-Robotics/rua/releases) matching
 your RUA server version. In PowerShell, run:

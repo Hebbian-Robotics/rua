@@ -1,5 +1,9 @@
 # Get started with an SO-101
 
+If you already have an assigned arm, start with the
+[RUA Cloud Quickstart](cloud-quickstart.md). Follow the steps below to set up
+and run your own arm locally.
+
 Use the browser viewer to verify manual control and run your first agent.
 Use a published server and build the viewer from the same release tag.
 For development, follow [Install from source](install-from-source.md).

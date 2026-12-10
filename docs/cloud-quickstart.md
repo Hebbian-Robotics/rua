@@ -7,19 +7,19 @@ organizer.
 ## Connect with the CLI
 
 1. Install the [standalone RUA CLI](../README.md#install-the-rua-cli).
-2. Get the API URL, auth URL, and OAuth client ID from your organizer. If they
-   gave you a dashboard URL, you can also sign in there and download
-   **Viewer setup** under **My Arms**. The file lists these values as
-   `apiUrl`, `authUrl`, and `clientId`.
-3. Substitute those values and start sign-in:
+2. If you are new to RUA Cloud, open the dashboard from your organizer, accept
+   the Beta Terms when prompted, and verify your email. The CLI sign-in page
+   requires an existing account. Accept your workspace invite with the same
+   account if your organizer sent one.
+3. Get the API URL, auth URL, and OAuth client ID from your organizer or from
+   **Viewer setup** under **My Arms**. Substitute those values and start sign-in:
 
    ```sh
    export RUA_API_URL='API_URL'
    rua auth login --api-url "$RUA_API_URL" --auth-url 'AUTH_URL' --client-id 'CLIENT_ID'
    ```
 
-   Approve CLI access in the browser. If your organizer sent a workspace
-   invite, open it in the browser with the same account before listing arms.
+   Approve CLI access in the browser.
 4. Back in the terminal, find your arm and controller:
 
    ```sh
@@ -37,10 +37,32 @@ organizer.
 Your saved sign-in is sufficient for interactive use. Workspace administrators
 can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automation.
 
+## Run a terminal agent
+
+The Python and TypeScript examples take an explicit bearer token. Install
+[`jq`](https://jqlang.org/download/) to read the token from the CLI JSON output.
+Run `jq --version` before continuing. After CLI sign-in, use the same
+controller ID you used for the state check. Run these commands in the shell
+where you will start the agent:
+
+```sh
+export HEBBIAN_RUA_SERVER_URL="$RUA_API_URL/v1/controllers/CONTROLLER_ID"
+unset HEBBIAN_RUA_BEARER_TOKEN
+HEBBIAN_RUA_BEARER_TOKEN="$(rua auth token --api-url "$RUA_API_URL" | jq -er '.access_token')" &&
+  export HEBBIAN_RUA_BEARER_TOKEN
+```
+
+If token retrieval fails, check that `jq --version` works and that you are
+signed in before starting the example. The token
+expires at the `expires_at` timestamp returned by `rua auth token`. Request a
+fresh token before each run. The examples use the exported token for the
+duration of a run, so use a [control-scoped API key](../README.md#install-the-rua-cli)
+for unattended automation that needs longer-lived access.
+
 ## Open the viewer
 
-1. Under **My Arms**, download **Viewer setup** and **Viewer launcher** into the
-   same directory.
+1. Under **My Arms**, download **Viewer launcher**. It includes the dashboard's
+   public cloud settings.
 2. Install Node.js 24. Prepare a [RUA source checkout](install-from-source.md)
    and build the viewer from its root:
 
@@ -49,7 +71,7 @@ can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automatio
    pnpm build
    ```
 
-3. From the directory with the downloads, start the viewer:
+3. From the directory with the launcher, start the viewer:
 
    ```sh
    node ./rua-cloud-viewer.mts --rua-dir /path/to/RUA
@@ -60,7 +82,8 @@ can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automatio
    if you need to sign in again.
 
 If your organizer supplies a hosted viewer image, you can skip the source
-build. Run the image with the downloaded setup file from the current directory:
+build. Download **Viewer setup** under **My Arms**, then run the image from
+the directory containing that file:
 
 ```sh
 docker run --rm --init --publish 127.0.0.1:8764:8793 \
