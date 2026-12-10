@@ -179,8 +179,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $client client state --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $stateError = & $client client --server invalid state 2>&1
-          if ($LASTEXITCODE -ne 3 -or ($stateError | ConvertFrom-Json).error.kind -ne 'connection') {
+          $stateErrorPath = Join-Path $env:RUNNER_TEMP 'rua-client-state-error.json'
+          $stateProcess = Start-Process -FilePath $client -ArgumentList 'client', '--server', 'invalid', 'state' `
+            -RedirectStandardError $stateErrorPath -NoNewWindow -Wait -PassThru
+          $stateError = Get-Content -Raw -LiteralPath $stateErrorPath
+          if ($stateProcess.ExitCode -ne 3 -or ($stateError | ConvertFrom-Json).error.kind -ne 'connection') {
             throw "Windows client did not report the expected connection error: $stateError"
           }
           New-Item -ItemType Directory -Path dist -Force | Out-Null
