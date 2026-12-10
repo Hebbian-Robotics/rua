@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 
 use hebbian_contracts::{
@@ -8,6 +8,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const MAX_RETAINED_SUBMISSIONS: usize = 10_000;
+const MAX_EARLY_JOB_CANCELLATIONS: usize = 1024;
 
 type RequestOutcome<Reply, Failure> = Result<Reply, Failure>;
 
@@ -123,6 +124,7 @@ pub(crate) enum JobSubmissionError {
     Unavailable(&'static str),
     Cancelled,
     PreviouslySubmitted,
+    PreviouslyRejected(String),
     InvalidDemonstrationLabel,
     MissingPurpose,
     MissingCompilation,
@@ -156,6 +158,7 @@ pub(super) enum JobReservation {
 struct SubmissionHistory<T, Id = Uuid> {
     retained: HashMap<Id, T>,
     seen: HashSet<Id>,
+    early_job_cancellations: VecDeque<Id>,
 }
 
 impl<T, Id> Default for SubmissionHistory<T, Id> {
@@ -163,6 +166,7 @@ impl<T, Id> Default for SubmissionHistory<T, Id> {
         Self {
             retained: HashMap::new(),
             seen: HashSet::new(),
+            early_job_cancellations: VecDeque::new(),
         }
     }
 }
@@ -269,7 +273,6 @@ pub(super) enum TerminalMotion {
         reason: hebbian_contracts::RejectionReason,
         detail: String,
     },
-    CancelledBeforeAdmission,
     OutcomeUnknown(CommandOutcomeUnknown),
 }
 
@@ -283,7 +286,6 @@ impl TerminalMotion {
                 reason: *reason,
                 detail: detail.clone(),
             },
-            Self::CancelledBeforeAdmission => OperationStatus::CancelledBeforeAdmission,
             Self::OutcomeUnknown(failure) => OperationStatus::OutcomeUnknown {
                 detail: failure.to_string(),
             },
@@ -314,7 +316,6 @@ impl Operation {
 enum Submission {
     Operation(Box<Operation>),
     Job(Box<JobSubmission>),
-    JobCancelledBeforeArrival,
 }
 
 impl Submission {
@@ -322,7 +323,6 @@ impl Submission {
         match self {
             Self::Operation(operation) => matches!(operation.state, OperationState::Terminal),
             Self::Job(job) => job.outcome.borrow().is_some() && job.progress.strong_count() == 0,
-            Self::JobCancelledBeforeArrival => true,
         }
     }
 }
@@ -423,7 +423,6 @@ impl Operations {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(match entries.retained.get(&id)? {
-            Submission::JobCancelledBeforeArrival => OperationStatus::CancelledBeforeAdmission,
             Submission::Job(_) => return None,
             Submission::Operation(operation) => match &operation.state {
                 OperationState::Pending => OperationStatus::Pending,
@@ -442,9 +441,6 @@ impl Operations {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match entries.retained.get(&id)? {
-                Submission::JobCancelledBeforeArrival => {
-                    return Some(TerminalMotion::CancelledBeforeAdmission);
-                }
                 Submission::Operation(operation) => operation.completion.subscribe(),
                 Submission::Job(_) => return None,
             }
@@ -468,9 +464,9 @@ impl Operations {
                     Submission::Operation(operation) if operation.request == request => {
                         SubmissionReservation::Existing(operation.admission.subscribe())
                     }
-                    Submission::Operation(_)
-                    | Submission::Job(_)
-                    | Submission::JobCancelledBeforeArrival => SubmissionReservation::Conflict,
+                    Submission::Operation(_) | Submission::Job(_) => {
+                        SubmissionReservation::Conflict
+                    }
                 };
             }
             Err(ReservationUnavailable::Expired) => return SubmissionReservation::Expired,
@@ -505,13 +501,15 @@ impl Operations {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if entries.early_job_cancellations.contains(&id) {
+            return JobReservation::Cancelled;
+        }
         match entries.reserve_slot(id, Submission::is_evictable) {
             Ok(Some(existing)) => {
                 return match existing {
                     Submission::Job(job) if job.request == request => {
                         JobReservation::Existing(job.outcome.subscribe())
                     }
-                    Submission::JobCancelledBeforeArrival => JobReservation::Cancelled,
                     Submission::Operation(_) | Submission::Job(_) => JobReservation::Conflict,
                 };
             }
@@ -571,15 +569,14 @@ impl Operations {
                 job.cancellation.send_replace(true);
                 true
             }
-            Some(Submission::JobCancelledBeforeArrival) | None if entries.seen.contains(&id) => {
-                true
-            }
-            Some(_) => false,
+            Some(Submission::Operation(_)) => false,
             None => {
-                if !entries.make_room(Submission::is_evictable) {
-                    return false;
+                if !entries.seen.contains(&id) && !entries.early_job_cancellations.contains(&id) {
+                    if entries.early_job_cancellations.len() == MAX_EARLY_JOB_CANCELLATIONS {
+                        entries.early_job_cancellations.pop_front();
+                    }
+                    entries.early_job_cancellations.push_back(id);
                 }
-                entries.insert(id, Submission::JobCancelledBeforeArrival);
                 true
             }
         }

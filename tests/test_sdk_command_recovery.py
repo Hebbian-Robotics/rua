@@ -333,6 +333,55 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
 
 
 @pytest.mark.server
+def test_retry_explains_a_restart_before_job_acceptance(
+    server_binary: Path, tmp_path: Path
+) -> None:
+    recordings = tmp_path / "recordings"
+    job = Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=0.4)})])
+    request_id = uuid4()
+    purpose = "Verify interrupted submission recovery"
+
+    async def check() -> None:
+        with server_process(server_binary, recordings_directory=recordings) as original:
+            await asyncio.to_thread(wait_until_server_live, original.http_server())
+            with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+                journal.execute("""
+                    CREATE TRIGGER fail_acceptance_checkpoint BEFORE INSERT ON job_events
+                    WHEN NEW.kind IN ('run_state', 'rejected')
+                    BEGIN
+                        SELECT RAISE(ABORT, 'simulated interruption before acceptance');
+                    END
+                """)
+                journal.commit()
+            async with RuaClient(original.http_server()) as client:
+                assert (await client.arm(ARM).enable()).completed
+                with pytest.raises(HttpError) as unconfirmed:
+                    await client.start_job_execution(
+                        job, purpose=purpose, operation_id=request_id
+                    )
+                assert unconfirmed.value.status == 503
+            original.crash()
+
+        with server_process(
+            server_binary, recordings_directory=recordings
+        ) as replacement:
+            await asyncio.to_thread(wait_until_server_live, replacement.http_server())
+            async with RuaClient(replacement.http_server()) as client:
+                with pytest.raises(
+                    HttpError, match="restarted before the first job step"
+                ) as interrupted:
+                    await client.start_job_execution(
+                        job, purpose=purpose, operation_id=request_id
+                    )
+                assert interrupted.value.status == 409
+                trace = await client.inspect_execution_trace(str(request_id))
+                assert trace.run is None
+                assert trace.rejection is not None
+
+    asyncio.run(asyncio.wait_for(check(), timeout=30))
+
+
+@pytest.mark.server
 def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
     server_binary: Path, tmp_path: Path
 ) -> None:
@@ -477,6 +526,12 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
             async with RuaClient(url) as client:
                 await enable_arms(client)
                 before = await client.state()
+                await client.cancel_job_run(request_id)
+                unknown_id = str(uuid4())
+                await client.cancel_job_run(unknown_id)
+                with pytest.raises(HttpError) as unknown:
+                    await client.inspect_execution_trace(unknown_id)
+                assert unknown.value.status == 404
                 assert (
                     await asyncio.to_thread(submit, url, discard_response=False)
                     == request_id

@@ -136,25 +136,6 @@ impl JobHistory {
         server_instance_id: String,
         submission: JobSubmissionRecord,
     ) -> Result<bool> {
-        self.reserve_event(id, server_instance_id, Some(submission))
-            .await
-    }
-
-    pub(super) async fn reserve_cancellation(
-        &self,
-        id: OperationId,
-        server_instance_id: String,
-    ) -> Result<()> {
-        self.reserve_event(id, server_instance_id, None).await?;
-        Ok(())
-    }
-
-    async fn reserve_event(
-        &self,
-        id: OperationId,
-        server_instance_id: String,
-        submission: Option<JobSubmissionRecord>,
-    ) -> Result<bool> {
         if let HistoryStorage::Postgres(history) = &self.storage {
             let run_id = id.canonical_string();
             let attempt_id = uuid::Uuid::new_v4();
@@ -209,10 +190,7 @@ impl JobHistory {
                 insert_event(
                     &transaction,
                     &id.canonical_string(),
-                    submission.map_or_else(
-                        || JobEvent::Rejected("Job canceled before submission".into()),
-                        |submission| JobEvent::Submitted(Box::new(submission)),
-                    ),
+                    JobEvent::Submitted(Box::new(submission)),
                 )?;
             }
             transaction.commit()?;
@@ -803,7 +781,7 @@ mod tests {
             .persist_reservation(
                 &committed_id,
                 &instance,
-                Some(sample_submission()),
+                sample_submission(),
                 attempt_id,
                 ReservationState::Pending,
             )
@@ -812,7 +790,7 @@ mod tests {
             .persist_reservation(
                 &committed_id,
                 &instance,
-                Some(sample_submission()),
+                sample_submission(),
                 uuid::Uuid::new_v4(),
                 ReservationState::Unconfirmed,
             )
@@ -828,7 +806,7 @@ mod tests {
                 .persist_reservation(
                     &id,
                     &instance,
-                    Some(sample_submission()),
+                    sample_submission(),
                     attempt_id,
                     ReservationState::Unconfirmed,
                 )

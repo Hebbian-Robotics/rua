@@ -61,7 +61,7 @@ impl PostgresHistory {
         &self,
         id: &str,
         instance: &str,
-        submission: Option<JobSubmissionRecord>,
+        submission: JobSubmissionRecord,
         attempt_id: Uuid,
         state: ReservationState,
     ) -> Result<bool> {
@@ -80,7 +80,7 @@ impl PostgresHistory {
         .await?
         .rows_affected()
             == 1;
-        if inserted && let Some(submission) = submission {
+        if inserted {
             query(
                 "INSERT INTO rua_history.job_events (api_group, run_id, received_unix_nano, kind, payload)
                  VALUES ($1, $2, $3, 'submitted', $4 || jsonb_build_object('_reservationAttempt', $5::uuid))",
@@ -91,13 +91,6 @@ impl PostgresHistory {
             .bind(serde_json::to_value(submission)?)
             .bind(attempt_id)
             .execute(&mut *transaction)
-            .await?;
-        } else if inserted {
-            self.insert_event(
-                &mut transaction,
-                id,
-                JobEvent::Rejected("Job canceled before submission".into()),
-            )
             .await?;
         }
         if state == ReservationState::Unconfirmed {

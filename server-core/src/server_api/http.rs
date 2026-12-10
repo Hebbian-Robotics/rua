@@ -555,12 +555,6 @@ async fn wait_operation(
         let records = match outcome {
             TerminalMotion::Finished(records) => records,
             TerminalMotion::Refused { detail, .. } => return Err((StatusCode::CONFLICT, detail)),
-            TerminalMotion::CancelledBeforeAdmission => {
-                return Err((
-                    StatusCode::CONFLICT,
-                    "Operation was cancelled before admission".to_owned(),
-                ));
-            }
             TerminalMotion::OutcomeUnknown(detail) => {
                 return Err((StatusCode::INTERNAL_SERVER_ERROR, detail.to_string()));
             }
@@ -623,38 +617,14 @@ async fn cancel_job_run(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    cancel_job_run_by_id(
-        &server_state,
-        super::parse_operation_id(&id)?.canonical_string(),
-    )
-    .await
-}
-
-async fn cancel_job_run_by_id(
-    server_state: &ServerHttpState,
-    id: String,
-) -> Result<StatusCode, (StatusCode, String)> {
+    let operation = super::parse_operation_id(&id)?;
     if server_state
         .admission
-        .cancel_job_run(id.clone())
+        .cancel_job_run(operation)
         .await
         .map_err(admission_unavailable)?
     {
-        if let Some(history) = server_state.job_history.get()
-            && let Some(operation) = OperationId::parse(&id)
-        {
-            history
-                .reserve_cancellation(operation, server_state.instance_id.clone())
-                .await
-                .map_err(|error| {
-                    tracing::error!(%error, "Cannot persist job cancellation");
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Job cancellation could not be persisted".to_owned(),
-                    )
-                })?;
-        }
-        Ok(axum::http::StatusCode::NO_CONTENT)
+        Ok(StatusCode::NO_CONTENT)
     } else {
         Err((
             axum::http::StatusCode::NOT_FOUND,

@@ -87,11 +87,9 @@ impl AdmissionOwner {
         Ok(async move { operations.wait_for_completion(id).await })
     }
 
-    pub async fn cancel_job_run(&self, id: String) -> Result<bool, AdmissionClosed> {
-        self.decide(move |state| {
-            OperationId::parse(&id).is_some_and(|id| state.operations.cancel_job(id))
-        })
-        .await
+    pub(super) async fn cancel_job_run(&self, id: OperationId) -> Result<bool, AdmissionClosed> {
+        self.decide(move |state| state.operations.cancel_job(id))
+            .await
     }
 
     // CONSTRAINT: A decision may enqueue controller work, but must return

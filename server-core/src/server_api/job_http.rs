@@ -33,6 +33,7 @@ impl From<JobSubmissionError> for HttpFailure {
                 StatusCode::CONFLICT,
                 "Operation was cancelled before admission".into(),
             ),
+            JobSubmissionError::PreviouslyRejected(detail) => (StatusCode::CONFLICT, detail),
             JobSubmissionError::PreviouslySubmitted => (
                 StatusCode::CONFLICT,
                 "This job ID was already submitted and will not execute again".into(),
@@ -195,7 +196,7 @@ async fn submit_job(
                     },
                 ),
                 JobReservation::Cancelled => {
-                    return Err(JobSubmissionError::Cancelled.into());
+                    return Ok(Err(JobSubmissionError::Cancelled.into()));
                 }
                 JobReservation::Conflict => {
                     return Err((
@@ -203,7 +204,9 @@ async fn submit_job(
                         "Request identifier already belongs to different work".into(),
                     ));
                 }
-                JobReservation::Expired => return Ok(None),
+                JobReservation::Expired => {
+                    return Ok(Err((StatusCode::GONE, "Submission outcome expired".into())));
+                }
                 JobReservation::Full => {
                     return Err((
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -211,19 +214,22 @@ async fn submit_job(
                     ));
                 }
             };
-            Ok(Some(response))
+            Ok(Ok(response))
         })
         .await
         .map_err(|_| JobSubmissionError::Unavailable("Server admission is unavailable"))??;
-    let Some(response) = response else {
-        if let Some(history) = replay_server.job_history.get()
-            && let Some(id) = saved_submission(history, &replay_server, id, &replay_request)
-                .await
-                .map_err(HttpFailure::from)?
-        {
-            return Ok(Json(id));
+    let response = match response {
+        Ok(response) => response,
+        Err(unsaved_failure) => {
+            if let Some(history) = replay_server.job_history.get()
+                && let Some(id) = saved_submission(history, &replay_server, id, &replay_request)
+                    .await
+                    .map_err(HttpFailure::from)?
+            {
+                return Ok(Json(id));
+            }
+            return Err(unsaved_failure);
         }
-        return Err((StatusCode::GONE, "Submission outcome expired".into()));
     };
     wait_for_outcome(response)
         .await
@@ -326,7 +332,10 @@ async fn saved_submission(
     if trace.run.is_some() {
         return Ok(Some(run_id));
     }
-    Err(JobSubmissionError::PreviouslySubmitted)
+    Err(trace.rejection.map_or(
+        JobSubmissionError::PreviouslySubmitted,
+        JobSubmissionError::PreviouslyRejected,
+    ))
 }
 
 fn history_unavailable(error: &anyhow::Error) -> JobSubmissionError {

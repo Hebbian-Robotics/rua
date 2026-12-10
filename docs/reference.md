@@ -142,7 +142,8 @@ that loss. The SDKs wait for that event sequence to reach their state cache
 while connected. A server advertises this capability via `GET /instance`.
 The SDK rejects a completion-waiting command before submission if the server
 needs an upgrade. Admission-only submissions still return as soon as admitted.
-Cancel by job ID. The same ID can fence a submission before it arrives.
+Cancel by job ID. The server temporarily retains early cancellation requests
+in memory to handle a cancellation that arrives before submission.
 
 See [durable job runs](#durable-job-runs) for job completion and
 cancellation.
@@ -215,7 +216,10 @@ On a server with job history, the acceptance record is durable before the
 server acknowledges it. Retry with the original request payload and request
 ID to recover the accepted job ID. Reusing the ID with a different payload
 returns HTTP 409. Older records without a request fingerprint remain readable
-by ID and reject resubmission.
+by ID and reject resubmission. If the server restarts before committing
+acceptance, an identical retry reports the recorded interruption with HTTP
+409. Inspect the trace for that ID to confirm that dispatch never began
+before submitting again with a fresh ID.
 
 Every job starts in `preparing`. The server commits a `running` checkpoint
 before handing the step to the controller. After restart, `dispatch_not_started`
