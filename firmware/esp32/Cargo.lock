@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-contracts"
-version = "0.1.12"
+version = "0.1.14"
 dependencies = [
  "backon",
  "schemars",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-core"
-version = "0.1.12"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "hdrhistogram",
@@ -1082,7 +1082,7 @@ dependencies = [
 [[package]]
 name = "hebbian-so101"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/so101?rev=a7d5631bb497a90c4d41b7d712f2ae865f53670c#a7d5631bb497a90c4d41b7d712f2ae865f53670c"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=273e0bb287bbbefac5ad7335b68680dfef2f7153#273e0bb287bbbefac5ad7335b68680dfef2f7153"
 dependencies = [
  "anyhow",
  "hdrhistogram",
