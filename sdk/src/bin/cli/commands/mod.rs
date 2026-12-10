@@ -20,9 +20,7 @@ macro_rules! job_request_example {
     };
 }
 
-const ABOUT: &str = "Drive a Hebbian robot-use server from bash.
-
-Commands print one JSON value on stdout and exit. The phone-invite command prints its URL
+const ABOUT: &str = "Commands print one JSON value on stdout and exit. The phone-invite command prints its URL
 as plain text unless you pass --raw.
 
 Motion flags name their units. Use millimetres for world positions (+X forward, +Y left,
@@ -48,7 +46,7 @@ Exit codes: 0 completed, 1 refused or not completed (stopped, faulted, limited..
 Failures print {\"error\": {\"kind\", \"detail\", ...}} as JSON on stderr.";
 
 #[derive(Debug, Parser)]
-#[command(name = "hebbian-rua", version, about = ABOUT)]
+#[command(name = "hebbian-rua", version, about = "Connect to a running RUA server", long_about = ABOUT)]
 pub struct Cli {
     /// The RUA server URL.
     #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]

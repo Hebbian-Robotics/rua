@@ -1,9 +1,12 @@
 # Windows with WSL2
 
+For client commands from PowerShell, use the
+[native Windows x64 client](../cli/README.md#install-and-run-the-cli).
+
 RUA's prebuilt package targets Linux x86-64 with glibc 2.39 or newer. On an
 x86-64 Windows PC, use Ubuntu 24.04 under WSL2 and run the normal
 [installation and agent commands](getting-started.md) inside Ubuntu. Native
-Windows and WSL hardware operation are not validated for RUA yet.
+Windows server operation and USB hardware operation under WSL are not validated.
 
 For a USB arm, follow [Microsoft's WSL USB guide](https://learn.microsoft.com/en-us/windows/wsl/connect-usb).
 Installing usbipd and sharing a device require administrator access on Windows;
