@@ -51,8 +51,7 @@ function FullViewer() {
           roomMetadata={cameras.roomMetadata}
         />
       }
-      beforeAgentStart={recording.startWithControl}
-      onManualControlStarted={recording.startWithControl}
+      beforeAgentStart={recording.startForAgent}
       renderAdditionalControls={(run) => (
         <RecordingControls recording={recording} run={run} />
       )}

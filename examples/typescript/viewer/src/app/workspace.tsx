@@ -131,7 +131,6 @@ type WorkspaceAppProps = {
   statusIndicator?: ReactNode;
   renderAdditionalControls?: (run: Run | null) => ReactNode;
   beforeAgentStart?: () => Promise<void>;
-  onManualControlStarted?: () => Promise<void>;
 };
 
 export function WorkspaceApp({
@@ -141,7 +140,6 @@ export function WorkspaceApp({
   statusIndicator,
   renderAdditionalControls,
   beforeAgentStart,
-  onManualControlStarted,
 }: WorkspaceAppProps) {
   const [route, setRoute] = useState(() => location.hash);
   const navigatedWithinViewer = useRef(false);
@@ -391,7 +389,6 @@ export function WorkspaceApp({
               ))
           }
           manualSelected={controlMode === "manual"}
-          onManualControlStarted={onManualControlStarted}
           onControlTaken={() => rememberControlMode("manual")}
           onStopFollowing={stopFollowing}
           onPowerTransition={setChangingArmPower}

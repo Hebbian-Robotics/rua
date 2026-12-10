@@ -83,8 +83,9 @@ Concurrent callers receive the same recording name. If a recording is stopping,
 wait for it to finish before retrying.
 
 Finish a recording with `await lease.stop_recording()` while holding the lease.
-In the optional viewer, use **Record**, **Record when control starts** or
-**Stop recording**.
+In the viewer, use **Record** and **Stop recording** for manual sessions. To
+start recording automatically when you run a task, turn on **Auto-record agent
+tasks** in Settings.
 
 Recording continues across lease handover. The TypeScript reference agent can
 stop recording on normal completion. Cancelling its run leaves recording

@@ -71,7 +71,7 @@ export function useControlRecording(recordWithControl: boolean) {
     return request;
   }
 
-  async function startWithControl(): Promise<void> {
+  async function startForAgent(): Promise<void> {
     if (enabled && recordWithControl) await changeRecording("start");
   }
 
@@ -93,7 +93,7 @@ export function useControlRecording(recordWithControl: boolean) {
       status.data?.state === "finished" &&
       status.data.warning === "controller_interrupted",
     changeRecording,
-    startWithControl,
+    startForAgent,
   };
 }
 
