@@ -48,8 +48,7 @@ retrieves the retained artifact. Call
 `client.run_compiled_job(id, revisions, required_cameras, purpose)` to run it and
 wait for the outcome. `start_compiled_job_execution` returns a
 `JobRunHandle` with a durable job ID and a `wait` method. Python and
-TypeScript also expose this handle. Pass an explicit `JobContinuation` to
-continue a finished execution. `RuaClient::import_compiled_job`
+TypeScript also expose this handle. Pass a prior job run ID to link new work to a finished execution. `RuaClient::import_compiled_job`
 recompiles a serialized inspection artifact against current configuration.
 See [compilation and artifact semantics](../docs/control-model.md#compile-before-running).
 

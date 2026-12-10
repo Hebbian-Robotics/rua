@@ -8,7 +8,6 @@ from hebbian_rua.client.contract.server_api import (
     CommandRefused,
     Job,
     JobCompiled,
-    JobContinuation,
     JobJointsGoal,
     JobMove,
     JobStep,
@@ -116,15 +115,11 @@ def test_job_results_remain_available_after_a_new_job(
                 explicit = await explicit_execution.wait()
                 assert explicit.compilation_id == imported.artifact.compilation_id
                 assert explicit.phase.state == "completed"
-                revised = await client.compile_job(
-                    request.model_copy(update={"steps": request.steps * 2})
-                )
+                revised = await client.compile_job(request)
                 assert isinstance(revised, JobCompiled)
                 continued_execution = await client.start_compiled_job_execution(
                     revised.artifact.compilation_id,
-                    continuation=JobContinuation(
-                        prior_job_run_id=explicit_execution.id, next_step=1
-                    ),
+                    prior_job_run_id=explicit_execution.id,
                     purpose="Verify job execution",
                 )
                 continued = await continued_execution.wait()

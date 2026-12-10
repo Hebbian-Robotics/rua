@@ -301,7 +301,7 @@ impl RuaClient {
         })
     }
 
-    /// Replace a retained execution's unattempted steps and return a durable job handle.
+    /// Start new work linked to a retained terminal execution.
     ///
     /// # Errors
     /// The prior execution is still running or unavailable, the replacement is invalid,
@@ -354,22 +354,22 @@ impl RuaClient {
         .await
     }
 
-    /// Continue from an explicitly selected unattempted suffix of a finished execution.
+    /// Run a new compilation linked to a finished execution.
     ///
     /// # Errors
-    /// The prefix changed, an attempted step would repeat, or normal submission checks fail.
+    /// The parent is unavailable or active, or normal submission checks fail.
     pub async fn continue_compiled_job(
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
-        continuation: hebbian_contracts::JobContinuation,
+        prior_job_run_id: String,
         required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<String> {
         self.submit_compiled_job(
             compilation_id,
             expected_revisions,
-            Some(continuation),
+            Some(prior_job_run_id),
             required_cameras,
             purpose,
         )
@@ -383,7 +383,7 @@ impl RuaClient {
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
-        continuation: Option<hebbian_contracts::JobContinuation>,
+        prior_job_run_id: Option<String>,
         required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<String> {
@@ -391,7 +391,7 @@ impl RuaClient {
             .start_compiled_job_execution(
                 compilation_id,
                 expected_revisions,
-                continuation,
+                prior_job_run_id,
                 required_cameras,
                 purpose,
             )
@@ -406,14 +406,14 @@ impl RuaClient {
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
-        continuation: Option<hebbian_contracts::JobContinuation>,
+        prior_job_run_id: Option<String>,
         required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<JobRunHandle> {
         self.start_compiled_job_execution_with_options(
             compilation_id,
             expected_revisions,
-            continuation,
+            prior_job_run_id,
             purpose,
             RetainedJobSubmissionOptions {
                 required_cameras,
@@ -431,7 +431,7 @@ impl RuaClient {
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
-        continuation: Option<hebbian_contracts::JobContinuation>,
+        prior_job_run_id: Option<String>,
         purpose: String,
         options: RetainedJobSubmissionOptions,
     ) -> Result<JobRunHandle> {
@@ -444,7 +444,7 @@ impl RuaClient {
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
             compilation_id: compilation_id.to_owned(),
-            continuation,
+            prior_job_run_id,
             expected_revisions,
         };
         let job_run_id =

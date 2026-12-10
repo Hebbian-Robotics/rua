@@ -66,7 +66,8 @@ pub enum RecordedJobRequest {
     Compiled {
         compilation_id: String,
         expected_revisions: std::collections::BTreeMap<String, u64>,
-        continuation: Option<crate::JobContinuation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prior_job_run_id: Option<String>,
     },
     Continuation {
         prior_job_run_id: String,

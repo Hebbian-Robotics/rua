@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::job::{Job, JobContinuation};
+use crate::job::Job;
 use crate::{
     ArmRecord, GripperOpening, JointSpeed, PoseOrientation, PoseProjection, RejectionReason,
     Waypoint,
@@ -151,7 +151,7 @@ pub struct StartJobRequest {
     pub required_cameras: Vec<crate::SnapshotName>,
 }
 
-/// Continue a retained terminal execution with replacement steps for its unattempted suffix.
+/// Submit new work linked to a retained terminal execution.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContinueJobRequest {
@@ -161,7 +161,7 @@ pub struct ContinueJobRequest {
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
     pub prior_job_run_id: String,
-    /// Replacement steps. The server supplies the attempted prefix.
+    /// The complete source for the new run.
     pub remaining: Job,
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
@@ -224,7 +224,7 @@ pub struct RunCompiledJobRequest {
     pub request_id: String,
     pub compilation_id: String,
     #[serde(default)]
-    pub continuation: Option<JobContinuation>,
+    pub prior_job_run_id: Option<String>,
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
     /// Cameras the server must verify before and during this run.

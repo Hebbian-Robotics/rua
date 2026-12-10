@@ -41,6 +41,6 @@ WHERE ($2 IS NULL OR EXISTS (
             AND ( matching_model.payload #>> '{event,model}' ) = $4
       ))
   AND (NOT $5 OR rejection IS NOT NULL OR (phase::jsonb ->> 'state') = 'stopped'
-       OR (server_instance_id <> $8 AND (phase IS NULL OR (phase::jsonb ->> 'state') = 'running')))
+       OR (server_instance_id <> $8 AND (phase IS NULL OR (phase::jsonb ->> 'state') IN ('preparing', 'dispatch_intent', 'running', 'canceling'))))
 ORDER BY submitted_unix_nano DESC, run_id DESC
 LIMIT $7

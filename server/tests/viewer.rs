@@ -260,6 +260,12 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     )
     .unwrap();
     let mounted = mounted.unwrap();
+    let recording = mounted.recording.clone();
+    server
+        .attach_job_history(&scratch.join("history.sqlite3"), move || {
+            recording.active_recording()
+        })
+        .unwrap();
     let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
     mounted.attach_arms(&arms);
     server.attach_arms(arms);

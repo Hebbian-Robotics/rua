@@ -395,49 +395,39 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
         explicit.steps[1][0].record.destination_joints(),
         Some([-0.2, -0.5, 0.5, 0.0, 0.0].as_slice())
     );
-    let mut revised_source = source;
-    revised_source
-        .steps
-        .push(joint_sequence_step(vec![0.1, -0.5, 0.5, 0.0, 0.0], None));
-    let CompilationOutcome::Compiled { artifact: revised } =
-        client.compile_job(&revised_source).await?
+    let new_step = joint_sequence_step(vec![0.1, -0.5, 0.5, 0.0, 0.0], None);
+    let CompilationOutcome::Compiled { artifact: revised } = client
+        .compile_job(&Job {
+            steps: vec![new_step.clone()],
+        })
+        .await?
     else {
-        return Err("appended program failed compilation".into());
-    };
-    let continuation = hebbian_rua::contracts::JobContinuation {
-        prior_job_run_id: explicit.id.clone(),
-        next_step: 2,
+        return Err("new program failed compilation".into());
     };
     let continuation_id = client
         .continue_compiled_job(
             &revised.compilation_id,
             BTreeMap::new(),
-            continuation.clone(),
+            explicit.id.clone(),
             Vec::new(),
             "Verify robot execution".into(),
         )
         .await?;
     let continued = within(client.wait_for_job_run(&continuation_id)).await??;
     assert_eq!(continued.phase, JobRunPhase::Completed);
-    assert_eq!(continued.continuation, Some(continuation));
+    assert_eq!(
+        continued.continuation,
+        Some(hebbian_contracts::JobContinuation {
+            prior_job_run_id: explicit.id.clone(),
+            parent_attempted_steps: 2,
+        })
+    );
+    assert_eq!(continued.requested_steps, vec![new_step]);
     assert_eq!(continued.steps.len(), 1);
     assert_eq!(
         continued.steps[0][0].record.destination_joints(),
         Some([0.1, -0.5, 0.5, 0.0, 0.0].as_slice())
     );
-    let repeated = client
-        .continue_compiled_job(
-            &revised.compilation_id,
-            BTreeMap::new(),
-            hebbian_rua::contracts::JobContinuation {
-                prior_job_run_id: explicit.id.clone(),
-                next_step: 1,
-            },
-            Vec::new(),
-            "Verify robot execution".into(),
-        )
-        .await;
-    assert!(matches!(repeated, Err(Error::Http { status: 409, .. })));
     assert_ne!(disabled.id, explicit.id);
     drop(client);
     Ok(())
@@ -497,7 +487,7 @@ async fn source_job_acknowledgment_is_independent_of_controller_admission() -> T
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix() -> TestResult {
+async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult {
     let prefix_arm = "prefix_arm";
     let server = TestServer::start_with_arms(&[prefix_arm, ARM], None).await?;
     let client = server.connect().await?;
@@ -539,7 +529,7 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
     assert!(matches!(
         rejected.phase,
         JobRunPhase::Stopped {
-            failure: ExecutionFailure::Preparation { step: 1, .. }
+            failure: ExecutionFailure::Preparation { step: 0, .. }
         }
     ));
 
@@ -567,12 +557,12 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
     let completed = within(execution.wait()).await??;
     assert_eq!(completed.phase, JobRunPhase::Completed);
     assert_eq!(completed.arms, vec![ARM]);
-    assert_eq!(completed.requested_steps, vec![first, replacement]);
+    assert_eq!(completed.requested_steps, vec![replacement]);
     assert_eq!(
         completed.continuation,
         Some(hebbian_contracts::JobContinuation {
             prior_job_run_id: rejected.id,
-            next_step: 1,
+            parent_attempted_steps: 0,
         })
     );
     assert_eq!(completed.steps.len(), 1);
@@ -653,7 +643,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         required_cameras: Vec::new(),
         purpose: "Verify robot execution".into(),
         trace_context: None,
-        continuation: None,
+        prior_job_run_id: None,
         request_id: uuid::Uuid::new_v4().to_string(),
         compilation_id: artifact.compilation_id,
         expected_revisions: BTreeMap::new(),

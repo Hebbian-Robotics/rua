@@ -73,10 +73,10 @@ Keep the following invariants when changing the runtime or an SDK:
   Only a fresh request ID can start new physical work.
 - Every submission acknowledges durable acceptance. Observe job status for
   controller progress and wait for the terminal result separately.
-- The runtime persists `preparing` before acknowledging acceptance and
-  `running` immediately before controller handoff. A recovered `preparing`
-  step remains eligible for continuation. A recovered `running` step counts
-  as attempted even if the controller reply was lost.
+- The runtime persists `preparing` before acknowledging acceptance,
+  `dispatch_intent` before controller handoff, and `running` once it records
+  controller receipts. A recovered `preparing` step never crossed the dispatch
+  boundary. A recovered `dispatch_intent` or `running` step may have acted.
 - A busy arm causes admission to fail. A multi-arm step acquires authority and
   admits its participating arms together.
 - `canceling` means the server has accepted a cancellation request.
@@ -84,8 +84,9 @@ Keep the following invariants when changing the runtime or an SDK:
   reservations until the stop settles or the old execution is fenced.
 - An active checkpoint from a previous server instance can contain incomplete
   controller evidence. Preserve its per-arm receipts and report uncertainty.
-  A continuation creates a linked run and can only address unattempted steps.
-  Continuing an uncertain run requires current revisions for all remaining arms.
+  A continuation compiles a new program and records its parent’s attempted
+  boundary. Continuing an uncertain run requires current revisions for every
+  arm in the new program.
 
 With the server binary and SDK built, run the two-arm restart test:
 

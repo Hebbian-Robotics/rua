@@ -110,7 +110,7 @@ impl JobSubmissionRequest {
             Self::Compiled(request) => RecordedJobRequest::Compiled {
                 compilation_id: request.compilation_id.clone(),
                 expected_revisions: request.expected_revisions.clone(),
-                continuation: request.continuation.clone(),
+                prior_job_run_id: request.prior_job_run_id.clone(),
             },
             Self::Continue(request) => RecordedJobRequest::Continuation {
                 prior_job_run_id: request.prior_job_run_id.clone(),

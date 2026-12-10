@@ -64,7 +64,7 @@ class NativeRuaClient:
         self,
         identifier: str,
         revisions: dict[str, int],
-        continuation: object,
+        prior_job_run_id: str | None,
         purpose: str,
         options: object,
     ) -> str: ...

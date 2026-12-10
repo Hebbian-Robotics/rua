@@ -224,7 +224,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Continue a retained execution with replacement steps for its unattempted suffix.
+    /// Start new work linked to a retained terminal execution.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].

@@ -19,6 +19,10 @@ hebbian-rua-controller-cloud = { path = "../controller-cloud", features = ["serv
 base64 = "0.22"
 tracing.workspace = true
 tracing-subscriber.workspace = true
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "trace", "reqwest-blocking-client", "reqwest-rustls"] }
+tracing-opentelemetry = { version = "0.34", default-features = false }
 anyhow = "1.0.105"
 axum = "0.8.9"
 clap = { version = "4.6.9", features = ["derive", "env"] }

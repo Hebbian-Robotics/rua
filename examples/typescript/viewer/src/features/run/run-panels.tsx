@@ -67,8 +67,12 @@ function LiveJobRun() {
                   }`;
                 })
                 .join(", ")
-            : jobRun.phase.state === "running" && jobRun.phase.step === index
-              ? "running"
+            : (jobRun.phase.state === "dispatch_intent" ||
+                  jobRun.phase.state === "running") &&
+                jobRun.phase.step === index
+              ? jobRun.phase.state === "dispatch_intent"
+                ? "dispatching"
+                : "running"
               : jobRun.phase.state === "stopped" ||
                   jobRun.phase.state === "canceled"
                 ? "not executed"

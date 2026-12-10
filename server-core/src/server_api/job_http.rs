@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tracing::Instrument as _;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hebbian_contracts::{
-    CompilationOutcome, CompiledJob, ContinueJobRequest, Job, JobContinuation,
-    RunCompiledJobRequest, SnapshotName, StartJobRequest,
+    CompilationOutcome, CompiledJob, ContinueJobRequest, Job, RunCompiledJobRequest, SnapshotName,
+    StartJobRequest,
 };
 
 use super::compiled_jobs::{
@@ -182,6 +183,7 @@ async fn submit_job(
                     outcome,
                     JobSubmissionError::Internal("Job worker failed; outcome is unknown".into()),
                     |completion| {
+                        let span = tracing::info_span!(target: "rua::jobs", "job.submit", run_id = %id.canonical_string());
                         tokio::spawn(async move {
                             completion.publish(
                                 execute_recorded_submission(
@@ -192,7 +194,7 @@ async fn submit_job(
                                 )
                                 .await,
                             );
-                        });
+                        }.instrument(span));
                     },
                 ),
                 JobReservation::Cancelled => {
@@ -248,7 +250,14 @@ async fn execute_recorded_submission(
     if purpose.is_empty() {
         return Err(JobSubmissionError::MissingPurpose);
     }
-    let history = server_state.job_history.get().cloned();
+    let history =
+        server_state
+            .job_history
+            .get()
+            .cloned()
+            .ok_or(JobSubmissionError::Unavailable(
+                "Durable job history is required to execute jobs",
+            ))?;
     let operator = match &request {
         JobSubmissionRequest::Source(source) => source.operator.clone(),
         JobSubmissionRequest::Continue(_) | JobSubmissionRequest::Compiled(_) => None,
@@ -266,33 +275,31 @@ async fn execute_recorded_submission(
     {
         return Err(JobSubmissionError::InvalidDemonstrationLabel);
     }
-    if let Some(history) = &history {
-        let request_fingerprint = request
-            .fingerprint()
-            .map_err(|error| JobSubmissionError::Internal(error.to_string()))?;
-        if !history
-            .reserve(
-                id,
-                server_state.instance_id.clone(),
-                hebbian_contracts::JobSubmissionRecord {
-                    request_fingerprint: Some(request_fingerprint),
-                    request: request.saved_request(),
-                    purpose: Some(purpose.to_owned()),
-                    operator,
-                    demonstration_label,
-                    trace_context: request.trace_context(),
-                },
-            )
-            .await
-            .map_err(|error| history_unavailable(&error))?
-        {
-            return saved_submission(history, &server_state, id, &request)
-                .await?
-                .ok_or(JobSubmissionError::PreviouslySubmitted);
-        }
+    let request_fingerprint = request
+        .fingerprint()
+        .map_err(|error| JobSubmissionError::Internal(error.to_string()))?;
+    if !history
+        .reserve(
+            id,
+            server_state.instance_id.clone(),
+            hebbian_contracts::JobSubmissionRecord {
+                request_fingerprint: Some(request_fingerprint),
+                request: request.saved_request(),
+                purpose: Some(purpose.to_owned()),
+                operator,
+                demonstration_label,
+                trace_context: request.trace_context(),
+            },
+        )
+        .await
+        .map_err(|error| history_unavailable(&error))?
+    {
+        return saved_submission(&history, &server_state, id, &request)
+            .await?
+            .ok_or(JobSubmissionError::PreviouslySubmitted);
     }
-    let result = execute_submission(server_state, id, request, cancellation).await;
-    if let (Some(history), Err(error)) = (history, &result) {
+    let result = execute_submission(server_state, id, request, cancellation, history.clone()).await;
+    if let Err(error) = &result {
         let (_, detail) = HttpFailure::from(error.clone());
         if let Err(error) = history
             .append(id.canonical_string(), JobEvent::Rejected(detail))
@@ -348,6 +355,7 @@ async fn execute_submission(
     operation_id: OperationId,
     request: JobSubmissionRequest,
     cancellation: tokio::sync::watch::Sender<bool>,
+    history: super::job_history::JobHistory,
 ) -> Result<String, JobSubmissionError> {
     server_state.jobs.check_accepting_jobs()?;
     let links = server_links(&server_state)?.clone();
@@ -363,20 +371,15 @@ async fn execute_submission(
         server_state.camera_inventory.get().cloned(),
     )
     .await;
-    let history = server_state.job_history.get().cloned();
-    if let Some(history) = &history {
-        history
-            .append(
-                operation_id.canonical_string(),
-                JobEvent::Compiled(Box::new(prepared.artifact.compilation.clone())),
-            )
-            .await
-            .map_err(|error| history_unavailable(&error))?;
-    }
-    let prior_run = match &prepared.continuation {
-        Some(continuation) => {
-            Some(find_prior_job(&server_state, continuation.prior_job_run_id.clone()).await?)
-        }
+    history
+        .append(
+            operation_id.canonical_string(),
+            JobEvent::Compiled(Box::new(prepared.artifact.compilation.clone())),
+        )
+        .await
+        .map_err(|error| history_unavailable(&error))?;
+    let prior_run = match prepared.prior_job_run_id {
+        Some(prior_job_run_id) => Some(find_prior_job(&server_state, prior_job_run_id).await?),
         None => None,
     };
     Arc::clone(&server_state.jobs)
@@ -389,7 +392,6 @@ async fn execute_submission(
                 cancellation,
                 artifact: prepared.artifact,
                 expected_revisions: prepared.expected_revisions,
-                continuation: prepared.continuation,
                 prior_run,
                 history,
                 trace_context,
@@ -428,7 +430,7 @@ async fn find_prior_job(
 struct PreparedJob {
     artifact: Arc<RetainedJobArtifact>,
     expected_revisions: BTreeMap<String, u64>,
-    continuation: Option<JobContinuation>,
+    prior_job_run_id: Option<String>,
     capture_cameras: Vec<SnapshotName>,
 }
 
@@ -436,32 +438,26 @@ async fn prepare_submission(
     server_state: Arc<ServerHttpState>,
     request: JobSubmissionRequest,
 ) -> Result<PreparedJob, JobSubmissionError> {
-    let (source, expected_revisions, capture_cameras, continuation) = match request {
+    let (source, expected_revisions, capture_cameras, prior_job_run_id) = match request {
         JobSubmissionRequest::Source(request) => (
             request.job,
             request.expected_revisions,
             request.capture_cameras,
             None,
         ),
-        JobSubmissionRequest::Continue(request) => {
-            let prior = find_prior_job(&server_state, request.prior_job_run_id).await?;
-            let (source, continuation) =
-                super::runtime::revise_remaining_steps(prior, request.remaining)
-                    .map_err(JobSubmissionError::ExecutionRefused)?;
-            (
-                source,
-                request.expected_revisions,
-                request.capture_cameras,
-                Some(continuation),
-            )
-        }
+        JobSubmissionRequest::Continue(request) => (
+            request.remaining,
+            request.expected_revisions,
+            request.capture_cameras,
+            Some(request.prior_job_run_id),
+        ),
         JobSubmissionRequest::Compiled(request) => {
             return tokio::task::spawn_blocking(move || {
                 let artifact = server_state.lookup_compilation(&request.compilation_id)?;
                 Ok(PreparedJob {
                     artifact,
                     expected_revisions: request.expected_revisions,
-                    continuation: request.continuation,
+                    prior_job_run_id: request.prior_job_run_id,
                     capture_cameras: Vec::new(),
                 })
             })
@@ -477,7 +473,7 @@ async fn prepare_submission(
             JobCompilation::Ready(artifact) => Ok(PreparedJob {
                 artifact,
                 expected_revisions,
-                continuation,
+                prior_job_run_id,
                 capture_cameras,
             }),
             JobCompilation::Rejected(diagnostic) => {

@@ -54,8 +54,11 @@ flowchart TB
    admission task so it remains available for cancellation and state changes.
 4. Clients use the job run ID to track or cancel an execution. The
    [job history store](../server-core/src/server_api/job_history.rs) persists
-   execution progress and outcomes. A continuation creates a new run linked
-   to the prior run and carries its own outcomes. See the
+   execution progress and outcomes. Before controller handoff, the runtime
+   persists a dispatch intent identified by the run and step. Controller
+   receipts and terminal outcomes are recorded in subsequent checkpoints.
+   A restart after intent leaves the step possibly attempted. A continuation
+   starts a new program at step zero and records its parent’s attempted boundary. See the
    [control model](control-model.md#jobs) for job semantics,
    [artifact inspection](control-model.md#compile-before-running), and
    [continuation](control-model.md#continue-a-finished-execution).
