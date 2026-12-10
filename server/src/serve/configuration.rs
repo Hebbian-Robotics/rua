@@ -700,16 +700,19 @@ fn grouped_media_room(
 
 fn group_api_deployments(
     groups: Vec<ControllerGroup>,
-    mut api_groups: BTreeMap<String, GroupMediaConfiguration>,
-    shared_cameras: BTreeMap<CameraName, SharedCameraConfiguration>,
+    configuration: &mut ServerConfiguration,
     web: &WebSettings,
-    media_room_namespace: Option<uuid::Uuid>,
 ) -> anyhow::Result<Vec<ApiDeployment>> {
+    let mut api_groups = configuration
+        .api_groups
+        .take()
+        .context("Missing API groups")?;
+    let media_room_namespace = configuration.media_room_namespace;
     let recordings_root = web
         .recordings_directory
         .join("api-groups")
         .join("recordings");
-    let camera_rooms: Vec<_> = shared_cameras
+    let camera_rooms: Vec<_> = std::mem::take(&mut configuration.shared_cameras)
         .into_iter()
         .map(|(camera, configuration)| {
             let room = grouped_media_room(
@@ -798,7 +801,7 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         .profile_directory
         .take()
         .map_or_else(profile::default_profile_directory, Ok)?;
-    let (configuration, config_directory, discovered) =
+    let (mut configuration, config_directory, discovered) =
         load_server_configuration(&mut arguments, &profile_directory)?;
     configuration.validate_api_groups(&arguments, &web)?;
     let profiles = ArmProfiles {
@@ -816,7 +819,7 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         .unwrap_or(&default_trace_root);
     let isolated_trace_root = configuration.api_groups.is_some().then_some(trace_root);
     let mut groups = Vec::new();
-    for (name, group) in configuration.controllers {
+    for (name, group) in std::mem::take(&mut configuration.controllers) {
         let isolated_trace_directory = isolated_trace_root
             .map(|root| isolated_directory(root, &name))
             .transpose()?;
@@ -851,14 +854,8 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         });
     }
     let has_simulator = prepare_simulator(directory, &groups)?;
-    if let Some(api_groups) = configuration.api_groups {
-        let deployments = group_api_deployments(
-            groups,
-            api_groups,
-            configuration.shared_cameras,
-            &web,
-            configuration.media_room_namespace,
-        )?;
+    if configuration.api_groups.is_some() {
+        let deployments = group_api_deployments(groups, &mut configuration, &web)?;
         return run_supervised(deployments, &arguments.http_address, &capabilities);
     }
     let room = web.room.get_or_insert_with(new_room_name).clone();
@@ -890,27 +887,112 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
 mod tests {
     use super::*;
 
+    fn configured_camera_rooms(
+        namespace: Option<uuid::Uuid>,
+        recordings_directory: &Path,
+    ) -> anyhow::Result<Vec<(String, String)>> {
+        let mut configuration_json = serde_json::json!({
+            "arms": {
+                "left": {},
+                "right": {}
+            },
+            "controllers": {
+                "left": {"arms": ["left"], "deployment": {"mode": "stand_in"}},
+                "right": {"arms": ["right"], "deployment": {"mode": "stand_in"}}
+            },
+            "api_groups": {
+                "left": {"media_address": "127.0.0.1:19197"},
+                "right": {"media_address": "127.0.0.1:19198"}
+            },
+            "shared_cameras": {
+                "overview": {"publisher_group": "left", "viewer_groups": ["right"]}
+            }
+        });
+        if let Some(namespace) = namespace {
+            configuration_json["media_room_namespace"] = serde_json::json!(namespace);
+        }
+        let mut configuration: ServerConfiguration = serde_json::from_value(configuration_json)?;
+        let groups = configuration
+            .controllers
+            .keys()
+            .map(|name| ControllerGroup {
+                name: name.clone(),
+                arms: Vec::new(),
+                deployment: ControllerDeployment::Local(PlantSelection::NoPhysicsStandIn {
+                    lag_seconds: DEFAULT_STAND_IN_LAG_SECONDS,
+                }),
+            })
+            .collect();
+        let web = WebSettings {
+            local_cameras_only: false,
+            camera_publish_issuer:
+                hebbian_rua_server::web::CameraPublishIssuerPolicy::RequireGateway,
+            recordings_directory: recordings_directory.to_path_buf(),
+            recording_archive: None,
+            enable_recording: false,
+            media_address: None,
+            disable_camera_forwarding: false,
+            media_executable: "hebbian-rua-media".into(),
+            room: None,
+            shared_cameras: BTreeMap::new(),
+            phone_page_url: String::new(),
+            media_status: hebbian_rua_server::media_status::MediaStatus::default(),
+        };
+        group_api_deployments(groups, &mut configuration, &web)?
+            .into_iter()
+            .map(|deployment| {
+                assert_eq!(
+                    deployment.web.room.as_deref(),
+                    Some(deployment.media.room.as_str())
+                );
+                let shared_web = deployment
+                    .web
+                    .shared_cameras
+                    .values()
+                    .next()
+                    .context("Missing web camera")?;
+                let shared_media = deployment
+                    .media
+                    .shared_cameras
+                    .values()
+                    .next()
+                    .context("Missing media camera")?;
+                assert_eq!(shared_web.room, shared_media.room);
+                Ok((deployment.media.room, shared_media.room.clone()))
+            })
+            .collect()
+    }
+
     #[test]
-    fn grouped_camera_rooms_survive_restart_and_keep_deployments_separate() {
+    fn configured_camera_rooms_survive_restart_and_keep_deployments_separate() -> anyhow::Result<()>
+    {
+        let directory = tempfile::tempdir()?;
         let staging = Some(uuid::Uuid::new_v4());
         let production = Some(uuid::Uuid::new_v4());
-        let controller_room = grouped_media_room(staging, MediaRoomKind::Controller, "arm");
-        assert_eq!(
-            controller_room,
-            grouped_media_room(staging, MediaRoomKind::Controller, "arm")
-        );
-        assert_ne!(
-            controller_room,
-            grouped_media_room(production, MediaRoomKind::Controller, "arm")
-        );
-        assert_ne!(
-            controller_room,
-            grouped_media_room(staging, MediaRoomKind::Controller, "other")
-        );
-        assert_ne!(
-            controller_room,
-            grouped_media_room(staging, MediaRoomKind::SharedCamera, "arm")
-        );
+        let first = configured_camera_rooms(staging, directory.path())?;
+        assert_eq!(first, configured_camera_rooms(staging, directory.path())?);
+        let other = configured_camera_rooms(production, directory.path())?;
+        let ephemeral = configured_camera_rooms(None, directory.path())?;
+        let ephemeral_restart = configured_camera_rooms(None, directory.path())?;
+        let [
+            (left_controller, left_camera),
+            (right_controller, right_camera),
+        ] = first.as_slice()
+        else {
+            anyhow::bail!("Expected two grouped deployments");
+        };
+        assert_ne!(left_controller, right_controller);
+        assert_ne!(left_controller, left_camera);
+        assert_eq!(left_camera, right_camera);
+        for (first_room, other_room) in first.iter().zip(other.iter()) {
+            assert_ne!(first_room.0, other_room.0);
+            assert_ne!(first_room.1, other_room.1);
+        }
+        for (first_room, restarted_room) in ephemeral.iter().zip(ephemeral_restart.iter()) {
+            assert_ne!(first_room.0, restarted_room.0);
+            assert_ne!(first_room.1, restarted_room.1);
+        }
+        Ok(())
     }
 
     #[test]
