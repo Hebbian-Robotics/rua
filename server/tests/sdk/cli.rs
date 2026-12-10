@@ -66,6 +66,10 @@ impl Run {
 fn cli_binary() -> &'static Path {
     static CLI_BINARY: OnceLock<PathBuf> = OnceLock::new();
     CLI_BINARY.get_or_init(|| {
+        if let Some(binary_path) = std::env::var_os("HEBBIAN_RUA_TEST_CLI") {
+            return PathBuf::from(binary_path);
+        }
+
         let build = std::process::Command::new(env!("CARGO"))
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
             .args([

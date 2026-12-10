@@ -9,6 +9,7 @@ from pathlib import Path
 
 from rua_dev.licenses.rust import collect_rust_licenses
 from rua_dev.licenses.webrtc import collect_webrtc_license
+from rua_dev.models import WheelComponent
 from rua_dev.robot_assets import asset_path, prepare_robot_model
 from rua_dev.so101_cli import stage_so101_cli
 from rua_dev.versions import check_release_versions
@@ -127,85 +128,110 @@ def fresh_staging_directory(directory: Path) -> Generator[Path]:
         shutil.rmtree(directory)
 
 
-def build_component_wheels(repository: Path, output_directory: Path) -> None:
-    check_release_versions(repository)
-    target = host_target()
-    with (
-        fresh_staging_directory(repository / "server/wheel-data") as server_staging,
-        fresh_staging_directory(
-            repository / "livekit-cameras/wheel-data"
-        ) as media_staging,
-        fresh_staging_directory(repository / "cli/wheel-data") as cli_staging,
-    ):
-        stage_server_assets(repository, server_staging, target)
-        stage_so101_cli(repository, server_staging)
-        media_assets = media_staging / "data/share/hebbian-rua-media"
-        media_assets.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(repository / "LICENSE", media_assets / "LICENSE")
-        shutil.copy2(
-            repository / "licenses/media-notices.md",
-            media_assets / "THIRD_PARTY_NOTICES.md",
-        )
-        shutil.copytree(
-            repository / "licenses/recording-schema",
-            media_assets / "licenses/recording-schema",
-        )
-        collect_rust_licenses(
-            repository, "livekit-cameras", media_assets / "licenses/rust", target
-        )
-        cli_assets = cli_staging / "data/share/hebbian-rua-cli"
-        cli_assets.mkdir(parents=True)
-        shutil.copy2(repository / "LICENSE", cli_assets / "LICENSE")
-        collect_rust_licenses(
-            repository, "hebbian-rua", cli_assets / "licenses/rust", target
-        )
-
-        build_arguments = [
-            *maturin_build_command("maturin>=1.7,<2"),
-            "--locked",
-            "--release",
-            "--compatibility",
-            "off",
-            "--out",
-            str(output_directory),
-        ]
-        for manifest_path in ("server/Cargo.toml",):
+def stage_media_assets(
+    repository: Path, staging_directory: Path, target: str, environment: dict[str, str]
+) -> None:
+    media_assets = staging_directory / "data/share/hebbian-rua-media"
+    media_assets.mkdir(parents=True)
+    shutil.copy2(repository / "LICENSE", media_assets / "LICENSE")
+    shutil.copy2(
+        repository / "licenses/media-notices.md",
+        media_assets / "THIRD_PARTY_NOTICES.md",
+    )
+    shutil.copytree(
+        repository / "licenses/recording-schema",
+        media_assets / "licenses/recording-schema",
+    )
+    collect_rust_licenses(
+        repository, "livekit-cameras", media_assets / "licenses/rust", target
+    )
+    with tempfile.TemporaryDirectory(prefix="rua-media-build-") as temporary:
+        build_messages = Path(temporary) / "messages.jsonl"
+        with build_messages.open("w") as output:
             subprocess.run(
-                [*build_arguments, "--manifest-path", manifest_path],
+                [
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--release",
+                    "-p",
+                    "livekit-cameras",
+                    "--message-format=json",
+                ],
                 cwd=repository,
+                stdout=output,
+                env=environment,
                 check=True,
             )
-        subprocess.run(build_arguments, cwd=repository / "cli", check=True)
-        media_environment = os.environ | {
-            "CXX": os.environ.get(
-                "CXX", "clang++" if platform.system() == "Darwin" else "clang++-21"
-            )
-        }
-        with tempfile.TemporaryDirectory(prefix="rua-media-build-") as temporary:
-            build_messages = Path(temporary) / "messages.jsonl"
-            with build_messages.open("w") as output:
+        collect_webrtc_license(build_messages, media_assets / "licenses/webrtc")
+
+
+def build_component_wheel(
+    repository: Path, component: WheelComponent, output_directory: Path
+) -> None:
+    check_release_versions(repository)
+    output_directory = output_directory.resolve()
+    common_arguments = [
+        "--locked",
+        "--compatibility",
+        "off",
+        "--out",
+        str(output_directory),
+    ]
+    if component is WheelComponent.SDK:
+        subprocess.run(
+            [
+                *maturin_build_command("maturin>=1.12,<2"),
+                *common_arguments,
+                "--profile",
+                "python-extension",
+            ],
+            cwd=repository,
+            check=True,
+        )
+        return
+
+    build_arguments = [
+        *maturin_build_command("maturin>=1.7,<2"),
+        *common_arguments,
+        "--release",
+    ]
+    target = host_target()
+    match component:
+        case WheelComponent.SERVER:
+            with fresh_staging_directory(repository / "server/wheel-data") as staging:
+                stage_server_assets(repository, staging, target)
+                stage_so101_cli(repository, staging)
                 subprocess.run(
-                    [
-                        "cargo",
-                        "build",
-                        "--locked",
-                        "--release",
-                        "-p",
-                        "livekit-cameras",
-                        "--message-format=json",
-                    ],
+                    [*build_arguments, "--manifest-path", "server/Cargo.toml"],
                     cwd=repository,
-                    stdout=output,
+                    check=True,
+                )
+        case WheelComponent.CLI:
+            with fresh_staging_directory(repository / "cli/wheel-data") as staging:
+                cli_assets = staging / "data/share/hebbian-rua-cli"
+                cli_assets.mkdir(parents=True)
+                shutil.copy2(repository / "LICENSE", cli_assets / "LICENSE")
+                collect_rust_licenses(
+                    repository, "hebbian-rua", cli_assets / "licenses/rust", target
+                )
+                subprocess.run(build_arguments, cwd=repository / "cli", check=True)
+        case WheelComponent.MEDIA:
+            media_environment = os.environ | {
+                "CXX": os.environ.get(
+                    "CXX", "clang++" if platform.system() == "Darwin" else "clang++-21"
+                )
+            }
+            with fresh_staging_directory(
+                repository / "livekit-cameras/wheel-data"
+            ) as staging:
+                stage_media_assets(repository, staging, target, media_environment)
+                subprocess.run(
+                    [*build_arguments, "--manifest-path", "livekit-cameras/Cargo.toml"],
+                    cwd=repository,
                     env=media_environment,
                     check=True,
                 )
-            collect_webrtc_license(build_messages, media_assets / "licenses/webrtc")
-        subprocess.run(
-            [*build_arguments, "--manifest-path", "livekit-cameras/Cargo.toml"],
-            cwd=repository,
-            env=media_environment,
-            check=True,
-        )
 
 
 def built_wheel(directory: Path, distribution: str, version: str) -> Path:
