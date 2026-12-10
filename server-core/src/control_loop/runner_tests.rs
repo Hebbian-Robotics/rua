@@ -859,6 +859,7 @@ fn start_short_move(
         peak_speed: 0.5,
         trajectory_limits: None,
         segments: vec![hebbian_contracts::Segment {
+            initial_gripper_angle: None,
             final_gripper_angle: None,
             pass_through: None,
             label: "target".into(),
@@ -1183,6 +1184,7 @@ fn inconsistent_group_configuration_fails_all_members_instead_of_waiting_forever
         peak_speed: 0.5,
         trajectory_limits: None,
         segments: vec![Segment {
+            initial_gripper_angle: None,
             final_gripper_angle: None,
             pass_through: None,
             label: "target".into(),
@@ -1958,6 +1960,7 @@ fn rejected_group_member_fails_waiting_peers_instead_of_stranding_them() {
         peak_speed: 0.5,
         trajectory_limits: None,
         segments: vec![Segment {
+            initial_gripper_angle: None,
             final_gripper_angle: None,
             pass_through: None,
             label: "target".into(),
@@ -2053,6 +2056,7 @@ fn soft_trip_during_settling_finishes_queued_replacement_move() {
                     peak_speed: 0.5,
                     trajectory_limits: None,
                     segments: vec![Segment {
+                        initial_gripper_angle: None,
                         final_gripper_angle: None,
                         pass_through: None,
                         label: "target".into(),

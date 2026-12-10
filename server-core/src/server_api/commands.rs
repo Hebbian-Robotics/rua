@@ -142,6 +142,17 @@ fn plan_server_movement(
     uses_policy: bool,
     sample: &Sample,
 ) -> Result<PreparedMovement, Rejection> {
+    let is_rehome = matches!(movement, ServerMovement::Rehome);
+    let release_angle = if is_rehome {
+        config
+            .gripper
+            .as_ref()
+            .map(|gripper| hebbian_contracts::JawAngle::try_from(gripper.open_radians))
+            .transpose()
+            .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))?
+    } else {
+        None
+    };
     let (label, waypoints, max_joint_speed, final_gripper_angle) = match movement {
         ServerMovement::Pose {
             position,
@@ -203,13 +214,25 @@ fn plan_server_movement(
         }
     };
     let planner = planner_or_refuse(planner)?;
-    let holding = HoldingFeedback::try_from(sample)?;
+    let mut holding = HoldingFeedback::try_from(sample)?;
+    // WHY: Check the path with the jaw geometry that will be present during travel.
+    if let Some(angle) = release_angle {
+        holding.gripper_angle = Some(angle.radians());
+    }
     let mut motion = plan_trajectory(planner, holding, &waypoints, max_joint_speed)?;
-    if motion.path_limited.is_none()
-        && motion.pose_limited.is_none()
-        && let Some(final_segment) = motion.plan.segments.last_mut()
-    {
-        final_segment.final_gripper_angle = final_gripper_angle;
+    if is_rehome {
+        if let Some(limited) = &motion.path_limited {
+            return Err(rejection(
+                RejectionReason::InvalidTarget,
+                format!("Cannot reach the saved home pose: {}", limited.reason),
+            ));
+        }
+        if let Some(first_segment) = motion.plan.segments.first_mut() {
+            first_segment.initial_gripper_angle = release_angle;
+        }
+        if let Some(final_segment) = motion.plan.segments.last_mut() {
+            final_segment.final_gripper_angle = final_gripper_angle;
+        }
     }
     prepare_trajectory(label, motion)
 }

@@ -735,7 +735,7 @@ export const robotToolSpecifications = [
   },
   {
     description:
-      "Return this arm to the joint pose and gripper opening recorded when it was enabled.",
+      "Open the gripper at its current position, then return this arm to the joint pose and gripper opening recorded when it was enabled.",
     name: "rehome",
     operation: "rehome",
     parameters: {

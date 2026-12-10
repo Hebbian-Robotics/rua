@@ -87,9 +87,14 @@ async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
     Ok(())
 }
 
+enum JawObstruction {
+    ClosingAt(f64),
+    OpeningAt(f64),
+}
+
 struct ObstructedJawPlant {
     inner: NoPhysicsStandIn,
-    blocked_at: Arc<Mutex<Option<f64>>>,
+    obstruction: Arc<Mutex<Option<JawObstruction>>>,
 }
 
 impl Plant for ObstructedJawPlant {
@@ -113,10 +118,11 @@ impl Plant for ObstructedJawPlant {
     fn command_gripper(&mut self, permit: &PlantWritePermit, angle: f64) -> anyhow::Result<()> {
         self.inner.command_gripper(
             permit,
-            self.blocked_at
-                .lock()
-                .unwrap()
-                .map_or(angle, |blocked_at| angle.max(blocked_at)),
+            match *self.obstruction.lock().unwrap() {
+                Some(JawObstruction::ClosingAt(limit)) => angle.max(limit),
+                Some(JawObstruction::OpeningAt(limit)) => angle.min(limit),
+                None => angle,
+            },
         )
     }
 
@@ -135,7 +141,7 @@ impl Plant for ObstructedJawPlant {
 
 struct TestServer {
     runtime: SimulatedServer,
-    jaw_obstruction: Arc<Mutex<Option<f64>>>,
+    jaw_obstruction: Arc<Mutex<Option<JawObstruction>>>,
 }
 
 impl TestServer {
@@ -163,14 +169,14 @@ impl TestServer {
         blocked_at: Option<f64>,
         media_address: Option<std::net::SocketAddr>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let jaw_obstruction = Arc::new(Mutex::new(blocked_at));
+        let jaw_obstruction = Arc::new(Mutex::new(blocked_at.map(JawObstruction::ClosingAt)));
         let plant_obstruction = Arc::clone(&jaw_obstruction);
         let runtime = SimulatedServer::start(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"),
             arm_names,
             move || ObstructedJawPlant {
                 inner: NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(initial_jaw_angle),
-                blocked_at: Arc::clone(&plant_obstruction),
+                obstruction: Arc::clone(&plant_obstruction),
             },
             stub_server_routes(),
             media_address,
@@ -1688,12 +1694,44 @@ async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> Test
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rehome_holds_the_arm_in_place_when_the_gripper_cannot_open() -> TestResult {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    within(client.enable(ARM)).await??;
+    within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
+    let release_pose = within(client.state())
+        .await??
+        .arms
+        .remove(0)
+        .measured_joints;
+    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(0.3));
+
+    let error = within(client.rehome(ARM))
+        .await?
+        .expect_err("rehome must fail when the jaw cannot open fully");
+    assert!(matches!(
+        error,
+        Error::Incomplete { outcome: CommandOutcome::Failed, detail: Some(detail), .. }
+            if detail.contains("the object may still be held")
+    ));
+    let arm = within(client.state()).await??.arms.remove(0);
+    assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
+    assert!(
+        arm.measured_joints
+            .iter()
+            .zip(&release_pose)
+            .all(|(measured, initial)| (measured - initial).abs() < 0.02)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     within(client.set_gripper(ARM, 0.5.try_into()?, None)).await??;
-    *server.jaw_obstruction.lock().unwrap() = Some(0.3);
+    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::ClosingAt(0.3));
 
     let error = within(client.rehome(ARM))
         .await?
