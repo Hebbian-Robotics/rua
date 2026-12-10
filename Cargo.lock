@@ -394,7 +394,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "camera-capture-protocol"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7#d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7"
 dependencies = [
  "clap",
 ]
@@ -402,12 +402,12 @@ dependencies = [
 [[package]]
 name = "camera-frame-store"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7#d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7"
 
 [[package]]
 name = "camera-media"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7#d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -417,7 +417,7 @@ dependencies = [
 [[package]]
 name = "camera-recording"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7#d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7"
 dependencies = [
  "camera-media",
  "chrono",
@@ -428,7 +428,7 @@ dependencies = [
 [[package]]
 name = "cameras"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7#d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
@@ -2287,9 +2287,9 @@ dependencies = [
 
 [[package]]
 name = "libwebrtc"
-version = "0.4.2"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b6e26fa08edbea52912e9cdf49703a0f6a1ca220bd2e355212d8d76103fe2c8"
+checksum = "43f12fcb6710cb7c0bbe86c016d1bd81a05197a8174dad3a2f8b37c2cbdb1aa0"
 dependencies = [
  "cxx",
  "jni 0.21.1",
@@ -2338,9 +2338,9 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "livekit"
-version = "0.11.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353924a7238e999d49472ee4dce036eb24c42626e7954be39287610f057f4b52"
+checksum = "f165c34523d3ce90c548da82a3cea4f8380524c6758bf9d84b4b4fa3b7e02398"
 dependencies = [
  "bmrng",
  "bytes",
@@ -2367,10 +2367,11 @@ dependencies = [
 
 [[package]]
 name = "livekit-api"
-version = "0.10.2"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "036d19943b88f8c9303ffde8478c86f00cfd15136ff8368693e16bf9932c1da3"
+checksum = "c199ef55c9058adc7b66809d6e0f7c1f204c0e0f87146769e1c1cb241f703ae4"
 dependencies = [
+ "async-trait",
  "chrono",
  "http",
  "livekit-protocol",
@@ -2396,7 +2397,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-frames"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7#d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7"
 dependencies = [
  "camera-frame-store",
  "camera-media",
@@ -2410,7 +2411,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-invite"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7#d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7"
 dependencies = [
  "base64 0.23.1",
  "qrcode",
@@ -2421,7 +2422,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-publisher"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7#d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
@@ -2438,7 +2439,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-recorder"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=656d8ae8f31db599187c1b7fcd8792f0cefa22b5#656d8ae8f31db599187c1b7fcd8792f0cefa22b5"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7#d69fdbd5ce79a5d6a52d32edb9b1bed40d20fbf7"
 dependencies = [
  "camera-media",
  "camera-recording",
@@ -2484,18 +2485,18 @@ dependencies = [
 
 [[package]]
 name = "livekit-common"
-version = "0.1.7"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc9988885cf3c1ccb622a565f347a4b9e0681c5a0139a5ac58c8c392803469a"
+checksum = "17a7c77b901a1fa806f56df44a469c8fb53dc45a6aa94f732e2bdbb66f72fbc5"
 dependencies = [
  "livekit-protocol",
 ]
 
 [[package]]
 name = "livekit-data-stream"
-version = "0.2.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddf4c804cb77ee305c066e7c0f4e2f8aaf0d91fe44b1d133211cd6875d477b2f"
+checksum = "812f2bb0c5986d84ced18ca132fea0086762a5f0cde1b896ab8c07ada3e88afc"
 dependencies = [
  "async-compression",
  "bmrng",
@@ -2517,9 +2518,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-datatrack"
-version = "0.2.5"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f5252d30c12ebcf3c75700fd1dbee937b2766c11c2c20dd80c68f9119a94915"
+checksum = "bcfdba64aa97c4c4117a1a3329212614d089453ccb83e8389d9aa0dbdee9d4cb"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2557,9 +2558,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-protocol"
-version = "0.8.3"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c328ca101660ed5cfea2185de9225275f9b513e025d7c42a324a091be1af76d1"
+checksum = "ce05f552e3afb7833330d2c46c46fe79efc5ad6192c25aa69a6c01053fdbce65"
 dependencies = [
  "pbjson",
  "pbjson-types",
@@ -2578,9 +2579,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-rpc"
-version = "0.3.0"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e63379493aa0a069fb645aebc703e7e335305a89eb24bef3cc00621cda0763c"
+checksum = "a1cfd3795724fcf3341159c61c5d4aee0ee0b751fc7b8a70878c5491aa6c3bae"
 dependencies = [
  "livekit-common",
  "livekit-data-stream",
@@ -2595,9 +2596,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-signaling"
-version = "0.2.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "592d0b737567e1d4fb845ca010bbcf572e2cc5a1c2ac586afd95ff84030e5f1e"
+checksum = "16e7ff2edb65ab05f3da9b5e16177627ca79c27a2c64d55ddc8ea4d7319c7556"
 dependencies = [
  "base64 0.21.7",
  "device-info",
@@ -2620,14 +2621,15 @@ dependencies = [
 
 [[package]]
 name = "livekit-token"
-version = "0.4.1"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "936feb1865c989dda5167d83bb27f554a22d039bf421dcc3109c627e14ee9e62"
+checksum = "398a4269dee8f93537f3d44cfa635362d906f15c62c847a1c37deb6927eef77f"
 dependencies = [
  "hmac",
  "jsonwebtoken",
  "livekit-protocol",
  "serde",
+ "serde_json",
  "sha2",
  "signature",
  "thiserror 2.0.21",
@@ -5786,9 +5788,9 @@ dependencies = [
 
 [[package]]
 name = "webrtc-sys"
-version = "0.3.55"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d849555a78b6cd7035ae7adb78fa2e427796cd4d84161cb1240a7d1f1ffc2f2c"
+checksum = "18083241b90ba273fb00d16629897f0dffb5614b5cc7e0a2f9efe4e628d4799b"
 dependencies = [
  "cc",
  "cxx",
