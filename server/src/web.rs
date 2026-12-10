@@ -155,13 +155,12 @@ async fn create_token(State(access): State<Arc<Access>>) -> Result<Response, Ref
         .into_response())
 }
 
-async fn create_camera_publish_token(
-    State(access): State<Arc<Access>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Json(request): Json<CameraPublishRequest>,
-) -> Result<Response, Refusal> {
-    match &access.publisher {
+fn authorize_camera_publishing(
+    publisher: &CameraPublisherAccess,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<(), Refusal> {
+    match publisher {
         CameraPublisherAccess::Disabled => {
             return Err(refusal(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -204,6 +203,16 @@ async fn create_camera_publish_token(
             }
         }
     }
+    Ok(())
+}
+
+async fn create_camera_publish_token(
+    State(access): State<Arc<Access>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<CameraPublishRequest>,
+) -> Result<Response, Refusal> {
+    authorize_camera_publishing(&access.publisher, peer, &headers)?;
     let room = publishing_room(&access, request.name.as_str())?;
     let granted = credentials(&access)?
         .camera_access(room, request.name.as_str(), CameraLifetime::Publisher)
@@ -229,14 +238,10 @@ fn publishing_room<'a>(access: &'a Access, name: &str) -> Result<&'a str, Refusa
 async fn create_phone_invite(
     State(access): State<Arc<Access>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(request): Json<PhoneInviteRequest>,
 ) -> Result<Response, Refusal> {
-    if !peer.ip().to_canonical().is_loopback() {
-        return Err(refusal(
-            StatusCode::FORBIDDEN,
-            "Create phone camera invites from the server itself",
-        ));
-    }
+    authorize_camera_publishing(&access.publisher, peer, &headers)?;
     let room = publishing_room(&access, &format!("phone_{}", request.label))?;
     let invite: PhoneInvite = credentials(&access)?
         .phone_invite(room, &request.label, &access.phone_page_url)
@@ -483,6 +488,67 @@ mod tests {
             .await;
             assert_eq!(result.into_response().status(), expected_status);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hosted_phone_invite_requires_camera_issuer_and_signs_a_publish_only_grant()
+    -> anyhow::Result<()> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+        let issuer = uuid::Uuid::new_v4();
+        let access = Arc::new(Access {
+            publisher: CameraPublisherAccess::Gateway(issuer),
+            cameras: MediaCapabilities::LiveKit {
+                credentials: Credentials::from_values([
+                    Some("wss://camera.example".to_owned()),
+                    Some("test-api-key".to_owned()),
+                    Some("test-api-secret".to_owned()),
+                ])?,
+                recording: false,
+            },
+            room: "assigned-room".into(),
+            shared_cameras: BTreeMap::new(),
+            phone_page_url: DEFAULT_PHONE_PAGE_URL.into(),
+        });
+        let request = || {
+            Json(PhoneInviteRequest {
+                label: "desk".to_owned(),
+            })
+        };
+        let peer = "192.0.2.1:1234".parse()?;
+        let refused = create_phone_invite(
+            State(Arc::clone(&access)),
+            ConnectInfo(peer),
+            HeaderMap::new(),
+            request(),
+        )
+        .await
+        .into_response();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {issuer}"))?,
+        );
+        let granted = create_phone_invite(State(access), ConnectInfo(peer), headers, request())
+            .await
+            .into_response();
+        assert_eq!(granted.status(), StatusCode::OK);
+        assert_eq!(granted.headers()[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(granted.into_body(), 512 * 1024).await?;
+        let invite: PhoneInvite = serde_json::from_slice(&body)?;
+        assert_eq!(invite.camera_name.as_str(), "phone_desk");
+        let token = invite
+            .url
+            .split_once("token=")
+            .context("Missing camera token")?
+            .1;
+        let encoded = token.split('.').nth(1).context("Missing token payload")?;
+        let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded)?)?;
+        assert_eq!(claims["video"]["room"], "assigned-room");
+        assert_eq!(claims["video"]["canPublish"], true);
+        assert_ne!(claims["video"]["canSubscribe"], true);
         Ok(())
     }
 
