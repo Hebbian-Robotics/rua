@@ -314,27 +314,6 @@ jobs:
         if: matrix.component == 'server' || matrix.component == 'media'
         with:
           install-python-sdk: 'false'
-      - name: Check the local media build cache
-        if: matrix.component == 'media'
-        id: media-cache
-        shell: bash
-        run: |
-          if [[ -x target/release/hebbian-rua-media ]]; then
-            echo 'warm=true' >> "$GITHUB_OUTPUT"
-          fi
-      # WHY: A runner can receive a fresh Namespace volume when no generation is available on its node.
-      - name: Restore media build cache from GitHub on a volume miss
-        if: matrix.component == 'media' && (steps.media-cache.outputs.warm != 'true' || github.ref == 'refs/heads/main')
-        id: media-cache-backup
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            target/release
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: rua-arm64-media-v1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: rua-arm64-media-v1-${{ hashFiles('rust-toolchain.toml') }}-
-          lookup-only: ${{ steps.media-cache.outputs.warm == 'true' }}
       - name: Install the Linux linker
         if: matrix.component == 'cli' || matrix.component == 'sdk'
         run: sudo apt-get update && sudo apt-get install -y mold
@@ -374,15 +353,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
-      - name: Save the media build cache from main
-        if: matrix.component == 'media' && github.ref == 'refs/heads/main' && steps.media-cache-backup.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            target/release
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.media-cache-backup.outputs.cache-primary-key }}
 
   arm64-installed-wheel:
     needs: arm64-wheel-components

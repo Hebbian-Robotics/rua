@@ -15,10 +15,6 @@ queue-to-completion times as well as execution times. Keep the native builds
 and the ARM64 wheel install check on Namespace, since they are on the path to
 the required integration result.
 
-The ARM64 media build normally uses a local Namespace cache volume. If the
-runner starts without compiled media artifacts, it can restore a backup from
-GitHub Actions. Only successful builds on `main` save the backup.
-
 ### Static checks
 
 See [Contributing](../CONTRIBUTING.md#code-quality) for routine local checks.
