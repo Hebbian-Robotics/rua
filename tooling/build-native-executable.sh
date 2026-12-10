@@ -25,7 +25,11 @@ mkdir "$bundle"
 target_directory=${CARGO_TARGET_DIR:-target}
 build_messages="$build_directory/cargo.jsonl"
 
-cargo build --locked --release --package "$package" --bin "$binary" \
+build_binaries=(--bin "$binary")
+if [[ "$component" == media && "$platform" == linux-* ]]; then
+    build_binaries+=(--bin livekit-camera-capture)
+fi
+cargo build --locked --release --package "$package" "${build_binaries[@]}" \
     --message-format=json-render-diagnostics > "$build_messages"
 install -m 0755 "$target_directory/release/$binary" "$bundle/$executable"
 case "$component" in
@@ -33,9 +37,15 @@ case "$component" in
     client|media) "$bundle/$executable" --help ;;
 esac
 if [[ "$platform" == linux-* ]]; then
-    shared_libraries=$(ldd "$bundle/$executable")
-    printf '%s\n' "$shared_libraries"
-    [[ "$shared_libraries" != *'not found'* ]]
+    if [[ "$component" == media ]]; then
+        install -m 0755 "$target_directory/release/livekit-camera-capture" "$bundle/"
+        "$bundle/livekit-camera-capture" --help
+    fi
+    for installed_binary in "$bundle"/*; do
+        shared_libraries=$(ldd "$installed_binary")
+        printf '%s\n' "$shared_libraries"
+        [[ "$shared_libraries" != *'not found'* ]]
+    done
 fi
 
 install -m 0644 LICENSE THIRD_PARTY_NOTICES.md "$bundle/"
