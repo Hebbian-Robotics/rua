@@ -5,7 +5,7 @@ mod http;
 
 pub use http::CameraJpeg;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,7 +92,7 @@ pub struct RuaClient {
     reader: Arc<EventReader>,
     http: reqwest::Client,
     server: String,
-    tracked_jobs: Option<Arc<Mutex<BTreeSet<String>>>>,
+    tracked_jobs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
 }
 
 /// Optional metadata for a source job submission.
@@ -172,8 +172,8 @@ impl RuaClient {
         };
         let operations = tracked.lock().await.clone();
         let mut result = Ok(());
-        for id in operations {
-            match self.cancel_job_run(&id).await {
+        for (id, instance_id) in operations {
+            match self.cancel_instance_job_run(&instance_id, &id).await {
                 Ok(()) => {
                     tracked.lock().await.remove(&id);
                 }
@@ -265,15 +265,21 @@ impl RuaClient {
         let instance_id = submission.server_instance_id.clone();
         let job_run_id = if let Some(tracked) = &self.tracked_jobs {
             let mut pending = Arc::clone(tracked).lock_owned().await;
-            pending.insert(submission.request_id.clone());
+            pending.insert(submission.request_id.clone(), instance_id.clone());
             let server = self.clone();
             // WHY: Finish admission even when the caller cancels its wait, so
             // cleanup cannot race ahead of the server's job reservation.
             tokio::spawn(async move {
                 let result = retry_operation_request(|| server.start_job_http(&submission)).await;
-                if let Ok(job_run_id) = &result {
-                    pending.remove(&submission.request_id);
-                    pending.insert(job_run_id.clone());
+                match &result {
+                    Ok(job_run_id) => {
+                        pending.remove(&submission.request_id);
+                        pending.insert(job_run_id.clone(), submission.server_instance_id.clone());
+                    }
+                    Err(Error::Refused { .. }) => {
+                        pending.remove(&submission.request_id);
+                    }
+                    Err(_) => {}
                 }
                 result
             })
@@ -1198,12 +1204,10 @@ impl RuaClient {
     /// any request. Follow with [`RuaClient::wait_for_job_run`] to see it end.
     ///
     /// # Errors
-    /// [`Error::Connection`] when the server stays unreachable.
+    /// [`Error::Connection`] when the server stays unreachable or
+    /// [`Error::Http`] when it cannot confirm the request.
     pub async fn cancel_job_run(&self, job_run_id: &str) -> Result<()> {
-        match self.cancel_job_run_http(job_run_id).await {
-            Err(Error::Http { status: 404, .. }) if !job_run_id.contains('~') => Ok(()),
-            result => result,
-        }
+        self.cancel_job_run_http(job_run_id).await
     }
 
     /// Report a model-loop event to the viewer's live run.

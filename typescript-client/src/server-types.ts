@@ -7,6 +7,7 @@ import type {
   CommandOutcomeSchemaType,
   CompiledJobSchemaType,
   clientMessageSchema,
+  ExecutionFailureSchemaType,
   ExecutionTraceSchemaType,
   JobContinuationSchemaType,
   JobRunSchemaType,
@@ -45,6 +46,15 @@ export type CommandAnswer = Extract<
   ServerMessage,
   { kind: "command_answer" }
 >["answer"];
+type Refusal = Extract<CommandAnswer, { status: "refused" }>;
+type Records = JobRun["steps"][number];
+
+export type JobOutcome = { records: Records } & (
+  | { kind: "running" | "completed" }
+  | { kind: "refused"; reason: Refusal["reason"]; detail: string }
+  | { kind: "stopped" | "uncertain"; failure: ExecutionFailureSchemaType }
+);
+
 export type PreviewAnswer = Extract<
   ServerMessage,
   { kind: "preview_answer" }

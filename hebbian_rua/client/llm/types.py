@@ -5,7 +5,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
+
+from hebbian_rua.client.contract.server_api import (
+    CommandOutcomeUnknown,
+    CommandRefused,
+    ExecutionAuthorityLost,
+    JobRun,
+    JobRunStopped,
+    RejectionReason,
+    RuntimeFailure,
+    UncertainAdmission,
+)
 
 
 @dataclass(frozen=True)
@@ -100,6 +111,59 @@ class RobotToolResult:
     cameras: dict[str, bytes] = field(default_factory=dict, kw_only=True)
     job_images: JobImageHistory | None = field(default=None, kw_only=True)
     observed_revisions: dict[str, int] | None = field(default=None, kw_only=True)
+
+    @property
+    def refusal(self) -> CommandRefused | None:
+        """The server confirmed this action was refused before running."""
+        if not isinstance(self.data, dict) or self.data.get("status") != "refused":
+            return None
+        try:
+            return CommandRefused.model_validate(self.data)
+        except ValidationError:
+            return None
+
+    @property
+    def needs_fresh_observation(self) -> bool:
+        """The server rejected state assumptions from the previous observation."""
+        refusal = self.refusal
+        return refusal is not None and refusal.reason in {
+            RejectionReason.stale_revision,
+            RejectionReason.interlocked,
+        }
+
+    @property
+    def job_run(self) -> JobRun | None:
+        """Typed run with step and arm records, when the tool returned a job."""
+        if self.call.name != "run_job" or not isinstance(self.data, dict):
+            return None
+        try:
+            return JobRun.model_validate(self.data)
+        except ValidationError:
+            return None
+
+    @property
+    def motion_outcome_uncertain(self) -> bool:
+        """Whether an interruption could have left motion unconfirmed."""
+        if self.interrupted and self.refusal is None:
+            return True
+        if self.call.name != "run_job" or not self.is_error or self.refusal is not None:
+            return False
+        if not isinstance(self.data, dict):
+            return False
+        job = self.job_run
+        if job is None:
+            return True
+        return (
+            isinstance(job.phase, JobRunStopped)
+            and isinstance(
+                job.phase.failure,
+                (UncertainAdmission, RuntimeFailure, ExecutionAuthorityLost),
+            )
+        ) or any(
+            isinstance(arm.record.phase, CommandOutcomeUnknown)
+            for step in job.steps
+            for arm in step
+        )
 
     @property
     def model_data(self) -> object:

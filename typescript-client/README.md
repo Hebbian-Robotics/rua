@@ -129,7 +129,7 @@ use millimeters and degrees; server SDK arguments use meters and radians.
 
 ## The server connection
 
-`createRuaClient(url, holder, { runAfter })` sends requests over HTTP and
+`createRuaClient(url, options)` sends requests over HTTP and
 receives state through the server's event stream. It reconnects immediately,
 then backs off from 100 ms to a 1 s cap, using the last server event cursor. If
 that cursor is outside retained history, the server sends a fresh snapshot on the reconnect request;
@@ -212,16 +212,15 @@ See [history query examples](../docs/write-your-own-loop.md#let-a-model-query-sa
 Start with the [TypeScript reference agent](../examples/typescript/agent/README.md)
 for a CLI example with OpenAI, Anthropic and Gemini.
 
-`createRobotTools` supplies model-facing tool declarations, observations and
-execution for a loop you write. It uses the same Rust-derived catalog as the other SDKs.
-Pass `descriptions: { observe: "Your description" }` when creating the tools to
-customize model-facing text. `robot.tools` contains definitions, `await robot.context()`
-provides robot facts for your own prompt, and `await robot.execute(calls)` returns
-results with structured `data`, `text`, and outcome flags. Pass a `signal` when
-creating the tools to interrupt the batch and request cancellation of pending
-single-arm and group commands. Job runs have their own cancellation
-handle. Calls use `{ id, name,
-arguments }` with parsed JSON arguments. Model inputs use `position_mm`,
+`runAgentTask` records the task lifecycle and links jobs started by
+`task.robotTools(...)` to the task. Aborting the task signal requests
+cancellation of those jobs and reports unconfirmed requests through
+`reportError`. A connection loss or an interrupted standalone job wait leaves
+the job running. Your provider loop decides when to retry, finish or call
+`await task.cancelJobs()` to cancel its active jobs.
+The tools support custom `descriptions`, `robot.tools` for declarations, and
+`await robot.context()` for robot facts. Calls use `{ id, name, arguments }`
+with parsed JSON arguments. Model inputs use `position_mm`,
 `joints_degrees`, and `max_joint_speed_degrees_per_second`. `data` retains full SI
 payloads; `text` and `modelData` provide the selected model view. Preview candidates contain only a `pose`; results follow input order
 without IDs or labels. The adapter generates transport IDs internally. The SDK
@@ -236,23 +235,21 @@ for capture and retention limits.
 For an existing connected `connection`:
 
 ```ts
-const robot = createRobotTools({
+await runAgentTask(
   connection,
-  arm: "arm",
-  descriptions: { run_job: "Execute ordered robot actions." },
-});
-const definitions = robot.tools;
-const context = await robot.context();
-const results = await robot.execute([
-  { id: "1", name: "run_job", arguments: { steps: [{ gripper_opening: 0.5 }] } },
-]);
-console.log(definitions, context, results[0]?.data);
-robot.close();
+  { description: "Inspect the gripper", reportError: console.warn },
+  async (task) => {
+    const robot = task.robotTools({ arm: "arm" });
+    const observation = await robot.observe();
+    return { result: observation, outcome: "succeeded" };
+  },
+);
 ```
 
 The server waits for arm recovery and fresh required camera frames in
-`observeWhenReady()`. Interrupted jobs end and the next model turn can decide
-what to do after a fresh observation.
+`observeWhenReady()`. Tool results include `jobOutcome` for returned jobs. For direct jobs,
+`jobOutcome(run)` distinguishes refusals, confirmed stops and uncertain
+outcomes and preserves the arm records.
 
 Helpers for a loop: `observeWhenReady({ note, extraLines })` puts lines above the state text and
 throws `ArmRecoveryEndedError` when the arm is disabled or faulted;

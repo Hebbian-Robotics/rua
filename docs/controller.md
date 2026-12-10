@@ -122,7 +122,7 @@ The controller API is also available at `/v1/controllers/<controller-group>`.
 For example, `GET /v1/controllers/left_controller/state` reads that
 controller’s arm state.
 This prefix is also available when the server has only one controller.
-Use the controller URL as the SDK's server URL to scope leases, jobs,
+Use the controller URL as the SDK's server URL to scope jobs
 and events to that controller. For the CLI, the same URL works with
 `--server` or `HEBBIAN_RUA_SERVER_URL`.
 

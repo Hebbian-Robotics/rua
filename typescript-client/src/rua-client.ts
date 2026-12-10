@@ -130,6 +130,8 @@ interface JobRequests {
     captureCameras?: readonly string[],
     options?: {
       operationId?: string;
+      /** Receive a cancellation request bound to the admitting instance before submission. */
+      onSubmission?: (cancel: () => Promise<void>) => void;
       signal?: AbortSignal;
       awaitFirstAdmission?: boolean;
       demonstrationLabel?: string;
@@ -920,19 +922,6 @@ export function createRuaClient(
     });
   }
 
-  function ignoreHttpStatus<Value, Requirements>(
-    operation: Effect.Effect<Value, unknown, Requirements>,
-    status: number,
-  ) {
-    return operation.pipe(
-      Effect.catch((error) =>
-        error instanceof RuaHttpError && error.status === status
-          ? Effect.void
-          : Effect.fail(error),
-      ),
-    );
-  }
-
   function baseUrl(): string {
     return serverAddress;
   }
@@ -982,11 +971,18 @@ export function createRuaClient(
       submission: Payload & { request_id: string; server_instance_id: string },
     ) => Effect.Effect<string, unknown, HttpClient.HttpClient>,
     operationId?: string,
+    onSubmission?: (cancel: () => Promise<void>) => void,
   ) {
     return Effect.gen(function* () {
       const payload = structuredClone(request);
       const request_id = operationId ?? newOperationId();
       const { id: server_instance_id } = yield* api.getServerInstance();
+      const cancel = () =>
+        runServerEffect(
+          api.cancelInstanceJobRun(server_instance_id, request_id),
+          requestSignal(),
+        );
+      onSubmission?.(cancel);
       const submission = yield* attempt(() =>
         submit({ ...payload, request_id, server_instance_id }),
       );
@@ -1007,10 +1003,7 @@ export function createRuaClient(
           ),
         cancel: () =>
           runServerEffect(
-            ignoreHttpStatus(
-              api.cancelInstanceJobRun(server_instance_id, executionId),
-              404,
-            ),
+            api.cancelInstanceJobRun(server_instance_id, executionId),
             requestSignal(),
           ),
       } satisfies JobRunHandle;
@@ -1066,6 +1059,7 @@ export function createRuaClient(
       },
       (submission) => api.startJobHttp(startJobRequestSchema.parse(submission)),
       options?.operationId,
+      options?.onSubmission,
     );
   }
 
@@ -1159,10 +1153,7 @@ export function createRuaClient(
     waitForJobRun: (jobRunId, options) =>
       waitForJobRun(jobRunId, api.waitJobRunCompletion(jobRunId), options),
     cancelJobRun: (id) =>
-      runServerEffect(
-        ignoreHttpStatus(api.cancelJobRunHttp(id), 404),
-        requestSignal(),
-      ),
+      runServerEffect(api.cancelJobRunHttp(id), requestSignal()),
     onJobRun(listener) {
       jobRunListeners.add(listener);
       if (latestJobRun !== undefined) listener(latestJobRun);

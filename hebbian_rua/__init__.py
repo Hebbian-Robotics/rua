@@ -8,7 +8,9 @@ from hebbian_rua.client.contract.server_api import (
     JobStep,
     JobTraceContext,
     RobotState,
+    TaskOutcome,
 )
+from hebbian_rua.client.llm.agent_task import AgentTask, agent_task
 from hebbian_rua.client.llm.history_tool import HistoryTool
 from hebbian_rua.client.llm.response_format import (
     concise_output,
@@ -56,6 +58,7 @@ from hebbian_rua.client.units import (
 )
 
 __all__ = [
+    "AgentTask",
     "AngleUnit",
     "CompiledJob",
     "ExecutionTrace",
@@ -87,6 +90,8 @@ __all__ = [
     "RuaClient",
     "SingleArmJob",
     "StandaloneTool",
+    "TaskOutcome",
+    "agent_task",
     "all_robot_tool_capabilities",
     "angular_degrees",
     "angular_radians",

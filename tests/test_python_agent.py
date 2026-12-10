@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from pathlib import Path
 
 import pytest
@@ -17,10 +18,81 @@ from examples.python.agent_quickstart import (
     run_openai,
     run_task,
 )
-from hebbian_rua import ModelContent, RobotOutput, RobotToolCall, RuaClient
-from hebbian_rua.client.contract.server_api import HistoryQuery
+from hebbian_rua import (
+    ModelContent,
+    RobotOutput,
+    RobotToolCall,
+    RobotTools,
+    RuaClient,
+    agent_task,
+)
+from hebbian_rua.client.contract.server_api import (
+    ExecutionCanceled,
+    HistoryQuery,
+    JobRunRunning,
+    JobRunStopped,
+)
 from tests.fixture_server import ARM, running_server
 from tests.fixture_server_http import scripted_http_server
+
+
+@pytest.mark.server
+def test_cancelling_python_agent_task_stops_its_running_job(
+    server_binary: Path,
+) -> None:
+    task_id = "cancel-running-agent"
+    description = "Verify scoped task cancellation"
+
+    async def exercise(url: str) -> None:
+        async with (
+            asyncio.timeout(10),
+            RuaClient(url) as client,
+            aclosing(client.job_run_updates()) as updates,
+        ):
+
+            async def move() -> None:
+                async with agent_task(
+                    client, description, task_id=task_id, report_error=pytest.fail
+                ) as task:
+                    tools = task.robot_tools(RobotTools(client, ARM))
+                    await tools.execute(
+                        [
+                            RobotToolCall(
+                                "slow-move",
+                                "run_job",
+                                {
+                                    "purpose": description,
+                                    "steps": [
+                                        {
+                                            "goal": {
+                                                "joints_degrees": [57, -29, 29, 0, 0],
+                                                "max_joint_speed_degrees_per_second": 3,
+                                            },
+                                        }
+                                    ],
+                                },
+                            )
+                        ]
+                    )
+
+            running = asyncio.create_task(move())
+            async for snapshot in updates:
+                if snapshot is not None and isinstance(snapshot.phase, JobRunRunning):
+                    running.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await running
+                    ended = await client.wait_for_job_run(snapshot.id)
+                    assert isinstance(ended.phase, JobRunStopped)
+                    assert isinstance(ended.phase.failure, ExecutionCanceled)
+                    break
+            page = await client.read_task_history_events(task_id)
+            started, finished = [entry.event for entry in page.events]
+            assert started.kind == "task_started"
+            assert finished.kind == "task_finished"
+            assert finished.outcome == "abandoned"
+
+    with running_server(server_binary) as server:
+        asyncio.run(exercise(server.server))
 
 
 @pytest.mark.server
@@ -272,20 +344,28 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             monkeypatch.setenv(f"{provider.upper()}_API_KEY", "local-test-key")
             monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "false")
             monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-            async with (
-                RuaClient(server.url) as client,
-            ):
-                robot = AgentRobotTools(client, "follower").with_output_formatter(
-                    format_observation
-                )
-                robot.task_id = "provider-fixture-task"
-                await run_agent(robot, "initial task", model_id, "instructions")
+            async with RuaClient(server.url) as client:
+                async with agent_task(
+                    client,
+                    "initial task",
+                    report_error=pytest.fail,
+                    task_id="provider-fixture-task",
+                ) as task:
+                    robot = task.robot_tools(
+                        AgentRobotTools(client, "follower").with_output_formatter(
+                            format_observation
+                        )
+                    )
+                    robot.task = task
+                    await run_agent(robot, "initial task", model_id, "instructions")
                 assert all(
-                    event["task_id"] == robot.task_id for event in server.history_events
+                    event["task_id"] == task.id for event in server.history_events
                 )
-                first_turn, result, second_turn = [
+                started, first_turn, result, second_turn, finished = [
                     event["event"] for event in server.history_events
                 ]
+                assert started["kind"] == "task_started"
+                assert finished["kind"] == "task_finished"
                 assert first_turn["kind"] == second_turn["kind"] == "model_turn"
                 assert first_turn["provider"] == second_turn["provider"] == provider
                 assert (

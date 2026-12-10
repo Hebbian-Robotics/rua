@@ -3,6 +3,7 @@ import { match } from "ts-pattern";
 import { robotStateSchema } from "./generated/api-schemas.js";
 import { modelOutcomes, robotToolContext } from "./generated/robot-tools.js";
 import { type JobImageSelection, JobImages } from "./job-images.js";
+import { jobOutcome } from "./job-outcome.js";
 import {
   defaultFormatter,
   type OutputFormatter,
@@ -38,6 +39,8 @@ import {
   commandResult,
   commandWasLimited,
   type Job,
+  type JobOutcome,
+  type JobRun,
   type PreviewPose,
   type RobotState,
 } from "./server-types.js";
@@ -85,9 +88,10 @@ function result(
     interruption?: ToolInterruption;
     cameras?: Record<string, Uint8Array>;
     jobImages?: JobImageHistory;
+    jobOutcome?: JobOutcome;
   } = {},
 ): RobotToolResult {
-  const { interruption = "none", ...images } = options;
+  const { interruption = "none", jobOutcome, ...images } = options;
   const content = defaultFormatter({
     kind: "result",
     data: value,
@@ -96,6 +100,7 @@ function result(
   });
   return {
     call,
+    ...(jobOutcome === undefined ? {} : { jobOutcome }),
     cameras: content.cameras,
     jobImages: images.jobImages,
     text: content.text,
@@ -218,12 +223,13 @@ export type RobotToolsOptions = {
   readonly cameras?: readonly string[];
   readonly optionalCameras?: readonly string[];
   readonly signal?: AbortSignal;
+  readonly taskId?: string;
   readonly motionLimits?: MotionCaps;
   readonly descriptions?: Readonly<Record<string, string>>;
 } & RobotToolCatalogConfiguration;
 
 type ToolTracking = {
-  pendingJobs: Set<string>;
+  pendingJobs: Map<string, () => Promise<void>>;
   close: () => void;
   jobImages: JobImages;
 };
@@ -238,7 +244,7 @@ export function createRobotTools(options: RobotToolsOptions): RobotToolView {
   const catalog = createRobotToolCatalog(options);
   const jobImages = new JobImages();
   return createRobotToolView(options, catalog, {
-    pendingJobs: new Set(),
+    pendingJobs: new Map(),
     close: () => jobImages.clear(),
     jobImages,
   });
@@ -462,13 +468,19 @@ function createRobotToolsCore(
     captureCameras?: readonly string[],
   ) {
     const operationId = newOperationId();
-    tracking.pendingJobs.add(operationId);
-    return connection.startJobExecution(job, purpose, captureCameras, {
-      ...options,
-      operationId,
-      signal,
-      requiredCameras: cameras,
-    });
+    return connection
+      .startJobExecution(job, purpose, captureCameras, {
+        ...options,
+        operationId,
+        onSubmission: (cancel) => tracking.pendingJobs.set(operationId, cancel),
+        signal,
+        requiredCameras: cameras,
+      })
+      .catch((error: unknown) => {
+        if (error instanceof CommandRefusedError)
+          tracking.pendingJobs.delete(operationId);
+        throw error;
+      });
   }
 
   async function runMotionStep(
@@ -477,7 +489,7 @@ function createRobotToolsCore(
     purpose: string,
     signal: AbortSignal,
     traceContext: JobTraceContext,
-  ): Promise<CommandAnswer> {
+  ): Promise<JobRun> {
     const execution = await beginJob(
       { steps: [step], expected_revisions: expectedRevisions ?? {} },
       purpose,
@@ -486,16 +498,39 @@ function createRobotToolsCore(
     );
     const run = await execution.wait({ signal });
     tracking.pendingJobs.delete(execution.id);
-    const records = run.steps.flat();
-    if (run.phase.state === "stopped" && records.length === 0) {
-      const { failure } = run.phase;
+    return run;
+  }
+
+  function motionStepResult(call: RobotToolCall, run: JobRun): RobotToolResult {
+    const outcome = jobOutcome(run);
+    if (outcome.kind === "refused") {
       return {
-        status: "refused",
-        reason: "reason" in failure ? failure.reason : "arm_busy",
-        detail: failure.detail,
+        ...toolCommandResult(call, {
+          status: "refused",
+          reason: outcome.reason,
+          detail: outcome.detail,
+        }),
+        jobOutcome: outcome,
       };
     }
-    return { status: "accepted", records };
+    if (outcome.kind === "uncertain" || outcome.records.length === 0) {
+      return result(call, run, "incomplete", {
+        jobOutcome: outcome,
+        interruption: toolInterruption(
+          outcome.records.some(
+            ({ record }) => modelRecordRule(record).class === "faulted",
+          ),
+          outcome.kind === "uncertain",
+        ),
+      });
+    }
+    return {
+      ...toolCommandResult(call, {
+        status: "accepted",
+        records: outcome.records,
+      }),
+      jobOutcome: outcome,
+    };
   }
 
   function executeCall(
@@ -505,7 +540,7 @@ function createRobotToolsCore(
     historyContext: Parameters<Parameters<ToolCallWrapper>[1]>[1],
   ) {
     const jobTrace = {
-      task_id: historyContext?.task_id ?? null,
+      task_id: options.taskId ?? historyContext?.task_id ?? null,
       turn_id: historyContext?.turn_id ?? null,
       tool_call_id: item.call.id,
       trace: traceContext
@@ -604,7 +639,7 @@ function createRobotToolsCore(
             signal,
             jobTrace,
           ),
-        ).pipe(Effect.map((answer) => toolCommandResult(item.call, answer))),
+        ).pipe(Effect.map((run) => motionStepResult(item.call, run))),
       )
       .with(
         { kind: "message", message: { kind: "move_arms" } },
@@ -632,7 +667,7 @@ function createRobotToolsCore(
               signal,
               jobTrace,
             ),
-          ).pipe(Effect.map((answer) => toolCommandResult(call, answer))),
+          ).pipe(Effect.map((run) => motionStepResult(call, run))),
       )
       .with(
         { kind: "message", message: { kind: "command" } },
@@ -642,7 +677,8 @@ function createRobotToolsCore(
             if (command.kind === "stop")
               return connection
                 .arm(message.arm, { signal, traceContext })
-                .stop();
+                .stop()
+                .then((answer) => toolCommandResult(call, answer));
             if (command.kind !== "set_gripper")
               throw new Error("Unsupported robot tool command");
             return runMotionStep(
@@ -658,8 +694,8 @@ function createRobotToolsCore(
               "Set the gripper opening.",
               signal,
               jobTrace,
-            );
-          }).pipe(Effect.map((answer) => toolCommandResult(call, answer))),
+            ).then((run) => motionStepResult(call, run));
+          }),
       )
       .with(
         {
@@ -699,6 +735,7 @@ function createRobotToolsCore(
             );
             tracking.pendingJobs.delete(execution.id);
             if (selection) yield* refreshJobImages(selection);
+            const outcome = jobOutcome(sequence);
             const outcomes = sequence.steps
               .flat()
               .map(({ record }) => modelRecordRule(record).class);
@@ -708,11 +745,13 @@ function createRobotToolsCore(
             return result(
               call,
               sequence,
-              sequence.phase.state === "completed" ? "returned" : "incomplete",
+              outcome.kind === "completed" ? "returned" : "incomplete",
               {
+                jobOutcome: outcome,
                 interruption: toolInterruption(
                   outcomes.includes("faulted") || modes.includes("faulted"),
-                  outcomes.includes("interrupted") ||
+                  outcome.kind === "uncertain" ||
+                    outcomes.includes("interrupted") ||
                     modes.includes("disconnected") ||
                     modes.includes("reconnected"),
                 ),
@@ -842,10 +881,18 @@ function createRobotToolsCore(
     waitForArmRecovery: () => runSdkEffect(waitForArmRecovery, signal),
     /** Selected images from the latest job run, retained for at most five minutes. */
     jobImages: () => tracking.jobImages.snapshot(),
-    cancelActiveJobs: () =>
-      Promise.all(
-        [...tracking.pendingJobs].map((id) => connection.cancelJobRun(id)),
-      ),
+    async cancelActiveJobs(): Promise<void> {
+      const cancellations = await Promise.allSettled(
+        [...tracking.pendingJobs].map(async ([id, cancel]) => {
+          await cancel();
+          tracking.pendingJobs.delete(id);
+        }),
+      );
+      const errors = cancellations.flatMap((cancellation) =>
+        cancellation.status === "rejected" ? [String(cancellation.reason)] : [],
+      );
+      if (errors.length) throw new Error(errors.join(", "));
+    },
     close: tracking.close,
   };
 }
