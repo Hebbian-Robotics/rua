@@ -54,7 +54,6 @@ def test_changed_arm_revision_rejects_the_batch_before_dispatch() -> None:
     robot.arm = "arm"
     robot.server = SimpleNamespace(  # ty: ignore[invalid-assignment]
         arm=lambda _name: SimpleNamespace(state=state),
-        lease_lost=asyncio.Event(),
     )
     call = RobotToolCall("motion", "run_job", {})
     [result] = asyncio.run(robot.execute([call], expected_revisions={"arm": 1}))

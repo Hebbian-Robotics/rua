@@ -86,7 +86,7 @@ if (serverUrl) {
   writeFileSync(
     join(consumerDirectory, "consumer.mts"),
     `import { createRuaClient, type RobotState } from "hebbian-rua";
-const connection = createRuaClient("http://127.0.0.1:8792", "agent");
+const connection = createRuaClient("http://127.0.0.1:8792");
 const state: Promise<RobotState> = connection.state();
 void state;
 `,
