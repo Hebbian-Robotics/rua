@@ -6,9 +6,8 @@ use crate::control_link::LinkHandle;
 use crate::corner_path::StopRequiredWaypoints;
 use crate::planning::Planner;
 use hebbian_contracts::{
-    ArmMode, Command, CompiledArmCommand, CompiledGoal, CompiledWaypoint, GripperOpening,
-    JointSpeed, PlannedMotion, PoseOrientation, PoseProjection, PreviewPose, RejectionReason,
-    RobotCommand, Sample, Waypoint,
+    ArmMode, CompiledSingleArmOp, CompiledWaypoint, GripperOpening, JointSpeed, MoveGoal,
+    PlannedMotion, PoseOrientation, PoseProjection, PreviewPose, RejectionReason, Sample, Waypoint,
 };
 
 use crate::arm::{Rejection, rejection};
@@ -18,6 +17,113 @@ const FEEDBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 fn fresh_sample(link: &LinkHandle) -> Result<Sample, Rejection> {
     link.wait_for_fresh_sample(FEEDBACK_WAIT)
         .ok_or_else(|| rejection(RejectionReason::ArmBusy, "No fresh feedback from the arm"))
+}
+
+pub(super) struct StepSnapshot {
+    arms: BTreeMap<String, Sample>,
+}
+
+pub(super) struct StepLoweringContext<'a> {
+    arms: BTreeMap<&'a str, ArmLoweringTarget<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct ArmLoweringTarget<'a> {
+    config: &'a ControllerConfig,
+    planner: Option<&'a Planner>,
+    gripper: Option<&'a crate::config::GripperLimits>,
+}
+
+impl<'a> From<&'a LinkHandle> for ArmLoweringTarget<'a> {
+    fn from(link: &'a LinkHandle) -> Self {
+        Self {
+            config: link.config(),
+            planner: link.planner(),
+            gripper: link.gripper(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct StepLoweringError {
+    pub arm: String,
+    pub cause: ActionPreparationError,
+}
+
+pub(super) fn capture_step_snapshot<'a>(
+    links: &'a BTreeMap<String, LinkHandle>,
+    arms: impl Iterator<Item = &'a String>,
+) -> Result<(StepSnapshot, StepLoweringContext<'a>), StepLoweringError> {
+    let mut snapshot = StepSnapshot {
+        arms: BTreeMap::new(),
+    };
+    let mut context = StepLoweringContext {
+        arms: BTreeMap::new(),
+    };
+    for arm in arms {
+        let link = links.get(arm).ok_or_else(|| StepLoweringError {
+            arm: arm.clone(),
+            cause: rejection(
+                RejectionReason::InvalidTarget,
+                format!("No arm named {arm}"),
+            )
+            .into(),
+        })?;
+        let sample = fresh_sample(link).map_err(|cause| StepLoweringError {
+            arm: arm.clone(),
+            cause: cause.into(),
+        })?;
+        snapshot.arms.insert(arm.clone(), sample);
+        context.arms.insert(arm, ArmLoweringTarget::from(link));
+    }
+    Ok((snapshot, context))
+}
+
+#[deny(clippy::disallowed_methods)]
+pub(super) fn lower_compiled_step(
+    step: &hebbian_contracts::CompiledStep,
+    snapshot: &StepSnapshot,
+    targets: &StepLoweringContext<'_>,
+) -> Result<Vec<PreparedArmAction>, StepLoweringError> {
+    let run = |arm: &String, op: &CompiledSingleArmOp| {
+        let lower_arm = || {
+            let target = targets.arms.get(arm.as_str()).ok_or_else(|| {
+                rejection(
+                    RejectionReason::InvalidTarget,
+                    format!("No lowering target for {arm}"),
+                )
+            })?;
+            let sample = snapshot.arms.get(arm).ok_or_else(|| {
+                rejection(
+                    RejectionReason::ArmBusy,
+                    format!("Missing step feedback for {arm}"),
+                )
+            })?;
+            prepare_compiled_action(*target, sample, arm, op)
+        };
+        lower_arm().map_err(|cause| StepLoweringError {
+            arm: arm.clone(),
+            cause,
+        })
+    };
+    match step {
+        hebbian_contracts::CompiledStep::SingleArm { arm, op, .. } => Ok(vec![run(arm, op)?]),
+        hebbian_contracts::CompiledStep::SynchronizedGroup { moves, .. } => moves
+            .iter()
+            .map(|(arm, motion)| {
+                run(
+                    arm,
+                    &CompiledSingleArmOp::DirectMove {
+                        goal: motion.goal.clone(),
+                        minimum_duration_seconds: None,
+                        gripper_opening: None,
+                        max_joint_speed: motion.max_joint_speed,
+                        trajectory_limits: None,
+                    },
+                )
+            })
+            .collect(),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -52,11 +158,11 @@ impl<'a> TryFrom<&'a Sample> for HoldingFeedback<'a> {
 }
 
 fn jaw_angle(
-    link: &LinkHandle,
+    target: ArmLoweringTarget<'_>,
     arm: &str,
     opening: hebbian_contracts::GripperOpening,
 ) -> Result<hebbian_contracts::JawAngle, Rejection> {
-    let gripper = link.gripper().ok_or_else(|| {
+    let gripper = target.gripper.ok_or_else(|| {
         rejection(
             RejectionReason::InvalidTarget,
             format!("{arm} has no gripper"),
@@ -104,8 +210,6 @@ fn prepare_trajectory(label: &str, motion: PlannedMotion) -> Result<PreparedMove
     })
 }
 
-const POLICY_POSES_ONLY: &str = "With learned control, send one pose at a time using move_to_pose";
-
 enum ServerMovement {
     Rehome,
     Trajectory {
@@ -121,16 +225,24 @@ enum ServerMovement {
 }
 
 impl ServerMovement {
-    fn joints(joints: Vec<f64>, max_joint_speed: Option<JointSpeed>) -> Self {
-        Self::Trajectory {
-            label: "move_to_joints",
-            waypoints: vec![Waypoint::Joints { joints }],
-            max_joint_speed,
+    fn direct(goal: &MoveGoal, max_joint_speed: Option<JointSpeed>) -> Self {
+        match goal {
+            MoveGoal::Joints { joints } => Self::Trajectory {
+                label: "move_to_joints",
+                waypoints: vec![Waypoint::Joints {
+                    joints: joints.clone(),
+                }],
+                max_joint_speed,
+            },
+            MoveGoal::Pose {
+                position,
+                orientation,
+            } => Self::Pose {
+                position: *position,
+                orientation: *orientation,
+                max_joint_speed,
+            },
         }
-    }
-
-    fn rejects_policy(&self) -> bool {
-        matches!(self, Self::Rehome | Self::Trajectory { .. })
     }
 }
 
@@ -139,7 +251,6 @@ fn plan_server_movement(
     movement: ServerMovement,
     config: &ControllerConfig,
     planner: Option<&Planner>,
-    uses_policy: bool,
     sample: &Sample,
 ) -> Result<PreparedMovement, Rejection> {
     let is_rehome = matches!(movement, ServerMovement::Rehome);
@@ -154,18 +265,6 @@ fn plan_server_movement(
         None
     };
     let (label, waypoints, max_joint_speed, final_gripper_angle) = match movement {
-        ServerMovement::Pose {
-            position,
-            orientation,
-            ..
-        } if uses_policy => {
-            HoldingFeedback::try_from(sample)?;
-            return Ok(PreparedMovement::PolicyPose {
-                label: "move_to_pose".to_owned(),
-                position,
-                orientation,
-            });
-        }
         ServerMovement::Pose {
             position,
             orientation,
@@ -237,46 +336,6 @@ fn plan_server_movement(
     prepare_trajectory(label, motion)
 }
 
-fn prepare_movement(
-    link: &LinkHandle,
-    movement: ServerMovement,
-) -> Result<PreparedMovement, Rejection> {
-    let uses_policy = link.has_policy();
-    if uses_policy && movement.rejects_policy() {
-        return Err(rejection(RejectionReason::InvalidTarget, POLICY_POSES_ONLY));
-    }
-    plan_server_movement(
-        movement,
-        link.config(),
-        link.planner(),
-        uses_policy,
-        &fresh_sample(link)?,
-    )
-}
-
-fn prepare_movement_with_limits(
-    link: &LinkHandle,
-    movement: ServerMovement,
-    acceleration: Option<f64>,
-    jerk: Option<f64>,
-) -> Result<PreparedMovement, Rejection> {
-    let mut prepared = prepare_movement(link, movement)?;
-    if acceleration.is_some() || jerk.is_some() {
-        let PreparedMovement::Trajectory { plan, .. } = &mut prepared else {
-            return Err(rejection(
-                RejectionReason::InvalidTarget,
-                "Per-move acceleration and jerk require an IK move",
-            ));
-        };
-        plan.trajectory_limits = Some(resolve_trajectory_limits(
-            link.config(),
-            acceleration,
-            jerk,
-        )?);
-    }
-    Ok(prepared)
-}
-
 fn resolve_trajectory_limits(
     config: &ControllerConfig,
     acceleration: Option<f64>,
@@ -291,73 +350,18 @@ fn resolve_trajectory_limits(
 }
 
 fn prepare_gripper(
-    link: &LinkHandle,
+    target: ArmLoweringTarget<'_>,
     arm: &str,
     opening: GripperOpening,
     max_joint_speed: Option<JointSpeed>,
 ) -> Result<PreparedGripper, Rejection> {
     Ok(PreparedGripper {
-        angle: jaw_angle(link, arm, opening)?,
+        angle: jaw_angle(target, arm, opening)?,
         joint_speed: max_joint_speed,
     })
 }
 
-pub(crate) fn arm_command(
-    link: &LinkHandle,
-    arm: &str,
-    command: RobotCommand,
-) -> Result<Command, Rejection> {
-    let movement = match command {
-        RobotCommand::Enable => return Ok(Command::Enable),
-        RobotCommand::ApproveRecovery => return Ok(Command::ApproveRecovery),
-        RobotCommand::Disable => return Ok(Command::Disable),
-        RobotCommand::Stop => return Ok(Command::Stop),
-        RobotCommand::ClearFault => return Ok(Command::ClearFault),
-        RobotCommand::Rehome => ServerMovement::Rehome,
-        RobotCommand::MoveToJoints {
-            joints,
-            max_joint_speed,
-            max_joint_acceleration,
-            max_joint_jerk,
-        } => {
-            return prepare_movement_with_limits(
-                link,
-                ServerMovement::joints(joints, max_joint_speed),
-                max_joint_acceleration,
-                max_joint_jerk,
-            )
-            .map(PreparedMovement::into_command);
-        }
-        RobotCommand::MoveToPose {
-            position,
-            orientation,
-            max_joint_speed,
-            max_joint_acceleration,
-            max_joint_jerk,
-        } => {
-            return prepare_movement_with_limits(
-                link,
-                ServerMovement::Pose {
-                    position,
-                    orientation,
-                    max_joint_speed,
-                },
-                max_joint_acceleration,
-                max_joint_jerk,
-            )
-            .map(PreparedMovement::into_command);
-        }
-        RobotCommand::SetGripper {
-            opening,
-            max_joint_speed,
-        } => {
-            return prepare_gripper(link, arm, opening, max_joint_speed)
-                .map(PreparedGripper::into_command);
-        }
-    };
-    prepare_movement(link, movement).map(PreparedMovement::into_command)
-}
-
+#[derive(Debug)]
 pub(super) enum ActionPreparationError {
     Rejected(Rejection),
     StopRequired(StopRequiredWaypoints),
@@ -370,7 +374,8 @@ impl From<Rejection> for ActionPreparationError {
 }
 
 fn prepare_waypoint_crossings(
-    link: &LinkHandle,
+    target: ArmLoweringTarget<'_>,
+    sample: &Sample,
     arm: &str,
     movement: &mut PreparedMovement,
     waypoints: &[CompiledWaypoint],
@@ -383,7 +388,11 @@ fn prepare_waypoint_crossings(
         ..
     } = movement
     else {
-        return Err(rejection(RejectionReason::InvalidTarget, POLICY_POSES_ONLY).into());
+        return Err(rejection(
+            RejectionReason::InvalidTarget,
+            "Expected a continuous trajectory",
+        )
+        .into());
     };
     if path_limited.is_some() || pose_limited.is_some() {
         return Err(rejection(
@@ -407,121 +416,132 @@ fn prepare_waypoint_crossings(
         segment.pass_through = Some(hebbian_contracts::PassThrough {
             gripper_angle: point
                 .gripper_opening
-                .map(|opening| jaw_angle(link, arm, opening))
+                .map(|opening| jaw_angle(target, arm, opening))
                 .transpose()?,
         });
     }
     let initial_jaw_goal = gripper_opening
-        .map(|opening| jaw_angle(link, arm, opening))
+        .map(|opening| jaw_angle(target, arm, opening))
         .transpose()?
         .map(hebbian_contracts::JawAngle::radians);
-    planner_or_refuse(link.planner())?
-        .check_continuous_path(
-            plan,
-            link.config(),
-            fresh_sample(link)?.gripper_angle,
-            initial_jaw_goal,
-        )
+    planner_or_refuse(target.planner)?
+        .check_continuous_path(plan, target.config, sample.gripper_angle, initial_jaw_goal)
         .map_err(|error| match error.downcast::<StopRequiredWaypoints>() {
             Ok(stops) => ActionPreparationError::StopRequired(stops),
             Err(error) => rejection(RejectionReason::InvalidTarget, format!("{error:#}")).into(),
         })
 }
 
-pub(super) fn prepare_compiled_action(
-    link: &LinkHandle,
+fn waypoint(goal: &MoveGoal) -> Waypoint {
+    match goal {
+        MoveGoal::Pose {
+            position,
+            orientation,
+        } => Waypoint::Pose {
+            position: *position,
+            orientation: *orientation,
+        },
+        MoveGoal::Joints { joints } => Waypoint::Joints {
+            joints: joints.clone(),
+        },
+    }
+}
+
+fn prepare_compiled_action(
+    target: ArmLoweringTarget<'_>,
+    sample: &Sample,
     arm: &str,
-    action: &CompiledArmCommand,
+    action: &CompiledSingleArmOp,
 ) -> Result<PreparedArmAction, ActionPreparationError> {
-    match action {
-        CompiledArmCommand::Rehome => {
-            let movement = prepare_movement(link, ServerMovement::Rehome)?;
-            Ok(PreparedArmAction::movement(arm.to_owned(), movement))
+    let plan = |movement| plan_server_movement(movement, target.config, target.planner, sample);
+    let (mut movement, opening, speed, limits, duration, waypoints) = match action {
+        CompiledSingleArmOp::Rehome => {
+            (plan(ServerMovement::Rehome)?, None, None, None, None, None)
         }
-        CompiledArmCommand::Move {
+        CompiledSingleArmOp::DirectMove {
+            goal,
+            minimum_duration_seconds,
+            gripper_opening,
+            max_joint_speed,
+            trajectory_limits,
+        } => (
+            plan(ServerMovement::direct(goal, *max_joint_speed))?,
+            *gripper_opening,
+            *max_joint_speed,
+            *trajectory_limits,
+            *minimum_duration_seconds,
+            None,
+        ),
+        CompiledSingleArmOp::ContinuousMove {
             waypoints,
             goal,
             minimum_duration_seconds,
             gripper_opening,
             max_joint_speed,
-            max_joint_acceleration,
-            max_joint_jerk,
+            trajectory_limits,
         } => {
-            if minimum_duration_seconds.is_some() && link.has_policy() {
-                return Err(rejection(
-                    RejectionReason::InvalidTarget,
-                    "Timing requires a planned move",
-                )
-                .into());
-            }
-            let movement = if waypoints.is_empty() {
-                match goal {
-                    CompiledGoal::Joints { joints } => {
-                        ServerMovement::joints(joints.clone(), *max_joint_speed)
-                    }
-                    CompiledGoal::Pose {
-                        position,
-                        orientation,
-                    } => ServerMovement::Pose {
-                        position: *position,
-                        orientation: *orientation,
-                        max_joint_speed: *max_joint_speed,
-                    },
-                }
-            } else {
-                ServerMovement::Trajectory {
-                    label: "continuous_move",
-                    waypoints: waypoints
-                        .iter()
-                        .map(|point| &point.at)
-                        .chain(std::iter::once(goal))
-                        .map(|point| match point {
-                            CompiledGoal::Pose {
-                                position,
-                                orientation,
-                            } => Waypoint::Pose {
-                                position: *position,
-                                orientation: *orientation,
-                            },
-                            CompiledGoal::Joints { joints } => Waypoint::Joints {
-                                joints: joints.clone(),
-                            },
-                        })
-                        .collect(),
-                    max_joint_speed: *max_joint_speed,
-                }
-            };
-            let mut movement = prepare_movement_with_limits(
-                link,
+            let movement = plan(ServerMovement::Trajectory {
+                label: "continuous_move",
+                waypoints: waypoints
+                    .iter()
+                    .map(|point| waypoint(&point.at))
+                    .chain(std::iter::once(waypoint(goal)))
+                    .collect(),
+                max_joint_speed: *max_joint_speed,
+            })?;
+            (
                 movement,
-                *max_joint_acceleration,
-                *max_joint_jerk,
-            )?;
-            if let PreparedMovement::Trajectory { plan, .. } = &mut movement
-                && let Some(final_segment) = plan.segments.last_mut()
-            {
-                final_segment.minimum_duration_seconds = minimum_duration_seconds.map(f64::from);
-            }
-            if !waypoints.is_empty() {
-                prepare_waypoint_crossings(link, arm, &mut movement, waypoints, *gripper_opening)?;
-            }
-            let action = match gripper_opening {
-                Some(opening) => {
-                    let gripper = prepare_gripper(link, arm, *opening, *max_joint_speed)?;
-                    PreparedArmAction::move_and_gripper(arm.to_owned(), movement, gripper)
-                }
-                None => PreparedArmAction::movement(arm.to_owned(), movement),
-            };
-            Ok(action)
+                *gripper_opening,
+                *max_joint_speed,
+                *trajectory_limits,
+                *minimum_duration_seconds,
+                Some(waypoints.as_slice()),
+            )
         }
-        CompiledArmCommand::Gripper {
+        CompiledSingleArmOp::PolicyReach {
+            position,
+            orientation,
+            gripper_opening,
+        } => {
+            HoldingFeedback::try_from(sample)?;
+            (
+                PreparedMovement::PolicyPose {
+                    label: "move_to_pose".into(),
+                    position: *position,
+                    orientation: *orientation,
+                },
+                *gripper_opening,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        CompiledSingleArmOp::Gripper {
             opening,
             max_joint_speed,
         } => {
-            let gripper = prepare_gripper(link, arm, *opening, *max_joint_speed)?;
-            Ok(PreparedArmAction::gripper(arm.to_owned(), gripper))
+            let gripper = prepare_gripper(target, arm, *opening, *max_joint_speed)?;
+            return Ok(PreparedArmAction::gripper(arm.to_owned(), gripper));
+        }
+    };
+    if let PreparedMovement::Trajectory { plan, .. } = &mut movement {
+        plan.trajectory_limits = limits;
+        if let Some(section) = plan.segments.last_mut() {
+            section.minimum_duration_seconds = duration.map(f64::from);
         }
     }
+    if let Some(waypoints) = waypoints {
+        prepare_waypoint_crossings(target, sample, arm, &mut movement, waypoints, opening)?;
+    }
+    Ok(match opening {
+        Some(opening) => PreparedArmAction::move_and_gripper(
+            arm.to_owned(),
+            movement,
+            prepare_gripper(target, arm, opening, speed)?,
+        ),
+        None => PreparedArmAction::movement(arm.to_owned(), movement),
+    })
 }
 
 pub fn answer_preview(
@@ -581,5 +601,214 @@ pub(crate) fn preview_answer(
         Err(Rejection { reason, detail }) => {
             hebbian_contracts::PreviewAnswer::Refused { reason, detail }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hebbian_contracts::{CompiledGroupArmMove, CompiledStep, MinimumSectionDuration};
+
+    fn test_config() -> ControllerConfig {
+        let mut input: crate::config::ControllerConfigInput =
+            serde_json::from_str(crate::config::TEST_CONFIG).unwrap();
+        input.urdf = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../robots/so101/model/robot.urdf"
+        )
+        .into();
+        input.driven_joints = [
+            "shoulder_pan",
+            "shoulder_lift",
+            "elbow_flex",
+            "wrist_flex",
+            "wrist_roll",
+            "gripper",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        input.tool_link = Some("gripper_frame_link".into());
+        input.joint_count = 5;
+        input.lower_limits = vec![-1.0; 5];
+        input.upper_limits = vec![1.0; 5];
+        input.joint_effort_limits = vec![10.0; 5];
+        input.gripper = Some(crate::config::GripperLimits {
+            closed_radians: 0.0,
+            open_radians: 1.0,
+            position_tolerance_radians: 0.02,
+            contact_dwell_seconds: 0.1,
+        });
+        input.try_into().unwrap()
+    }
+
+    fn joint_goal(shoulder: f64) -> MoveGoal {
+        MoveGoal::Joints {
+            joints: vec![shoulder, 0.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    fn single(arm: &str, op: CompiledSingleArmOp) -> CompiledStep {
+        CompiledStep::SingleArm {
+            arm: arm.into(),
+            controller_group: None,
+            op,
+        }
+    }
+
+    fn direct(goal: MoveGoal) -> CompiledSingleArmOp {
+        CompiledSingleArmOp::DirectMove {
+            goal,
+            minimum_duration_seconds: None,
+            gripper_opening: None,
+            max_joint_speed: None,
+            trajectory_limits: None,
+        }
+    }
+
+    fn holding_sample(shoulder: f64) -> Sample {
+        let mut sample = Sample::blank();
+        sample.mode = ArmMode::Holding;
+        sample.positions = vec![shoulder, 0.0, 0.0, 0.0, 0.0];
+        sample.hold_pose = Some(sample.positions.clone());
+        sample.rest_pose = Some(vec![-0.1, 0.0, 0.0, 0.0, 0.0]);
+        sample.gripper_angle = Some(0.25);
+        sample.rest_gripper_angle = Some(0.4);
+        sample
+    }
+
+    #[test]
+    fn snapshot_lowers_direct_continuous_rehome_and_grouped_paths() {
+        let config = test_config();
+        let planner = Planner::for_arm(&config).unwrap().unwrap();
+        let target = ArmLoweringTarget {
+            config: &config,
+            planner: Some(&planner),
+            gripper: config.gripper.as_ref(),
+        };
+        let context = StepLoweringContext {
+            arms: BTreeMap::from([("left", target), ("right", target)]),
+        };
+        let snapshot = StepSnapshot {
+            arms: BTreeMap::from([
+                ("left".into(), holding_sample(0.0)),
+                ("right".into(), holding_sample(0.1)),
+            ]),
+        };
+        let continuous = CompiledSingleArmOp::ContinuousMove {
+            goal: joint_goal(0.3),
+            waypoints: vec![CompiledWaypoint {
+                at: joint_goal(0.15),
+                minimum_duration_seconds: Some(MinimumSectionDuration::try_from(0.25).unwrap()),
+                gripper_opening: Some(GripperOpening::try_from(0.5).unwrap()),
+            }],
+            minimum_duration_seconds: Some(MinimumSectionDuration::try_from(0.5).unwrap()),
+            gripper_opening: None,
+            max_joint_speed: None,
+            trajectory_limits: None,
+        };
+        let group_move = CompiledGroupArmMove {
+            goal: joint_goal(0.3),
+            max_joint_speed: None,
+        };
+        let grouped = CompiledStep::SynchronizedGroup {
+            controller_group: None,
+            moves: BTreeMap::from([
+                ("left".into(), group_move.clone()),
+                ("right".into(), group_move),
+            ]),
+        };
+        for (step, expected) in [
+            (
+                single("left", direct(joint_goal(0.3))),
+                vec![("left", 0.0, 0.3, 1)],
+            ),
+            (single("left", continuous), vec![("left", 0.0, 0.3, 2)]),
+            (
+                single("left", CompiledSingleArmOp::Rehome),
+                vec![("left", 0.0, -0.1, 1)],
+            ),
+            (grouped, vec![("left", 0.0, 0.3, 1), ("right", 0.1, 0.3, 1)]),
+        ] {
+            let actions = lower_compiled_step(&step, &snapshot, &context).unwrap();
+            assert_eq!(actions.len(), expected.len());
+            for (action, (expected_arm, start, end, sections)) in actions.into_iter().zip(expected)
+            {
+                let (arm, movement, _) = action.into_parts();
+                let Some(PreparedMovement::Trajectory { plan, .. }) = movement else {
+                    panic!("expected a planned trajectory");
+                };
+                assert_eq!(arm, expected_arm);
+                assert_eq!(plan.segments.len(), sections);
+                assert_eq!(plan.segments[0].corners[0][0], start);
+                assert_eq!(
+                    plan.segments.last().unwrap().corners.last().unwrap()[0],
+                    end
+                );
+                if sections > 1 {
+                    assert_eq!(plan.segments[0].minimum_duration_seconds, Some(0.25));
+                    assert_eq!(
+                        plan.segments[0]
+                            .pass_through
+                            .unwrap()
+                            .gripper_angle
+                            .unwrap()
+                            .radians(),
+                        0.5
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_lowers_policy_reach_and_gripper() {
+        let config = test_config();
+        let context = StepLoweringContext {
+            arms: BTreeMap::from([(
+                "arm",
+                ArmLoweringTarget {
+                    config: &config,
+                    planner: None,
+                    gripper: config.gripper.as_ref(),
+                },
+            )]),
+        };
+        let snapshot = StepSnapshot {
+            arms: BTreeMap::from([("arm".into(), holding_sample(0.0))]),
+        };
+        let position = [0.4, 0.0, 0.2];
+        let orientation = PoseOrientation::Quaternion {
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+        };
+        let step = single(
+            "arm",
+            CompiledSingleArmOp::PolicyReach {
+                position,
+                orientation,
+                gripper_opening: None,
+            },
+        );
+        let action = lower_compiled_step(&step, &snapshot, &context)
+            .unwrap()
+            .remove(0);
+        let (_, movement, gripper) = action.into_parts();
+        assert!(
+            matches!(movement, Some(PreparedMovement::PolicyPose { position: observed, .. }) if observed.iter().zip(position).all(|(actual, target)| (actual - target).abs() < f64::EPSILON))
+        );
+        assert!(gripper.is_none());
+
+        let step = single(
+            "arm",
+            CompiledSingleArmOp::Gripper {
+                opening: GripperOpening::try_from(0.5).unwrap(),
+                max_joint_speed: None,
+            },
+        );
+        let action = lower_compiled_step(&step, &snapshot, &context)
+            .unwrap()
+            .remove(0);
+        let (_, movement, gripper) = action.into_parts();
+        assert!(movement.is_none());
+        assert_eq!(gripper.unwrap().angle.radians(), 0.5);
     }
 }

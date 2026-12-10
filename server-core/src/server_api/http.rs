@@ -674,19 +674,6 @@ async fn submit_command(
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
     server.require_server_instance(&input.server_instance_id)?;
     let id = parse_operation_id(&input.operation_id)?;
-    if !matches!(
-        input.command,
-        hebbian_contracts::RobotCommand::Enable
-            | hebbian_contracts::RobotCommand::Disable
-            | hebbian_contracts::RobotCommand::ApproveRecovery
-            | hebbian_contracts::RobotCommand::ClearFault
-            | hebbian_contracts::RobotCommand::Stop
-    ) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Use /jobs for motion and /commands for immediate controls".to_owned(),
-        ));
-    }
     command_service::submit_command(server, id, input)
         .await
         .map(Json)

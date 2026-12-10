@@ -7,17 +7,16 @@ use hebbian_contracts::{ArmControlMode, CompilationDiagnostic, CompiledJob, Job}
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::compiler::{self, CompilationTarget, VerifiedJobPlan};
+use crate::compiler::{self, CompilationTarget};
 use crate::control_link::LinkHandle;
 
-pub(super) const COMPILATION_SCHEMA_VERSION: u32 = 5;
+pub(super) const COMPILATION_SCHEMA_VERSION: u32 = 6;
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
 
 pub(crate) struct RetainedJobArtifact {
     pub compilation: CompiledJob,
-    pub(super) plan: VerifiedJobPlan,
     files: OnceLock<ArtifactFiles>,
 }
 
@@ -140,7 +139,6 @@ impl CompiledJobStore {
         let artifact = existing.map_or_else(
             || {
                 Arc::new(RetainedJobArtifact {
-                    plan: VerifiedJobPlan::new(&compiled, &targets),
                     compilation: CompiledJob {
                         schema_version: COMPILATION_SCHEMA_VERSION,
                         compiler_version: compiler_version.into(),
@@ -254,8 +252,10 @@ impl CompiledJobStore {
             return ArtifactLookup::Missing;
         };
         if !artifact
-            .plan
-            .matches_targets(&artifact.compilation.targets, targets)
+            .compilation
+            .targets
+            .iter()
+            .all(|(arm, target)| targets.get(arm) == Some(target))
         {
             return ArtifactLookup::Incompatible;
         }
@@ -314,7 +314,6 @@ impl RetainedJobArtifact {
         self: &Arc<Self>,
         job_run_id: &str,
         source_step: usize,
-        source_operations: &BTreeMap<&str, &str>,
         actions: &[crate::action_step::PreparedArmAction],
     ) -> anyhow::Result<()> {
         #[derive(Serialize)]
@@ -323,7 +322,6 @@ impl RetainedJobArtifact {
             compilation_id: &'a str,
             job_run_id: &'a str,
             source_step: usize,
-            source_operations: &'a BTreeMap<&'a str, &'a str>,
             prepared_actions: &'a [crate::action_step::PreparedArmAction],
         }
         let contents = serde_json::to_vec(&PreparedStepSnapshot {
@@ -331,7 +329,6 @@ impl RetainedJobArtifact {
             compilation_id: &self.compilation.compilation_id,
             job_run_id,
             source_step,
-            source_operations,
             prepared_actions: actions,
         })?;
         self.persist_step_file(
@@ -556,12 +553,6 @@ mod tests {
             .record_prepared_step(
                 &execution.id,
                 0,
-                &BTreeMap::from([(
-                    "left",
-                    artifact.compilation.compiled.steps[0]["left"]
-                        .source_operation_id
-                        .as_str(),
-                )]),
                 &[crate::action_step::PreparedArmAction::gripper(
                     "left".into(),
                     crate::action_step::PreparedGripper {

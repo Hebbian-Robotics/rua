@@ -254,9 +254,10 @@ fn cancelling_a_job_stops_both_reserved_arms() {
             "arm": "first", "command": {"kind":"move_to_joints", "joints":[1.5,-1.5]}
         })),
     );
-    assert_eq!(status, 400);
+    assert_eq!(status, 422);
     let run_id = Uuid::new_v4();
     let movement = json!({
+        "kind": "move",
         "goal": {"kind":"joints", "joints":[1.5,-1.5]}, "max_joint_speed":0.2
     });
     let (status, response) = request(
@@ -341,6 +342,7 @@ fn a_job_stops_when_its_required_camera_becomes_unavailable() {
             "purpose": "Monitor a required simulator camera during motion",
             "required_cameras": ["overhead"],
             "job": { "steps": [{ "arms": { "arm": {
+                "kind": "move",
                 "goal": { "kind": "joints", "joints": [1.5, -1.5] },
                 "max_joint_speed": 0.15
             } } }] }

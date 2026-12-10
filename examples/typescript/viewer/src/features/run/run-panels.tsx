@@ -79,10 +79,9 @@ function LiveJobRun() {
                 : "pending";
           const action = Object.entries(step.arms)
             .map(([arm, armAction]) => {
-              if ("kind" in armAction)
-                return `${arm}: ${armAction.kind === "rehome" ? "Return home" : "Stream joints"}`;
+              if (armAction.kind === "rehome") return `${arm}: Return home`;
               const move =
-                "goal" in armAction
+                armAction.kind === "move"
                   ? armAction.goal.kind === "pose"
                     ? "Move to pose"
                     : "Move joints"

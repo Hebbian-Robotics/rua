@@ -418,6 +418,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
             "request_id": request_id,
             "purpose": "Interrupt a recording job with controller loss",
             "job": {"steps": [{"arms": {"arm": {
+                "kind": "move",
                 "goal": {"kind":"joints", "joints":[1.5,-1.5]},
                 "max_joint_speed":0.2
             }}}]}

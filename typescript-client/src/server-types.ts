@@ -6,6 +6,7 @@ import type * as z from "zod";
 import type {
   CommandOutcomeSchemaType,
   CompiledJobSchemaType,
+  ControlCommandSchemaType,
   clientMessageSchema,
   ExecutionFailureSchemaType,
   ExecutionTraceSchemaType,
@@ -24,6 +25,7 @@ export type ArmState = RobotState["arms"][number];
 export type LiveRun = LiveRunSchemaType;
 export type Interlock = ArmState["interlocks"][number];
 
+export type ControlCommand = ControlCommandSchemaType;
 export type RobotCommand = Extract<
   ClientMessage,
   { kind: "command" }

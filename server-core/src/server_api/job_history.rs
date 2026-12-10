@@ -435,7 +435,7 @@ fn inspect_sqlite_run(
         .optional()?;
     saved
         .map(|(payload, recorded_instance, checkpoint_at)| {
-            let run = serde_json::from_str(&payload).context("Invalid saved job run")?;
+            let run = decode_saved_run(serde_json::from_str(&payload)?)?;
             Ok(resolve_interrupted_run(
                 run,
                 &recorded_instance,
@@ -471,6 +471,43 @@ fn event_payload(event: JobEvent) -> Result<(&'static str, serde_json::Value)> {
     })
 }
 
+fn normalize_archived_steps(steps: &mut serde_json::Value) {
+    hebbian_contracts::tag_job_actions(steps);
+    let Some(steps) = steps.as_array_mut() else {
+        return;
+    };
+    for step in steps {
+        let Some(arms) = step
+            .get_mut("arms")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        for action in arms.values_mut() {
+            let Some(fields) = action.as_object_mut() else {
+                continue;
+            };
+            if let Some(legacy_speed) = fields
+                .get_mut("goal")
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|goal| goal.remove("max_joint_speed"))
+                && fields
+                    .get("max_joint_speed")
+                    .is_none_or(serde_json::Value::is_null)
+            {
+                fields.insert("max_joint_speed".into(), legacy_speed);
+            }
+        }
+    }
+}
+
+fn decode_saved_run(mut payload: serde_json::Value) -> Result<JobRun> {
+    if let Some(steps) = payload.get_mut("requested_steps") {
+        normalize_archived_steps(steps);
+    }
+    serde_json::from_value(payload).context("Invalid saved job run")
+}
+
 fn decode_saved_event<Event: serde::de::DeserializeOwned>(
     kind: &str,
     mut payload: serde_json::Value,
@@ -484,6 +521,12 @@ fn decode_saved_event<Event: serde::de::DeserializeOwned>(
                 .and_then(serde_json::Value::as_object_mut)
             {
                 for program_field in ["job", "remaining"] {
+                    if let Some(steps) = request
+                        .get_mut(program_field)
+                        .and_then(|program| program.get_mut("steps"))
+                    {
+                        normalize_archived_steps(steps);
+                    }
                     if let Some(revisions) = request
                         .get_mut(program_field)
                         .and_then(serde_json::Value::as_object_mut)
@@ -495,7 +538,7 @@ fn decode_saved_event<Event: serde::de::DeserializeOwned>(
             }
         }
         "compiled" => {
-            // Older artifacts lack the target limits. Keep their original event in storage
+            // WHY: Older artifacts lack the target limits. Keep their original event in storage
             // and allow the run, submission and recordings to be read independently.
             if payload
                 .get("schema_version")

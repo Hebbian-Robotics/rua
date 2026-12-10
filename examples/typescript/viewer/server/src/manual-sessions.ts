@@ -59,15 +59,14 @@ function manualJobCommand(
               kind: "pose" as const,
               position: command.position,
               orientation: command.orientation,
-              max_joint_speed: null,
             }
           : {
               kind: "joints" as const,
               joints: command.joints,
-              max_joint_speed: null,
             };
       return {
         action: {
+          kind: "move",
           goal,
           gripper_opening: gripperOpening ?? null,
           max_joint_speed: command.max_joint_speed,
@@ -83,6 +82,7 @@ function manualJobCommand(
     case "set_gripper":
       return {
         action: {
+          kind: "gripper",
           gripper_opening: command.opening,
           max_joint_speed: command.max_joint_speed,
         },

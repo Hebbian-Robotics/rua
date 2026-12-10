@@ -299,12 +299,14 @@
         "description": "The direction the jaws point along: a named one, or a nonzero world direction."
       },
       "ArmCommand": {
-        "anyOf": [
+        "description": "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context.",
+        "oneOf": [
           {
             "additionalProperties": false,
             "properties": {
               "kind": {
-                "$ref": "#/components/schemas/RehomeKind"
+                "const": "rehome",
+                "type": "string"
               }
             },
             "required": [
@@ -327,7 +329,7 @@
                 "x-omit-when-none": true
               },
               "goal": {
-                "$ref": "#/components/schemas/JobMoveGoal"
+                "$ref": "#/components/schemas/MoveGoal"
               },
               "gripper_opening": {
                 "default": null,
@@ -338,6 +340,10 @@
                   "number",
                   "null"
                 ]
+              },
+              "kind": {
+                "const": "move",
+                "type": "string"
               },
               "max_joint_acceleration": {
                 "description": "Joint acceleration cap in rad/s²; defaults to the arm profile.",
@@ -361,7 +367,7 @@
               },
               "max_joint_speed": {
                 "default": null,
-                "description": "Speed for both resources in rad/s; overrides the goal speed when provided.",
+                "description": "Speed for both resources in rad/s.",
                 "format": "double",
                 "type": [
                   "number",
@@ -378,6 +384,7 @@
               }
             },
             "required": [
+              "kind",
               "goal"
             ],
             "title": "JobMove",
@@ -392,6 +399,10 @@
                 "minimum": 0.0,
                 "type": "number"
               },
+              "kind": {
+                "const": "gripper",
+                "type": "string"
+              },
               "max_joint_speed": {
                 "default": null,
                 "description": "Gripper speed in rad/s.",
@@ -403,13 +414,13 @@
               }
             },
             "required": [
+              "kind",
               "gripper_opening"
             ],
             "title": "JobGripper",
             "type": "object"
           }
-        ],
-        "description": "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context."
+        ]
       },
       "ArmControlMode": {
         "enum": [
@@ -1520,7 +1531,7 @@
             "type": "string"
           },
           "command": {
-            "$ref": "#/components/schemas/RobotCommand"
+            "$ref": "#/components/schemas/ControlCommand"
           },
           "expected_revision": {
             "default": null,
@@ -1568,9 +1579,6 @@
               "null"
             ]
           },
-          "code": {
-            "$ref": "#/components/schemas/CompilationDiagnosticCode"
-          },
           "detail": {
             "type": "string"
           },
@@ -1584,32 +1592,9 @@
           }
         },
         "required": [
-          "code",
           "detail"
         ],
         "type": "object"
-      },
-      "CompilationDiagnosticCode": {
-        "enum": [
-          "empty_job",
-          "step_limit_exceeded",
-          "empty_step",
-          "unknown_arm",
-          "cross_controller_step",
-          "unsupported_control_mode",
-          "missing_gripper",
-          "invalid_joint_count",
-          "non_finite_value",
-          "joint_out_of_bounds",
-          "invalid_orientation",
-          "invalid_motion_limit",
-          "motion_limit_exceeds_profile",
-          "invalid_gripper_opening",
-          "invalid_timing_schedule",
-          "grouped_step_unsupported",
-          "grouped_clearance_unavailable"
-        ],
-        "type": "string"
       },
       "CompilationOutcome": {
         "description": "Compilation only analyzes the requested job.",
@@ -1714,173 +1699,25 @@
         ],
         "type": "object"
       },
-      "CompiledArmCommand": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "const": "rehome",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
+      "CompiledGroupArmMove": {
+        "additionalProperties": false,
+        "properties": {
+          "goal": {
+            "$ref": "#/components/schemas/MoveGoal"
           },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "goal": {
-                "$ref": "#/components/schemas/CompiledGoal"
-              },
-              "gripper_opening": {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "title": "GripperOpening",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "kind": {
-                "const": "move",
-                "type": "string"
-              },
-              "max_joint_acceleration": {
-                "description": "Joint acceleration cap in rad/s²; defaults to the arm profile.",
-                "exclusiveMinimum": 0.0,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "x-omit-when-none": true
-              },
-              "max_joint_jerk": {
-                "description": "Joint jerk cap in rad/s³; defaults to the arm profile.",
-                "exclusiveMinimum": 0.0,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "x-omit-when-none": true
-              },
-              "max_joint_speed": {
-                "exclusiveMinimum": 0.0,
-                "title": "JointSpeed",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "minimum_duration_seconds": {
-                "description": "Lower bound for the final section, from the preceding configuration to the goal.",
-                "minimum": 0.0,
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "x-omit-when-none": true
-              },
-              "waypoints": {
-                "default": [],
-                "description": "Pass through these intermediate configurations before settling at the goal.",
-                "items": {
-                  "$ref": "#/components/schemas/CompiledWaypoint"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "goal"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "const": "gripper",
-                "type": "string"
-              },
-              "max_joint_speed": {
-                "exclusiveMinimum": 0.0,
-                "title": "JointSpeed",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "opening": {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "title": "GripperOpening",
-                "type": "number"
-              }
-            },
-            "required": [
-              "kind",
-              "opening"
-            ],
-            "type": "object"
+          "max_joint_speed": {
+            "exclusiveMinimum": 0.0,
+            "title": "JointSpeed",
+            "type": [
+              "number",
+              "null"
+            ]
           }
-        ]
-      },
-      "CompiledGoal": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "joints": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "const": "joints",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "joints"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "const": "pose",
-                "type": "string"
-              },
-              "orientation": {
-                "$ref": "#/components/schemas/PoseOrientation"
-              },
-              "position": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "maxItems": 3,
-                "minItems": 3,
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "position",
-              "orientation"
-            ],
-            "type": "object"
-          }
-        ]
+        },
+        "required": [
+          "goal"
+        ],
+        "type": "object"
       },
       "CompiledJob": {
         "description": "Structural operations still require preparation from live measured state.",
@@ -1945,10 +1782,7 @@
           },
           "steps": {
             "items": {
-              "additionalProperties": {
-                "$ref": "#/components/schemas/CompiledOperation"
-              },
-              "type": "object"
+              "$ref": "#/components/schemas/CompiledStep"
             },
             "type": "array"
           }
@@ -1959,28 +1793,260 @@
         ],
         "type": "object"
       },
-      "CompiledOperation": {
-        "description": "A source identity remains stable while the arm and requested action are unchanged.",
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/CompiledArmCommand"
+      "CompiledSingleArmOp": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "goal": {
+                "$ref": "#/components/schemas/MoveGoal"
+              },
+              "gripper_opening": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "direct_move",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "minimum_duration_seconds": {
+                "minimum": 0.0,
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trajectory_limits": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TrajectoryLimits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "goal"
+            ],
+            "type": "object"
           },
-          "source_operation_id": {
-            "type": "string"
+          {
+            "additionalProperties": false,
+            "properties": {
+              "goal": {
+                "$ref": "#/components/schemas/MoveGoal"
+              },
+              "gripper_opening": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "continuous_move",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "minimum_duration_seconds": {
+                "minimum": 0.0,
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trajectory_limits": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TrajectoryLimits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "waypoints": {
+                "items": {
+                  "$ref": "#/components/schemas/CompiledWaypoint"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "waypoints",
+              "goal"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "gripper_opening": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "policy_reach",
+                "type": "string"
+              },
+              "orientation": {
+                "$ref": "#/components/schemas/PoseOrientation"
+              },
+              "position": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "position",
+              "orientation"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "gripper",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "opening": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "opening"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "rehome",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "source_operation_id",
-          "action"
-        ],
-        "type": "object"
+        ]
+      },
+      "CompiledStep": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "arm": {
+                "type": "string"
+              },
+              "controller_group": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "single_arm",
+                "type": "string"
+              },
+              "op": {
+                "$ref": "#/components/schemas/CompiledSingleArmOp"
+              }
+            },
+            "required": [
+              "kind",
+              "arm",
+              "op"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "controller_group": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "synchronized_group",
+                "type": "string"
+              },
+              "moves": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/CompiledGroupArmMove"
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "kind",
+              "moves"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "CompiledWaypoint": {
         "additionalProperties": false,
         "description": "A pass-through configuration with the lower bound for the section ending there.",
         "properties": {
           "at": {
-            "$ref": "#/components/schemas/CompiledGoal"
+            "$ref": "#/components/schemas/MoveGoal"
           },
           "gripper_opening": {
             "maximum": 1.0,
@@ -2085,6 +2151,86 @@
           "shutdown"
         ],
         "type": "string"
+      },
+      "ControlCommand": {
+        "description": "An immediate control for one arm.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Preflight, then power the motors holding their present pose.",
+            "properties": {
+              "kind": {
+                "const": "enable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "EnableControl",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Approve recovery after inspecting and supporting the arm.",
+            "properties": {
+              "kind": {
+                "const": "approve_recovery",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "ApproveRecoveryControl",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Turn torque off where the arm is; an unsupported arm will fall.",
+            "properties": {
+              "kind": {
+                "const": "disable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "DisableControl",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "End the active motion with outcome stopped and hold where the arm is.",
+            "properties": {
+              "kind": {
+                "const": "stop",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "StopControl",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Acknowledge a fault; the arm is already disabled.",
+            "properties": {
+              "kind": {
+                "const": "clear_fault",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "ClearFaultControl",
+            "type": "object"
+          }
+        ]
       },
       "ControllerDescriptor": {
         "description": "A configured controller and its coordinated set of arms.",
@@ -3286,77 +3432,6 @@
         ],
         "type": "string"
       },
-      "JobMoveGoal": {
-        "description": "The final pose or joint configuration where this move settles.",
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "joints": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "const": "joints",
-                "type": "string"
-              },
-              "max_joint_speed": {
-                "default": null,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "joints"
-            ],
-            "title": "JobJointsGoal",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "const": "pose",
-                "type": "string"
-              },
-              "max_joint_speed": {
-                "default": null,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "orientation": {
-                "$ref": "#/components/schemas/PoseOrientation"
-              },
-              "position": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "maxItems": 3,
-                "minItems": 3,
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "position",
-              "orientation"
-            ],
-            "title": "JobPoseGoal",
-            "type": "object"
-          }
-        ]
-      },
       "JobOperator": {
         "properties": {
           "holder": {
@@ -3687,7 +3762,7 @@
         "description": "An intermediate configuration along one continuous move.",
         "properties": {
           "at": {
-            "$ref": "#/components/schemas/CompiledGoal"
+            "$ref": "#/components/schemas/MoveGoal"
           },
           "at_seconds": {
             "description": "Earliest reference crossing in seconds from the start of this move.",
@@ -3945,6 +4020,61 @@
           "goals"
         ],
         "type": "object"
+      },
+      "MoveGoal": {
+        "description": "The final pose or joint configuration where this move settles.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "joints": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "joints",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "joints"
+            ],
+            "title": "JobJointsGoal",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "pose",
+                "type": "string"
+              },
+              "orientation": {
+                "$ref": "#/components/schemas/PoseOrientation"
+              },
+              "position": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "position",
+              "orientation"
+            ],
+            "title": "JobPoseGoal",
+            "type": "object"
+          }
+        ]
       },
       "NamedApproach": {
         "description": "A named approach direction.",
@@ -5391,12 +5521,6 @@
           "recordings"
         ],
         "type": "object"
-      },
-      "RehomeKind": {
-        "enum": [
-          "rehome"
-        ],
-        "type": "string"
       },
       "RejectionReason": {
         "description": "Why a command was not accepted.",

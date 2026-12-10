@@ -9,19 +9,13 @@ use crate::{ArmRecord, GripperOpening, JointSpeed, PoseOrientation};
 /// The final pose or joint configuration where this move settles.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum JobMoveGoal {
+pub enum MoveGoal {
     #[schemars(title = "JobJointsGoal")]
-    Joints {
-        joints: Vec<f64>,
-        #[serde(default)]
-        max_joint_speed: Option<f64>,
-    },
+    Joints { joints: Vec<f64> },
     #[schemars(title = "JobPoseGoal")]
     Pose {
         position: [f64; 3],
         orientation: PoseOrientation,
-        #[serde(default)]
-        max_joint_speed: Option<f64>,
     },
 }
 
@@ -29,7 +23,7 @@ pub enum JobMoveGoal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobWaypoint {
-    pub at: CompiledGoal,
+    pub at: MoveGoal,
     /// Earliest reference crossing in seconds from the start of this move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("minimum" = 0.0, "x-omit-when-none" = true))]
@@ -44,13 +38,13 @@ pub struct JobWaypoint {
 /// A move with a gripper opening starts both resources together.
 /// The compiler validates the opening and motion limits with step and arm context.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ArmCommand {
     #[schemars(title = "JobRehome")]
-    Rehome { kind: RehomeKind },
+    Rehome,
     #[schemars(title = "JobMove")]
     Move {
-        goal: JobMoveGoal,
+        goal: MoveGoal,
         /// Pass through these intermediate configurations before settling at the goal.
         #[serde(default)]
         waypoints: Vec<JobWaypoint>,
@@ -62,7 +56,7 @@ pub enum ArmCommand {
         #[serde(default)]
         #[schemars(range(min = 0.0, max = 1.0))]
         gripper_opening: Option<f64>,
-        /// Speed for both resources in rad/s; overrides the goal speed when provided.
+        /// Speed for both resources in rad/s.
         #[serde(default)]
         max_joint_speed: Option<f64>,
         /// Joint acceleration cap in rad/s²; defaults to the arm profile.
@@ -84,18 +78,12 @@ pub enum ArmCommand {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RehomeKind {
-    Rehome,
-}
-
 impl ArmCommand {
     #[must_use]
-    pub fn goal(&self) -> Option<&JobMoveGoal> {
+    pub fn goal(&self) -> Option<&MoveGoal> {
         match self {
             Self::Move { goal, .. } => Some(goal),
-            Self::Gripper { .. } | Self::Rehome { .. } => None,
+            Self::Gripper { .. } | Self::Rehome => None,
         }
     }
 
@@ -108,7 +96,7 @@ impl ArmCommand {
             Self::Gripper {
                 gripper_opening, ..
             } => Some(*gripper_opening),
-            Self::Rehome { .. } => None,
+            Self::Rehome => None,
         }
     }
 }
@@ -125,6 +113,39 @@ impl JobStep {
     pub fn single(arm: impl Into<String>, action: ArmCommand) -> Self {
         Self {
             arms: BTreeMap::from([(arm.into(), action)]),
+        }
+    }
+}
+
+/// Canonicalize action tags at a legacy or model-input boundary.
+///
+/// The server HTTP job contract deserializes the tagged source directly.
+pub fn tag_job_actions(steps: &mut serde_json::Value) {
+    let Some(steps) = steps.as_array_mut() else {
+        return;
+    };
+    for step in steps {
+        let actions = match step
+            .get_mut("arms")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            Some(arms) => arms.values_mut().collect::<Vec<_>>(),
+            None => vec![step],
+        };
+        for action in actions {
+            let Some(fields) = action.as_object_mut() else {
+                continue;
+            };
+            if !fields.contains_key("kind") {
+                let kind = if fields.contains_key("goal") {
+                    "move"
+                } else if fields.contains_key("gripper_opening") {
+                    "gripper"
+                } else {
+                    continue;
+                };
+                fields.insert("kind".into(), kind.into());
+            }
         }
     }
 }
@@ -150,25 +171,55 @@ fn job_steps_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Sche
     schema
 }
 
-pub type CompiledStep = BTreeMap<String, CompiledOperation>;
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CompiledStep {
+    SingleArm {
+        arm: String,
+        controller_group: Option<String>,
+        op: CompiledSingleArmOp,
+    },
+    SynchronizedGroup {
+        controller_group: Option<String>,
+        #[schemars(length(min = 2))]
+        moves: BTreeMap<String, CompiledGroupArmMove>,
+    },
+}
 
-/// A source identity remains stable while the arm and requested action are unchanged.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct CompiledOperation {
-    pub source_operation_id: String,
-    pub action: CompiledArmCommand,
+impl CompiledStep {
+    pub fn arms(&self) -> impl Iterator<Item = &String> {
+        let (single, grouped) = match self {
+            Self::SingleArm { arm, .. } => (Some(arm), None),
+            Self::SynchronizedGroup { moves, .. } => (None, Some(moves.keys())),
+        };
+        single.into_iter().chain(grouped.into_iter().flatten())
+    }
+
+    #[must_use]
+    pub fn requested_joints(&self, arm_name: &str) -> Option<&[f64]> {
+        let goal = match self {
+            Self::SingleArm { arm, op, .. } if arm == arm_name => match op {
+                CompiledSingleArmOp::DirectMove { goal, .. }
+                | CompiledSingleArmOp::ContinuousMove { goal, .. } => Some(goal),
+                CompiledSingleArmOp::PolicyReach { .. }
+                | CompiledSingleArmOp::Gripper { .. }
+                | CompiledSingleArmOp::Rehome => None,
+            },
+            Self::SingleArm { .. } => None,
+            Self::SynchronizedGroup { moves, .. } => moves.get(arm_name).map(|motion| &motion.goal),
+        };
+        match goal {
+            Some(MoveGoal::Joints { joints }) => Some(joints),
+            Some(MoveGoal::Pose { .. }) | None => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CompiledGoal {
-    Joints {
-        joints: Vec<f64>,
-    },
-    Pose {
-        position: [f64; 3],
-        orientation: PoseOrientation,
-    },
+#[serde(deny_unknown_fields)]
+pub struct CompiledGroupArmMove {
+    pub goal: MoveGoal,
+    pub max_joint_speed: Option<JointSpeed>,
 }
 
 /// A finite, non-negative lower bound on a section's duration in seconds.
@@ -219,7 +270,7 @@ impl JsonSchema for MinimumSectionDuration {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompiledWaypoint {
-    pub at: CompiledGoal,
+    pub at: MoveGoal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-omit-when-none" = true))]
     pub minimum_duration_seconds: Option<MinimumSectionDuration>,
@@ -230,32 +281,33 @@ pub struct CompiledWaypoint {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CompiledArmCommand {
-    Rehome,
-    Move {
-        goal: CompiledGoal,
-        /// Pass through these intermediate configurations before settling at the goal.
-        #[serde(default)]
-        waypoints: Vec<CompiledWaypoint>,
-        /// Lower bound for the final section, from the preceding configuration to the goal.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("x-omit-when-none" = true))]
+pub enum CompiledSingleArmOp {
+    DirectMove {
+        goal: MoveGoal,
         minimum_duration_seconds: Option<MinimumSectionDuration>,
         gripper_opening: Option<GripperOpening>,
         max_joint_speed: Option<JointSpeed>,
-        /// Joint acceleration cap in rad/s²; defaults to the arm profile.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
-        max_joint_acceleration: Option<f64>,
-        /// Joint jerk cap in rad/s³; defaults to the arm profile.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
-        max_joint_jerk: Option<f64>,
+        trajectory_limits: Option<crate::TrajectoryLimits>,
+    },
+    ContinuousMove {
+        #[schemars(length(min = 1))]
+        waypoints: Vec<CompiledWaypoint>,
+        goal: MoveGoal,
+        minimum_duration_seconds: Option<MinimumSectionDuration>,
+        gripper_opening: Option<GripperOpening>,
+        max_joint_speed: Option<JointSpeed>,
+        trajectory_limits: Option<crate::TrajectoryLimits>,
+    },
+    PolicyReach {
+        position: [f64; 3],
+        orientation: PoseOrientation,
+        gripper_opening: Option<GripperOpening>,
     },
     Gripper {
         opening: GripperOpening,
         max_joint_speed: Option<JointSpeed>,
     },
+    Rehome,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -286,32 +338,9 @@ pub enum ArmControlMode {
     ObservationOnly,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CompilationDiagnosticCode {
-    EmptyJob,
-    StepLimitExceeded,
-    EmptyStep,
-    UnknownArm,
-    CrossControllerStep,
-    UnsupportedControlMode,
-    MissingGripper,
-    InvalidJointCount,
-    NonFiniteValue,
-    JointOutOfBounds,
-    InvalidOrientation,
-    InvalidMotionLimit,
-    MotionLimitExceedsProfile,
-    InvalidGripperOpening,
-    InvalidTimingSchedule,
-    GroupedStepUnsupported,
-    GroupedClearanceUnavailable,
-}
-
 /// A structural diagnostic located in the submitted source.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CompilationDiagnostic {
-    pub code: CompilationDiagnosticCode,
     pub step: Option<usize>,
     pub arm: Option<String>,
     pub detail: String,

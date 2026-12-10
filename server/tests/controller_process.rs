@@ -495,13 +495,17 @@ async fn verify_grouped_server_job(
     let cross_controller = diagnostics
         .iter()
         .find(|diagnostic| {
-            diagnostic.code == hebbian_contracts::CompilationDiagnosticCode::CrossControllerStep
+            diagnostic
+                .detail
+                .contains("must use arms on one controller")
         })
         .ok_or("expected a cross-controller diagnostic")?;
     assert_eq!(cross_controller.step, Some(1));
     assert_eq!(cross_controller.arm.as_deref(), Some("right"));
     assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == hebbian_contracts::CompilationDiagnosticCode::GroupedStepUnsupported
+        diagnostic
+            .detail
+            .contains("Moving a jaw requires its own step")
     }));
 
     let request_id = uuid::Uuid::new_v4();

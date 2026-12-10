@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hebbian_contracts::{
-    ArmRecord, CommandOutcome, ExecutionFailure, Job, JobRunPhase, JobToolConfiguration,
-    ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments, RobotCommand,
-    RobotToolDefinition, RobotToolOperation, StopArguments, parse_job_tool_arguments,
+    ArmRecord, CommandOutcome, ControlCommand, ExecutionFailure, Job, JobRunPhase,
+    JobToolConfiguration, ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments,
+    RobotCommand, RobotToolDefinition, RobotToolOperation, StopArguments, parse_job_tool_arguments,
     robot_tool_context,
 };
 use serde_json::Value;
@@ -344,7 +344,7 @@ impl RobotTools {
             ToolOperation::Stop { arm } => {
                 let outcome = single_command_outcome(
                     &arm,
-                    server.run_with(&arm, RobotCommand::Stop, options).await,
+                    server.run_with(&arm, ControlCommand::Stop, options).await,
                 )?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
@@ -857,6 +857,9 @@ fn classify_motion_outcome(
 pub fn normalize_robot_tool_arguments(mut arguments: Value) -> std::result::Result<Value, String> {
     convert_model_arguments_to_server_units(&mut arguments)?;
     normalize_arguments(&mut arguments)?;
+    if let Some(steps) = arguments.get_mut("steps") {
+        hebbian_contracts::tag_job_actions(steps);
+    }
     Ok(arguments)
 }
 

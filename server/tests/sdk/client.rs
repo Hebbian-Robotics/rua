@@ -5,9 +5,8 @@ use std::time::Duration;
 
 use hebbian_rua::contracts::{
     ArmCommand, CommandOutcome, CompilationOutcome, ExecutionFailure, GripperResult, Job,
-    JobMoveGoal, JobRunPhase, JobStep, PoseOrientation, PosePreviewBatchRequest,
-    PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent,
-    TraceContext,
+    JobRunPhase, JobStep, MoveGoal, PoseOrientation, PosePreviewBatchRequest, PosePreviewCandidate,
+    PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent, TraceContext,
 };
 use hebbian_rua::{
     CommandOptions, ConnectOptions, Error, HistoryTool, RobotToolCall, RobotToolOutcome,
@@ -34,9 +33,8 @@ async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
                     max_joint_speed: None,
                     max_joint_acceleration: None,
                     max_joint_jerk: None,
-                    goal: JobMoveGoal::Joints {
+                    goal: MoveGoal::Joints {
                         joints: REST.to_vec(),
-                        max_joint_speed: None,
                     },
                     waypoints: Vec::new(),
                     gripper_opening: None,
@@ -306,10 +304,7 @@ fn joint_sequence_step(joints: Vec<f64>, at_seconds: Option<f64>) -> JobStep {
             max_joint_acceleration: None,
             max_joint_jerk: None,
             waypoints: vec![],
-            goal: JobMoveGoal::Joints {
-                joints,
-                max_joint_speed: None,
-            },
+            goal: MoveGoal::Joints { joints },
             gripper_opening: None,
             max_joint_speed: None,
         },
@@ -442,12 +437,7 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
     within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
     let rehomed = within(client.run_job(
         Job {
-            steps: vec![JobStep::single(
-                ARM,
-                ArmCommand::Rehome {
-                    kind: hebbian_rua::contracts::RehomeKind::Rehome,
-                },
-            )],
+            steps: vec![JobStep::single(ARM, ArmCommand::Rehome)],
         },
         "Verify robot execution".into(),
     ))
@@ -610,13 +600,17 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     assert_eq!(imported.source, source);
     assert_eq!(imported.compiled.steps.len(), 1);
     assert_eq!(
-        imported.compiled.steps[0][ARM].action,
-        hebbian_rua::contracts::CompiledArmCommand::Gripper {
-            opening: 0.8.try_into().unwrap(),
-            max_joint_speed: None,
+        imported.compiled.steps[0],
+        hebbian_rua::contracts::CompiledStep::SingleArm {
+            arm: ARM.into(),
+            controller_group: imported.targets[ARM].controller_group.clone(),
+            op: hebbian_rua::contracts::CompiledSingleArmOp::Gripper {
+                opening: 0.8.try_into().unwrap(),
+                max_joint_speed: None,
+            },
         }
     );
-    assert_eq!(exported.schema_version, 5);
+    assert_eq!(exported.schema_version, 6);
     Ok(())
 }
 
@@ -1088,12 +1082,11 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
                     max_joint_acceleration: None,
                     max_joint_jerk: None,
                     waypoints: vec![],
-                    goal: JobMoveGoal::Joints {
+                    goal: MoveGoal::Joints {
                         joints: vec![1.0, -0.5, 0.5, 0.0, 0.0],
-                        max_joint_speed: Some(0.05),
                     },
                     gripper_opening: None,
-                    max_joint_speed: None,
+                    max_joint_speed: Some(0.05),
                 },
             )],
         },
@@ -1110,6 +1103,17 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
     }))
     .await??;
     drop(published);
+    let next_id = within(client.start_job(
+        Job {
+            steps: vec![joint_sequence_step(REST.to_vec(), None)],
+        },
+        "Verify the arm is available after cancellation".into(),
+    ))
+    .await??;
+    let next_run = within(client.wait_for_job_run(&next_id)).await??;
+    assert_eq!(next_run.phase, JobRunPhase::Completed);
+    let retained = within(client.wait_for_job_run(&id)).await??;
+    assert_eq!(retained.phase, ended.phase);
     Ok(())
 }
 
@@ -1808,9 +1812,8 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
         max_joint_acceleration: None,
         max_joint_jerk: None,
         waypoints: vec![],
-        goal: JobMoveGoal::Joints {
+        goal: MoveGoal::Joints {
             joints: vec![pan, -0.5, 0.5, 0.0, 0.0],
-            max_joint_speed: None,
         },
         gripper_opening,
         max_joint_speed: None,
@@ -2044,13 +2047,12 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
                         at_seconds: Some(3.0),
                         max_joint_acceleration: None,
                         max_joint_jerk: None,
-                        goal: JobMoveGoal::Joints {
+                        goal: MoveGoal::Joints {
                             joints: goal.clone(),
-                            max_joint_speed: None,
                         },
                         waypoints: vec![hebbian_contracts::JobWaypoint {
                             at_seconds: Some(1.5),
-                            at: hebbian_contracts::CompiledGoal::Joints { joints: waypoint },
+                            at: hebbian_contracts::MoveGoal::Joints { joints: waypoint },
                             gripper_opening: Some(0.35.try_into()?),
                         }],
                         gripper_opening: None,
@@ -2110,7 +2112,8 @@ async fn cancelling_before_a_waypoint_leaves_the_gripper_closed() -> TestResult 
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     let source: Job = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
-        "goal":{"kind":"joints","joints":[0.4,-0.5,0.5,0.0,0.0]},
+        "kind": "move",
+        "goal": {"kind":"joints","joints":[0.4,-0.5,0.5,0.0,0.0]},
         "waypoints":[{"at":{"kind":"joints","joints":[0.22,-0.5,0.5,0.0,0.0]},"gripper_opening":1.0}]
     }}}]}))?;
     let execution = within(client.start_job(source, "Verify robot execution".into())).await??;
@@ -2135,7 +2138,8 @@ async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult 
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     let source = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
-        "goal":{"kind":"joints","joints":[0.02,-0.5,0.5,0.0,0.0]},
+        "kind": "move",
+        "goal": {"kind":"joints","joints":[0.02,-0.5,0.5,0.0,0.0]},
         "gripper_opening":1.0,
         "max_joint_speed":0.15,
         "waypoints":[{"at":{"kind":"joints","joints":[0.01,-0.5,0.5,0.0,0.0]},"gripper_opening":0.0}]

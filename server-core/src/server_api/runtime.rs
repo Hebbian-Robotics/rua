@@ -16,7 +16,7 @@ use super::commands::ActionPreparationError;
 use super::compiled_jobs::RetainedJobArtifact;
 use super::executions::{ActiveExecution, ExecutionProgress, ExecutionRefusal, ExecutionRegistry};
 use super::job_history::JobHistory;
-use crate::compiler::{CompiledStep, requested_joints};
+use crate::compiler::CompiledStep;
 
 struct JobExecution {
     artifact: Arc<RetainedJobArtifact>,
@@ -28,40 +28,28 @@ fn prepare_step(
     commands: &CompiledStep,
     source_step: usize,
 ) -> Result<Vec<PreparedArmAction>, ExecutionFailure> {
-    let mut actions = Vec::new();
-    for (arm, commands) in commands {
-        let link = links
-            .get(arm)
-            .ok_or_else(|| ExecutionFailure::Preparation {
-                step: source_step,
-                arm: arm.clone(),
-                reason: RejectionReason::InvalidTarget,
-                detail: format!("No arm named {arm}"),
-                stop_required_waypoint_indices: None,
-            })?;
-        let action = super::commands::prepare_compiled_action(link, arm, &commands.action)
-            .map_err(|error| {
-                let (reason, detail, stop_required_waypoint_indices) = match error {
-                    ActionPreparationError::Rejected(rejection) => {
-                        (rejection.reason, rejection.detail, None)
-                    }
-                    ActionPreparationError::StopRequired(stops) => (
-                        RejectionReason::InvalidTarget,
-                        stops.to_string(),
-                        Some(stops.indices),
-                    ),
-                };
-                ExecutionFailure::Preparation {
-                    step: source_step,
-                    arm: arm.clone(),
-                    reason,
-                    detail,
-                    stop_required_waypoint_indices,
-                }
-            })?;
-        actions.push(action);
-    }
-    Ok(actions)
+    let preparation_failed = |error: super::commands::StepLoweringError| {
+        let (reason, detail, stop_required_waypoint_indices) = match error.cause {
+            ActionPreparationError::Rejected(rejection) => {
+                (rejection.reason, rejection.detail, None)
+            }
+            ActionPreparationError::StopRequired(stops) => (
+                RejectionReason::InvalidTarget,
+                stops.to_string(),
+                Some(stops.indices),
+            ),
+        };
+        ExecutionFailure::Preparation {
+            step: source_step,
+            arm: error.arm,
+            reason,
+            detail,
+            stop_required_waypoint_indices,
+        }
+    };
+    let (snapshot, context) = super::commands::capture_step_snapshot(links, commands.arms())
+        .map_err(preparation_failed)?;
+    super::commands::lower_compiled_step(commands, &snapshot, &context).map_err(preparation_failed)
 }
 
 struct PreparationSource {
@@ -91,7 +79,7 @@ async fn submit_step(
     let (actions, source, preparation_seconds) = tokio::task::spawn_blocking({
         let admission = Arc::clone(&admission);
         move || {
-            let commands = source.artifact.plan.barriers()[source_step].operations();
+            let commands = &source.artifact.compilation.compiled.steps[source_step];
             let preparation_started = source
                 .artifact
                 .directory()
@@ -99,19 +87,13 @@ async fn submit_step(
             let actions = prepare_step(&admission.links, commands, source_step)?;
             let preparation_seconds =
                 preparation_started.map(|started| started.elapsed().as_secs_f64());
-            if preparation_seconds.is_some() {
-                let source_operations = commands
-                    .iter()
-                    .map(|(arm, operation)| (arm.as_str(), operation.source_operation_id.as_str()))
-                    .collect();
-                if let Err(error) = source.artifact.record_prepared_step(
-                    &source.job_run_id,
-                    source.step,
-                    &source_operations,
-                    &actions,
-                ) {
-                    tracing::error!(%error, "Cannot serialize prepared step");
-                }
+            if preparation_seconds.is_some()
+                && let Err(error) =
+                    source
+                        .artifact
+                        .record_prepared_step(&source.job_run_id, source.step, &actions)
+            {
+                tracing::error!(%error, "Cannot serialize prepared step");
             }
             Ok((actions, source, preparation_seconds))
         }
@@ -285,7 +267,7 @@ async fn execute_job(
             }
         });
     }
-    let barriers = artifact.plan.barriers();
+    let barriers = &artifact.compilation.compiled.steps;
     let execution_updates = progress.subscribe();
     let (job_run_id, arms) = {
         let record = execution_updates.borrow();
@@ -336,7 +318,7 @@ async fn execute_job(
             };
             let step_admission = Arc::clone(&admission);
             let cancellation = wait.cancellation.clone();
-            let commands = barrier.operations().clone();
+            let commands = barrier.clone();
             let advance = update_execution(&admission, progress, move || {
                 let authority = execution_authority(&step_admission, &cancellation);
                 ExecutionUpdate::StepFinished {
@@ -891,8 +873,7 @@ fn finish_step(
     }
     let limited_joints = records.iter().any(|record| {
         commands
-            .get(&record.arm)
-            .and_then(|operation| requested_joints(&operation.action))
+            .requested_joints(&record.arm)
             .is_some_and(|requested| {
                 record.record.destination_joints().is_some_and(|target| {
                     target.len() != requested.len()
@@ -973,7 +954,7 @@ pub(super) fn run_compiled_job(
         artifact,
         expected_revisions,
     };
-    let arms = execution.artifact.plan.participating_arms().to_vec();
+    let arms = execution.artifact.compilation.compiled.arms.clone();
     if uncertain_prior
         && arms
             .iter()
@@ -1534,6 +1515,11 @@ mod tests {
     #[test]
     fn a_job_advances_only_when_an_authorized_step_reaches_its_target() {
         let (mut job_run, mut command) = pending_sequence_step();
+        let step = CompiledStep::SingleArm {
+            arm: "arm".into(),
+            controller_group: None,
+            op: hebbian_contracts::CompiledSingleArmOp::Rehome,
+        };
         let arm_records = |record: CommandRecord| {
             vec![ArmRecord {
                 arm: "arm".into(),
@@ -1541,12 +1527,7 @@ mod tests {
             }]
         };
         assert_eq!(
-            finish_step(
-                &mut job_run,
-                arm_records(command.clone()),
-                3,
-                &BTreeMap::new(),
-            ),
+            finish_step(&mut job_run, arm_records(command.clone()), 3, &step,),
             StepAdvance::End
         );
         assert!(matches!(job_run.phase, JobRunPhase::Running { step: 0 }));
@@ -1562,12 +1543,7 @@ mod tests {
             achieved: None,
         };
         assert_eq!(
-            finish_step(
-                &mut job_run,
-                arm_records(command.clone()),
-                3,
-                &BTreeMap::new(),
-            ),
+            finish_step(&mut job_run, arm_records(command.clone()), 3, &step,),
             StepAdvance::Continue
         );
         assert_eq!(job_run.phase, JobRunPhase::Preparing { step: 1 });
@@ -1577,7 +1553,7 @@ mod tests {
             step: 1,
             records: arm_records(command.clone()),
             step_count: 3,
-            commands: BTreeMap::new(),
+            commands: step.clone(),
             authority: ExecutionAuthority::Lost,
         };
         assert!(matches!(
@@ -1609,7 +1585,7 @@ mod tests {
         for (scenario, record) in [("unknown outcome", command), ("limited move", limited)] {
             let mut execution = job_run.clone();
             assert_eq!(
-                finish_step(&mut execution, arm_records(record), 3, &BTreeMap::new(),),
+                finish_step(&mut execution, arm_records(record), 3, &step,),
                 StepAdvance::End,
                 "{scenario}"
             );

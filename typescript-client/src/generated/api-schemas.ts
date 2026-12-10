@@ -191,10 +191,6 @@ export const approachSchema = z
 
 export type ApproachSchemaType = z.infer<typeof approachSchema>;
 
-export const rehomeKindSchema = z.enum(["rehome"]);
-
-export type RehomeKindSchemaType = z.infer<typeof rehomeKindSchema>;
-
 /**
  * A tool orientation as a client gives it.
  */
@@ -219,16 +215,14 @@ export type PoseOrientationSchemaType = z.infer<typeof poseOrientationSchema>;
 /**
  * The final pose or joint configuration where this move settles.
  */
-export const jobMoveGoalSchema = z
+export const moveGoalSchema = z
   .discriminatedUnion("kind", [
     z.strictObject({
       joints: z.array(z.number()),
       kind: z.enum(["joints"]),
-      max_joint_speed: z.number().nullish(),
     }),
     z.strictObject({
       kind: z.enum(["pose"]),
-      max_joint_speed: z.number().nullish(),
       orientation: poseOrientationSchema.describe(
         "A tool orientation as a client gives it.",
       ),
@@ -237,30 +231,16 @@ export const jobMoveGoalSchema = z
   ])
   .describe("The final pose or joint configuration where this move settles.");
 
-export type JobMoveGoalSchemaType = z.infer<typeof jobMoveGoalSchema>;
-
-export const compiledGoalSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    joints: z.array(z.number()),
-    kind: z.enum(["joints"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["pose"]),
-    orientation: poseOrientationSchema.describe(
-      "A tool orientation as a client gives it.",
-    ),
-    position: z.array(z.number()).min(3).max(3),
-  }),
-]);
-
-export type CompiledGoalSchemaType = z.infer<typeof compiledGoalSchema>;
+export type MoveGoalSchemaType = z.infer<typeof moveGoalSchema>;
 
 /**
  * An intermediate configuration along one continuous move.
  */
 export const jobWaypointSchema = z
   .strictObject({
-    at: compiledGoalSchema,
+    at: moveGoalSchema.describe(
+      "The final pose or joint configuration where this move settles.",
+    ),
     at_seconds: z
       .number()
       .min(0)
@@ -285,9 +265,9 @@ export type JobWaypointSchemaType = z.infer<typeof jobWaypointSchema>;
  * The compiler validates the opening and motion limits with step and arm context.
  */
 export const armCommandSchema = z
-  .union([
+  .discriminatedUnion("kind", [
     z.strictObject({
-      kind: rehomeKindSchema,
+      kind: z.enum(["rehome"]),
     }),
     z.strictObject({
       at_seconds: z
@@ -297,10 +277,11 @@ export const armCommandSchema = z
         .describe(
           "Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
         ),
-      goal: jobMoveGoalSchema.describe(
+      goal: moveGoalSchema.describe(
         "The final pose or joint configuration where this move settles.",
       ),
       gripper_opening: z.number().min(0).max(1).nullish(),
+      kind: z.enum(["move"]),
       max_joint_acceleration: z
         .number()
         .gt(0)
@@ -316,9 +297,7 @@ export const armCommandSchema = z
       max_joint_speed: z
         .number()
         .nullish()
-        .describe(
-          "Speed for both resources in rad/s; overrides the goal speed when provided.",
-        ),
+        .describe("Speed for both resources in rad/s."),
       waypoints: z
         .array(jobWaypointSchema)
         .optional()
@@ -329,6 +308,7 @@ export const armCommandSchema = z
     }),
     z.strictObject({
       gripper_opening: z.number().min(0).max(1),
+      kind: z.enum(["gripper"]),
       max_joint_speed: z.number().nullish().describe("Gripper speed in rad/s."),
     }),
   ])
@@ -1430,13 +1410,38 @@ export const commandOutcomeSchema = z
 export type CommandOutcomeSchemaType = z.infer<typeof commandOutcomeSchema>;
 
 /**
+ * An immediate control for one arm.
+ */
+export const controlCommandSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["enable"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["approve_recovery"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["disable"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["stop"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["clear_fault"]),
+    }),
+  ])
+  .describe("An immediate control for one arm.");
+
+export type ControlCommandSchemaType = z.infer<typeof controlCommandSchema>;
+
+/**
  * Submit one arm command with a client-generated operation identifier.
  * The server uses the identifier to recognize retries of the same submission.
  */
 export const commandSubmissionRequestSchema = z
   .strictObject({
     arm: z.string(),
-    command: robotCommandSchema.describe("A command for one arm."),
+    command: controlCommandSchema.describe("An immediate control for one arm."),
     expected_revision: z.int().min(0).nullish(),
     operation_id: z
       .string()
@@ -1458,37 +1463,12 @@ export type CommandSubmissionRequestSchemaType = z.infer<
   typeof commandSubmissionRequestSchema
 >;
 
-export const compilationDiagnosticCodeSchema = z.enum([
-  "empty_job",
-  "step_limit_exceeded",
-  "empty_step",
-  "unknown_arm",
-  "cross_controller_step",
-  "unsupported_control_mode",
-  "missing_gripper",
-  "invalid_joint_count",
-  "non_finite_value",
-  "joint_out_of_bounds",
-  "invalid_orientation",
-  "invalid_motion_limit",
-  "motion_limit_exceeds_profile",
-  "invalid_gripper_opening",
-  "invalid_timing_schedule",
-  "grouped_step_unsupported",
-  "grouped_clearance_unavailable",
-]);
-
-export type CompilationDiagnosticCodeSchemaType = z.infer<
-  typeof compilationDiagnosticCodeSchema
->;
-
 /**
  * A structural diagnostic located in the submitted source.
  */
 export const compilationDiagnosticSchema = z
   .object({
     arm: z.string().nullish(),
-    code: compilationDiagnosticCodeSchema,
     detail: z.string(),
     step: z.int().min(0).nullish(),
   })
@@ -1498,12 +1478,21 @@ export type CompilationDiagnosticSchemaType = z.infer<
   typeof compilationDiagnosticSchema
 >;
 
+export const trajectoryLimitsSchema = z.strictObject({
+  acceleration_limit: z.number(),
+  jerk_limit: z.number(),
+});
+
+export type TrajectoryLimitsSchemaType = z.infer<typeof trajectoryLimitsSchema>;
+
 /**
  * A pass-through configuration with the lower bound for the section ending there.
  */
 export const compiledWaypointSchema = z
   .strictObject({
-    at: compiledGoalSchema,
+    at: moveGoalSchema.describe(
+      "The final pose or joint configuration where this move settles.",
+    ),
     gripper_opening: z.number().min(0).max(1).nullish(),
     minimum_duration_seconds: z.number().min(0).nullish(),
   })
@@ -1513,72 +1502,84 @@ export const compiledWaypointSchema = z
 
 export type CompiledWaypointSchemaType = z.infer<typeof compiledWaypointSchema>;
 
-export const compiledArmCommandSchema = z.discriminatedUnion("kind", [
+export const compiledSingleArmOpSchema = z.discriminatedUnion("kind", [
   z.strictObject({
-    kind: z.enum(["rehome"]),
+    goal: moveGoalSchema.describe(
+      "The final pose or joint configuration where this move settles.",
+    ),
+    gripper_opening: z.number().min(0).max(1).nullish(),
+    kind: z.enum(["direct_move"]),
+    max_joint_speed: z.number().gt(0).nullish(),
+    minimum_duration_seconds: z.number().min(0).nullish(),
+    trajectory_limits: z
+      .union([trajectoryLimitsSchema, z.null().nullable()])
+      .optional(),
   }),
   z.strictObject({
-    goal: compiledGoalSchema,
+    goal: moveGoalSchema.describe(
+      "The final pose or joint configuration where this move settles.",
+    ),
     gripper_opening: z.number().min(0).max(1).nullish(),
-    kind: z.enum(["move"]),
-    max_joint_acceleration: z
-      .number()
-      .gt(0)
-      .nullish()
-      .describe(
-        "Joint acceleration cap in rad/s²; defaults to the arm profile.",
-      ),
-    max_joint_jerk: z
-      .number()
-      .gt(0)
-      .nullish()
-      .describe("Joint jerk cap in rad/s³; defaults to the arm profile."),
+    kind: z.enum(["continuous_move"]),
     max_joint_speed: z.number().gt(0).nullish(),
-    minimum_duration_seconds: z
-      .number()
-      .min(0)
-      .nullish()
-      .describe(
-        "Lower bound for the final section, from the preceding configuration to the goal.",
-      ),
-    waypoints: z
-      .array(compiledWaypointSchema)
-      .optional()
-      .default([])
-      .describe(
-        "Pass through these intermediate configurations before settling at the goal.",
-      ),
+    minimum_duration_seconds: z.number().min(0).nullish(),
+    trajectory_limits: z
+      .union([trajectoryLimitsSchema, z.null().nullable()])
+      .optional(),
+    waypoints: z.array(compiledWaypointSchema).min(1),
+  }),
+  z.strictObject({
+    gripper_opening: z.number().min(0).max(1).nullish(),
+    kind: z.enum(["policy_reach"]),
+    orientation: poseOrientationSchema.describe(
+      "A tool orientation as a client gives it.",
+    ),
+    position: z.array(z.number()).min(3).max(3),
   }),
   z.strictObject({
     kind: z.enum(["gripper"]),
     max_joint_speed: z.number().gt(0).nullish(),
     opening: z.number().min(0).max(1),
   }),
+  z.strictObject({
+    kind: z.enum(["rehome"]),
+  }),
 ]);
 
-export type CompiledArmCommandSchemaType = z.infer<
-  typeof compiledArmCommandSchema
+export type CompiledSingleArmOpSchemaType = z.infer<
+  typeof compiledSingleArmOpSchema
 >;
 
-/**
- * A source identity remains stable while the arm and requested action are unchanged.
- */
-export const compiledOperationSchema = z
-  .object({
-    action: compiledArmCommandSchema,
-    source_operation_id: z.string(),
-  })
-  .describe(
-    "A source identity remains stable while the arm and requested action are unchanged.",
-  );
+export const compiledGroupArmMoveSchema = z.strictObject({
+  goal: moveGoalSchema.describe(
+    "The final pose or joint configuration where this move settles.",
+  ),
+  max_joint_speed: z.number().gt(0).nullish(),
+});
 
-export type CompiledOperationSchemaType = z.infer<
-  typeof compiledOperationSchema
+export type CompiledGroupArmMoveSchemaType = z.infer<
+  typeof compiledGroupArmMoveSchema
 >;
+
+export const compiledStepSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    arm: z.string(),
+    controller_group: z.string().nullish(),
+    kind: z.enum(["single_arm"]),
+    op: compiledSingleArmOpSchema,
+  }),
+  z.strictObject({
+    controller_group: z.string().nullish(),
+    kind: z.enum(["synchronized_group"]),
+    moves: z.record(z.string(), compiledGroupArmMoveSchema),
+  }),
+]);
+
+export type CompiledStepSchemaType = z.infer<typeof compiledStepSchema>;
 
 export const compiledJobPlanSchema = z.object({
   arms: z.array(z.string()),
-  steps: z.array(z.record(z.string(), compiledOperationSchema)),
+  steps: z.array(compiledStepSchema),
 });
 
 export type CompiledJobPlanSchemaType = z.infer<typeof compiledJobPlanSchema>;
@@ -1591,13 +1592,6 @@ export const jawClosingAxisSchema = z
   .describe("The tool-frame axis the gripper's jaws close along.");
 
 export type JawClosingAxisSchemaType = z.infer<typeof jawClosingAxisSchema>;
-
-export const trajectoryLimitsSchema = z.strictObject({
-  acceleration_limit: z.number(),
-  jerk_limit: z.number(),
-});
-
-export type TrajectoryLimitsSchemaType = z.infer<typeof trajectoryLimitsSchema>;
 
 export const compilationTargetSchema = z.object({
   configuration_identity: z.string(),

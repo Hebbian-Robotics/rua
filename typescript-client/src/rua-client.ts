@@ -68,12 +68,12 @@ import {
 import type {
   ClientMessage,
   CommandAnswer,
+  ControlCommand,
   Job,
   JobRun,
   LiveRun,
   PreviewAnswer,
   PreviewPose,
-  RobotCommand,
   RobotState,
   ServerMessage,
   TraceContext,
@@ -742,7 +742,7 @@ export function createRuaClient(
 
   function sendCommand(
     arm: string,
-    command: RobotCommand,
+    command: ControlCommand,
     expectedRevision?: number,
     traceContext?: TraceContext,
     signal?: AbortSignal,
@@ -933,7 +933,7 @@ export function createRuaClient(
     arm: string,
     options: ArmCommandOptions,
   ): (
-    command: RobotCommand,
+    command: ControlCommand,
     expectedRevision?: number,
   ) => Promise<CommandAnswer> {
     return (command, expectedRevision) =>
@@ -950,7 +950,7 @@ export function createRuaClient(
 
   function runCommand(
     arm: string,
-    command: RobotCommand,
+    command: ControlCommand,
     expectedRevision?: number,
     signal?: AbortSignal,
     traceContext?: TraceContext,

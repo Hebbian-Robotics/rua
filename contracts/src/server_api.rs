@@ -26,6 +26,27 @@ pub struct ControllerPairingCode {
     pub code: String,
 }
 
+/// An immediate control for one arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ControlCommand {
+    /// Preflight, then power the motors holding their present pose.
+    #[schemars(title = "EnableControl")]
+    Enable,
+    /// Approve recovery after inspecting and supporting the arm.
+    #[schemars(title = "ApproveRecoveryControl")]
+    ApproveRecovery,
+    /// Turn torque off where the arm is; an unsupported arm will fall.
+    #[schemars(title = "DisableControl")]
+    Disable,
+    /// End the active motion with outcome stopped and hold where the arm is.
+    #[schemars(title = "StopControl")]
+    Stop,
+    /// Acknowledge a fault; the arm is already disabled.
+    #[schemars(title = "ClearFaultControl")]
+    ClearFault,
+}
+
 /// A command for one arm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -118,7 +139,7 @@ pub struct CommandSubmissionRequest {
     /// The server instance the caller observed when creating this request.
     pub server_instance_id: String,
     pub arm: String,
-    pub command: RobotCommand,
+    pub command: ControlCommand,
     #[serde(default)]
     pub expected_revision: Option<u64>,
     #[serde(default)]
@@ -425,6 +446,21 @@ pub enum PreviewAnswer {
 #[cfg(test)]
 mod motion_value_tests {
     use super::*;
+
+    #[test]
+    fn command_submission_accepts_controls_and_rejects_motion() {
+        let mut submission = serde_json::json!({
+            "operation_id": "operation",
+            "server_instance_id": "server",
+            "arm": "arm",
+            "command": {"kind": "stop"},
+        });
+        let request =
+            serde_json::from_value::<CommandSubmissionRequest>(submission.clone()).unwrap();
+        assert_eq!(request.command, ControlCommand::Stop);
+        submission["command"] = serde_json::json!({"kind": "move_to_joints", "joints": [0.0]});
+        assert!(serde_json::from_value::<CommandSubmissionRequest>(submission).is_err());
+    }
 
     #[test]
     fn a_command_rejects_a_nonpositive_speed_at_the_wire_boundary() {

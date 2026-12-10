@@ -3,7 +3,6 @@ use std::sync::mpsc::{Receiver, RecvError, Sender};
 
 use hebbian_contracts::{ArmRecord, CommandRecord, RejectionReason};
 
-use crate::action_step::{PreparedArmAction, SingleCommandRoute};
 use crate::arm::Rejection;
 use crate::arm_requests::{ArmHandle, ArmInbox, ArmRequest, GroupRequest, SingleArmRequest};
 use crate::controller_transport::{
@@ -144,31 +143,6 @@ impl ServerSession {
             .arms
             .iter()
             .find_map(|(name, arm)| arm.next_request().map(|request| (name, request)))?;
-        let (request, answer) = match (request, answer.0) {
-            (
-                ControllerRequest::Submit {
-                    command,
-                    trace_context,
-                },
-                PendingServerAnswerKind::Submit(reply),
-            ) => match PreparedArmAction::from_single_command(arm.clone(), command) {
-                SingleCommandRoute::Prepared(action) => (
-                    ControllerRequest::ActionStep {
-                        actions: vec![action],
-                        trace_context,
-                    },
-                    PendingServerAnswerKind::SingleAction(reply),
-                ),
-                SingleCommandRoute::Direct(command) => (
-                    ControllerRequest::Submit {
-                        command,
-                        trace_context,
-                    },
-                    PendingServerAnswerKind::Submit(reply),
-                ),
-            },
-            (request, answer) => (request, answer),
-        };
         let request_id = ControllerRequestId(active.next_request);
         active.next_request = active
             .next_request
@@ -189,7 +163,7 @@ impl ServerSession {
             request_id,
             PendingRequest {
                 arms: record_arms,
-                answer: PendingServerAnswer(answer),
+                answer,
             },
         );
         Some(ControllerMessage::Request {
@@ -220,14 +194,12 @@ impl ServerSession {
             {
                 remember_record(&waiter.arms[0], record);
             }
-            (
-                PendingServerAnswerKind::ActionStep(_) | PendingServerAnswerKind::SingleAction(_),
-                ControllerAnswer::ActionStep(records),
-            ) if records.len() == waiter.arms.len()
-                && records
-                    .iter()
-                    .zip(&waiter.arms)
-                    .all(|(record, arm)| &record.arm == arm) =>
+            (PendingServerAnswerKind::ActionStep(_), ControllerAnswer::ActionStep(records))
+                if records.len() == waiter.arms.len()
+                    && records
+                        .iter()
+                        .zip(&waiter.arms)
+                        .all(|(record, arm)| &record.arm == arm) =>
             {
                 for record in records {
                     remember_record(&record.arm, &record.record);
@@ -270,7 +242,6 @@ enum PendingServerAnswerKind {
     Readiness(Sender<Result<bool, Rejection>>),
     CancelCommand(Sender<Result<(), Rejection>>),
     Submit(crate::arm_requests::CommandReply<Result<CommandRecord, Rejection>>),
-    SingleAction(crate::arm_requests::CommandReply<Result<CommandRecord, Rejection>>),
     ActionStep(crate::arm_requests::CommandReply<Result<Vec<ArmRecord>, Rejection>>),
 }
 
@@ -295,20 +266,6 @@ impl PendingServerAnswer {
             (PendingServerAnswerKind::ActionStep(reply), ControllerAnswer::ActionStep(records)) => {
                 reply.send(Ok(records));
             }
-            (
-                PendingServerAnswerKind::SingleAction(reply),
-                ControllerAnswer::ActionStep(records),
-            ) => {
-                let mut records = records.into_iter();
-                let record = match (records.next(), records.next()) {
-                    (Some(record), None) => Ok(record.record),
-                    _ => Err(refusal(
-                        RejectionReason::Malformed,
-                        "Expected one command record".into(),
-                    )),
-                };
-                reply.send(record);
-            }
             (pending, ControllerAnswer::Refused { reason, detail }) => {
                 pending.refuse(refusal(reason, detail));
             }
@@ -329,7 +286,7 @@ impl PendingServerAnswerKind {
             Self::CancelCommand(reply) => {
                 let _ = reply.send(Err(refusal));
             }
-            Self::Submit(reply) | Self::SingleAction(reply) => {
+            Self::Submit(reply) => {
                 reply.send(Err(refusal));
             }
             Self::ActionStep(reply) => {
@@ -497,18 +454,21 @@ mod tests {
     }
 
     #[test]
-    fn a_single_gripper_target_crosses_the_controller_boundary_as_an_action_step() {
+    fn a_single_arm_step_delivers_the_controller_refusal_to_its_waiter() {
         let (handle, inbox) = arm_channel();
         let mut session =
             ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();
         let reply = handle
-            .submit_unawaited(
-                Command::SetGripper {
-                    angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
-                    joint_speed: None,
-                },
+            .action_step_unawaited(
+                vec![crate::action_step::PreparedArmAction::gripper(
+                    "arm".into(),
+                    crate::action_step::PreparedGripper {
+                        angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
+                        joint_speed: None,
+                    },
+                )],
                 None,
             )
             .unwrap();

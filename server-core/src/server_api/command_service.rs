@@ -1,3 +1,4 @@
+use hebbian_contracts::{Command, ControlCommand};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -216,24 +217,18 @@ fn prepare_single_command(
             "Unknown arm".to_owned(),
         ))?
         .clone();
-    let command = super::commands::arm_command(&link, &input.arm, input.command)?;
+    let command = match input.command {
+        ControlCommand::Stop => Command::Stop,
+        ControlCommand::Enable => Command::Enable,
+        ControlCommand::ApproveRecovery => Command::ApproveRecovery,
+        ControlCommand::Disable => Command::Disable,
+        ControlCommand::ClearFault => Command::ClearFault,
+    };
     Ok(move |_: &mut AdmissionState| {
-        let reply = match command {
-            hebbian_contracts::Command::Stop => link.interrupt_async(input.trace_context),
-            hebbian_contracts::Command::FinishStream { .. } => Err(rejection(
-                hebbian_contracts::RejectionReason::InvalidTarget,
-                "Finishing a controller stream is unavailable over HTTP".to_owned(),
-            )),
-            command @ (hebbian_contracts::Command::Disable
-            | hebbian_contracts::Command::Enable
-            | hebbian_contracts::Command::ApproveRecovery
-            | hebbian_contracts::Command::ClearFault
-            | hebbian_contracts::Command::Shutdown
-            | hebbian_contracts::Command::Move { .. }
-            | hebbian_contracts::Command::StreamJoints { .. }
-            | hebbian_contracts::Command::StreamPose { .. }
-            | hebbian_contracts::Command::ReachPose { .. }
-            | hebbian_contracts::Command::SetGripper { .. }) => link.submit_command_async(
+        let reply = if input.command == ControlCommand::Stop {
+            link.interrupt_async(input.trace_context)
+        } else {
+            link.submit_command_async(
                 command,
                 SubmissionAuthority {
                     reservation: None,
@@ -241,7 +236,7 @@ fn prepare_single_command(
                 },
                 input.trace_context,
                 input.expected_revision,
-            ),
+            )
         }?;
         Ok((input.arm, reply))
     })
@@ -254,7 +249,7 @@ mod tests {
     use crate::control_link::Link;
     use crate::controller_endpoint::ControllerEndpoint;
     use crate::motion_authority::MotionAuthority;
-    use hebbian_contracts::{CommandSubmissionRequest, RobotCommand};
+    use hebbian_contracts::{CommandSubmissionRequest, ControlCommand};
     use std::time::Duration;
 
     fn server_with_controller() -> (Arc<ServerHttpState>, Link, ControllerEndpoint) {
@@ -281,7 +276,7 @@ mod tests {
                 operation_id,
                 server_instance_id: server.instance_id.clone(),
                 arm: "arm".to_owned(),
-                command: RobotCommand::Enable,
+                command: ControlCommand::Enable,
                 expected_revision: None,
                 trace_context: None,
             },

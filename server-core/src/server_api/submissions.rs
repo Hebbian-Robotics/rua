@@ -589,7 +589,7 @@ impl Operations {
 mod tests {
     use super::{Operations, SubmissionRequest, SubmissionReservation};
     use hebbian_contracts::{
-        CommandAnswer, CommandSubmissionRequest, RejectionReason, RobotCommand,
+        CommandAnswer, CommandSubmissionRequest, ControlCommand, RejectionReason,
     };
     use uuid::Uuid;
 
@@ -651,7 +651,7 @@ mod tests {
             operation_id: id.to_string(),
             server_instance_id: "22222222-2222-4222-8222-222222222222".into(),
             arm: "left".into(),
-            command: RobotCommand::Stop,
+            command: ControlCommand::Stop,
             expected_revision: None,
             trace_context: None,
         };
@@ -697,7 +697,7 @@ mod tests {
             operation_id: id.to_string(),
             server_instance_id: Uuid::new_v4().to_string(),
             arm: "left".into(),
-            command: RobotCommand::Enable,
+            command: ControlCommand::Enable,
             expected_revision: None,
             trace_context: None,
         });
@@ -732,7 +732,7 @@ mod tests {
                 operation_id: id.to_string(),
                 server_instance_id: Uuid::nil().to_string(),
                 arm: "left".into(),
-                command: RobotCommand::Stop,
+                command: ControlCommand::Stop,
                 expected_revision: None,
                 trace_context: None,
             };
