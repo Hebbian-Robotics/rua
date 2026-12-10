@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::control_loop::{ArmSetup, run, run_arms};
-use hebbian_rua_core::lease::{LEASE, Lease};
+use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 use serde_json::{Value, json};
 
@@ -30,8 +30,8 @@ use support::{LinkClient, RunningArms};
 
 const CONFIG: &str = include_str!("support/two_joint_config.json");
 
-fn control() -> Arc<Lease> {
-    Arc::new(Lease::new(LEASE))
+fn control() -> Arc<MotionAuthority> {
+    Arc::new(MotionAuthority::new())
 }
 
 fn test_config() -> ControllerConfig {

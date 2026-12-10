@@ -21,7 +21,7 @@ from hebbian_rua.client.contract.server_api import (
     JobMove,
     JobOperator,
     JobStep,
-    LeaseHolder,
+    OperatorRole,
 )
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
@@ -178,7 +178,7 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                     ),
                     demonstration_label="recorded manual move",
                     operator=JobOperator(
-                        holder=LeaseHolder.manual, label="manual recording"
+                        holder=OperatorRole.manual, label="manual recording"
                     ),
                     purpose="Hold position for inspection. Keep the gripper still.",
                 )
@@ -198,7 +198,7 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                 saved = ExecutionTrace.model_validate_json(trace.text)
                 assert saved.submission is not None
                 assert saved.submission.operator is not None
-                assert saved.submission.operator.holder is LeaseHolder.manual
+                assert saved.submission.operator.holder is OperatorRole.manual
                 assert saved.submission.operator.label == "manual recording"
                 assert saved.submission.demonstration_label == "recorded manual move"
                 assert (

@@ -120,9 +120,7 @@ function toolCommandResult(
     return result(call, answer, "incomplete", {
       interruption: toolInterruption(
         answer.reason === "faulted",
-        ["stale_revision", "interlocked", "lease_held_elsewhere"].includes(
-          answer.reason,
-        ),
+        ["stale_revision", "interlocked"].includes(answer.reason),
       ),
     });
   const records = answer.records.map(({ record }) => record);
@@ -159,13 +157,6 @@ function toolCommandResult(
         outcomes.includes("interrupted"),
       ),
     },
-  );
-}
-
-/** Interlocks other than a required camera's, which only the arm itself can clear. */
-function armInterlocks(selected: ArmState): ArmState["interlocks"] {
-  return selected.interlocks.filter(
-    (interlock) => interlock.kind !== "required_camera_unavailable",
   );
 }
 
@@ -326,14 +317,8 @@ function createRobotToolsCore(
     return selected;
   }
 
-  /** Throw when an interlock inhibits the arm; a camera's is allowed when asked. */
-  function requireNoInterlock(
-    selected: ArmState,
-    allowCameraInterlock: boolean,
-  ) {
-    const blocking = allowCameraInterlock
-      ? armInterlocks(selected)
-      : selected.interlocks;
+  function requireNoInterlock(selected: ArmState) {
+    const blocking = selected.interlocks;
     if (blocking.length > 0)
       throw new Error(
         `Arm ${arm} is interlocked: ${blocking.map((interlock) => interlock.kind).join(", ")}`,
@@ -342,7 +327,7 @@ function createRobotToolsCore(
 
   function captureObservation(
     text: ObservationText,
-    mode: "immediate" | "allow_camera_interlock" | "ready",
+    mode: "immediate" | "ready",
   ) {
     return Effect.gen(function* () {
       const selection = {
@@ -376,7 +361,7 @@ function createRobotToolsCore(
           );
         case "observation_captured": {
           const state = robotStateSchema.parse(capture.state);
-          requireNoInterlock(armOf(state), mode === "allow_camera_interlock");
+          requireNoInterlock(armOf(state));
           const output: Extract<RobotOutput, { kind: "observation" }> = {
             kind: "observation",
             data: state,
@@ -415,11 +400,8 @@ function createRobotToolsCore(
     });
   }
 
-  function observe(allowCameraInterlock = false, text: ObservationText = {}) {
-    return captureObservation(
-      text,
-      allowCameraInterlock ? "allow_camera_interlock" : "immediate",
-    );
+  function observe(text: ObservationText = {}) {
+    return captureObservation(text, "immediate");
   }
 
   /**
@@ -815,7 +797,7 @@ function createRobotToolsCore(
     while (true) {
       const selected = armOf(yield* serverState());
       if (selected.mode === "faulted") return false;
-      if (selected.mode === "holding" && armInterlocks(selected).length === 0)
+      if (selected.mode === "holding" && selected.interlocks.length === 0)
         return true;
       // WHY: A fresh frame wakes recovery immediately. The timeout is a liveness backstop.
       yield* fromPromise((signal) =>
@@ -837,11 +819,8 @@ function createRobotToolsCore(
       ...structuredClone(tool),
       description: options.descriptions?.[tool.name] ?? tool.description,
     })),
-    observe: (
-      allowCameraInterlock?: boolean,
-      text?: ObservationText,
-    ): Promise<RobotObservation> =>
-      runSdkEffect(observe(allowCameraInterlock, text), signal),
+    observe: (text?: ObservationText): Promise<RobotObservation> =>
+      runSdkEffect(observe(text), signal),
     observeWhenReady: (text?: ObservationText): Promise<RobotObservation> =>
       runSdkEffect(observeWhenReady(text), signal),
     context: () => runSdkEffect(context, signal),

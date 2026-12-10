@@ -40,7 +40,7 @@ def _parameters_schema() -> dict[str, JsonValue]:
 
 
 class HistoryTool:
-    """Experimental tool to query live history from a custom loop without a lease."""
+    """Experimental tool to query live history from a custom loop."""
 
     def __init__(self, server: RuaClient) -> None:
         self._server = server

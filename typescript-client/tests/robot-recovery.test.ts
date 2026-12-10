@@ -121,7 +121,7 @@ test("an observation carries the note and extra lines above the state, and names
     arm: "follower",
     optionalCameras: ["phone"],
   });
-  const observation = await robot.observe(false, {
+  const observation = await robot.observe({
     note: "After the tools ran.",
     extraLines: ["Notes:", "- red block"],
   });

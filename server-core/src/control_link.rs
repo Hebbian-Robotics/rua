@@ -13,15 +13,14 @@ use crate::arm::{PoseGoalSettings, ReachGoal};
 use crate::arm_requests::{ArmHandle, arm_channel};
 use crate::config::ControllerConfig;
 use crate::controller_endpoint::ControllerEndpoint;
-use crate::lease::{
-    AcquireError, AcquireMode, ArmGate, CommandAuthority, GenerationTicket, Lease, LeaseAdmission,
-    LeaseRequest, MotionClaim, SharedInterlocks,
+use crate::motion_authority::{
+    ArmAdmission, ArmGate, CommandAuthority, GenerationTicket, MotionAuthority, SharedInterlocks,
 };
 use crate::planning::Planner;
 use crate::preview::{Preview, PreviewRequest};
 use crate::sync::LockUnpoisoned;
 use hebbian_contracts::{
-    ArmMode, CommandRecord, Event, FixedJointOrigin, Frame, Interlock, LeaseStatus, LoggedEvent,
+    ArmMode, CommandRecord, Event, FixedJointOrigin, Frame, Interlock, LoggedEvent,
     PoseOrientation, PoseProjection, RejectionReason, Sample, UnixNanos,
 };
 
@@ -34,9 +33,8 @@ pub(crate) const MAX_LIVE_FEEDBACK_AGE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
 pub(crate) struct SubmissionAuthority<'a> {
-    pub claim: MotionClaim<'a>,
+    pub reservation: Option<&'a Arc<[GenerationTicket]>>,
     pub generation: &'a [GenerationTicket],
-    pub clock: fn() -> Instant,
 }
 
 enum Outgoing {
@@ -72,7 +70,7 @@ struct Shared {
     arm: ArmHandle,
     controller_group: Option<Arc<str>>,
     generation: Arc<AtomicU64>,
-    lease: Arc<Lease>,
+    motion_authority: Arc<MotionAuthority>,
     interlocks: SharedInterlocks,
     outgoing: Sender<Outgoing>,
     preview: Option<Arc<Mutex<Preview>>>,
@@ -113,25 +111,12 @@ impl LinkHandle {
         crate::controller_bridge::LoopArm::new(self.shared.arm.clone())
     }
 
-    #[must_use]
-    pub fn stop_if_leased(&self, token: Option<&str>) -> hebbian_contracts::LeasedStopOutcome {
-        self.stop_with_lease(token, None, || {
-            self.shared
-                .arm
-                .submit_unawaited(hebbian_contracts::Command::Stop, None)
-        })
-        .map_or_else(
-            |outcome| outcome,
-            |_| hebbian_contracts::LeasedStopOutcome::Submitted,
-        )
-    }
-
     pub(crate) fn stop_run(
         &self,
         ticket: &GenerationTicket,
     ) -> Option<tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::arm::Rejection>>> {
         self.shared
-            .lease
+            .motion_authority
             .interrupt_if_current(
                 &self.shared.generation,
                 std::slice::from_ref(ticket),
@@ -150,11 +135,13 @@ impl LinkHandle {
         generations: &[GenerationTicket],
         reserve: impl FnOnce() -> Result<Arc<[GenerationTicket]>, E>,
     ) -> Result<Result<Arc<[GenerationTicket]>, E>, crate::arm::Rejection> {
-        self.shared.lease.reserve_run(generations, reserve)
+        self.shared
+            .motion_authority
+            .reserve_run(generations, reserve)
     }
 
     pub(crate) fn release_run(&self, generations: &Arc<[GenerationTicket]>) {
-        self.shared.lease.release_run(generations);
+        self.shared.motion_authority.release_run(generations);
     }
 
     pub(crate) fn run_authorized(
@@ -162,22 +149,9 @@ impl LinkHandle {
         generations: &Arc<[GenerationTicket]>,
         gates: &[ArmGate],
     ) -> bool {
-        self.shared.lease.run_authorized(generations, gates)
-    }
-
-    #[cfg(test)]
-    fn stop_execution(
-        &self,
-        token: &str,
-        ticket: &GenerationTicket,
-    ) -> Option<tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::arm::Rejection>>> {
-        let expected = ticket.expected_for(&self.shared.generation)?;
-        self.stop_with_lease(Some(token), Some(expected), || {
-            self.shared
-                .arm
-                .submit_async(hebbian_contracts::Command::Stop, None)
-        })
-        .ok()
+        self.shared
+            .motion_authority
+            .run_authorized(generations, gates)
     }
 
     pub(crate) async fn wait_for_execution_stop(&self) {
@@ -211,62 +185,23 @@ impl LinkHandle {
         let _ = tokio::time::timeout(Duration::from_secs(5), wait).await;
     }
 
-    fn stop_with_lease<Reply>(
-        &self,
-        token: Option<&str>,
-        generation: Option<u64>,
-        enqueue: impl FnOnce() -> Result<Reply, crate::arm::Rejection>,
-    ) -> Result<Reply, hebbian_contracts::LeasedStopOutcome> {
-        self.shared
-            .lease
-            .with_captured_lease(token, || {
-                if generation.is_some_and(|expected| {
-                    self.shared.generation.load(Ordering::Acquire) != expected
-                }) {
-                    return None;
-                }
-                self.shared.generation.fetch_add(1, Ordering::AcqRel);
-                enqueue().ok()
-            })
-            .ok_or(hebbian_contracts::LeasedStopOutcome::LeaseLost)?
-            .ok_or(hebbian_contracts::LeasedStopOutcome::Unavailable)
-    }
-
-    #[must_use]
-    pub fn with_lease<R>(&self, token: &str, action: impl FnOnce() -> R) -> Option<R> {
-        self.shared.lease.with_lease(token, action)
-    }
-
-    #[must_use]
-    pub fn stop_leased_motion(&self, token: &str) -> bool {
-        self.shared.lease.stop_leased_motion(token)
-    }
-
-    #[must_use]
-    pub fn camera_requirements(&self) -> Option<crate::lease::CameraRequirements> {
-        self.shared.lease.camera_requirements()
-    }
-
-    pub fn report_camera(
-        &self,
-        token: &str,
-        camera: &str,
-        available: bool,
-    ) -> Result<(), crate::lease::CameraReportRefusal> {
-        self.shared.lease.report_camera(token, camera, available)
-    }
-
     #[must_use]
     pub fn interlocks(&self) -> (Vec<Interlock>, u64) {
-        self.shared.lease.interlocks(&self.shared.interlocks)
+        self.shared
+            .motion_authority
+            .interlocks(&self.shared.interlocks)
     }
 
     pub(crate) fn raise_interlock(&self, interlock: Interlock) {
-        self.shared.lease.raise(&self.shared.interlocks, interlock);
+        self.shared
+            .motion_authority
+            .raise(&self.shared.interlocks, interlock);
     }
 
     pub(crate) fn clear_interlocks(&self, matches: impl Fn(&Interlock) -> bool) {
-        self.shared.lease.clear(&self.shared.interlocks, matches);
+        self.shared
+            .motion_authority
+            .clear(&self.shared.interlocks, matches);
     }
 
     pub(crate) fn controller_group(&self) -> Option<&str> {
@@ -351,7 +286,7 @@ impl LinkHandle {
 
     #[must_use]
     pub fn authority_changes(&self) -> tokio::sync::watch::Receiver<()> {
-        self.shared.lease.authority_changes()
+        self.shared.motion_authority.authority_changes()
     }
 
     pub(crate) fn wait_for_fresh_sample(&self, timeout: Duration) -> Option<Sample> {
@@ -378,15 +313,6 @@ impl LinkHandle {
     #[must_use]
     pub fn config(&self) -> &ControllerConfig {
         &self.shared.config
-    }
-
-    pub(crate) fn tick_lease(&self) {
-        self.shared.lease.tick(Instant::now());
-    }
-
-    #[must_use]
-    pub fn lease_status(&self) -> Option<LeaseStatus> {
-        self.shared.lease.status(Instant::now())
     }
 
     pub(crate) fn fixed_joint_origins(&self) -> &[FixedJointOrigin] {
@@ -429,16 +355,16 @@ impl LinkHandle {
         let command_authority = CommandAuthority::for_command(&command);
         let enqueue = || self.shared.arm.submit_async(command, trace_context);
         match command_authority {
-            CommandAuthority::Interrupt => self.shared.lease.interrupt_if_current(
+            CommandAuthority::Interrupt => self.shared.motion_authority.interrupt_if_current(
                 &self.shared.generation,
                 authority.generation,
                 enqueue,
             )?,
             CommandAuthority::ApproveRecovery => self
                 .shared
-                .lease
+                .motion_authority
                 .admit_recovery_approval(authority.generation, enqueue)?,
-            CommandAuthority::Lease(admission) => {
+            CommandAuthority::Admit(admission) => {
                 let gate = self.gate(expected_revision);
                 enqueue_with_lease(
                     &self.shared,
@@ -464,24 +390,18 @@ impl LinkHandle {
         >,
         crate::arm::Rejection,
     > {
-        enqueue_with_lease(
-            &self.shared,
-            authority,
-            LeaseAdmission::Normal,
-            gates,
-            || {
-                // INVARIANT: Lease operations may cancel executions while holding authority.
-                // Acquire the cancellation fence second and retain it through enqueue.
-                let cancelled = cancellation.borrow();
-                if *cancelled {
-                    return Err(crate::arm::Rejection {
-                        reason: hebbian_contracts::RejectionReason::ArmBusy,
-                        detail: "Motion submission canceled".into(),
-                    });
-                }
-                self.shared.arm.action_step_async(actions, trace_context)
-            },
-        )
+        enqueue_with_lease(&self.shared, authority, ArmAdmission::Normal, gates, || {
+            // INVARIANT: Cancellation must acquire its fence after motion authority.
+            // Acquire the cancellation fence second and retain it through enqueue.
+            let cancelled = cancellation.borrow();
+            if *cancelled {
+                return Err(crate::arm::Rejection {
+                    reason: hebbian_contracts::RejectionReason::ArmBusy,
+                    detail: "Motion submission canceled".into(),
+                });
+            }
+            self.shared.arm.action_step_async(actions, trace_context)
+        })
     }
 
     pub(crate) fn interrupt_async(
@@ -491,22 +411,26 @@ impl LinkHandle {
         tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::arm::Rejection>>,
         crate::arm::Rejection,
     > {
-        self.shared.lease.interrupt(&self.shared.generation, || {
-            self.shared
-                .arm
-                .submit_async(hebbian_contracts::Command::Stop, trace_context)
-        })
+        self.shared
+            .motion_authority
+            .interrupt(&self.shared.generation, || {
+                self.shared
+                    .arm
+                    .submit_async(hebbian_contracts::Command::Stop, trace_context)
+            })
     }
 
     pub(crate) fn interrupt(
         &self,
         trace_context: Option<hebbian_contracts::TraceContext>,
     ) -> Result<Receiver<Result<CommandRecord, crate::arm::Rejection>>, crate::arm::Rejection> {
-        self.shared.lease.interrupt(&self.shared.generation, || {
-            self.shared
-                .arm
-                .submit_unawaited(hebbian_contracts::Command::Stop, trace_context)
-        })
+        self.shared
+            .motion_authority
+            .interrupt(&self.shared.generation, || {
+                self.shared
+                    .arm
+                    .submit_unawaited(hebbian_contracts::Command::Stop, trace_context)
+            })
     }
 
     pub fn project(
@@ -550,36 +474,6 @@ impl LinkHandle {
             let _ = answer.recv();
         }
     }
-
-    // INVARIANT: End a disconnected holder and queue stops before another holder can command.
-    pub fn disconnect_lease(&self, token: &str, links: &[Self]) {
-        self.shared.lease.return_after(token, Instant::now(), || {
-            for link in links {
-                link.shared.generation.fetch_add(1, Ordering::AcqRel);
-                let _ = link
-                    .shared
-                    .arm
-                    .submit_unawaited(hebbian_contracts::Command::Stop, None);
-            }
-        });
-    }
-
-    pub fn acquire_lease(
-        &self,
-        request: LeaseRequest,
-        mode: AcquireMode,
-    ) -> Result<hebbian_contracts::LeaseGrant, AcquireError> {
-        self.shared.lease.acquire_stopping_arms(request, mode)
-    }
-
-    #[must_use]
-    pub fn retain_lease(&self, token: &str) -> bool {
-        self.shared.lease.retain(Some(token), Instant::now())
-    }
-
-    pub fn return_lease(&self, token: &str) {
-        self.shared.lease.return_lease(Some(token), Instant::now());
-    }
 }
 
 pub struct Link {
@@ -606,16 +500,16 @@ impl Link {
 
     pub fn new(
         config: &ControllerConfig,
-        lease: Arc<Lease>,
+        motion_authority: Arc<MotionAuthority>,
     ) -> anyhow::Result<(Self, ControllerEndpoint)> {
-        Self::with_planning(config, lease, None)
+        Self::with_planning(config, motion_authority, None)
     }
 
     pub fn for_server(
         config: &ControllerConfig,
-        lease: Arc<Lease>,
+        motion_authority: Arc<MotionAuthority>,
     ) -> anyhow::Result<(Self, crate::controller_bridge::ServerArm)> {
-        let (link, endpoint) = Self::with_planning(config, lease, None)?;
+        let (link, endpoint) = Self::with_planning(config, motion_authority, None)?;
         Ok((
             link,
             crate::controller_bridge::ServerArm::new(endpoint.inbox),
@@ -624,10 +518,11 @@ impl Link {
 
     pub fn for_server_group(
         config: &ControllerConfig,
-        lease: Arc<Lease>,
+        motion_authority: Arc<MotionAuthority>,
         controller_group: Arc<str>,
     ) -> anyhow::Result<(Self, crate::controller_bridge::ServerArm)> {
-        let (link, endpoint) = Self::with_planning(config, lease, Some(controller_group))?;
+        let (link, endpoint) =
+            Self::with_planning(config, motion_authority, Some(controller_group))?;
         Ok((
             link,
             crate::controller_bridge::ServerArm::new(endpoint.inbox),
@@ -636,14 +531,14 @@ impl Link {
 
     pub fn for_controller(
         config: &ControllerConfig,
-        lease: Arc<Lease>,
+        motion_authority: Arc<MotionAuthority>,
     ) -> (Self, ControllerEndpoint) {
-        Self::with_handoff(config, lease, None, None, None, Arc::from([]))
+        Self::with_handoff(config, motion_authority, None, None, None, Arc::from([]))
     }
 
     fn with_planning(
         config: &ControllerConfig,
-        lease: Arc<Lease>,
+        motion_authority: Arc<MotionAuthority>,
         controller_group: Option<Arc<str>>,
     ) -> anyhow::Result<(Self, ControllerEndpoint)> {
         let preview = Preview::new(config)?.map(|preview| Arc::new(Mutex::new(preview)));
@@ -653,7 +548,7 @@ impl Link {
             crate::robot::Robot::server_fixed_joint_origins(config, robot.as_deref());
         Ok(Self::with_handoff(
             config,
-            lease,
+            motion_authority,
             controller_group,
             planner,
             preview,
@@ -663,7 +558,7 @@ impl Link {
 
     fn with_handoff(
         config: &ControllerConfig,
-        lease: Arc<Lease>,
+        motion_authority: Arc<MotionAuthority>,
         controller_group: Option<Arc<str>>,
         planner: Option<Arc<Planner>>,
         preview: Option<Arc<Mutex<Preview>>>,
@@ -705,7 +600,7 @@ impl Link {
             arm,
             controller_group,
             generation: Arc::new(AtomicU64::new(0)),
-            lease,
+            motion_authority,
             interlocks: SharedInterlocks::default(),
             outgoing,
             preview,
@@ -717,10 +612,8 @@ impl Link {
             config: Arc::new(config.clone()),
             next_client: Arc::new(AtomicU64::new(1)),
         };
-        shared.lease.register_controller_arm(
-            shared.arm.clone(),
+        shared.motion_authority.register_controller_arm(
             Arc::clone(&shared.generation),
-            Arc::clone(&shared.interlocks),
             shared.controller_group.clone(),
         );
         let endpoint = ControllerEndpoint::new(
@@ -1058,13 +951,12 @@ impl Hub {
 fn enqueue_with_lease<R>(
     shared: &Shared,
     authority: SubmissionAuthority<'_>,
-    admission: LeaseAdmission,
+    admission: ArmAdmission,
     gates: &[ArmGate],
     enqueue: impl FnOnce() -> Result<R, crate::arm::Rejection>,
 ) -> Result<R, crate::arm::Rejection> {
-    shared.lease.admit_generation(
-        authority.claim,
-        authority.clock,
+    shared.motion_authority.admit_generation(
+        authority.reservation,
         gates,
         authority.generation,
         admission,
@@ -1075,13 +967,12 @@ fn enqueue_with_lease<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_contracts::{Command, LeaseHolder, OnInterruption};
+    use hebbian_contracts::Command;
 
     #[test]
     fn a_feedback_request_made_before_publication_receives_the_first_sample() {
         let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
-        let (link, _link_endpoint) =
-            Link::new(&config, Arc::new(Lease::new(crate::lease::LEASE))).unwrap();
+        let (link, _link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let handle = link.handle();
         let (answer, received) = sync_channel(1);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1145,8 +1036,7 @@ mod tests {
         let config =
             ControllerConfig::parse(include_str!("../tests/support/two_joint_config.json"))
                 .unwrap();
-        let (link, _link_endpoint) =
-            Link::new(&config, Arc::new(Lease::new(crate::lease::LEASE))).unwrap();
+        let (link, _link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let links = BTreeMap::from([("arm".to_owned(), link.handle())]);
         link.publish_sample(Sample::blank());
         let first = server_state(&links).await.unwrap();
@@ -1166,76 +1056,23 @@ mod tests {
         let config =
             ControllerConfig::parse(include_str!("../tests/support/two_joint_config.json"))
                 .unwrap();
-        let (link, _link_endpoint) =
-            Link::new(&config, Arc::new(Lease::new(crate::lease::LEASE))).unwrap();
+        let (link, _link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let handle = link.handle();
-        let lease = handle
-            .acquire_lease(
-                LeaseRequest {
-                    holder: LeaseHolder::Agent,
-                    label: "program".into(),
-                    required_cameras: Vec::new(),
-                    on_interruption: OnInterruption::WaitForApproval,
-                },
-                AcquireMode::WaitOrFail,
-            )
-            .unwrap();
         let previous_execution = handle.fence_prior_submissions();
         let current_execution = handle.fence_prior_submissions();
 
-        let _ = handle.stop_execution(&lease.lease_token, &previous_execution);
+        assert!(handle.stop_run(&previous_execution).is_none());
 
         assert!(
             handle
                 .submit_command_async(
                     Command::Enable,
                     SubmissionAuthority {
-                        claim: crate::lease::MotionClaim::Token(&lease.lease_token),
+                        reservation: None,
                         generation: &[current_execution],
-                        clock: Instant::now
                     },
                     None,
                     None,
-                )
-                .is_ok()
-        );
-        link.close();
-    }
-
-    #[test]
-    fn a_pending_motor_command_does_not_block_a_lease_claim() {
-        let config =
-            ControllerConfig::parse(include_str!("../tests/support/two_joint_config.json"))
-                .unwrap();
-        let (link, _link_endpoint) =
-            Link::new(&config, Arc::new(Lease::new(crate::lease::LEASE))).unwrap();
-        let handle = link.handle();
-        let mut reply = handle
-            .submit_command_async(
-                Command::Enable,
-                SubmissionAuthority {
-                    claim: MotionClaim::Unleased,
-                    generation: &[],
-                    clock: Instant::now,
-                },
-                None,
-                None,
-            )
-            .unwrap();
-        assert!(matches!(
-            reply.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-        ));
-        assert!(
-            handle
-                .acquire_lease(
-                    LeaseRequest {
-                        holder: LeaseHolder::Manual,
-                        label: "test".into(),
-                        required_cameras: Vec::new(),
-                        on_interruption: OnInterruption::WaitForApproval,
-                    },
-                    AcquireMode::WaitOrFail,
                 )
                 .is_ok()
         );

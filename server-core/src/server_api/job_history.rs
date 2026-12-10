@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use hebbian_contracts::{
     AgentHistoryEvent, AgentHistoryPage, CompiledJob, ExecutionFailure, ExecutionTrace,
     HistoryJobMatch, HistoryMatches, HistoryQuery, HistoryTaskMatch, JobRecordingReference, JobRun,
-    JobRunPhase, JobSubmissionRecord, LeaseHolder, UnixNanos,
+    JobRunPhase, JobSubmissionRecord, OperatorRole, UnixNanos,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::watch;
@@ -305,8 +305,8 @@ impl JobHistory {
         self.access(move |connection| {
             let text = query.text.as_deref().and_then(search_terms);
             let role = query.operator.map(|holder| match holder {
-                LeaseHolder::Agent => "agent",
-                LeaseHolder::Manual => "manual",
+                OperatorRole::Agent => "agent",
+                OperatorRole::Manual => "manual",
             });
             let filters = params![
                 text,

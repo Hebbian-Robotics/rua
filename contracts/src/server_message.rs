@@ -6,16 +6,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CommandAnswer, Frame, Job, JobRun, LeaseAnswer, LeaseHolder, LiveRun, MoveArmsCommand,
-    OnInterruption, PreviewAnswer, PreviewPose, RobotCommand, RobotState, RunEvent, TraceContext,
-    TraceSpan, UnixNanos,
+    CommandAnswer, Frame, Job, JobRun, LiveRun, MoveArmsCommand, PreviewAnswer, PreviewPose,
+    RobotCommand, RobotState, RunEvent, TraceContext, TraceSpan, UnixNanos,
 };
 
 /// Shared client request models used by SDK command and telemetry helpers.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientMessage {
-    /// Submit an ordered job under this connection's lease.
+    /// Submit an ordered job.
     #[schemars(title = "StartJob")]
     StartJob {
         request_id: Option<String>,
@@ -38,36 +37,6 @@ pub enum ClientMessage {
         #[serde(default)]
         run_after: Option<u64>,
     },
-    /// Acquire the lease on every arm for this connection, answered by
-    /// `lease`: granted when no one holds it, else the holder.
-    #[schemars(title = "AcquireLease")]
-    AcquireLease {
-        #[serde(default)]
-        request_id: Option<String>,
-        holder: LeaseHolder,
-        label: String,
-        /// Cameras the holder cannot work without.
-        #[serde(default)]
-        required_cameras: Vec<crate::SnapshotName>,
-        #[serde(default)]
-        on_interruption: OnInterruption,
-    },
-    /// Take the lease from whoever holds it, stopping every arm first.
-    #[schemars(title = "TakeLease")]
-    TakeLease {
-        #[serde(default)]
-        request_id: Option<String>,
-        holder: LeaseHolder,
-        label: String,
-        /// Cameras the holder cannot work without.
-        #[serde(default)]
-        required_cameras: Vec<crate::SnapshotName>,
-        #[serde(default)]
-        on_interruption: OnInterruption,
-    },
-    /// Give the lease up; the arms keep doing what they were told.
-    #[schemars(title = "ReturnLease")]
-    ReturnLease,
     /// A command for one arm, answered by `command_answer`. A stop can bypass
     /// earlier requests.
     #[schemars(title = "ControllerArmCommand")]
@@ -82,26 +51,6 @@ pub enum ClientMessage {
         /// Refuse the command as `stale_revision` if the arm's revision moved on.
         #[serde(default)]
         expected_revision: Option<u64>,
-    },
-    /// Stop one arm only while this connection still holds the lease, answered
-    /// by `command_answer`: accepted with no records once the stop is
-    /// submitted, or refused as `lease_held_elsewhere` when the lease changed.
-    /// A plain `stop` command is accepted from anyone.
-    #[schemars(title = "StopWhileLeased")]
-    StopWhileLeased {
-        #[serde(default)]
-        request_id: Option<String>,
-        arm: String,
-    },
-    /// The lease holder reports whether a camera it requires gives frames,
-    /// answered by `command_answer` like `stop_while_leased`. A fresh frame
-    /// clears the camera's interlock.
-    #[schemars(title = "ReportCamera")]
-    ReportCamera {
-        #[serde(default)]
-        request_id: Option<String>,
-        camera: crate::SnapshotName,
-        available: bool,
     },
     /// Move several arms together, answered by `command_answer`.
     #[schemars(title = "MoveArms")]
@@ -158,12 +107,6 @@ pub enum ServerMessage {
     /// One frame from one arm's link.
     #[schemars(title = "ArmFrame")]
     Frame { arm: String, frame: Box<Frame> },
-    /// The answer to `acquire_lease` and `take_lease`.
-    #[schemars(title = "LeaseReply")]
-    Lease {
-        request_id: Option<String>,
-        answer: LeaseAnswer,
-    },
     /// The answer to `command` or `move_arms`.
     #[schemars(title = "CommandAnswerMessage")]
     CommandAnswer {
@@ -176,10 +119,6 @@ pub enum ServerMessage {
         request_id: Option<String>,
         answer: PreviewAnswer,
     },
-    /// This connection no longer holds the lease: taken, revoked, returned
-    /// for an interruption, or lapsed.
-    #[schemars(title = "LeaseLost")]
-    LeaseLost { detail: String },
     /// The server, ten times a second.
     #[schemars(title = "StateMessage")]
     State { state: Box<RobotState> },

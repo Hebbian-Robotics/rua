@@ -82,24 +82,11 @@ function armState(options: ArmOptions) {
   };
 }
 
-export function stateMessage(
-  arms: ArmOptions[],
-  lease: { holder: string } | null = null,
-) {
+export function stateMessage(arms: ArmOptions[]) {
   return {
     kind: "state",
     state: {
       arms: arms.map(armState),
-      lease:
-        lease === null
-          ? null
-          : {
-              holder: lease.holder,
-              label: "x",
-              required_cameras: [],
-              on_interruption: "wait_for_approval",
-              expires_in_seconds: 15,
-            },
       description: null,
       jaw_closing_axis: "x",
       joint_names: [],

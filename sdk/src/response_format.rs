@@ -30,7 +30,7 @@ fn scaled(value: Value, factor: f64, round: bool) -> Value {
 /// the server context an agent has no other way to learn.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ConciseOptions {
-    /// Keep a server state's `description` (frames and conventions) and `lease` holder.
+    /// Keep a server state's `description` for frames and conventions.
     /// Observations leave them out because the model is given the conventions separately.
     pub keep_server_context: bool,
 }

@@ -120,23 +120,6 @@ impl ServerHttpState {
                 }
             }
         });
-        if let Some(lease_link) = arms.values().next().cloned() {
-            let admission = self.admission.clone();
-            runtime.spawn(async move {
-                let mut interval = tokio::time::interval(Duration::from_millis(100));
-                loop {
-                    interval.tick().await;
-                    let lease_link = lease_link.clone();
-                    if admission
-                        .decide(move |_| lease_link.tick_lease())
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-            });
-        }
         for (arm_name, link) in arms {
             let arm_state = Arc::clone(self);
             let event_link = link.clone();

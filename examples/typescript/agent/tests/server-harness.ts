@@ -33,9 +33,7 @@ export class ScriptedServer {
   jobSubmissions = new Map<string, Record<string, unknown>>();
 
   requests: string[] = [];
-  returned = false;
 
-  leaseStops: string[] = [];
   private completions = new Map<string, unknown>();
   private lastCommandId: string | undefined;
   private stream: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -74,10 +72,6 @@ export class ScriptedServer {
 
   emitState(): void {
     this.emit("server", this.serverStateMessage());
-  }
-
-  loseLease(): void {
-    this.emit("server", { kind: "lease_lost", detail: "superseded" });
   }
 
   async run<Result>(work: Promise<Result>): Promise<Result> {
@@ -146,26 +140,6 @@ export class ScriptedServer {
         id: SERVER_INSTANCE,
         supports_operation_completion: true,
       });
-    if (path === "/leases") {
-      const request = body["request"] as Record<string, unknown>;
-      return Response.json({
-        lease_token: "token",
-        lease_seconds: 15,
-        status: {
-          holder: "agent",
-          label: request["label"],
-          required_cameras: request["required_cameras"],
-          on_interruption: request["on_interruption"],
-          expires_in_seconds: 15,
-        },
-      });
-    }
-    if (path === "/leases/release") {
-      this.returned = true;
-      return new Response(null, { status: 204 });
-    }
-    if (path === "/leases/renew" || path === "/leases/camera")
-      return new Response(null, { status: 204 });
     if (path === "/pose_previews") {
       const poses = body["poses"] as { id: string }[];
       return Response.json({
@@ -255,11 +229,6 @@ export class ScriptedServer {
       return outcome
         ? Response.json(outcome)
         : new Response(null, { status: 404 });
-    }
-    const stop = path.match(/^\/arms\/([^/]+)\/stop$/);
-    if (stop) {
-      this.leaseStops.push(decodeURIComponent(stop[1] ?? ""));
-      return new Response(null, { status: 204 });
     }
     if (path === "/run/events") {
       this.events.push(body);

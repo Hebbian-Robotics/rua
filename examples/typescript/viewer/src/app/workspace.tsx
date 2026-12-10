@@ -326,8 +326,6 @@ export function WorkspaceApp({
     setStoppingRun(true);
     setRunError("");
     try {
-      // WHY: The agent server only signals its loop to exit; its lease ends with
-      // the loop's connection, which stops the arms.
       if (isRunActive(run)) setRun(await agentApi.stopRun(agentUrl, run.id));
     } catch (error: unknown) {
       setRunError(`Could not stop the run: ${errorMessage(error)}`);

@@ -28,7 +28,7 @@ def test_recovery_discards_a_capture_from_an_old_arm_revision(
                 await release_first_capture.wait()
             return {
                 "status": "observation_captured",
-                "state": state_message(holder="agent", revision=revision)["state"],
+                "state": state_message(revision=revision)["state"],
                 "cameras": {
                     "wrist": {
                         "jpeg_base64": b64encode(image).decode(),
@@ -38,38 +38,33 @@ def test_recovery_discards_a_capture_from_an_old_arm_revision(
                 "missing_optional_cameras": [],
             }
 
-        async with scripted_http_server(
-            capture_observation=capture_observation
-        ) as server:
-            server.grant_lease.set()
-            async with (
-                RuaClient(server.url) as client,
-                asyncio.timeout(5),
-                asyncio.TaskGroup() as tasks,
-            ):
-                await client.connect()
-                robot = RobotTools(client, "follower", cameras=["wrist"])
+        async with (
+            scripted_http_server(capture_observation=capture_observation) as server,
+            RuaClient(server.url) as client,
+            asyncio.timeout(5),
+            asyncio.TaskGroup() as tasks,
+        ):
+            await client.connect()
+            robot = RobotTools(client, "follower", cameras=["wrist"])
 
-                async def publish_current_revision() -> None:
-                    await server.event("server", state_message(revision=1))
-                    await client.wait_for_state(
-                        lambda state: state.arms[0].revision == 1
-                    )
+            async def publish_current_revision() -> None:
+                await server.event("server", state_message(revision=1))
+                await client.wait_for_state(lambda state: state.arms[0].revision == 1)
 
-                if not revision_changes_during_capture:
+            if not revision_changes_during_capture:
+                await publish_current_revision()
+            capture = tasks.create_task(capture_when_ready(robot))
+            try:
+                await first_capture_started.wait()
+                # WHY: Synchronize both transports so the stale response arrives last.
+                if revision_changes_during_capture:
                     await publish_current_revision()
-                capture = tasks.create_task(capture_when_ready(robot))
-                try:
-                    await first_capture_started.wait()
-                    # WHY: Synchronize both transports so the stale response arrives last.
-                    if revision_changes_during_capture:
-                        await publish_current_revision()
-                finally:
-                    release_first_capture.set()
-                captured, revision = await capture
-                assert revision == 1
-                assert captured.observation.revisions == {"follower": 1}
-                assert captured.captures["wrist"].jpeg == b"fresh frame"
+            finally:
+                release_first_capture.set()
+            captured, revision = await capture
+            assert revision == 1
+            assert captured.observation.revisions == {"follower": 1}
+            assert captured.captures["wrist"].jpeg == b"fresh frame"
 
     asyncio.run(exercise())
 
@@ -84,19 +79,14 @@ def test_recovery_rejects_capture_for_arm_missing_from_live_state() -> None:
                 "missing_optional_cameras": [],
             }
 
-        async with scripted_http_server(
-            capture_observation=capture_observation
-        ) as server:
-            server.grant_lease.set()
-            async with (
-                RuaClient(server.url) as client,
-                asyncio.timeout(5),
-            ):
-                robot = RobotTools(client, "former_arm")
-                with pytest.raises(
-                    ValueError, match="The server has no arm former_arm"
-                ):
-                    await capture_when_ready(robot)
+        async with (
+            scripted_http_server(capture_observation=capture_observation) as server,
+            RuaClient(server.url) as client,
+            asyncio.timeout(5),
+        ):
+            robot = RobotTools(client, "former_arm")
+            with pytest.raises(ValueError, match="The server has no arm former_arm"):
+                await capture_when_ready(robot)
 
     asyncio.run(exercise())
 

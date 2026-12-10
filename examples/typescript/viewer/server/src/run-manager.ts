@@ -109,8 +109,7 @@ export class RunManager {
     return started;
   }
 
-  // CONSTRAINT: Aborting stops the arm; returning the manual lease and disabling torque remain
-  // the viewer owner's responsibility.
+  // CONSTRAINT: Cancellation targets the jobs submitted by this run.
   stop(id: string): Run {
     const entry = this.entry(id);
     if (entry.run.phase.state !== "running") return entry.run;

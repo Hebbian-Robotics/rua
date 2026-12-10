@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::action_step::PreparedArmAction;
 use crate::control_link::LinkHandle;
-use crate::lease::{ArmGate, GenerationTicket};
+use crate::motion_authority::{ArmGate, GenerationTicket};
 use hebbian_contracts::{
     ArmMode, ArmRecord, CommandOutcome, CommandRecord, ExecutionFailure, Job, JobContinuation,
     JobRun, JobRunPhase, RejectionReason,
@@ -167,15 +167,14 @@ async fn admit_prepared_step(
     let first = first.clone();
     let owner = admission.owner.clone();
     let reply = owner
-        .decide(move |state| {
+        .decide(move |_| {
             admission.require_cameras(source_step)?;
             first
                 .action_step_async(
                     actions,
                     crate::control_link::SubmissionAuthority {
-                        claim: crate::lease::MotionClaim::Run(&admission.reservation),
+                        reservation: Some(&admission.reservation),
                         generation: &admission.reservation,
-                        clock: state.clock,
                     },
                     &admission.gates,
                     admission.trace_context.clone(),
@@ -1033,9 +1032,9 @@ mod tests {
             "../../tests/support/two_joint_config.json"
         ))
         .unwrap();
-        let lease = Arc::new(crate::lease::Lease::new(crate::lease::LEASE));
+        let motion_authority = Arc::new(crate::motion_authority::MotionAuthority::new());
         let (link, _endpoint) =
-            crate::control_link::Link::new(&config, Arc::clone(&lease)).unwrap();
+            crate::control_link::Link::new(&config, Arc::clone(&motion_authority)).unwrap();
         let handle = link.handle();
         let arms = vec!["arm".into()];
         let admission = ExecutionAdmission {
@@ -1066,7 +1065,7 @@ mod tests {
             () = async {} => {},
         }
 
-        lease.controller_lost();
+        motion_authority.controller_lost();
 
         assert!(matches!(
             tokio::time::timeout(Duration::from_millis(500), holding).await,
@@ -1082,9 +1081,9 @@ mod tests {
             "../../tests/support/two_joint_config.json"
         ))
         .unwrap();
-        let lease = Arc::new(crate::lease::Lease::new(crate::lease::LEASE));
+        let motion_authority = Arc::new(crate::motion_authority::MotionAuthority::new());
         let (link, _endpoint) =
-            crate::control_link::Link::new(&config, Arc::clone(&lease)).unwrap();
+            crate::control_link::Link::new(&config, Arc::clone(&motion_authority)).unwrap();
         let handle = link.handle();
         let admission = admission_for_one_arm(&handle);
         let prepared = vec![PreparedArmAction::gripper(
@@ -1122,8 +1121,9 @@ mod tests {
             "../../tests/support/two_joint_config.json"
         ))
         .unwrap();
-        let lease = Arc::new(crate::lease::Lease::new(crate::lease::LEASE));
-        let (link, server_arm) = crate::control_link::Link::for_server(&config, lease).unwrap();
+        let motion_authority = Arc::new(crate::motion_authority::MotionAuthority::new());
+        let (link, server_arm) =
+            crate::control_link::Link::for_server(&config, motion_authority).unwrap();
         let mut session = ServerSession::new(BTreeMap::from([("arm".into(), server_arm)]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();

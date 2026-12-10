@@ -39,7 +39,6 @@ const serverState: RobotState = {
   description: null,
   jaw_closing_axis: "x",
   joint_names: ["joint"],
-  lease: null,
   max_joint_speed: 1,
   robot: null,
   surface_guard: null,

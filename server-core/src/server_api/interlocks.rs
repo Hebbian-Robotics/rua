@@ -94,14 +94,14 @@ mod tests {
     use super::*;
     use crate::config::ControllerConfig;
     use crate::control_link::Link;
-    use crate::lease::{LEASE, Lease};
+    use crate::motion_authority::MotionAuthority;
 
     #[tokio::test]
     async fn reconnection_reconciles_recovery_interlocks() {
         let config =
             ControllerConfig::parse(include_str!("../../tests/support/two_joint_config.json"))
                 .unwrap();
-        let (link, _link_endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+        let (link, _link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let handle = link.handle();
         let admission = super::super::admission::AdmissionOwner::start(
             &tokio::runtime::Handle::current(),

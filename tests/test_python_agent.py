@@ -272,7 +272,6 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             monkeypatch.setenv(f"{provider.upper()}_API_KEY", "local-test-key")
             monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "false")
             monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-            server.grant_lease.set()
             async with (
                 RuaClient(server.url) as client,
             ):

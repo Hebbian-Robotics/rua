@@ -17,7 +17,7 @@ use hebbian_rua_core::controller_service::{
     ControllerConnection, ReadyController, serve_server_connection,
 };
 use hebbian_rua_core::controller_transport::ControllerInstanceId;
-use hebbian_rua_core::lease::Lease;
+use hebbian_rua_core::motion_authority::MotionAuthority;
 
 use hebbian_contracts::{ControllerStatus, ReconnectRequest};
 
@@ -217,11 +217,11 @@ impl ControllerSupervisor {
         }
     }
 
-    fn fence_motion(&self, lease: &Lease) {
+    fn fence_motion(&self, motion_authority: &MotionAuthority) {
         if let Some(group) = self.group.as_deref() {
-            lease.controller_group_lost(group);
+            motion_authority.controller_group_lost(group);
         } else {
-            lease.controller_lost();
+            motion_authority.controller_lost();
         }
     }
 
@@ -253,7 +253,7 @@ pub fn start(
     configuration: ControllerLaunch,
     session: ServerSession,
     links: BTreeMap<String, Arc<Link>>,
-    lease: Arc<Lease>,
+    motion_authority: Arc<MotionAuthority>,
     shutdown: Arc<AtomicBool>,
 ) -> (ControllerSupervisor, JoinHandle<()>) {
     let (wake_worker, wakeups) = mpsc::channel();
@@ -265,7 +265,7 @@ pub fn start(
         recording: Arc::new(Mutex::new(None)),
     };
     let worker = supervisor.clone();
-    supervisor.fence_motion(&lease);
+    supervisor.fence_motion(&motion_authority);
     for link in links.values() {
         link.controller_unavailable("The controller is starting".into());
     }
@@ -275,7 +275,7 @@ pub fn start(
             &configuration,
             session,
             &links,
-            &lease,
+            &motion_authority,
             &shutdown,
             &wakeups,
         );
@@ -300,7 +300,7 @@ pub fn start_remote(
     arms: Vec<(String, std::path::PathBuf)>,
     mut session: ServerSession,
     links: BTreeMap<String, Arc<Link>>,
-    lease: Arc<Lease>,
+    motion_authority: Arc<MotionAuthority>,
     shutdown: Arc<AtomicBool>,
 ) -> anyhow::Result<(ControllerSupervisor, JoinHandle<()>)> {
     use crate::controller_grpc::{
@@ -344,7 +344,7 @@ pub fn start_remote(
         wake_worker,
         recording: Arc::new(Mutex::new(None)),
     };
-    supervisor.fence_motion(&lease);
+    supervisor.fence_motion(&motion_authority);
     for link in links.values() {
         link.controller_unavailable("Waiting for the assigned controller".into());
     }
@@ -376,13 +376,13 @@ pub fn start_remote(
                 instance,
                 &mut session,
                 &links,
-                &lease,
+                &motion_authority,
                 &shutdown,
                 &worker,
             )
             .err()
             .unwrap_or_else(|| "Controller shut down cleanly".into());
-            worker.fence_motion(&lease);
+            worker.fence_motion(&motion_authority);
             for link in links.values() {
                 link.controller_unavailable(reason.clone());
             }
@@ -454,7 +454,7 @@ fn run(
     configuration: &ControllerLaunch,
     mut session: ServerSession,
     links: &BTreeMap<String, Arc<Link>>,
-    lease: &Lease,
+    motion_authority: &MotionAuthority,
     shutdown: &AtomicBool,
     wakeups: &mpsc::Receiver<()>,
 ) {
@@ -507,13 +507,13 @@ fn run(
                 process.instance(),
                 &mut session,
                 links,
-                lease,
+                motion_authority,
                 shutdown,
                 supervisor,
             )
         });
         let reason = finish_controller(&mut process, result);
-        supervisor.fence_motion(lease);
+        supervisor.fence_motion(motion_authority);
         for link in links.values() {
             link.controller_unavailable(reason.clone());
         }
@@ -533,7 +533,7 @@ fn serve_connected_controller(
     instance: ControllerInstanceId,
     session: &mut ServerSession,
     links: &BTreeMap<String, Arc<Link>>,
-    lease: &Lease,
+    motion_authority: &MotionAuthority,
     shutdown: &AtomicBool,
     supervisor: &ControllerSupervisor,
 ) -> Result<(), String> {
@@ -545,9 +545,9 @@ fn serve_connected_controller(
         shutdown,
         |ready| {
             if let Some(group) = supervisor.group.as_deref() {
-                ready.restore_group_motion_authority(lease, group);
+                ready.restore_group_motion_authority(motion_authority, group);
             } else {
-                ready.restore_motion_authority(lease);
+                ready.restore_motion_authority(motion_authority);
             }
             for link in links.values() {
                 link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
@@ -555,7 +555,7 @@ fn serve_connected_controller(
             supervisor.set_phase(ControllerPhase::Online { _readiness: ready });
         },
         || {
-            supervisor.fence_motion(lease);
+            supervisor.fence_motion(motion_authority);
             supervisor.set_phase(ControllerPhase::Stopping);
         },
     )

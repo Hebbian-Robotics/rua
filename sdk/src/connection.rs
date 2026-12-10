@@ -585,8 +585,6 @@ impl Shared {
             }
             ServerMessage::Hello { .. }
             | ServerMessage::JobAccepted { .. }
-            | ServerMessage::Lease { .. }
-            | ServerMessage::LeaseLost { .. }
             | ServerMessage::CommandAnswer { .. }
             | ServerMessage::PreviewAnswer { .. }
             | ServerMessage::Refused { .. } => {}

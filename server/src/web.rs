@@ -1,6 +1,6 @@
 // CONSTRAINT: External services must not block control or local reads. Tokens are signed
 // locally; recording announcements use a bounded worker, and unavailable cameras
-// raise lease interlocks rather than blocking server request handling.
+// report camera availability rather than blocking server request handling.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

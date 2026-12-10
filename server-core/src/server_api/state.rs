@@ -95,7 +95,6 @@ pub async fn server_state(links: &BTreeMap<String, LinkHandle>) -> Option<RobotS
         jaw_closing_axis: config.jaw_closing_axis,
         max_joint_speed: config.max_joint_speed,
         arms,
-        lease: first.lease_status(),
     })
 }
 
@@ -109,7 +108,7 @@ mod tests {
     use super::*;
     use crate::config::{ControllerConfig, TEST_CONFIG};
     use crate::control_link::Link;
-    use crate::lease::{LEASE, Lease};
+    use crate::motion_authority::MotionAuthority;
 
     #[tokio::test]
     async fn server_reports_only_fixed_joint_origins_in_world_coordinates() {
@@ -137,7 +136,7 @@ mod tests {
             "yaw_radians": std::f64::consts::FRAC_PI_2,
         });
         let config = ControllerConfig::parse(&input.to_string()).unwrap();
-        let (link, _server) = Link::for_server(&config, Arc::new(Lease::new(LEASE))).unwrap();
+        let (link, _server) = Link::for_server(&config, Arc::new(MotionAuthority::new())).unwrap();
 
         let state = server_state(&BTreeMap::from([("arm".to_owned(), link.handle())]))
             .await

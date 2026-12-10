@@ -210,7 +210,7 @@ fn routes() -> Vec<Route> {
             "run_compiled_job_http",
             "post",
             "/jobs/compiled/run",
-            "Run a retained compilation under a current lease.",
+            "Run a retained compilation as a server-owned job.",
             Some(schema_of::<RunCompiledJobRequest>),
             Reply::Json(schema_of::<String>),
             true,

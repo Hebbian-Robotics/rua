@@ -273,7 +273,7 @@ pub struct ModelResponseFields {
 /// Shared field selections for server snapshots and command history.
 pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
     state: &["robot", "joint_names", "max_joint_speed", "surface_guard"],
-    server_context: &["description", "lease"],
+    server_context: &["description"],
     arm: &[
         "arm",
         "fixed_joint_origins",

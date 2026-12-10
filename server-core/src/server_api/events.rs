@@ -239,10 +239,8 @@ impl JournalState {
                 } => Some(SnapshotKey::Job(record.arms.clone())),
                 ServerMessage::JobAccepted { .. }
                 | ServerMessage::Hello { .. }
-                | ServerMessage::Lease { .. }
                 | ServerMessage::CommandAnswer { .. }
                 | ServerMessage::PreviewAnswer { .. }
-                | ServerMessage::LeaseLost { .. }
                 | ServerMessage::JobRunState { .. }
                 | ServerMessage::Run { .. }
                 | ServerMessage::RunEvent { .. }

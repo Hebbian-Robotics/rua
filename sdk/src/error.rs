@@ -10,7 +10,6 @@ pub enum Error {
     /// failed this way may or may not have been accepted. Keep its operation ID to recover the outcome.
     #[error("server connection: {0}")]
     Connection(String),
-    /// Someone else holds the lease. `None` when the holder is not known.
     /// The server refused a command, preview or message; nothing moved.
     #[error("refused ({reason:?}): {detail}")]
     Refused {

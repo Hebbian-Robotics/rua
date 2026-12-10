@@ -132,7 +132,7 @@ impl JobStep {
 /// Maximum number of steps accepted when compiling a job.
 pub const MAX_JOB_STEPS: usize = 1024;
 
-/// An ordered set of steps to execute under the caller's lease.
+/// An ordered set of steps to execute as a server-owned job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Job {
@@ -313,7 +313,7 @@ pub struct CompiledJob {
     pub diagnostics: Vec<CompilationDiagnostic>,
 }
 
-/// Compilation does not acquire a lease or command hardware.
+/// Compilation only analyzes the requested job.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[schemars(rename = "CompilationOutcome")]

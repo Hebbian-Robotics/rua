@@ -29,7 +29,7 @@ test("manual control requires an enabled arm and can take over while it moves", 
 test("a move requires control, a holding arm, and a current validated preview", () => {
   expect(manualMoveBlockedReason(ready)).toBeNull();
   for (const change of [
-    { ownershipReason: "Control lease held elsewhere." },
+    { ownershipReason: "An active job reserves this arm." },
     { armMode: "disabled" as const },
     { hasTarget: false },
     { hasConfirmedPreview: false },

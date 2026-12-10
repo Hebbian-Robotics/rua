@@ -207,7 +207,6 @@ async fn state_lists_the_arm_and_no_holder() -> TestResult {
             .collect::<Vec<_>>(),
         [ARM]
     );
-    assert!(state.lease.is_none());
     let description = within(client.describe_robot()).await??;
     let configured_arm = &description.arms[ARM];
     assert_eq!(configured_arm.joint_count, 5);
@@ -328,7 +327,6 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
         return Err("valid source failed compilation".into());
     };
     let state = client.get_state().await?;
-    assert!(state.lease.is_none());
     assert!(state.arms.iter().all(|arm| arm.active_command.is_none()));
     let inspection = client
         .inspect_compiled_job(&artifact.compilation_id)
@@ -612,7 +610,6 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
             max_joint_speed: None,
         }
     );
-    assert!(client.get_state().await?.lease.is_none());
     assert_eq!(exported.schema_version, 3);
     let mut legacy = serde_json::to_value(&exported)?;
     legacy["schema_version"] = json!(1);

@@ -490,8 +490,6 @@ export function createRuaClient(
             "job_accepted",
             "hello",
             "frame",
-            "lease",
-            "lease_lost",
             "command_answer",
             "preview_answer",
             "refused",

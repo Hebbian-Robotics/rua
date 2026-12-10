@@ -142,10 +142,7 @@ impl NativeTools {
                 RobotToolOutcome::Interrupted(_)
                 | RobotToolOutcome::Failed(_)
                 | RobotToolOutcome::Refused {
-                    reason:
-                        RejectionReason::StaleRevision
-                        | RejectionReason::Interlocked
-                        | RejectionReason::LeaseHeldElsewhere,
+                    reason: RejectionReason::StaleRevision | RejectionReason::Interlocked,
                     ..
                 } => "interrupted",
                 RobotToolOutcome::InvalidInput(_)

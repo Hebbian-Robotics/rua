@@ -20,7 +20,7 @@ use std::time::Duration;
 use hebbian_rua_core::arm::ReachGoal;
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::lease::{LEASE, Lease};
+use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::preview::{Preview, PreviewOutcome, PreviewRequest};
 use hebbian_rua_core::robot::Robot;
 use serde_json::{Value, json};
@@ -68,8 +68,8 @@ fn policy_assets() -> PathBuf {
     directory
 }
 
-fn control() -> Arc<Lease> {
-    Arc::new(Lease::new(LEASE))
+fn control() -> Arc<MotionAuthority> {
+    Arc::new(MotionAuthority::new())
 }
 
 fn config(assets: &Path) -> ControllerConfig {

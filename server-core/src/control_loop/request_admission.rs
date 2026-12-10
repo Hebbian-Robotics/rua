@@ -524,16 +524,10 @@ pub(crate) fn apply_single_request(request: crate::arm_requests::ArmRequest, arm
 #[cfg(feature = "host")]
 mod tests {
     use super::*;
-    use portable_atomic::AtomicU64;
-    use std::time::{Duration, Instant};
 
     use crate::arm::Limits;
     use crate::arm_requests::arm_channel;
-    use crate::lease::{AcquireMode, GenerationTicket, Lease, LeaseAdmission, SharedInterlocks};
-    use hebbian_contracts::{
-        ArmMove, Command, CommandOutcome, CommandRecord, CornerPlan, LeaseHolder, LeaseRequest,
-        OnInterruption, Segment,
-    };
+    use hebbian_contracts::{ArmMove, Command, CommandRecord, CornerPlan, Segment};
 
     fn admit_test_action_step(
         mut cores: BTreeMap<&str, &mut ArmCore>,
@@ -630,126 +624,6 @@ mod tests {
             path_limited: None,
             pose_limited: None,
         }
-    }
-
-    fn start_test_movement(moving: &mut ArmCore) {
-        let movement = part("moving", [0.5, 0.0]);
-        moving
-            .submit(
-                Command::Move {
-                    label: "move_to_joints".into(),
-                    plan: movement.plan,
-                    joint_speed: movement.joint_speed,
-                    path_limited: None,
-                    pose_limited: None,
-                },
-                Now::current(),
-            )
-            .unwrap();
-        moving.next_job().unwrap();
-        moving.begin_moving();
-    }
-
-    #[test]
-    fn an_expired_manual_lease_allows_enable_only_after_every_arm_has_stopped() {
-        let lease = Lease::new(Duration::from_secs(1));
-        let request = LeaseRequest {
-            holder: LeaseHolder::Manual,
-            label: "viewer".into(),
-            required_cameras: vec![],
-            on_interruption: OnInterruption::WaitForApproval,
-        };
-        let mode = AcquireMode::WaitOrFail;
-        let grant = lease.acquire_stopping_arms(request.clone(), mode).unwrap();
-        let expired = Instant::now() + Duration::from_secs(2);
-        let unleased = crate::lease::MotionClaim::Unleased;
-        let (disabled_handle, disabled_inbox) = arm_channel();
-        let (moving_handle, moving_inbox) = arm_channel();
-        let moving_generation = Arc::new(AtomicU64::new(0));
-        lease.register_arm(
-            disabled_handle,
-            Arc::new(AtomicU64::new(0)),
-            SharedInterlocks::default(),
-        );
-        lease.register_arm(
-            moving_handle,
-            Arc::clone(&moving_generation),
-            SharedInterlocks::default(),
-        );
-        let prepared_before_expiry = [GenerationTicket::capture(&moving_generation)];
-        let mut disabled = core();
-        let mut moving = holding_core();
-        start_test_movement(&mut moving);
-        let mut cores = BTreeMap::from([("disabled", &mut disabled), ("moving", &mut moving)]);
-
-        assert!(lease.status(expired).is_some());
-        assert!(
-            moving_inbox.next().is_none(),
-            "reading status may not stop motion"
-        );
-        lease.tick(expired);
-        assert!(lease.status(expired).is_some());
-        assert!(
-            lease
-                .admit_generation(
-                    unleased,
-                    || expired,
-                    &[],
-                    &[],
-                    LeaseAdmission::Normal,
-                    || ()
-                )
-                .is_err()
-        );
-        for (name, inbox) in [("disabled", &disabled_inbox), ("moving", &moving_inbox)] {
-            while let Some(request) = inbox.next() {
-                apply_single_request(request, cores.get_mut(name).unwrap());
-            }
-        }
-        // WHY: The stop was accepted, but the active movement has not ended yet.
-        lease.tick(expired);
-        assert!(lease.status(expired).is_some());
-        cores.get_mut("moving").unwrap().motion_ended(
-            CommandOutcome::Stopped,
-            None,
-            &[0.2, 0.0],
-            Now::current(),
-        );
-        while let Some(request) = moving_inbox.next() {
-            apply_single_request(request, cores.get_mut("moving").unwrap());
-        }
-        lease.tick(expired);
-        assert!(lease.status(expired).is_none());
-        assert!(!lease.retain(Some(&grant.lease_token), expired));
-        let enable = || {
-            cores
-                .get_mut("disabled")
-                .unwrap()
-                .submit(Command::Enable, Now::current())
-        };
-        let enabled = lease
-            .admit_generation(
-                unleased,
-                || expired,
-                &[],
-                &[],
-                LeaseAdmission::Normal,
-                enable,
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(enabled.label, "enable");
-        let fresh = lease.acquire_stopping_arms(request, mode).unwrap();
-        assert_ne!(fresh.lease_token, grant.lease_token);
-        let late_plan = lease.admit_generation(
-            crate::lease::MotionClaim::Token(&grant.lease_token),
-            || expired,
-            &[],
-            &prepared_before_expiry,
-            LeaseAdmission::Normal,
-            || (),
-        );
-        assert!(matches!(late_plan, Err(error) if error.reason == RejectionReason::ArmBusy));
     }
 
     #[test]

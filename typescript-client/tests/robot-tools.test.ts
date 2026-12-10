@@ -183,7 +183,6 @@ test("model tools return invalid inputs as errors to the model", async () => {
 test.each([
   { reason: "stale_revision", halt: false, interrupted: true },
   { reason: "interlocked", halt: false, interrupted: true },
-  { reason: "lease_held_elsewhere", halt: false, interrupted: true },
   { reason: "faulted", halt: true, interrupted: false },
   { reason: "malformed", halt: false, interrupted: false },
 ] as const)(

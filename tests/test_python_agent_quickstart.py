@@ -70,11 +70,6 @@ def test_changed_arm_revision_rejects_the_batch_before_dispatch() -> None:
     ("data", "interrupted", "must_stop"),
     [
         ({"status": "refused", "reason": "interlocked", "detail": "Wait"}, True, False),
-        (
-            {"status": "refused", "reason": "lease_held_elsewhere", "detail": "Lost"},
-            True,
-            True,
-        ),
         ("Tool call failed; its outcome may be unknown", True, True),
         (
             {

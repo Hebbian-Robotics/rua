@@ -22,11 +22,12 @@ from hebbian_rua.client.contract.server_api import (
     Job,
     JobCompiled,
     JobGripper,
+    JobOperator,
     JobRun,
     JobRunCompleted,
     JobStep,
     JobTraceContext,
-    LeaseHolder,
+    OperatorRole,
 )
 from hebbian_rua.client.rua_client import JobRunHandle, RuaClient
 from hebbian_rua.client.server_types import jobs_traced_with
@@ -302,6 +303,9 @@ def test_execution_handle_detects_server_restart_at_same_url(
                 execution = await client.start_job_execution(
                     job,
                     trace_context=context,
+                    operator=JobOperator(
+                        holder=OperatorRole.agent, label="restart recovery"
+                    ),
                     purpose="Verify job execution",
                 )
                 completed = await execution.wait()
@@ -333,7 +337,7 @@ def test_execution_handle_detects_server_restart_at_same_url(
                             HistoryQuery(
                                 text="ARM ready",
                                 model="fixture",
-                                operator=LeaseHolder.agent,
+                                operator=OperatorRole.agent,
                             )
                         )
                         assert [task.task_id for task in matches.tasks] == [
@@ -344,7 +348,7 @@ def test_execution_handle_detects_server_restart_at_same_url(
                             HistoryQuery(
                                 text="ARM ready",
                                 model="fixture",
-                                operator=LeaseHolder.manual,
+                                operator=OperatorRole.manual,
                             )
                         )
                         assert not unmatched.tasks

@@ -21,8 +21,8 @@ Run `cargo test --locked -p hebbian-rua` for SDK unit, HTTP, and event-stream
 tests. The tests that exercise the SDK and CLI against a real simulated
 server live in the server's `sdk` test target. Run
 `cargo test --locked -p hebbian-rua-server --test sdk` after asset setup.
-Property tests generate sequences of
-[lease interruptions](../server-core/src/lease.rs) and
+Tests cover
+[motion reservations](../server-core/src/motion_authority.rs) and
 [arm commands and recovery events](../server-core/src/arm/tests.rs).
 
 Server integration tests also run the packed TypeScript SDK against a

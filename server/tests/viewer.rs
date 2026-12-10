@@ -17,7 +17,7 @@ use hebbian_contracts::RecordingStatus;
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::control_loop::run;
-use hebbian_rua_core::lease::{LEASE, Lease};
+use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::{
     Feedback, NoPhysicsStandIn, Plant, PlantWritePermit, RecoveryObservation,
 };
@@ -191,7 +191,7 @@ fn submit_command(address: SocketAddr, command: &Value, expected_revision: Optio
         &json!({
             "operation_id": operation_id,
             "server_instance_id": instance["id"],
-            "arm": "follower", "command": command,
+            "arm": "arm", "command": command,
             "expected_revision": expected_revision
         }),
     );
@@ -226,7 +226,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         .to_string_lossy()
         .into_owned();
     let config = ControllerConfig::try_from(config).unwrap();
-    let (link, link_endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+    let (link, link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
     let mut link_endpoint = Some(link_endpoint);
     let scratch = scratch_directory("server");
     let media_status = hebbian_rua_server::media_status::MediaStatus::default();
@@ -260,7 +260,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     )
     .unwrap();
     let mounted = mounted.unwrap();
-    let arms = BTreeMap::from([("follower".to_owned(), link.handle())]);
+    let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
     mounted.attach_arms(&arms);
     server.attach_arms(arms);
     let shutdown_requested = Arc::new(AtomicBool::new(false));
@@ -412,7 +412,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         &json!({
             "request_id": request_id, "server_instance_id": instance["id"],
             "purpose": "Interrupt a recording job with controller loss",
-            "job": {"steps": [{"arms": {"follower": {
+            "job": {"steps": [{"arms": {"arm": {
                 "goal": {"kind":"joints", "joints":[1.5,-1.5]},
                 "max_joint_speed":0.2
             }}}]}

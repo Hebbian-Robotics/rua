@@ -173,17 +173,12 @@
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
-              "kind": "required_camera_unavailable",
-              "camera": "table"
+              "kind": "arm_disconnected"
             }
           ],
           "revision": 4
         }
-      ],
-      "lease": {
-        "holder": "agent",
-        "label": "hebbian-rua"
-      }
+      ]
     },
     "concise": {
       "robot": "so101-test",
@@ -234,8 +229,7 @@
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
-              "kind": "required_camera_unavailable",
-              "camera": "table"
+              "kind": "arm_disconnected"
             }
           ],
           "revision": 4
@@ -289,8 +283,7 @@
           "gripper_opening": 0.0027,
           "interlocks": [
             {
-              "kind": "required_camera_unavailable",
-              "camera": "table"
+              "kind": "arm_disconnected"
             }
           ],
           "revision": 4
@@ -470,17 +463,12 @@
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
-              "kind": "required_camera_unavailable",
-              "camera": "table"
+              "kind": "arm_disconnected"
             }
           ],
           "revision": 4
         }
-      ],
-      "lease": {
-        "holder": "agent",
-        "label": "hebbian-rua"
-      }
+      ]
     },
     "concise": {
       "robot": "so101-test",
@@ -494,10 +482,6 @@
         "leeway_meters": 0.01
       },
       "description": "SO-101 arm. World +X forward, +Z up.",
-      "lease": {
-        "holder": "agent",
-        "label": "hebbian-rua"
-      },
       "arms": [
         {
           "arm": "follower",
@@ -534,8 +518,7 @@
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
-              "kind": "required_camera_unavailable",
-              "camera": "table"
+              "kind": "arm_disconnected"
             }
           ],
           "revision": 4
@@ -554,10 +537,6 @@
         "leeway_mm": 10.0
       },
       "description": "SO-101 arm. World +X forward, +Z up.",
-      "lease": {
-        "holder": "agent",
-        "label": "hebbian-rua"
-      },
       "arms": [
         {
           "arm": "follower",
@@ -592,8 +571,7 @@
           "gripper_opening": 0.0027,
           "interlocks": [
             {
-              "kind": "required_camera_unavailable",
-              "camera": "table"
+              "kind": "arm_disconnected"
             }
           ],
           "revision": 4

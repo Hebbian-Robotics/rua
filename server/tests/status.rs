@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::lease::{LEASE, Lease};
+use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::NoPhysicsStandIn;
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::media_status::MediaStatus;
@@ -96,7 +96,7 @@ fn check_status(
     let config = ControllerConfig::parse(include_str!(
         "../../server-core/tests/support/two_joint_config.json"
     ))?;
-    let (link, endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE)))?;
+    let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new()))?;
     server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]));
     let shutdown = Arc::new(AtomicBool::new(false));
     let controller_shutdown = shutdown.clone();

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::control_loop::ArmSetup;
-use hebbian_rua_core::lease::{LEASE, Lease};
+use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Plant, PlantWritePermit};
 use hebbian_rua_core::server_api::DiscardTelemetry;
 use hebbian_rua_core::server_api::HttpServer;
@@ -119,7 +119,7 @@ impl Plant for OverloadedPlant {
 #[test]
 fn server_state_reports_and_clears_a_non_hardware_protective_trip() {
     let config = ControllerConfig::parse(CONFIG).unwrap();
-    let (link, link_endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+    let (link, link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
     let mut link_endpoint = Some(link_endpoint);
     let handle = link.handle();
     let mut client = LinkClient::connect(&handle);
@@ -185,7 +185,7 @@ fn grouped_arm_config(x: f64) -> ControllerConfig {
 fn cancelling_a_job_stops_both_reserved_arms() {
     let first_config = grouped_arm_config(0.0);
     let second_config = grouped_arm_config(1.0);
-    let control = Arc::new(Lease::new(LEASE));
+    let control = Arc::new(MotionAuthority::new());
     let (first, first_endpoint) = Link::new(&first_config, Arc::clone(&control)).unwrap();
     let (second, second_endpoint) = Link::new(&second_config, control).unwrap();
     let server = HttpServer::start(
@@ -289,7 +289,7 @@ fn a_job_stops_when_its_required_camera_becomes_unavailable() {
     input.urdf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/two_joint.urdf").into();
     input.tool_link = Some("lower".into());
     let config = ControllerConfig::try_from(input).unwrap();
-    let (link, endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+    let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
     let server = HttpServer::start(
         "127.0.0.1:0",
         vec![],

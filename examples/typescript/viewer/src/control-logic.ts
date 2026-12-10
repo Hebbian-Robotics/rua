@@ -8,10 +8,6 @@ export function describeInterlock(interlock: Interlock): string {
       ({ motors }) =>
         `recovery approval required${motors.length ? ` (motors ${motors.join(", ")} without torque)` : ""}`,
     )
-    .with(
-      { kind: "required_camera_unavailable" },
-      ({ camera }) => `required camera ${camera} unavailable`,
-    )
     .exhaustive();
 }
 

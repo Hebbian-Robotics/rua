@@ -1,7 +1,7 @@
 use hebbian_rua_core::{
     config::ControllerConfig,
     control_link::Link,
-    lease::{LEASE, Lease},
+    motion_authority::MotionAuthority,
     server_api::{HttpListener, HttpScope, HttpServer},
 };
 use hebbian_rua_server::run_telemetry::LiveRunStore;
@@ -182,7 +182,7 @@ fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
     let config = ControllerConfig::parse(include_str!(
         "../../server-core/tests/support/two_joint_config.json"
     ))?;
-    let (link, _endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE)))?;
+    let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new()))?;
     link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
     let (server, mounted) = start_scoped_recording_server(directory.path(), link.handle())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -291,7 +291,7 @@ async fn unreachable_livekit_and_server_reconnect_preserve_recording()
         .to_string_lossy()
         .into_owned();
     let config = ControllerConfig::try_from(config)?;
-    let (link, link_endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE)))?;
+    let (link, link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new()))?;
     let mut link_endpoint = Some(link_endpoint);
     let server = start_server("127.0.0.1:0".into()).await?;
     let arm_links = BTreeMap::from([("left".into(), link.handle())]);

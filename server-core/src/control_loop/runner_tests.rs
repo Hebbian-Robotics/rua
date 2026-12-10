@@ -198,7 +198,7 @@ impl std::ops::Deref for TestLink {
 fn test_link(config: &ControllerConfig) -> TestLink {
     let (link, endpoint) = Link::new(
         config,
-        std::sync::Arc::new(crate::lease::Lease::new(Duration::from_secs(1))),
+        std::sync::Arc::new(crate::motion_authority::MotionAuthority::new()),
     )
     .unwrap();
     TestLink {

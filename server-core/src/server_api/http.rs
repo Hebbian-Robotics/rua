@@ -1239,7 +1239,6 @@ mod event_stream_tests {
                 jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
                 max_joint_speed: 1.0,
                 arms: vec![],
-                lease: None,
             }),
         }
     }

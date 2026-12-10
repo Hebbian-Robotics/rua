@@ -100,9 +100,7 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
                 "measured_joint_velocities": [0.5],
                 "fixed_joint_origins": [],
                 "measured_joint_efforts": [0.42],
-                "interlocks": [
-                    {"kind": "required_camera_unavailable", "camera": "table"}
-                ],
+                "interlocks": [{"kind": "arm_disconnected"}],
                 "fault": "test fault",
                 "revision": 4,
                 "tool": {
@@ -131,7 +129,7 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
     assert transformed.data["arms"][0]["measured_joints"] == [0.123456789]
     summary = render_output(transformed)
     assert summary.cameras == {"table": b"jpeg"}
-    assert "required_camera_unavailable" in summary.text
+    assert "arm_disconnected" in summary.text
     assert "measured_joint_velocities" not in summary.text
     assert "measured_joint_efforts" not in summary.text
     assert "test fault" in summary.text

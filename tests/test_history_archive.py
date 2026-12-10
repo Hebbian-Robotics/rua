@@ -17,7 +17,7 @@ from hebbian_rua.client.contract.server_api import (
     JobOperator,
     JobStep,
     JobTraceContext,
-    LeaseHolder,
+    OperatorRole,
     RuntimeFailure,
 )
 from hebbian_rua.client.rua_client import RuaClient
@@ -148,7 +148,7 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
                 ),
                 demonstration_label="hold pose demonstration" if manual else None,
                 operator=JobOperator(
-                    holder=LeaseHolder.manual if manual else LeaseHolder.agent,
+                    holder=OperatorRole.manual if manual else OperatorRole.agent,
                     label="archive test",
                 ),
                 trace_context=None if manual else trace,

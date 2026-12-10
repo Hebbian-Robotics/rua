@@ -86,7 +86,7 @@ async fn submit_server_command<
     request: SubmissionRequest,
     prepare: impl FnOnce(
         &BTreeMap<String, LinkHandle>,
-        Vec<crate::lease::GenerationTicket>,
+        Vec<crate::motion_authority::GenerationTicket>,
     ) -> Result<Commit, Rejection>
     + Send
     + 'static,
@@ -202,7 +202,7 @@ pub(super) async fn submit_command(
 
 fn prepare_single_command(
     links: &BTreeMap<String, LinkHandle>,
-    generation: Vec<crate::lease::GenerationTicket>,
+    generation: Vec<crate::motion_authority::GenerationTicket>,
     input: hebbian_contracts::CommandSubmissionRequest,
 ) -> Result<
     impl FnOnce(&mut AdmissionState) -> CommandAdmission<String, hebbian_contracts::CommandRecord>
@@ -217,7 +217,7 @@ fn prepare_single_command(
         ))?
         .clone();
     let command = super::commands::arm_command(&link, &input.arm, input.command)?;
-    Ok(move |state: &mut AdmissionState| {
+    Ok(move |_: &mut AdmissionState| {
         let reply = match command {
             hebbian_contracts::Command::Stop => link.interrupt_async(input.trace_context),
             hebbian_contracts::Command::FinishStream { .. } => Err(rejection(
@@ -236,9 +236,8 @@ fn prepare_single_command(
             | hebbian_contracts::Command::SetGripper { .. }) => link.submit_command_async(
                 command,
                 SubmissionAuthority {
-                    claim: crate::lease::MotionClaim::Unleased,
+                    reservation: None,
                     generation: &generation,
-                    clock: state.clock,
                 },
                 input.trace_context,
                 input.expected_revision,
@@ -254,7 +253,7 @@ mod tests {
     use crate::arm_requests::{ArmRequest, SingleArmRequest};
     use crate::control_link::Link;
     use crate::controller_endpoint::ControllerEndpoint;
-    use crate::lease::Lease;
+    use crate::motion_authority::MotionAuthority;
     use hebbian_contracts::{CommandSubmissionRequest, RobotCommand};
     use std::time::Duration;
 
@@ -263,8 +262,7 @@ mod tests {
             "../../tests/support/two_joint_config.json"
         ))
         .unwrap();
-        let (link, endpoint) =
-            Link::new(&config, Arc::new(Lease::new(crate::lease::LEASE))).unwrap();
+        let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let server = Arc::new(ServerHttpState::new(
             &tokio::runtime::Handle::current(),
             Arc::default(),

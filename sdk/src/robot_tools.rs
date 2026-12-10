@@ -541,6 +541,10 @@ impl RobotTools {
                 crate::JobSubmissionOptions {
                     capture_cameras: cameras,
                     required_cameras: self.required_cameras.clone(),
+                    operator: Some(hebbian_contracts::JobOperator {
+                        holder: hebbian_contracts::OperatorRole::Agent,
+                        label: "Agent".into(),
+                    }),
                     trace_context: Some(trace_context),
                     ..Default::default()
                 },

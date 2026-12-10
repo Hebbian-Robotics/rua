@@ -257,12 +257,12 @@ def generate_python(variants: list[Variant], definitions: dict) -> str:
         (
             "ArmPowerCommands",
             False,
-            "Power, fault recovery and stop, which need no lease",
+            "Power, fault recovery and stop",
         ),
         (
             "ArmMotionCommands",
             True,
-            "The commands that move the arm, which need the lease",
+            "Motion helpers that submit one-step jobs",
         ),
     ):
         lines += [
@@ -324,12 +324,12 @@ def generate_typescript(variants: list[Variant]) -> str:
         (
             "armPowerCommands",
             False,
-            "power, fault recovery and stop, which need no lease",
+            "power, fault recovery and stop",
         ),
         (
             "armMotionCommands",
             True,
-            "the commands that move the arm, which need the lease",
+            "motion helpers that submit one-step jobs",
         ),
     ):
         lines += [
