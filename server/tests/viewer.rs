@@ -405,12 +405,11 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let (status, recording) = post_json(address, "/recording/start", &json!({}));
     assert_eq!(status, 200, "{recording}");
     let request_id = uuid::Uuid::new_v4();
-    let instance = get_json(address, "/instance");
     let (status, accepted) = post_json(
         address,
         "/jobs",
         &json!({
-            "request_id": request_id, "server_instance_id": instance["id"],
+            "request_id": request_id,
             "purpose": "Interrupt a recording job with controller loss",
             "job": {"steps": [{"arms": {"arm": {
                 "goal": {"kind":"joints", "joints":[1.5,-1.5]},

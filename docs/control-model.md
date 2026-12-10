@@ -234,7 +234,9 @@ before running. Compilation can succeed
 while an arm is disabled. Execution requires enablement and live admission checks. `inspect_compiled_job(compilation_id)` retrieves a retained
 artifact; an unknown or expired artifact returns HTTP 404. The server retains
 up to 128 compilations in memory, preserving those used by active executions.
-Compilation IDs are scoped to the running server.
+Compilation IDs are scoped to the running server. The source job contains
+only program steps. Supply revision fences on the execution request when a
+run must use the arm revisions from an earlier observation.
 
 A completed or stopped execution includes its `compilation_id`, requested steps
 and actual command records. Starting the compiled job again creates a new
@@ -268,7 +270,7 @@ imported = await server.import_compiled_job(saved)
 ```
 
 Run this after the successful-compilation branch above. Import accepts schema
-version 3 and always recompiles the saved source against this server.
+version 4 and always recompiles the saved source against this server.
 Saved operations,
 configuration identities and compiler versions grant no authority. The imported
 result has a new compilation ID and still requires explicit execution.
@@ -277,11 +279,11 @@ result has a new compilation ID and still requires explicit execution.
 
 Use `server.continue_job_execution(prior_job_run_id, remaining, purpose="Finish the placement")` in
 Python or `connection.continueJobExecution(priorJobRunId, remaining, "Finish the placement")` in
-TypeScript. Pass a job request with the replacement steps and
-any fresh revision fences. The server supplies the earlier steps from the
+TypeScript. Pass the replacement steps as a job and any fresh revision fences
+as execution options. The server supplies the earlier steps from the
 retained execution and validates and prepares the new steps through the
-normal execution path. In Rust, `continue_job_execution` also takes a
-list of cameras to capture. Pass required cameras when starting a compiled job
+normal execution path. In Rust, pass the execution options through
+`JobContinuationOptions`. Pass required cameras when starting a compiled job
 or continuing a run that depends on those cameras. The HTTP route is `POST /jobs/continue`.
 
 The server starts at the first unattempted step. A step with recorded

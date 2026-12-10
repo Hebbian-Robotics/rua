@@ -210,11 +210,11 @@ class Arm(ArmPowerCommands, ArmMotionCommands):
         execution = await self._client.start_job_execution(
             Job(
                 steps=[JobStep(arms={self.name: action}) for action in steps],
-                expected_revisions={self.name: expected_revision}
-                if expected_revision is not None
-                else {},
             ),
             purpose=purpose,
+            expected_revisions={self.name: expected_revision}
+            if expected_revision is not None
+            else None,
             required_cameras=self._required_cameras,
         )
         return await execution.wait()
@@ -473,6 +473,7 @@ class RuaClient:
         self,
         job: Job,
         *,
+        expected_revisions: dict[str, int] | None = None,
         demonstration_label: str | None = None,
         operation_id: uuid.UUID | None = None,
         required_cameras: tuple[str, ...] = (),
@@ -485,6 +486,7 @@ class RuaClient:
             job.model_dump(mode="json"),
             purpose,
             {
+                "expected_revisions": expected_revisions or {},
                 "demonstration_label": demonstration_label,
                 "required_cameras": list(required_cameras),
                 "trace_context": _job_trace_payload(trace_context),
@@ -500,6 +502,7 @@ class RuaClient:
         remaining: Job,
         *,
         operation_id: uuid.UUID | None = None,
+        expected_revisions: dict[str, int] | None = None,
         required_cameras: tuple[str, ...] = (),
         trace_context: JobTraceContext | None = None,
         purpose: str,
@@ -511,6 +514,7 @@ class RuaClient:
             purpose,
             {
                 "operation_id": str(operation_id) if operation_id is not None else None,
+                "expected_revisions": expected_revisions or {},
                 "required_cameras": list(required_cameras),
                 "trace_context": _job_trace_payload(trace_context),
             },

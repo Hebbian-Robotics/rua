@@ -565,7 +565,6 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
                 },
               },
             ],
-            expected_revisions: {},
           };
           const run = await connection.startJobExecution(
             job,
@@ -595,8 +594,7 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
             run.id,
             job,
             "Check explicit continuation tracing",
-            undefined,
-            explicitContext,
+            { traceContext: explicitContext },
           );
           await connection.startCompiledJobExecution(
             "compilation",

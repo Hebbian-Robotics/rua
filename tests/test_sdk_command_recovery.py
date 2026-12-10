@@ -471,7 +471,6 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                 },
                 {"arms": {"left": {"gripper_opening": 0.2}}},
             ],
-            "expected_revisions": {},
         },
     }
 
@@ -560,9 +559,8 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                 left = next(arm for arm in after.arms if arm.arm == "left")
                 continued = await client.continue_job_execution(
                     request_id,
-                    remaining.model_copy(
-                        update={"expected_revisions": {"left": left.revision}}
-                    ),
+                    remaining,
+                    expected_revisions={"left": left.revision},
                     purpose="Continue after observing the scene",
                 )
                 finished = await continued.wait()

@@ -99,6 +99,7 @@ pub struct RuaClient {
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JobSubmissionOptions {
+    pub expected_revisions: BTreeMap<String, u64>,
     pub required_cameras: Vec<hebbian_contracts::SnapshotName>,
     pub operator: Option<hebbian_contracts::JobOperator>,
     pub operation_id: Option<uuid::Uuid>,
@@ -112,6 +113,17 @@ pub struct JobSubmissionOptions {
 #[serde(default, deny_unknown_fields)]
 pub struct RetainedJobSubmissionOptions {
     pub operation_id: Option<uuid::Uuid>,
+    pub required_cameras: Vec<hebbian_contracts::SnapshotName>,
+    pub trace_context: Option<hebbian_contracts::JobTraceContext>,
+}
+
+/// Execution inputs for a continuation of a retained job.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobContinuationOptions {
+    pub operation_id: Option<uuid::Uuid>,
+    pub expected_revisions: BTreeMap<String, u64>,
+    pub capture_cameras: Vec<hebbian_contracts::SnapshotName>,
     pub required_cameras: Vec<hebbian_contracts::SnapshotName>,
     pub trace_context: Option<hebbian_contracts::JobTraceContext>,
 }
@@ -252,6 +264,7 @@ impl RuaClient {
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
             job,
+            expected_revisions: options.expected_revisions,
             capture_cameras: options.capture_cameras,
             required_cameras: options.required_cameras,
             demonstration_label: options.demonstration_label,
@@ -297,34 +310,8 @@ impl RuaClient {
         &self,
         prior_job_run_id: &str,
         remaining: Job,
-        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
-        required_cameras: Vec<hebbian_contracts::SnapshotName>,
+        options: JobContinuationOptions,
         purpose: String,
-    ) -> Result<JobRunHandle> {
-        self.continue_job_execution_with_options(
-            prior_job_run_id,
-            remaining,
-            capture_cameras,
-            purpose,
-            RetainedJobSubmissionOptions {
-                required_cameras,
-                ..Default::default()
-            },
-        )
-        .await
-    }
-
-    /// Continue a job with a caller-supplied request ID and trace metadata.
-    ///
-    /// # Errors
-    /// The prior execution or replacement is invalid, or the server refuses admission.
-    pub async fn continue_job_execution_with_options(
-        &self,
-        prior_job_run_id: &str,
-        remaining: Job,
-        capture_cameras: Vec<hebbian_contracts::SnapshotName>,
-        purpose: String,
-        options: RetainedJobSubmissionOptions,
     ) -> Result<JobRunHandle> {
         let submission = ContinueJobRequest {
             purpose,
@@ -336,7 +323,8 @@ impl RuaClient {
                 .to_string(),
             prior_job_run_id: prior_job_run_id.to_owned(),
             remaining,
-            capture_cameras,
+            expected_revisions: options.expected_revisions,
+            capture_cameras: options.capture_cameras,
         };
         let job_run_id = retry_operation_request(|| self.continue_job_http(&submission)).await?;
         Ok(JobRunHandle {
@@ -955,12 +943,10 @@ impl RuaClient {
             .collect();
         let handle = self
             .start_job_execution_with(
-                Job {
-                    steps: vec![step],
-                    expected_revisions,
-                },
+                Job { steps: vec![step] },
                 "Execute a motion command".into(),
                 JobSubmissionOptions {
+                    expected_revisions,
                     operation_id: options.operation_id,
                     required_cameras: options.required_cameras,
                     trace_context: options.job_trace_context.or_else(|| {

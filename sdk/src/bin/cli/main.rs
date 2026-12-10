@@ -425,19 +425,7 @@ async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Resu
             camera,
             purpose,
         } => {
-            let mut request: Job = read_json(&input)?;
-            for (arm, revision) in &session.options.expected_revisions {
-                if request
-                    .expected_revisions
-                    .get(arm)
-                    .is_some_and(|existing| existing != revision)
-                {
-                    return Err(Failure::Usage(format!(
-                        "conflicting expected revisions for arm {arm}"
-                    )));
-                }
-                request.expected_revisions.insert(arm.clone(), *revision);
-            }
+            let request: Job = read_json(&input)?;
             let cameras = parse_camera_names(camera)?;
             let capture_requested = !cameras.is_empty();
             let record = server
@@ -445,6 +433,7 @@ async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Resu
                     request,
                     purpose,
                     hebbian_rua::JobSubmissionOptions {
+                        expected_revisions: session.options.expected_revisions.clone(),
                         capture_cameras: cameras,
                         ..Default::default()
                     },

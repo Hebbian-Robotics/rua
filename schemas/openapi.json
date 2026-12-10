@@ -964,6 +964,15 @@
             "additionalProperties": false,
             "description": "Submit an ordered job.",
             "properties": {
+              "expected_revisions": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "type": "object"
+              },
               "job": {
                 "$ref": "#/components/schemas/Job"
               },
@@ -1615,6 +1624,12 @@
           "configuration_identity": {
             "type": "string"
           },
+          "controller_group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "has_gripper": {
             "type": "boolean"
           },
@@ -1829,6 +1844,11 @@
             },
             "type": "array"
           },
+          "reused_operations": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
           "schema_version": {
             "format": "uint32",
             "minimum": 0,
@@ -1855,6 +1875,7 @@
           "schema_version",
           "compiler_version",
           "structural_compilation_seconds",
+          "reused_operations",
           "compilation_id",
           "server_instance_id",
           "targets",
@@ -1872,11 +1893,6 @@
             },
             "type": "array"
           },
-          "reused_operations": {
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          },
           "steps": {
             "items": {
               "additionalProperties": {
@@ -1889,8 +1905,7 @@
         },
         "required": [
           "steps",
-          "arms",
-          "reused_operations"
+          "arms"
         ],
         "type": "object"
       },
@@ -1954,6 +1969,15 @@
             },
             "type": "array"
           },
+          "expected_revisions": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "type": "object"
+          },
           "prior_job_run_id": {
             "type": "string"
           },
@@ -1967,7 +1991,7 @@
                 "$ref": "#/components/schemas/Job"
               }
             ],
-            "description": "Replacement steps and fresh revision fences. The server supplies the attempted prefix."
+            "description": "Replacement steps. The server supplies the attempted prefix."
           },
           "request_id": {
             "type": "string"
@@ -3111,16 +3135,6 @@
         "additionalProperties": false,
         "description": "An ordered set of steps to execute as a server-owned job.",
         "properties": {
-          "expected_revisions": {
-            "additionalProperties": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "default": {},
-            "description": "Revisions fence every participating arm throughout the job.",
-            "type": "object"
-          },
           "steps": {
             "description": "The compiler accepts at most 1024 steps.",
             "items": {
@@ -5078,6 +5092,15 @@
         "oneOf": [
           {
             "properties": {
+              "expected_revisions": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "type": "object"
+              },
               "job": {
                 "$ref": "#/components/schemas/Job"
               },
@@ -5129,6 +5152,15 @@
           },
           {
             "properties": {
+              "expected_revisions": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "type": "object"
+              },
               "kind": {
                 "const": "continuation",
                 "type": "string"
@@ -6420,6 +6452,15 @@
               "string",
               "null"
             ]
+          },
+          "expected_revisions": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "type": "object"
           },
           "job": {
             "$ref": "#/components/schemas/Job"

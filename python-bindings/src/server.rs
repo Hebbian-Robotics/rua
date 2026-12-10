@@ -270,16 +270,10 @@ impl NativeRuaClient {
         options: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let remaining = depythonize(remaining)?;
-        let options: RetainedJobSubmissionOptions = depythonize(options)?;
+        let options: hebbian_rua::JobContinuationOptions = depythonize(options)?;
         self.operation(py, move |server| async move {
             let execution = server
-                .continue_job_execution_with_options(
-                    &prior_job_run_id,
-                    remaining,
-                    Vec::new(),
-                    purpose,
-                    options,
-                )
+                .continue_job_execution(&prior_job_run_id, remaining, options, purpose)
                 .await?;
             Ok(execution.id().to_owned())
         })

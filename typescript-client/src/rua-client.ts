@@ -133,6 +133,7 @@ interface JobRequests {
       /** Receive a cancellation function for this job ID before submission. */
       onSubmission?: (cancel: () => Promise<void>) => void;
       signal?: AbortSignal;
+      expectedRevisions?: Readonly<Record<string, number>>;
       demonstrationLabel?: string;
       operator?: JobOperatorSchemaType;
       requiredCameras?: readonly string[];
@@ -144,10 +145,13 @@ interface JobRequests {
     priorJobRunId: string,
     remaining: Job,
     purpose: string,
-    captureCameras?: readonly string[],
-    traceContext?: JobTraceContext,
-    requiredCameras?: readonly string[],
-    operationId?: string,
+    options?: {
+      captureCameras?: readonly string[];
+      traceContext?: JobTraceContext;
+      requiredCameras?: readonly string[];
+      expectedRevisions?: Readonly<Record<string, number>>;
+      operationId?: string;
+    },
   ): Promise<JobRunHandle>;
   /** Submit a retained compilation with fresh admission checks. */
   startCompiledJobExecution(
@@ -1036,6 +1040,7 @@ export function createRuaClient(
     return submitJob(
       {
         job,
+        expected_revisions: options?.expectedRevisions,
         demonstration_label: options?.demonstrationLabel,
         operator: options?.operator,
         required_cameras: options?.requiredCameras
@@ -1088,30 +1093,25 @@ export function createRuaClient(
         requestSignal(options?.signal),
       );
     },
-    continueJobExecution(
-      priorJobRunId,
-      remaining,
-      purpose,
-      captureCameras,
-      traceContext,
-      requiredCameras,
-      operationId,
-    ) {
+    continueJobExecution(priorJobRunId, remaining, purpose, options) {
       return runServerEffect(
         submitJob(
           {
             prior_job_run_id: priorJobRunId,
             remaining,
-            required_cameras: requiredCameras
-              ? [...requiredCameras]
+            expected_revisions: options?.expectedRevisions,
+            required_cameras: options?.requiredCameras
+              ? [...options.requiredCameras]
               : undefined,
-            trace_context: jobTraceContext(traceContext),
+            trace_context: jobTraceContext(options?.traceContext),
             purpose,
-            capture_cameras: captureCameras ? [...captureCameras] : undefined,
+            capture_cameras: options?.captureCameras
+              ? [...options.captureCameras]
+              : undefined,
           },
           (submission) =>
             api.continueJobHttp(continueJobRequestSchema.parse(submission)),
-          operationId,
+          options?.operationId,
         ),
         requestSignal(),
       );

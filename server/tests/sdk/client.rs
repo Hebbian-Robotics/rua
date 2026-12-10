@@ -42,7 +42,6 @@ async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
                     gripper_opening: None,
                 },
             )],
-            expected_revisions: BTreeMap::new(),
         },
         Vec::new(),
         "Inspect quartzneedle".into(),
@@ -351,7 +350,6 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
             joint_sequence_step(vec![0.2, -0.5, 0.5, 0.0, 0.0], None),
             joint_sequence_step(vec![-0.2, -0.5, 0.5, 0.0, 0.0], None),
         ],
-        expected_revisions: BTreeMap::default(),
     };
     let CompilationOutcome::Compiled { artifact } = within(client.compile_job(&source)).await??
     else {
@@ -460,7 +458,6 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
                     kind: hebbian_rua::contracts::RehomeKind::Rehome,
                 },
             )],
-            expected_revisions: BTreeMap::new(),
         },
         "Verify robot execution".into(),
     ))
@@ -482,7 +479,6 @@ async fn source_job_acknowledgment_is_independent_of_controller_admission() -> T
     let client = server.connect().await?;
     let job = Job {
         steps: vec![joint_sequence_step(vec![0.8, -0.5, 0.5, 0.0, 0.0], None)],
-        expected_revisions: BTreeMap::new(),
     };
     let execution =
         within(client.start_job_execution(job, Vec::new(), "Verify job acceptance".into()))
@@ -515,10 +511,7 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
         },
     );
     let invalid = joint_sequence_step(vec![100.0, -0.5, 0.5, 0.0, 0.0], None);
-    let program = |steps| Job {
-        steps,
-        expected_revisions: BTreeMap::new(),
-    };
+    let program = |steps| Job { steps };
     let stopped = within(client.run_job(
         program(vec![first.clone(), invalid.clone()]),
         "Verify robot execution".into(),
@@ -537,8 +530,7 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
     let invalid_revision = within(client.continue_job_execution(
         &stopped.id,
         program(vec![invalid]),
-        Vec::new(),
-        Vec::new(),
+        hebbian_rua::JobContinuationOptions::default(),
         "Verify robot execution".into(),
     ))
     .await??;
@@ -556,8 +548,10 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
     let camera_blocked = within(client.continue_job_execution(
         &prior_reference,
         program(vec![replacement.clone()]),
-        Vec::new(),
-        vec!["missing".to_owned().try_into()?],
+        hebbian_rua::JobContinuationOptions {
+            required_cameras: vec!["missing".to_owned().try_into()?],
+            ..Default::default()
+        },
         "Verify a required camera gates continued motion".into(),
     ))
     .await??;
@@ -566,8 +560,7 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
     let execution = within(client.continue_job_execution(
         &prior_reference,
         program(vec![replacement.clone()]),
-        Vec::new(),
-        Vec::new(),
+        hebbian_rua::JobContinuationOptions::default(),
         "Verify robot execution".into(),
     ))
     .await??;
@@ -609,7 +602,6 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
                 max_joint_speed: None,
             },
         )],
-        expected_revisions: BTreeMap::new(),
     };
     let CompilationOutcome::Compiled { artifact } = client.compile_job(&source).await? else {
         return Err("valid source failed compilation".into());
@@ -634,7 +626,7 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
             max_joint_speed: None,
         }
     );
-    assert_eq!(exported.schema_version, 3);
+    assert_eq!(exported.schema_version, 4);
     Ok(())
 }
 
@@ -650,7 +642,6 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
                 max_joint_speed: None,
             },
         )],
-        expected_revisions: BTreeMap::new(),
     };
     let CompilationOutcome::Compiled { artifact } = client.compile_job(&source).await? else {
         return Err("valid source failed compilation".into());
@@ -1115,7 +1106,6 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
                     max_joint_speed: None,
                 },
             )],
-            expected_revisions: BTreeMap::default(),
         },
         "Verify robot execution".into(),
     ))
@@ -1193,7 +1183,6 @@ async fn an_accepted_job_outlives_the_submitting_client() -> TestResult {
             joint_sequence_step(vec![0.2, -0.5, 0.5, 0.0, 0.0], Some(2.0)),
             joint_sequence_step(REST.to_vec(), None),
         ],
-        expected_revisions: BTreeMap::default(),
     };
     let purpose = "Finish without a submitting client";
     let admitted =
@@ -1216,18 +1205,19 @@ async fn an_out_of_range_sequence_target_prevents_the_first_step_from_running() 
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
-    let steps = [vec![100.0, -0.5, 0.5, 0.0, 0.0], REST.to_vec()]
-        .into_iter()
-        .map(|joints| joint_sequence_step(joints, None))
-        .collect();
-    let id = within(client.start_job(
-        Job {
-            steps,
-            expected_revisions: BTreeMap::default(),
-        },
-        "Verify robot execution".into(),
-    ))
-    .await??;
+    let steps = [
+        vec![100.0, -0.5, 0.5, 0.0, 0.0],
+        vec![0.2, -0.5, 0.5, 0.0, 0.0],
+    ]
+    .into_iter()
+    .map(|joints| joint_sequence_step(joints, None))
+    .collect();
+    let source = Job { steps };
+    assert!(matches!(
+        within(client.compile_job(&source)).await??,
+        CompilationOutcome::Compiled { .. }
+    ));
+    let id = within(client.start_job(source, "Verify robot execution".into())).await??;
     let outcome = within(client.wait_for_job_run(&id)).await??;
     assert!(
         matches!(
@@ -1843,7 +1833,6 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
                     ("right".into(), action(-0.1, None)),
                 ]),
             }],
-            expected_revisions: BTreeMap::new(),
         },
         "Verify robot execution".into(),
     ))
@@ -1869,7 +1858,6 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
                 },
                 JobStep::single("left", action(0.0, Some(0.2))),
             ],
-            expected_revisions: BTreeMap::new(),
         },
         "Verify robot execution".into(),
     ))
@@ -2081,7 +2069,6 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
                 ),
                 joint_sequence_step(REST.to_vec(), Some(2.0)),
             ],
-            expected_revisions: BTreeMap::new(),
         },
         "Verify robot execution".into(),
     ))

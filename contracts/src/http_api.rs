@@ -60,6 +60,8 @@ pub struct RobotArmCapabilities {
 pub enum RecordedJobRequest {
     Source {
         job: crate::Job,
+        #[serde(default)]
+        expected_revisions: std::collections::BTreeMap<String, u64>,
     },
     Compiled {
         compilation_id: String,
@@ -69,6 +71,8 @@ pub enum RecordedJobRequest {
     Continuation {
         prior_job_run_id: String,
         remaining: crate::Job,
+        #[serde(default)]
+        expected_revisions: std::collections::BTreeMap<String, u64>,
     },
 }
 
