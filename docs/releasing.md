@@ -92,9 +92,9 @@ The [Publish workflow](../.github/workflows/publish.yml) opens a pull request
 to update the Python example pins and lockfiles after the wheel is available on
 PyPI. The Python validation lane checks that both example pins agree.
 The TypeScript examples use the checkout's [workspace SDK](../pnpm-workspace.yaml).
-Pull requests opened by the workflow token do not start
-checks, so close and reopen the pull request to run them, then merge it after
-they pass.
+The release workflow starts the `Check` workflow on the generated pull request's
+branch and enables squash auto-merge. Review and approve the pull request.
+GitHub merges it once the required checks pass and the approval is in place.
 
 The [hardware quickstart](getting-started.md#check-out-the-examples) derives the
 server package version from the viewer checkout tag. Verify that the new tag
