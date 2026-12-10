@@ -325,7 +325,10 @@ def typescript_type(variant: Variant, field: Field) -> str:
 def generate_typescript(variants: list[Variant]) -> str:
     lines = [
         f"// {HEADER}",
-        'import type { RobotCommand } from "../server-types.js";',
+        'import type * as z from "zod";',
+        'import { robotCommandSchema } from "./api-schemas.js";',
+        "",
+        "type RobotCommand = z.input<typeof robotCommandSchema>;",
     ]
     for function_name, needs_lease, summary in (
         (
