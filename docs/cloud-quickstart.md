@@ -1,21 +1,47 @@
 # RUA Cloud Quickstart
 
 Use this guide when your organizer has set up the arm and assigned it to your
-workspace. Have your sign-in email and the dashboard URL from your organizer.
+workspace. Have your sign-in email and the cloud connection details from your
+organizer.
 
-## Find your arm
+## Connect with the CLI
 
-1. Open the RUA Cloud dashboard, then sign in and verify your email if prompted.
-2. Open the workspace invite from your organizer if your team uses invites.
-3. Confirm that the assigned arm appears under **My Arms**. If the list is empty,
-   ask the organizer to check the assignment for the email you signed in with.
+1. Install the [standalone RUA CLI](../README.md#install-the-rua-cli).
+2. Get the API URL, auth URL, and OAuth client ID from your organizer. If they
+   gave you a dashboard URL, you can also sign in there and download
+   **Viewer setup** under **My Arms**. The file lists these values as
+   `apiUrl`, `authUrl`, and `clientId`.
+3. Substitute those values and start sign-in:
+
+   ```sh
+   export RUA_API_URL='API_URL'
+   rua auth login --api-url "$RUA_API_URL" --auth-url 'AUTH_URL' --client-id 'CLIENT_ID'
+   ```
+
+   Approve CLI access in the browser. If your organizer sent a workspace
+   invite, open it in the browser with the same account before listing arms.
+4. Back in the terminal, find your arm and controller:
+
+   ```sh
+   rua arms list
+   rua arms controllers
+   ```
+
+5. Use the controller ID from the previous command to check live feedback
+   without moving the arm:
+
+   ```sh
+   rua client --server "$RUA_API_URL/v1/controllers/CONTROLLER_ID" state
+   ```
+
+Your saved sign-in is sufficient for interactive use. Workspace administrators
+can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automation.
 
 ## Open the viewer
 
 1. Under **My Arms**, download **Viewer setup** and **Viewer launcher** into the
    same directory.
-2. Install the [standalone RUA CLI](../README.md#install-the-rua-cli)
-   and Node.js 24. Prepare a [RUA source checkout](install-from-source.md)
+2. Install Node.js 24. Prepare a [RUA source checkout](install-from-source.md)
    and build the viewer from its root:
 
    ```sh
@@ -26,12 +52,12 @@ workspace. Have your sign-in email and the dashboard URL from your organizer.
 3. From the directory with the downloads, start the viewer:
 
    ```sh
-   node ./rua-cloud-viewer.mts --rua-dir /path/to/RUA --sign-in
+   node ./rua-cloud-viewer.mts --rua-dir /path/to/RUA
    ```
 
-4. Approve CLI sign-in in the browser, select your arm, and open the local
-   URL printed by the launcher. Leave the terminal running. Later launches can
-   reuse your saved session by omitting `--sign-in`.
+4. Select your arm and open the local URL printed by the launcher. Leave the
+   terminal running. The launcher uses your saved CLI session. Add `--sign-in`
+   if you need to sign in again.
 
 If your organizer supplies a hosted viewer image, you can skip the source
 build. Run the image with the downloaded setup file from the current directory:
@@ -48,32 +74,9 @@ Start by checking that the viewer shows current arm feedback. A model provider
 key in **Settings** is needed only if you want to run an agent. Already
 published camera feeds use the workspace's LiveKit project automatically.
 
-## Connect with the CLI
-
-Install the [standalone RUA CLI](../README.md#install-the-rua-cli).
-Download **Viewer setup** from **My Arms** to get the environment's
-`apiUrl`, `authUrl`, and `clientId`. Substitute those values below:
-
-```sh
-export RUA_API_URL='API_URL'
-rua auth login --api-url "$RUA_API_URL" --auth-url 'AUTH_URL' --client-id 'CLIENT_ID'
-rua arms list
-rua arms controllers
-```
-
-Approve the browser sign-in when prompted. Use a controller ID from the last
-command to run a read-only check:
-
-```sh
-rua client --server "$RUA_API_URL/v1/controllers/CONTROLLER_ID" state
-```
-
-Your saved sign-in is sufficient for interactive use. Workspace administrators
-can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automation.
-
 ## If something is missing
 
-- **No arm in My Arms:** Check the sign-in email and workspace assignment.
+- **No arm listed:** Check the sign-in email and workspace assignment.
 - **Arm faulted or no feedback:** Ask the organizer to check the arm's power and
   controller connection.
 - **No camera feed:** Ask which feed your organizer expects to be publishing.
