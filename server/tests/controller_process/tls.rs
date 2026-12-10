@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hebbian_contracts::{RobotState, UnixNanos};
+use hebbian_contracts::{ArmMode, RobotState, UnixNanos};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, NamedGroup, RootCertStore};
@@ -50,16 +50,7 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
         .env("RUA_CONTROLLER_CREDENTIAL", &credential)
         .spawn()?;
     let mut server_output = BufReader::new(server.stderr.take().unwrap()).lines();
-    let http_address = tokio::time::timeout(STARTUP_TIMEOUT, async {
-        while let Some(line) = server_output.next_line().await? {
-            if let Some(address) = line.strip_prefix("HTTP on ") {
-                return Ok(address.to_owned());
-            }
-            eprintln!("{line}");
-        }
-        anyhow::bail!("remote server exited before publishing its HTTP address")
-    })
-    .await??;
+    let http_address = wait_for_http_address(&mut server_output).await?;
     let _drain_output = tokio::spawn(async move {
         while server_output
             .next_line()
@@ -107,11 +98,18 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
             "controller and server should select the hybrid TLS group"
         );
         let http = reqwest::Client::new();
-        wait_for_feedback(&http, &http_address, &mut controller, UnixNanos::default()).await?;
+        start_holding(&http, &http_address, &mut controller).await?;
         drop_connection.send(()).unwrap();
         wait_for_replacement.await?;
         let reconnected_at = UnixNanos::now();
-        wait_for_feedback(&http, &http_address, &mut controller, reconnected_at).await?;
+        wait_for_feedback(
+            &http,
+            &http_address,
+            &mut controller,
+            ArmMode::Holding,
+            reconnected_at,
+        )
+        .await?;
         Ok::<_, anyhow::Error>(())
     })
     .await;
@@ -120,10 +118,76 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
     Ok(())
 }
 
+async fn wait_for_http_address(
+    server_output: &mut tokio::io::Lines<BufReader<tokio::process::ChildStderr>>,
+) -> anyhow::Result<String> {
+    tokio::time::timeout(STARTUP_TIMEOUT, async {
+        while let Some(line) = server_output.next_line().await? {
+            if let Some(address) = line.strip_prefix("HTTP on ") {
+                return Ok(address.to_owned());
+            }
+            eprintln!("{line}");
+        }
+        anyhow::bail!("remote server exited before publishing its HTTP address")
+    })
+    .await?
+}
+
+async fn start_holding(
+    http: &reqwest::Client,
+    http_address: &str,
+    controller: &mut tokio::process::Child,
+) -> anyhow::Result<()> {
+    wait_for_feedback(
+        http,
+        http_address,
+        controller,
+        ArmMode::Disabled,
+        UnixNanos::default(),
+    )
+    .await?;
+    enable_simulated_arm(http, http_address).await?;
+    wait_for_feedback(
+        http,
+        http_address,
+        controller,
+        ArmMode::Holding,
+        UnixNanos::default(),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn enable_simulated_arm(http: &reqwest::Client, http_address: &str) -> anyhow::Result<()> {
+    let instance: serde_json::Value = http
+        .get(format!("{http_address}/instance"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let answer: serde_json::Value = http
+        .post(format!("{http_address}/commands"))
+        .json(&serde_json::json!({
+            "operation_id": Uuid::new_v4(),
+            "server_instance_id": instance["id"],
+            "arm": "arm",
+            "command": {"kind": "enable"}
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(answer["status"], "accepted", "{answer}");
+    Ok(())
+}
+
 async fn wait_for_feedback(
     http: &reqwest::Client,
     http_address: &str,
     controller: &mut tokio::process::Child,
+    expected_mode: ArmMode,
     after: UnixNanos,
 ) -> anyhow::Result<()> {
     loop {
@@ -141,6 +205,7 @@ async fn wait_for_feedback(
         if response
             .arms
             .first()
+            .filter(|arm| arm.mode == expected_mode && arm.fault.is_none())
             .and_then(|arm| arm.sampled_unix_nano)
             .is_some_and(|sample| sample > after)
         {
