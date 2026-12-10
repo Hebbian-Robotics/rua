@@ -216,8 +216,16 @@ With LiveKit configured, run
 `cargo run --locked -p hebbian-rua --bin hebbian-rua -- phone-invite overhead` from the
 checkout root on the server host and open the printed URL on your phone.
 You can also use the HTTP request below and open the response’s `url`. On the
-camera page, allow camera access and select **Start streaming**. Check the feed
-under **Workspace** in the laptop viewer to confirm its orientation and framing.
+camera page, select **Start streaming**, then allow camera access if the browser
+asks. Check the feed under **Workspace** in the laptop viewer to confirm its
+orientation and framing.
+
+If camera access is denied, the camera page shows “Camera access was denied.”
+Allow camera access for the camera page in the browser’s site settings, return
+to the same tab, and select **Start streaming** again. If the page reloads or
+loses its connection setup, reopen the original invite link or rescan its QR
+code instead of refreshing. The camera page removes the invite credentials from
+the address bar and keeps the connection settings in memory.
 
 For a local server, run the viewer backend on the server host and connect it
 over loopback. For RUA Cloud, connect the viewer with an account session or
