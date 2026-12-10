@@ -444,6 +444,56 @@
     "license_text_source": "https://github.com/spdx/license-list-data/blob/main/text/MIT.txt"
   },
   {
+    "name": "opentelemetry",
+    "version": "0.33.1",
+    "repository": "https://github.com/open-telemetry/opentelemetry-rust",
+    "commit": "372ebbc74d4dba71bb9820732f57f7316b4e7a1e",
+    "directory": "sources/opentelemetry-rust-372ebbc74d4d",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
+    "name": "opentelemetry-http",
+    "version": "0.33.1",
+    "repository": "https://github.com/open-telemetry/opentelemetry-rust",
+    "commit": "372ebbc74d4dba71bb9820732f57f7316b4e7a1e",
+    "directory": "sources/opentelemetry-rust-372ebbc74d4d",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
+    "name": "opentelemetry-otlp",
+    "version": "0.33.1",
+    "repository": "https://github.com/open-telemetry/opentelemetry-rust",
+    "commit": "372ebbc74d4dba71bb9820732f57f7316b4e7a1e",
+    "directory": "sources/opentelemetry-rust-372ebbc74d4d",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
+    "name": "opentelemetry-proto",
+    "version": "0.33.1",
+    "repository": "https://github.com/open-telemetry/opentelemetry-rust",
+    "commit": "372ebbc74d4dba71bb9820732f57f7316b4e7a1e",
+    "directory": "sources/opentelemetry-rust-372ebbc74d4d",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
+    "name": "opentelemetry_sdk",
+    "version": "0.33.1",
+    "repository": "https://github.com/open-telemetry/opentelemetry-rust",
+    "commit": "372ebbc74d4dba71bb9820732f57f7316b4e7a1e",
+    "directory": "sources/opentelemetry-rust-372ebbc74d4d",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
     "name": "parry3d-f64",
     "version": "0.31.1",
     "repository": "https://github.com/dimforge/parry",

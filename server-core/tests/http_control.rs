@@ -188,6 +188,7 @@ fn cancelling_a_job_stops_both_reserved_arms() {
     let control = Arc::new(MotionAuthority::new());
     let (first, first_endpoint) = Link::new(&first_config, Arc::clone(&control)).unwrap();
     let (second, second_endpoint) = Link::new(&second_config, control).unwrap();
+    let history_directory = tempfile::tempdir().unwrap();
     let server = HttpServer::start(
         "127.0.0.1:0",
         vec![],
@@ -196,6 +197,9 @@ fn cancelling_a_job_stops_both_reserved_arms() {
         |_, _| Ok(axum::Router::new()),
     )
     .unwrap();
+    server
+        .attach_job_history(&history_directory.path().join("history.sqlite3"), || None)
+        .unwrap();
     server.attach_arms(BTreeMap::from([
         ("first".into(), first.handle()),
         ("second".into(), second.handle()),
@@ -290,6 +294,7 @@ fn a_job_stops_when_its_required_camera_becomes_unavailable() {
     input.tool_link = Some("lower".into());
     let config = ControllerConfig::try_from(input).unwrap();
     let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+    let history_directory = tempfile::tempdir().unwrap();
     let server = HttpServer::start(
         "127.0.0.1:0",
         vec![],
@@ -298,6 +303,9 @@ fn a_job_stops_when_its_required_camera_becomes_unavailable() {
         |_, _| Ok(axum::Router::new()),
     )
     .unwrap();
+    server
+        .attach_job_history(&history_directory.path().join("history.sqlite3"), || None)
+        .unwrap();
     server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]));
     let camera_available = Arc::new(AtomicBool::new(true));
     server.attach_camera_inventory(Arc::new({
