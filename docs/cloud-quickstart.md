@@ -39,8 +39,8 @@ can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automatio
 
 ## Open the viewer
 
-1. Under **My Arms**, download **Viewer setup** and **Viewer launcher** into the
-   same directory.
+1. Under **My Arms**, download **Viewer launcher**. It includes the dashboard's
+   public cloud settings.
 2. Install Node.js 24. Prepare a [RUA source checkout](install-from-source.md)
    and build the viewer from its root:
 
@@ -49,7 +49,7 @@ can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automatio
    pnpm build
    ```
 
-3. From the directory with the downloads, start the viewer:
+3. From the directory with the launcher, start the viewer:
 
    ```sh
    node ./rua-cloud-viewer.mts --rua-dir /path/to/RUA
@@ -60,7 +60,8 @@ can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automatio
    if you need to sign in again.
 
 If your organizer supplies a hosted viewer image, you can skip the source
-build. Run the image with the downloaded setup file from the current directory:
+build. Download **Viewer setup** under **My Arms**, then run the image from
+the directory containing that file:
 
 ```sh
 docker run --rm --init --publish 127.0.0.1:8764:8793 \
