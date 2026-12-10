@@ -27,7 +27,7 @@ runs:
           } >> "$GITHUB_ENV"
         fi
         sudo apt-get update
-        sudo apt-get install -y "${packages[@]}"
+        sudo apt-get install -y --no-install-recommends "${packages[@]}"
     - name: Install macOS build tools
       if: runner.os == 'macOS'
       shell: bash

@@ -6,6 +6,19 @@ instructions.
 
 ## Validation details
 
+### CI runners
+
+Use standard GitHub-hosted runners for bounded checks that need no native
+build or large dependency download. Group related static checks in an existing
+job where possible. Before moving a job that gates downstream work, compare
+queue-to-completion times as well as execution times. Keep the native builds
+and the ARM64 wheel install check on Namespace, since they are on the path to
+the required integration result.
+
+The ARM64 media build normally uses a local Namespace cache volume. If the
+runner starts without compiled media artifacts, it can restore a backup from
+GitHub Actions. Only successful builds on `main` save the backup.
+
 ### Static checks
 
 See [Contributing](../CONTRIBUTING.md#code-quality) for routine local checks.
