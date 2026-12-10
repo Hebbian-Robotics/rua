@@ -27,8 +27,11 @@ checksum, source revision, and license notices. Linux builds target Ubuntu
 
 These artifacts are for updating a compatible installation. Keep the existing
 model assets, camera dependencies, and native libraries. Unpack the artifact
-beside the current install, verify its checksum and the executable's help
-output on the target host, and retain the previous executable for rollback.
+beside a copy of the current install and verify its checksum. For a standalone
+install, resolve the symlink under `bin/` in that copy and replace the file it
+points to, so the executable can still find the adjacent data directory. Check
+its help output on the target host before switching the service to the copy.
+The original installation is the rollback target.
 
 ## Configuring the server
 

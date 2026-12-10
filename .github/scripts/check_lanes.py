@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 ALL_LANES = {
     "documentation",
     "comments",
+    "release_workflow",
     "python",
     "typescript",
     "rust",
@@ -51,6 +52,9 @@ VIEWER_LANES = TYPESCRIPT_LANES | {"viewer"}
 PYTHON_LANES = {"comments", "python"}
 
 FILE_LANES = {
+    ".github/actionlint.yaml": {"release_workflow"},
+    ".github/workflows/publish.yml": {"release_workflow", "wheel"},
+    "tooling/build-native-executable.sh": {"release_workflow"},
     "THIRD_PARTY_NOTICES.md": {"documentation", "wheel"},
     "licenses/media-notices.md": {"documentation", "wheel"},
     "server/Cargo.toml": SERVER_LANES | {"contracts"},

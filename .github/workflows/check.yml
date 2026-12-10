@@ -26,6 +26,7 @@ jobs:
     outputs:
       documentation: ${{ steps.classify.outputs.documentation }}
       comments: ${{ steps.classify.outputs.comments }}
+      release_workflow: ${{ steps.classify.outputs.release_workflow }}
       python: ${{ steps.classify.outputs.python }}
       typescript: ${{ steps.classify.outputs.typescript }}
       rust: ${{ steps.classify.outputs.rust == 'true' || steps.classify.outputs.rust_sdk == 'true' }}
@@ -79,6 +80,19 @@ jobs:
       - name: Install source-doc-lint
         run: bash tooling/source-doc-lint/install-ci.sh
       - run: source-doc-lint --config source-doc-lint.toml
+
+  release-workflow:
+    needs: changes
+    if: needs.changes.outputs.release_workflow == 'true'
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release workflow and packaging script
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/publish.yml
+          shellcheck tooling/build-native-executable.sh
 
   python:
     needs: changes
@@ -299,8 +313,8 @@ jobs:
           UV_OFFLINE=1 uv run --no-sync rua-dev package check "$wheel" --dependency-lock "$dependency_lock"
 
   integration:
-    needs: [changes, server-integration, installed-wheel, contracts]
-    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' || needs.changes.outputs.wheel == 'true' || needs.changes.outputs.contracts == 'true')
+    needs: [changes, server-integration, installed-wheel, contracts, release-workflow]
+    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' || needs.changes.outputs.wheel == 'true' || needs.changes.outputs.contracts == 'true' || needs.changes.outputs.release_workflow == 'true')
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
       - name: Require selected integration checks to pass
@@ -309,11 +323,14 @@ jobs:
           SERVER_REQUIRED: ${{ needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' }}
           WHEEL_REQUIRED: ${{ needs.changes.outputs.wheel }}
           CONTRACT_REQUIRED: ${{ needs.changes.outputs.contracts }}
+          RELEASE_WORKFLOW_REQUIRED: ${{ needs.changes.outputs.release_workflow }}
           SERVER_RESULT: ${{ needs.server-integration.result }}
           WHEEL_RESULT: ${{ needs.installed-wheel.result }}
           CONTRACT_RESULT: ${{ needs.contracts.result }}
+          RELEASE_WORKFLOW_RESULT: ${{ needs.release-workflow.result }}
         run: |
           [[ "$CHANGES_RESULT" == success ]]
           [[ "$SERVER_REQUIRED" == false || "$SERVER_RESULT" == success ]]
           [[ "$WHEEL_REQUIRED" == false || "$WHEEL_RESULT" == success ]]
           [[ "$CONTRACT_REQUIRED" == false || "$CONTRACT_RESULT" == success ]]
+          [[ "$RELEASE_WORKFLOW_REQUIRED" == false || "$RELEASE_WORKFLOW_RESULT" == success ]]
