@@ -644,9 +644,7 @@ test("losing the lease ends the run without stopping the recording", async () =>
     ],
     { record: true },
   );
-  expect(result).toBe(
-    "The lease was lost. If the arm disconnected, wait for feedback to return before starting a new run.",
-  );
+  expect(result).toBe("The lease was lost, so the agent run ended.");
   expect(server.requests).toContain("POST /recording/ensure");
   expect(server.requests).not.toContain("POST /recording/stop-for-lease");
   expect(server.commands).toHaveLength(0);
@@ -663,7 +661,7 @@ test("losing the lease while the arm has no feedback tells the operator to wait 
   ]);
 
   expect(result).toBe(
-    "The lease was lost. Arm follower has no feedback. Start a new run after it reconnects.",
+    "The lease was lost. Arm follower had no feedback when the run ended.",
   );
   expect(server.commands).toHaveLength(0);
 });
