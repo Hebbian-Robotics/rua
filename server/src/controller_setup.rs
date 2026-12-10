@@ -66,7 +66,7 @@ pub(crate) fn download_arms(
         );
     for arm in &mut configuration.arms {
         if !arm.assets.is_empty() {
-            // Older servers return the inline configuration regardless of the manifest flag.
+            // WHY: Older servers return the inline configuration regardless of the manifest flag.
             continue;
         }
         let digest: [u8; 32] = arm
@@ -113,7 +113,7 @@ async fn cached_controller_model(
     }
     let model_file = cache.join(format!("{name}.pb"));
     let lock_path = cache.join(format!("{name}.lock"));
-    // The lock covers the cold download so different controller processes do not
+    // WHY: The lock covers the cold download so different controller processes do not
     // fetch the same model at once. The OS releases it if a process exits.
     let _lock = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
         let lock = std::fs::OpenOptions::new()

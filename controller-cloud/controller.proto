@@ -54,7 +54,7 @@ message Feedback {
 }
 
 message ConfigurationRequest {
-  // Older clients omit this field and receive the inline model.
+  // WHY: Older clients omit this field and receive the inline model.
   bool manifest_only = 1;
 }
 
