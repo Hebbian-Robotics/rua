@@ -15,8 +15,14 @@ workspace. Have your sign-in email and the dashboard URL from your organizer.
 1. Under **My Arms**, download **Viewer setup** and **Viewer launcher** into the
    same directory.
 2. Install the [standalone RUA CLI](../README.md#install-the-rua-cli)
-   and Node.js 24. Prepare and build the
-   [RUA viewer source checkout](../examples/typescript/viewer/README.md).
+   and Node.js 24. Prepare a [RUA source checkout](install-from-source.md)
+   and build the viewer from its root:
+
+   ```sh
+   pnpm install --frozen-lockfile
+   pnpm build
+   ```
+
 3. From the directory with the downloads, start the viewer:
 
    ```sh
