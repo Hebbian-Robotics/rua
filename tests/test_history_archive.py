@@ -265,7 +265,7 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
                 """
                 CREATE TRIGGER refuse_step_checkpoint BEFORE INSERT ON job_events
                 WHEN NEW.kind = 'run_state'
-                     AND NEW.payload ->> '$.phase.state' = 'running'
+                     AND NEW.payload ->> '$.phase.state' = 'preparing'
                      AND json_array_length(NEW.payload, '$.steps') > 0
                 BEGIN
                     SELECT RAISE(ABORT, 'step checkpoint unavailable');

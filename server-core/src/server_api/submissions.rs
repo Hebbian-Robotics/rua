@@ -603,7 +603,6 @@ mod tests {
         let request = JobSubmissionRequest::Source(
             serde_json::from_value(serde_json::json!({
                 "request_id": request_id.canonical_string(),
-                "server_instance_id": Uuid::new_v4(),
                 "purpose": "Preserve the result of failed admission",
                 "job": {"steps": []}
             }))

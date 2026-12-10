@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 from collections.abc import Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -107,45 +108,60 @@ def test_a_viewer_move_completes_after_its_tab_disconnects(
                 "/api/manual/request", headers={"x-viewer-session": session}, json=body
             )
 
-        with client.stream("GET", "/api/manual/events") as operator:
-            operator_lines = operator.iter_lines()
-            operator_id = ready_session(operator_lines)
-            arm = server.get("/state").json()["arms"][0]
-            first_joint, *remaining_joints = arm["measured_joints"]
-            run_id = str(uuid4())
-            accepted = request(
-                operator_id,
-                kind="send",
-                operationId=run_id,
-                arm=arm["arm"],
-                expectedRevision=arm["revision"],
-                command={
-                    "kind": "move_to_joints",
-                    "joints": [first_joint + 0.2, *remaining_joints],
-                    "max_joint_speed": 0.1,
-                },
-            )
-            assert accepted.json()["status"] == "accepted", accepted.text
-            assert (
-                server.get(f"/job-runs/{run_id}").json()["phase"]["state"] == "running"
-            )
+        with ThreadPoolExecutor(max_workers=1) as requests:
+            with client.stream("GET", "/api/manual/events") as operator:
+                operator_lines = operator.iter_lines()
+                operator_id = ready_session(operator_lines)
+                arm = server.get("/state").json()["arms"][0]
+                first_joint, *remaining_joints = arm["measured_joints"]
+                run_id = str(uuid4())
+                move_response = requests.submit(
+                    request,
+                    operator_id,
+                    kind="send",
+                    operationId=run_id,
+                    arm=arm["arm"],
+                    expectedRevision=arm["revision"],
+                    command={
+                        "kind": "move_to_joints",
+                        "joints": [first_joint + 0.2, *remaining_joints],
+                        "max_joint_speed": 0.1,
+                    },
+                )
 
-        wait_until(
-            lambda: request(operator_id, kind="heartbeat").status_code == 409,
-            timeout=5,
-            interval=0.05,
-            message="The viewer backend retained a disconnected tab",
-        )
-        request(observer_id, kind="heartbeat").raise_for_status()
-        wait_until(
-            lambda: (
-                server.get(f"/job-runs/{run_id}").json()["phase"]["state"]
-                == "completed"
-            ),
-            timeout=10,
-            interval=0.05,
-            message="The admitted job did not finish after the submitting tab disconnected",
-        )
+                def run_is_running() -> bool:
+                    response = httpx2.get(
+                        f"{server.server}/job-runs/{run_id}", timeout=2
+                    )
+                    return (
+                        response.is_success
+                        and response.json()["phase"]["state"] == "running"
+                    )
+
+                wait_until(
+                    run_is_running,
+                    timeout=5,
+                    interval=0.02,
+                    message="The viewer job did not begin running",
+                )
+                assert not move_response.done()
+
+            wait_until(
+                lambda: request(operator_id, kind="heartbeat").status_code == 409,
+                timeout=5,
+                interval=0.05,
+                message="The viewer backend retained a disconnected tab",
+            )
+            request(observer_id, kind="heartbeat").raise_for_status()
+            wait_until(
+                lambda: (
+                    server.get(f"/job-runs/{run_id}").json()["phase"]["state"]
+                    == "completed"
+                ),
+                timeout=10,
+                interval=0.05,
+                message="The admitted job did not finish after the submitting tab disconnected",
+            )
 
 
 @pytest.mark.typescript

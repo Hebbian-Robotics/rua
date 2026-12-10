@@ -105,7 +105,6 @@ class ServerProcess:
         return announced[0]
 
     def crash(self) -> None:
-        """Kill the simulated server and its controller processes without shutdown."""
         if os.name == "posix":
             os.killpg(self.process.pid, signal.SIGKILL)
         else:

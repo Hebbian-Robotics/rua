@@ -1541,7 +1541,7 @@ mod tests {
     }
 
     #[test]
-    fn an_job_advances_only_when_an_authorized_step_reaches_its_target() {
+    fn a_job_advances_only_when_an_authorized_step_reaches_its_target() {
         let (mut job_run, mut command) = pending_sequence_step();
         let arm_records = |record: CommandRecord| {
             vec![ArmRecord {
@@ -1579,7 +1579,13 @@ mod tests {
             ),
             StepAdvance::Continue
         );
-        let mut after_lease_loss = job_run.clone();
+        assert_eq!(
+            ExecutionUpdate::Dispatch { step: 1 }
+                .apply(&mut job_run)
+                .unwrap(),
+            StepAdvance::Continue
+        );
+        let mut after_authority_loss = job_run.clone();
         let late_completion = ExecutionUpdate::StepFinished {
             step: 1,
             records: arm_records(command.clone()),
@@ -1588,14 +1594,14 @@ mod tests {
             authority: ExecutionAuthority::Lost,
         };
         assert!(matches!(
-            late_completion.apply(&mut after_lease_loss),
+            late_completion.apply(&mut after_authority_loss),
             Err(ExecutionFailure::Authority { step: 1, .. })
         ));
         assert!(matches!(
-            after_lease_loss.phase,
-            JobRunPhase::Preparing { step: 1 }
+            after_authority_loss.phase,
+            JobRunPhase::Running { step: 1 }
         ));
-        assert_eq!(after_lease_loss.steps.len(), 2);
+        assert_eq!(after_authority_loss.steps.len(), 2);
         let mut limited = command.clone();
         limited.command = RecordedCommand::Move {
             destination_joints: vec![0.2],

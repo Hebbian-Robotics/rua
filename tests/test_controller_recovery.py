@@ -77,7 +77,6 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
         child = wait_for_value(lambda: controller_pid(running_server.process.pid))
         with httpx2.Client(base_url=server, timeout=3) as client:
             request = {
-                "server_instance_id": client.get("/instance").json()["id"],
                 "request_id": str(uuid4()),
                 "compilation_id": str(uuid4()),
                 "purpose": "Check shutdown admission",
