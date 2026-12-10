@@ -7,7 +7,7 @@ use std::time::Duration;
 use hebbian_rua::{Error, RuaClient};
 use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::control_loop::{ArmSetup, run_arms};
-use hebbian_rua_core::lease::{LEASE, Lease};
+use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::Plant;
 use hebbian_rua_core::profile::{JointLimitSource, controller_config, load_robot_profile};
 use hebbian_rua_core::server_api::HttpServer;
@@ -86,7 +86,7 @@ impl SimulatedServer {
         config.guard = None;
         config.enable_checks = None;
         config.trace_directory = directory.join("traces").to_string_lossy().into_owned();
-        let shared_lease = Arc::new(Lease::new(LEASE));
+        let shared_motion_authority = Arc::new(MotionAuthority::new());
         let links = arm_names
             .iter()
             .enumerate()
@@ -99,7 +99,7 @@ impl SimulatedServer {
                     });
                 }
                 let config = hebbian_rua_core::config::ControllerConfig::try_from(config)?;
-                let (link, endpoint) = Link::new(&config, Arc::clone(&shared_lease))?;
+                let (link, endpoint) = Link::new(&config, Arc::clone(&shared_motion_authority))?;
                 Ok(((*name).to_owned(), config, link, endpoint))
             })
             .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
@@ -139,7 +139,7 @@ impl SimulatedServer {
             .collect();
         if let Some(mounted) = mounted {
             mounted.attach_job_cameras(server.scope());
-            mounted.attach_arms(&server.runtime_handle(), &handles);
+            mounted.attach_arms(&handles);
         }
         server.attach_arms(handles);
         let shutdown = Arc::new(AtomicBool::new(false));

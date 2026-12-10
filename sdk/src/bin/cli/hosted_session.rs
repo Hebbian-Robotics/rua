@@ -266,7 +266,7 @@ impl RobotSession {
                 Some(self.origin.clone()),
             ))
         });
-        // WHY: Arm requests and lease renewals can use the current token while it is valid.
+        // WHY: Arm requests can use the current token while it is valid.
         if remaining_seconds > 0 {
             return Ok(session.access_token);
         }

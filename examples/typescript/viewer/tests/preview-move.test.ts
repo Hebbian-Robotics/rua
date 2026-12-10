@@ -2,48 +2,9 @@ import { expect, test } from "vitest";
 import {
   describeApproach,
   moveCommandForPreview,
-  movePreviewedGripper,
   syncCurrentPosePreview,
   unreachableYawLines,
 } from "../src/preview-move.js";
-
-test("the previewed gripper opening waits for admission of the arm move", async () => {
-  const openings: number[] = [];
-  let finishMove: (accepted: boolean) => void = () => {};
-  const move = new Promise<boolean>((resolve) => {
-    finishMove = resolve;
-  });
-  const pending = movePreviewedGripper(
-    () => move,
-    () => true,
-    true,
-    0.7,
-    (opening) => openings.push(opening),
-  );
-  expect(openings).toEqual([]);
-  finishMove(true);
-  await pending;
-  expect(openings).toEqual([0.7]);
-});
-
-test.each([
-  { admitted: false, stillMoving: true, drivesGripper: true },
-  { admitted: true, stillMoving: false, drivesGripper: true },
-  { admitted: true, stillMoving: true, drivesGripper: false },
-])(
-  "no gripper move after admission=$admitted, active=$stillMoving, gripper=$drivesGripper",
-  async ({ admitted, stillMoving, drivesGripper }) => {
-    const openings: number[] = [];
-    await movePreviewedGripper(
-      async () => admitted,
-      () => stillMoving,
-      drivesGripper,
-      0.2,
-      (opening) => openings.push(opening),
-    );
-    expect(openings).toEqual([]);
-  },
-);
 
 test("the target copies the measured position and gripper opening only when available", () => {
   const openings: number[] = [];

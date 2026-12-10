@@ -985,6 +985,6 @@ export const modelResponseFields = {
     "pose_limited",
     "path_limited",
   ],
-  server_context: ["description", "lease"],
+  server_context: ["description"],
   state: ["robot", "joint_names", "max_joint_speed", "surface_guard"],
 } as const;

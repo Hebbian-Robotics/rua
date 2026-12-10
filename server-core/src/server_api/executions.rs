@@ -11,8 +11,6 @@ pub(super) struct ExecutionProgress {
 
 pub(super) struct ActiveExecution {
     progress: ExecutionProgress,
-    cancellation: watch::Sender<bool>,
-    owner: String,
 }
 
 #[derive(Default)]
@@ -21,35 +19,6 @@ pub(super) struct ExecutionRegistry {
 }
 
 impl ExecutionRegistry {
-    pub fn cancel_owner(&self, token: &str) -> bool {
-        let mut cancelled = false;
-        for active in &self.sequences {
-            if active.owner == token && active.cancel() {
-                cancelled = true;
-            }
-        }
-        cancelled
-    }
-
-    pub(super) fn check_command_conflict(
-        &self,
-        token: Option<&str>,
-        arms: &[&str],
-    ) -> Result<(), &'static str> {
-        if token.is_some_and(|token| self.owner_has_running_on_arms(token, arms)) {
-            Err("An job is running; cancel or stop it before sending another command")
-        } else {
-            Ok(())
-        }
-    }
-
-    #[must_use]
-    pub fn owner_has_running_on_arms(&self, token: &str, arms: &[&str]) -> bool {
-        self.sequences
-            .iter()
-            .any(|active| active.owner == token && active.is_running_on(arms))
-    }
-
     pub(super) fn install(&mut self, job_run: ActiveExecution) -> Result<(), ExecutionRefusal> {
         let arms = job_run.arms();
         if self
@@ -84,13 +53,6 @@ impl ExecutionRegistry {
     pub fn current(&self) -> Option<watch::Receiver<JobRun>> {
         self.sequences.back().map(ActiveExecution::subscribe)
     }
-
-    pub fn cancel(&self, id: &str) -> bool {
-        self.sequences
-            .iter()
-            .find(|active| active.has_id(id))
-            .is_some_and(ActiveExecution::cancel)
-    }
 }
 
 impl ActiveExecution {
@@ -121,34 +83,18 @@ impl ActiveExecution {
         (record.id == id).then(|| record.clone())
     }
 
-    fn has_id(&self, id: &str) -> bool {
-        self.progress.updates.borrow().id == id
-    }
-
     fn subscribe(&self) -> watch::Receiver<JobRun> {
         self.progress.subscribe()
     }
 
-    pub fn new(record: JobRun, owner: String, cancellation: watch::Sender<bool>) -> Self {
+    pub fn new(record: JobRun) -> Self {
         Self {
             progress: ExecutionProgress::new(record),
-            cancellation,
-            owner,
         }
     }
 
     pub(super) fn progress(&self) -> ExecutionProgress {
         self.progress.clone()
-    }
-
-    fn cancel(&self) -> bool {
-        // INVARIANT: Keep completion and the decision to cancel ordered.
-        let record = self.progress.updates.borrow();
-        if !matches!(record.phase, JobRunPhase::Running { .. }) {
-            return false;
-        }
-        self.cancellation.send_replace(true);
-        true
     }
 }
 
@@ -183,7 +129,7 @@ pub(crate) enum ExecutionRefusal {
     NoRemainingStep,
     PrefixChanged,
     ArmBusy,
-    LeaseLost,
+    Admission(String),
     UnknownArm(String),
     Interlocked(hebbian_contracts::Interlock),
 }
@@ -198,8 +144,8 @@ impl std::fmt::Display for ExecutionRefusal {
             Self::StepAlreadyAttempted => formatter.write_str("Continuation cannot repeat an attempted step; inspect partial outcomes and submit new work explicitly"),
             Self::NoRemainingStep => formatter.write_str("Continuation must select at least one remaining step"),
             Self::PrefixChanged => formatter.write_str("Continuation must preserve the consumed source prefix"),
-            Self::ArmBusy => formatter.write_str("An job is already running on this arm"),
-            Self::LeaseLost => formatter.write_str("The lease was returned, taken or revoked"),
+            Self::ArmBusy => formatter.write_str("An arm required by this job is busy"),
+            Self::Admission(detail) => formatter.write_str(detail),
         }
     }
 }

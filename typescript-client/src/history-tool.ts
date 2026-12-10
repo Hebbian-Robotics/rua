@@ -21,7 +21,7 @@ function normalizeNullableTypes(schema: unknown): void {
   for (const child of Object.values(schema)) normalizeNullableTypes(child);
 }
 
-/** Experimental read-only model tool for custom loops. No robot lease required. */
+/** Experimental read-only model tool for custom loops. */
 export function createHistoryTool(server: RuaClient) {
   const { $schema: _dialect, ...parameters } = z.toJSONSchema(
     historyArguments,

@@ -41,7 +41,6 @@ test("manual control leaves recording idle until requested, and agent tasks hono
   );
 
   const sessionId = "ea636106-13d8-4e1d-9a95-54f4284b4652";
-  let leaseId = crypto.randomUUID();
   const arm: RobotState["arms"][number] = {
     arm: "follower",
     controller: "ik",
@@ -70,7 +69,6 @@ test("manual control leaves recording idle until requested, and agent tasks hono
     description: null,
     jaw_closing_axis: "x",
     joint_names: ["joint"],
-    lease: null,
     max_joint_speed: 1,
     robot: null,
     surface_guard: null,
@@ -86,13 +84,6 @@ test("manual control leaves recording idle until requested, and agent tasks hono
     );
   }
   const publishState = () => emit({ kind: "state", state });
-  const leaseStatus = (label: string): NonNullable<RobotState["lease"]> => ({
-    holder: "manual",
-    label,
-    expires_in_seconds: 15,
-    on_interruption: "wait_for_approval",
-    required_cameras: [],
-  });
   vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
     const path = new URL(input, location.href).pathname;
     requests.push(path);
@@ -131,17 +122,6 @@ test("manual control leaves recording idle until requested, and agent tasks hono
         return Response.json(null);
       case "/api/manual/request": {
         const request = manualRequest.parse(JSON.parse(String(init?.body)));
-        if (request.kind === "acquire") {
-          leaseId = crypto.randomUUID();
-          state.lease = leaseStatus(request.label);
-          publishState();
-          return Response.json({ leaseId, leaseSeconds: 15 });
-        }
-        if (request.kind === "return") {
-          state.lease = null;
-          publishState();
-          return Response.json(null);
-        }
         if (request.kind === "power" && request.action === "enable") {
           const record: CommandRecord = {
             command_id: "enable-1",
@@ -199,11 +179,6 @@ test("manual control leaves recording idle until requested, and agent tasks hono
     input.click();
     expect(input.checked).toBe(true);
   }
-  function dropLease() {
-    state.lease = null;
-    emit({ kind: "leaseLost", leaseId });
-    publishState();
-  }
   const recordingStarts = () =>
     requests.filter((path) => path === "/api/recording/start").length;
 
@@ -235,33 +210,11 @@ test("manual control leaves recording idle until requested, and agent tasks hono
     expect(document.body.textContent).toContain("holding");
     expect(recordingStarts()).toBe(0);
 
-    await interact(dropLease);
-    await interact(() => button("Reconnect manual control").click());
-    expect(document.body.textContent).not.toContain("Reconnect manual control");
-    expect(recordingStarts()).toBe(0);
-
-    await interact(() => {
-      dropLease();
-      state.lease = leaseStatus("Another operator");
-      publishState();
-    });
-    await interact(() => button("Take control").click());
-    await interact(() => {
-      const dialog = document.querySelector(
-        '[role="alertdialog"], [role="dialog"]',
-      );
-      if (!dialog) throw new Error("Missing take-control confirmation");
-      button("Take control", dialog).click();
-    });
-    expect(document.body.textContent).toContain("You now hold manual control.");
-    expect(recordingStarts()).toBe(0);
-
     await interact(() => button("Record now").click());
     expect(recordingStarts()).toBe(1);
     await interact(() => button("Stop recording").click());
 
     await interact(() => {
-      dropLease();
       arm.mode = "disabled";
       publishState();
     });

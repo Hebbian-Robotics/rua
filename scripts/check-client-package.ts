@@ -55,27 +55,21 @@ assert.equal(typeof createRuaClient, "function");
 assert.ok(robotStateSchema);
 const serverUrl = process.env.RUA_PACKAGE_CHECK_SERVER;
 if (serverUrl) {
-  const connection = createRuaClient(serverUrl, "agent");
+  const connection = createRuaClient(serverUrl);
   try {
     connection.start();
     const state = await connection.state();
     assert.equal(state.arms.length, 1);
     assert.equal(state.arms[0].mode, "holding");
-    const lease = await connection.acquireLease("installed SDK quickstart", {
-      requiredCameras: ["sim_overview"],
+    const observation = await connection.captureObservation({
+      required_cameras: ["sim_overview"],
+      wait: { arm: state.arms[0].arm, timeout_milliseconds: 5000 },
     });
-    try {
-      const observation = await lease.waitForObservation(
-        { required_cameras: ["sim_overview"] }, state.arms[0].arm, 5000,
-      );
-      assert.equal(observation.status, "observation_captured");
-      assert.equal(observation.state.arms[0].mode, "holding");
-      assert.deepEqual(observation.state.arms[0].interlocks, []);
-      const jpeg = Buffer.from(observation.cameras.sim_overview.jpeg_base64, "base64");
-      assert.equal(jpeg.readUInt16BE(0), 0xffd8);
-    } finally {
-      await lease.return();
-    }
+    assert.equal(observation.status, "observation_captured");
+    assert.equal(observation.state.arms[0].mode, "holding");
+    assert.deepEqual(observation.state.arms[0].interlocks, []);
+    const jpeg = Buffer.from(observation.cameras.sim_overview.jpeg_base64, "base64");
+    assert.equal(jpeg.readUInt16BE(0), 0xffd8);
     const recording = await fetch(new URL("/recording/enabled", serverUrl));
     assert.equal(await recording.json(), false);
   } finally {
@@ -92,7 +86,7 @@ if (serverUrl) {
   writeFileSync(
     join(consumerDirectory, "consumer.mts"),
     `import { createRuaClient, type RobotState } from "hebbian-rua";
-const connection = createRuaClient("http://127.0.0.1:8792", "agent");
+const connection = createRuaClient("http://127.0.0.1:8792");
 const state: Promise<RobotState> = connection.state();
 void state;
 `,

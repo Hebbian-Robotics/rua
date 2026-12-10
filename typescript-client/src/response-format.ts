@@ -127,7 +127,7 @@ const diagnosticFields = new Set<string>(modelResponseFields.diagnostic);
 
 export interface ConciseOptions {
   /**
-   * Keep a server state's `description` (frames and conventions) and `lease` holder.
+   * Keep a server state's `description` for frames and conventions.
    * Observations leave them out because the model is given the conventions separately.
    */
   keepServerContext?: boolean;

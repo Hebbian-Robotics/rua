@@ -17,7 +17,6 @@ from hebbian_rua.client.contract.server_api import (
     FinishedCommand,
     IkFailure,
     KnownCommandOutcome,
-    LeaseHolder,
     PathLimited,
     PendingCommand,
     PoseLimited,
@@ -54,18 +53,14 @@ def test_enable_move_and_stop_round_trip(server_binary: Path) -> None:
     with running_server(server_binary, enabled=False) as running:
 
         async def exercise() -> None:
-            async with (
-                RuaClient(running.server) as client,
-                client.holding_lease("round trip", holder=LeaseHolder.manual) as lease,
-            ):
-                assert lease.status.holder is LeaseHolder.manual
+            async with RuaClient(running.server) as client:
                 arm = client.arm(ARM)
                 assert (await arm.enable()).completed
                 state = await arm.state()
                 assert state.mode == ArmMode.holding
                 joints = list(state.measured_joints)
                 joints[0] += 0.02
-                moved = await lease.arm(ARM).move_to_joints(joints)
+                moved = await client.arm(ARM).move_to_joints(joints)
                 assert moved.completed, moved
                 assert isinstance(moved.record, CommandRecord)
                 assert moved.record.phase.kind == "finished"

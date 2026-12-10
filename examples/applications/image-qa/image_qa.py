@@ -11,7 +11,7 @@ from openai import AsyncOpenAI
 
 from hebbian_rua import RuaClient
 from hebbian_rua.client.environment import load_environment
-from hebbian_rua.client.rua_client import LeasedArm
+from hebbian_rua.client.rua_client import Arm
 from hebbian_rua.client.server_types import CommandResult
 
 CLI_HELP = """Image Q&A: yes/no questions about whatever is on a display in front of the arm.
@@ -76,7 +76,7 @@ async def decide(
     return (match.group(1).upper() if match else None), text
 
 
-async def gesture(moving: LeasedArm, answer: str) -> None:
+async def gesture(moving: Arm, answer: str) -> None:
     joint, swing = (3, NOD_RADIANS) if answer == "YES" else (0, SHAKE_RADIANS)
     for _ in range(3):
         for offset in (swing, -swing):
@@ -102,20 +102,15 @@ async def main(
     model: Annotated[str, Parameter(help="OpenAI model ID.")] = "gpt-6.2-astra",
 ) -> None:
     load_environment()
-    async with (
-        RuaClient() as server,
-        AsyncOpenAI() as client,
-        server.holding_lease("image q&a", required_cameras=[camera]) as lease,
-    ):
+    async with RuaClient() as server, AsyncOpenAI() as client:
         await server.camera_jpeg(camera)
         arm_name = await server.resolve_arm_name()
-        arm = server.arm(arm_name)
-        moving = lease.arm(arm_name)
+        arm = server.arm(arm_name, required_cameras=(camera,))
         await expect(arm.enable())  # the rest pose becomes the rehome target
         try:
-            await expect(moving.move_to_joints(VIEW_JOINTS, max_joint_speed=RISE_SPEED))
+            await expect(arm.move_to_joints(VIEW_JOINTS, max_joint_speed=RISE_SPEED))
             while True:
-                # A thread keeps the event loop free to renew the lease while we wait.
+                # Keep the event loop responsive while waiting for terminal input.
                 question = await asyncio.to_thread(
                     input, "Ask a yes/no question about the display (blank to quit): "
                 )
@@ -131,9 +126,9 @@ async def main(
                 (run / "log.txt").write_text(f"Q: {question}\n\n{text}\n")
                 print(f"\n{text.strip()}\n")
                 if answer:
-                    await gesture(moving, answer)
+                    await gesture(arm, answer)
         finally:
-            await expect(moving.rehome())
+            await expect(arm.rehome())
             await expect(arm.disable())  # the rest pose is supported by the table
 
 

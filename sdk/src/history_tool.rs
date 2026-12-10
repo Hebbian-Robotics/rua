@@ -25,7 +25,7 @@ pub struct HistoryToolDefinition {
     pub parameters: Value,
 }
 
-/// Experimental tool to query live server history without a robot lease.
+/// Experimental tool to query live server history.
 pub struct HistoryTool {
     server: RuaClient,
 }

@@ -49,16 +49,12 @@ export type PreviewAnswer = Extract<
   ServerMessage,
   { kind: "preview_answer" }
 >["answer"];
-export type LeaseAnswer = Extract<ServerMessage, { kind: "lease" }>["answer"];
 export type PoseProjection = Extract<
   PreviewAnswer,
   { status: "projected" }
 >["projection"];
 /** A command's record, as the state and the answers carry it. */
 export type CommandRecord = NonNullable<ArmState["last_command"]>;
-export type LeaseStatus = NonNullable<RobotState["lease"]>;
-export type LeaseHolder = LeaseStatus["holder"];
-export type OnInterruption = LeaseStatus["on_interruption"];
 
 /** The caller's W3C trace context, which parents a command's span on the server. */
 export type TraceContext = NonNullable<

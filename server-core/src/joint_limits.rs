@@ -94,16 +94,17 @@ mod tests {
     fn a_wire_target_at_the_joint_limit_is_admitted() {
         let upper_limit = 1.709_203_884_727_313_9_f64;
         for (target, should_be_admitted) in [(upper_limit, true), (upper_limit.next_up(), false)] {
-            let command = RobotCommand::StreamJoints {
+            let command = RobotCommand::MoveToJoints {
                 joints: vec![target],
                 max_joint_speed: None,
-                gripper_opening: None,
+                max_joint_acceleration: None,
+                max_joint_jerk: None,
             };
             let encoded = serde_json::to_vec(&command).unwrap();
-            let RobotCommand::StreamJoints { joints, .. } =
+            let RobotCommand::MoveToJoints { joints, .. } =
                 serde_json::from_slice(&encoded).unwrap()
             else {
-                panic!("Expected a joint stream command");
+                panic!("Expected a joint move command");
             };
 
             let result = JointTarget::parse(joints, 1, &[-2.0], &[upper_limit]);

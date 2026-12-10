@@ -25,7 +25,7 @@ export function createBearerTokenProvider(
     }
   }
   // WHY: Reuse a still-valid token during early refresh so a slow credential
-  // provider cannot lapse a lease.
+  // provider can continue sending requests.
   const refreshWindowMilliseconds = 65_000;
   const checkIntervalMilliseconds = 5_000;
   let pendingToken: Promise<string> | undefined;

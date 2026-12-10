@@ -3,7 +3,7 @@ import { Alert } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
 import { describeInterlock } from "../../control-logic.js";
 import { errorMessage } from "../../errors.js";
-import { armControl } from "../../manual-lease.js";
+import { armControl } from "../../manual-jobs.js";
 import { formatMotionDetail } from "../../shared/measurements.js";
 
 export function InterlockStatus({

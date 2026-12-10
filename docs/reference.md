@@ -60,24 +60,13 @@ The [server route table](../server-schema/src/lib.rs) owns those descriptions.
   original request body. A different body with that ID conflicts. An expired
   outcome returns HTTP 410 on retry. Inspect or cancel a running request by
   operation ID. See [request tracking](../server-core/src/server_api/submissions.rs).
-- Send stream goal updates with increasing sequence numbers for the same
-  operation ID. The stream keeps the speed set when it started.
-- Release a job stream with `POST /operations/{id}/finish-stream`. Wait for
-  the job run to confirm the controller wrote the braking hold. Cancellation
-  and the watchdog still produce stopped runs.
 - The hosted gateway sends a `rua_stream_rotate` event before a planned event
   stream closure. After that event and a clean end of the stream, reopen the
-  authenticated stream with the last applied event ID and continue renewing the
-  current lease. If the replacement stream fails, follow the normal disconnect
+  authenticated stream with the last applied event ID. If the replacement stream fails, follow the normal disconnect
   handling. The marker itself has no cursor.
 - Resume the event stream with the last event ID. If its history is unavailable,
   the server begins that stream with a fresh state snapshot. Streams use
   keepalives while idle. [Event replay](../server-core/src/server_api/events.rs).
-- Revoke control with `POST /leases/revoke`. Include the server instance ID
-  and reuse the request ID on retry. A successful response confirms that the
-  stop settled and the lease cleared. When acquisition is refused because
-  another client holds the lease, the JSON reply includes the holder observed
-  at refusal. [Server routes](../server-schema/src/lib.rs).
 - Run telemetry travels on the same HTTP stream as SSE events named `run`.
   Omit `X-RUA-Run-Cursor` or use `latest` to begin with the current run
   snapshot. Use `<server-instance>:<sequence>` to resume after a delivered
@@ -87,11 +76,9 @@ The [server route table](../server-schema/src/lib.rs) owns those descriptions.
   its own cursor.
 - Request [observations](../server-schema/src/lib.rs) to read arm state and camera
   snapshots together. Required cameras must return an image. The returned arm
-  revisions let you reject motion based on a stale observation. A lease holder
-  can add a `wait` with the selected arm, lease token and a deadline of up to
-  five seconds. The server waits for arm recovery and fresh required
-  camera frames and reports a timeout, an arm that became disabled or faulted,
-  or HTTP 403 if the lease was lost.
+  revisions let you reject motion based on a stale observation. Add a `wait`
+  with the selected arm and a deadline of up to five seconds to wait for
+  arm recovery and fresh required camera frames.
 
 ### Robot capabilities
 
@@ -104,7 +91,7 @@ to look up capabilities during a task.
 ### SDK recovery behavior
 
 The SDKs resume server state and run telemetry with independent cursors and
-refresh the affected snapshot when its history expires. See [control leases](control-model.md#control-leases)
+refresh the affected snapshot when its history expires. See [job ownership](control-model.md#job-ownership)
 for what to verify before resuming motion after an interruption.
 
 The SDKs retry transient submission failures for commands and jobs for up to 30 seconds. Each retry sends the same request and operation
@@ -125,8 +112,9 @@ Use `GET /job-runs/{id}/trace` to inspect the execution trace. It includes the
 original submission, compilation, outcome, operator, and recording references.
 After a restart, history reports a saved submission with no execution
 checkpoint or recorded rejection as interrupted before its first step.
-To label a human demonstration, submit a job under a manual lease with
-`demonstration_label`. The label and recording references are saved with the run.
+To label a human demonstration, include `demonstration_label` in the job submission.
+The optional `operator` field supplies attribution for history. Both are saved
+with the run and its recording references.
 
 A job submission requires a nonblank `purpose` describing what the job should accomplish.
 The server saves it on the run and includes it in history text search.
@@ -154,16 +142,15 @@ that loss. The SDKs wait for that event sequence to reach their state cache
 while connected. A server advertises this capability via `GET /instance`.
 The SDK rejects a completion-waiting command before submission if the server
 needs an upgrade. Admission-only submissions still return as soon as admitted.
-Cancel a command or job through `POST /operations/{id}/cancel`
-using its original server instance and lease. This also fences a submission
-that has yet to reach the server.
+Cancel a job using its original server instance and job ID. Cancellation by ID
+can also fence a submission that has yet to reach that server.
 
 See [server-bound job runs](#server-bound-job-runs) for job completion and
 cancellation.
 
 ## Control, tools and results
 
-See the [control model](control-model.md) for leases, command outcomes, jobs and [explicit compilation](control-model.md#compile-before-running).
+See the [control model](control-model.md) for job ownership, command outcomes and [explicit compilation](control-model.md#compile-before-running).
 [Write your own loop](write-your-own-loop.md) covers direct commands and tool
 selection. [Model output](model-output.md) describes the data shown to models.
 

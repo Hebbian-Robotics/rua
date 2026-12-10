@@ -3,8 +3,6 @@ use std::process::Output;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use hebbian_rua::LeaseRequest;
-use hebbian_rua::contracts::LeaseHolder;
 use hebbian_rua_core::plant::NoPhysicsStandIn;
 use serde_json::Value;
 
@@ -442,32 +440,6 @@ async fn connecting_to_nothing_exits_3() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn lease_held_elsewhere_exits_4_with_the_holder() -> TestResult {
-    let server = TestServer::start().await?;
-    let holder = server.connect().await?;
-    let _guard = holder
-        .acquire_lease(LeaseRequest::new(LeaseHolder::Agent, "someone else"))
-        .await?;
-    let run = cli(&server.url, &["enable", ARM]).await;
-    assert_eq!(run.code(), Some(4));
-    let error = run.stderr_json();
-    assert_eq!(error["error"]["kind"], "lease_held_elsewhere");
-    assert_eq!(error["error"]["holder"]["label"], "someone else");
-    let state = cli(&server.url, &["state"]).await.stdout_json();
-    assert_eq!(state["lease"]["label"], "someone else");
-    let moved = cli(
-        &server.url,
-        &["move-joints", ARM, "--joints-radians", "0,0,0,0,0"],
-    )
-    .await;
-    assert_eq!(moved.code(), Some(4));
-
-    assert_eq!(cli(&server.url, &["lease", "revoke"]).await.code(), Some(0));
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn preview_pose_prints_the_projected_pose() -> TestResult {
     let server = TestServer::start().await?;
     assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
@@ -645,6 +617,20 @@ async fn a_timed_job_runs_from_a_model_unit_file() -> TestResult {
     Ok(())
 }
 
+fn installed_cli() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
+    let server_binary = Path::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
+    let build_directory = server_binary
+        .parent()
+        .ok_or_else(|| std::io::Error::other("server binary has no build directory"))?;
+    let install = tempfile::tempdir_in(build_directory)?;
+    let rua = install.path().join("rua");
+    // WHY: Keep the install path used for companion discovery without opening
+    // a writable executable that concurrent child processes could inherit.
+    std::fs::hard_link(server_binary, &rua)?;
+    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+    Ok((install, rua))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin() -> TestResult {
     use axum::http::{HeaderMap, StatusCode, header};
@@ -652,10 +638,7 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let install = tempfile::tempdir()?;
-    let rua = install.path().join("rua");
-    std::fs::copy(env!("CARGO_BIN_EXE_hebbian-rua-server"), &rua)?;
-    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+    let (install, rua) = installed_cli()?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
@@ -793,10 +776,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let install = tempfile::tempdir()?;
-    let rua = install.path().join("rua");
-    std::fs::copy(env!("CARGO_BIN_EXE_hebbian-rua-server"), &rua)?;
-    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+    let (install, rua) = installed_cli()?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -884,10 +864,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn installed_key_cli_retains_non_json_http_failure_status() -> TestResult {
-    let install = tempfile::tempdir()?;
-    let rua = install.path().join("rua");
-    std::fs::copy(env!("CARGO_BIN_EXE_hebbian-rua-server"), &rua)?;
-    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+    let (_install, rua) = installed_cli()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let router = axum::Router::new().route(

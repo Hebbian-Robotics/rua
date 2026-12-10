@@ -8,25 +8,6 @@ import { MathUtils } from "three";
 import type { Approach, JawYawRange, ProposedPose } from "./pose-projection.js";
 
 // ROBOT-SAFETY: A one-shot move must use the previewed gripper only after its arm command is accepted.
-export async function movePreviewedGripper(
-  sendArmMove: () => Promise<boolean>,
-  isCurrent: () => boolean,
-  hasGripper: boolean,
-  opening: number,
-  sendGripperOpening: (opening: number) => void,
-): Promise<void> {
-  const accepted = await sendArmMove();
-  if (
-    accepted &&
-    isCurrent() &&
-    hasGripper &&
-    Number.isFinite(opening) &&
-    opening >= 0 &&
-    opening <= 1
-  )
-    sendGripperOpening(opening);
-}
-
 // CONSTRAINT: IK moves use the ghost's solved joints; a policy preview is only a rehearsal,
 // so policy moves must use the requested pose instead. No quaternion means no move.
 export function moveCommandForPreview(

@@ -14,9 +14,10 @@ from hebbian_rua.client.contract.server_api import (
     JobGripper,
     JobJointsGoal,
     JobMove,
+    JobOperator,
     JobStep,
     JobTraceContext,
-    LeaseHolder,
+    OperatorRole,
     RuntimeFailure,
 )
 from hebbian_rua.client.rua_client import RuaClient
@@ -139,24 +140,22 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
                     },
                 )
 
-            async with client.holding_lease(
-                "archive test",
-                holder=LeaseHolder.manual if manual else LeaseHolder.agent,
-            ) as lease:
-                execution = await lease.start_job_execution(
-                    Job(
-                        steps=[
-                            JobStep(
-                                arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))}
-                            )
-                        ]
-                    ),
-                    demonstration_label="hold pose demonstration" if manual else None,
-                    trace_context=None if manual else trace,
-                    purpose="Verify job execution",
-                )
-                run = await execution.wait()
-                assert run.phase.state == "completed"
+            execution = await client.start_job_execution(
+                Job(
+                    steps=[
+                        JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))})
+                    ]
+                ),
+                demonstration_label="hold pose demonstration" if manual else None,
+                operator=JobOperator(
+                    holder=OperatorRole.manual if manual else OperatorRole.agent,
+                    label="archive test",
+                ),
+                trace_context=None if manual else trace,
+                purpose="Verify job execution",
+            )
+            run = await execution.wait()
+            assert run.phase.state == "completed"
 
             if not manual:
                 await save_event(
@@ -237,27 +236,26 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
     async def exercise(url: str) -> None:
         async with RuaClient(url) as client:
             assert (await client.arm(ARM).enable()).completed
-            async with client.holding_lease("history failure") as lease:
-                job = Job(
-                    steps=[
-                        JobStep(arms={ARM: JobGripper(gripper_opening=0.85)}),
-                        JobStep(arms={ARM: JobGripper(gripper_opening=0.1)}),
-                    ]
-                )
-                handle = await lease.start_job_execution(
-                    job, purpose="Verify job execution"
-                )
-                run = await handle.wait()
-                assert run.phase.state == "stopped"
-                assert isinstance(run.phase.failure, RuntimeFailure)
-                assert run.phase.failure.detail == "Job history is unavailable"
-                assert len(run.steps) == 1
-                opening = (await client.arm(ARM).state()).gripper_opening
-                assert opening is not None
-                assert opening > 0.5
+            job = Job(
+                steps=[
+                    JobStep(arms={ARM: JobGripper(gripper_opening=0.85)}),
+                    JobStep(arms={ARM: JobGripper(gripper_opening=0.1)}),
+                ]
+            )
+            handle = await client.start_job_execution(
+                job, purpose="Verify job execution"
+            )
+            run = await handle.wait()
+            assert run.phase.state == "stopped"
+            assert isinstance(run.phase.failure, RuntimeFailure)
+            assert run.phase.failure.detail == "Job history is unavailable"
+            assert len(run.steps) == 1
+            opening = (await client.arm(ARM).state()).gripper_opening
+            assert opening is not None
+            assert opening > 0.5
 
-                history = await client.inspect_execution_trace(run.id)
-                assert history.run == run
+            history = await client.inspect_execution_trace(run.id)
+            assert history.run == run
 
     with server_process(server_binary, recordings_directory=recordings) as server:
         url = server.http_server()

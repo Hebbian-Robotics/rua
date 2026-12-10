@@ -16,7 +16,6 @@ from hebbian_rua.client.contract.server_api import (
     CommandRecord,
     CommandRefused,
     JobTraceContext,
-    LeaseStatus,
     TraceContext,
 )
 
@@ -271,19 +270,3 @@ class JobUnavailable(LookupError):
     def __init__(self, job_run_id: str) -> None:
         self.job_run_id = job_run_id
         super().__init__(f"Job {job_run_id} is unknown or its result expired")
-
-
-class LeaseLost(Exception):
-    """The client no longer holds the lease."""
-
-
-class LeaseHeldElsewhere(Exception):
-    """Someone else holds the lease on the arms, and this client did not take it."""
-
-    def __init__(self, held_by: LeaseStatus | None) -> None:
-        super().__init__(
-            "The lease is held by someone else"
-            if held_by is None
-            else f"The lease is held by {held_by.holder.value} '{held_by.label}'"
-        )
-        self.held_by = held_by

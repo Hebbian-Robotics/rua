@@ -2,8 +2,8 @@
 
 Build a loop that gives an LLM robot state and camera images, lets it choose
 robot tools, then feeds the outcomes back into its next turn. Your application
-owns the model and decides when to stop. RUA supplies the SDK and executes
-commands and jobs under a lease.
+owns the model and decides when to stop. RUA supplies the SDK and owns
+accepted jobs through completion, cancellation or a safety stop. Each direct motion call submits a one-step job.
 
 - Start with the [Python agent](../examples/python/README.md#run-an-agent) or
   [TypeScript agent](../examples/typescript/agent/README.md). The
@@ -21,15 +21,13 @@ camera images and formatting across SDKs.
 
 With the server running, start with the Python SDK's
 [read-only state check](../examples/python/README.md#read-your-arms-state).
-For motion, [hello_robot.py](../examples/python/hello_robot.py) claims control,
-checks the preview, moves to a target and checks the outcome before opening the
+For motion, [hello_robot.py](../examples/python/hello_robot.py) checks the preview, moves to a target and checks the outcome before opening the
 gripper. Choose a target appropriate for your arm and verify clearance before
 running it. Use the same steps in your loop, supplying your own target.
 
-Use `server.arm("arm")` to read state, enable the arm or stop it.
-Use `server.holding_lease(...)` to acquire a lease and send motion through
-`lease.arm("arm")`. Check the enable result before moving. See
-[control leases](control-model.md#control-leases) for handoff and interruption.
+Use `server.arm("arm")` to read state, enable the arm, stop it or start a motion
+job. Check the enable result before moving. See
+[job ownership](control-model.md#job-ownership) for cancellation and interruption.
 
 ## Choose motion units in the SDK
 
@@ -64,12 +62,12 @@ radians per second squared.
 
 | Call | Does |
 | --- | --- |
-| `lease.arm(name).move_to_pose(position, orientation=None, *, max_joint_speed=None)` | Tool position in metres, world frame. A `GraspOrientation(approach, jaw_yaw_radians)` is an approach (`"down"`, `"forward"` or a vector) plus jaw yaw in radians. Without one, the tool keeps its current orientation. |
+| `server.arm(name).move_to_pose(position, orientation=None, *, max_joint_speed=None)` | Tool position in metres, world frame. A `GraspOrientation(approach, jaw_yaw_radians)` is an approach (`"down"`, `"forward"` or a vector) plus jaw yaw in radians. Without one, the tool keeps its current orientation. |
 | `server.arm(name).preview_pose(position, orientation=None)` | Moves nothing. Returns a `PoseProjection` whose outcome is `projected` with a pose, `within_tolerance`, pose errors and any constraint reason, or `unavailable` with a reason and no pose. It also includes the available jaw yaws. A request refusal returns `PreviewRefused`. Without an orientation the solver chooses one. |
-| `lease.arm(name).move_to_joints(joints, *, max_joint_speed=None)` | Joint targets in radians. |
-| `lease.arm(name).rehome()` | Return to the joint pose and gripper opening saved at enable time. |
-| `lease.arm(name).set_gripper(opening)` | 0 closed, 1 open. Stopping short can indicate contact or a blockage; it does not prove a grasp. |
-| `server.arm(name).stop()` | Stop arm and gripper motion and hold with torque enabled. Needs no lease; does not end an agent run. |
+| `server.arm(name).move_to_joints(joints, *, max_joint_speed=None)` | Joint targets in radians. |
+| `server.arm(name).rehome()` | Return to the joint pose and gripper opening saved at enable time. |
+| `server.arm(name).set_gripper(opening)` | 0 closed, 1 open. Stopping short can indicate contact or a blockage; it does not prove a grasp. |
+| `server.arm(name).stop()` | Stop arm and gripper motion and hold with torque enabled. The agent loop stays active. |
 
 For planned single-arm moves, the SDK also accepts `max_joint_acceleration`
 and `max_joint_jerk` as optional keyword arguments. Use the same caps when
@@ -113,27 +111,32 @@ With the arm named `arm` enabled, submit two joint targets from Python:
 ```python
 import asyncio
 
-from hebbian_rua.client.contract.server_api import (
-    JobJointsGoal,
-    JobMove,
-)
+from hebbian_rua.client.contract.server_api import Job, JobJointsGoal, JobMove, JobStep
 from hebbian_rua.client.rua_client import RuaClient
 
 
 async def main():
-    async with RuaClient() as server:
-        async with server.holding_lease("job example") as lease:
-            result = await lease.arm("arm").run_job(
-                [
-                    JobMove(
+    source = Job(
+        steps=[
+            JobStep(
+                arms={
+                    "arm": JobMove(
                         goal=JobJointsGoal(joints=[0.1, 0, 0, 0, 0]),
                         gripper_opening=1.0,
-                    ),
-                    JobMove(goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0])),
-                ],
-                purpose="Open the gripper and return to the reference pose.",
-            )
-            print(result.phase, result.steps)
+                    )
+                }
+            ),
+            JobStep(
+                arms={"arm": JobMove(goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0]))}
+            ),
+        ]
+    )
+    async with RuaClient() as server:
+        execution = await server.start_job_execution(
+            source, purpose="Open the gripper and return to the reference pose."
+        )
+        result = await execution.wait()
+        print(result.phase, result.steps)
 
 
 asyncio.run(main())
@@ -162,7 +165,7 @@ metadata = JobTraceContext(
     task_id=task_id, turn_id=turn_id, tool_call_id=model_tool_call.id
 )
 
-execution = await lease.start_job_execution(
+execution = await server.start_job_execution(
     job, purpose="Lift the part", trace_context=metadata
 )
 ```
@@ -173,7 +176,7 @@ In a Python tool handler, you can scope metadata to the dispatch block.
 from hebbian_rua import jobs_traced_with
 
 with jobs_traced_with(metadata):
-    execution = await lease.start_job_execution(job, purpose="Lift the part")
+    execution = await server.start_job_execution(job, purpose="Lift the part")
 ```
 
 ```typescript
@@ -182,7 +185,7 @@ import { trace } from "@opentelemetry/api";
 const tracer = trace.getTracer("robot-app");
 const execution = await tracer.startActiveSpan("run_job", async (span) => {
   try {
-    return await lease.startJobExecution(job, "Lift the part", undefined, {
+    return await connection.startJobExecution(job, "Lift the part", undefined, {
       traceContext: {
         task_id: taskId,
         turn_id: turnId,
@@ -202,7 +205,7 @@ its own.
 
 ## With a model: four pieces
 
-`RobotTools(server, lease, arm_name, camera_names)` provides a default set of
+`RobotTools(server, arm_name, camera_names)` provides a default set of
 model-facing tools. Use them as provided, filter or combine them with your own
 tools, or build your own toolset using the direct SDK calls above. The server
 applies the same motion checks to each path. For a structured observation with
@@ -238,10 +241,9 @@ for arm and required-camera recovery and get a fresh capture with the arm's
 revision. Pass that revision as `expected_revision` when executing tools.
 The server refuses commands with `stale_revision` if the arm was interrupted
 since the capture. `server.ensure_recording()`
-starts or joins a recording; use `lease.stop_recording()` when the task
-ends so a handover cannot stop the new holder's recording. In TypeScript,
-`robot.observeWhenReady()` returns the capture and each arm's revision, the recording
-client provides `ensure()`, and `lease.stopRecording()` stops it only while the lease is current.
+starts or joins a recording. Use `server.stop_recording()` to finish it.
+In TypeScript, `robot.observeWhenReady()` returns the capture and each arm's
+revision. The recording client exposes `ensure()` and `stop()`.
 
 The API docstrings in [rua_client.py](../hebbian_rua/client/rua_client.py)
 and [robot_tools.py](../hebbian_rua/client/llm/robot_tools.py)
@@ -260,7 +262,7 @@ schema and argument parsing:
 ```python
 from hebbian_rua import RobotTools, filter_job_actions
 
-robot = RobotTools(server, lease, "arm").map_tools(
+robot = RobotTools(server, "arm").map_tools(
     filter_job_actions(lambda action: action != "joints")
 )
 ```
@@ -268,7 +270,7 @@ robot = RobotTools(server, lease, "arm").map_tools(
 Mappings compose in order: each mapping receives the preceding mapping's
 capabilities, and tool definitions preserve the returned order. `map_tools`
 transforms immutable capability definitions and returns a view sharing
-the connection, lease and output formatter. It composes with `with_output_formatter`; neither
+the connection and output formatter. It composes with `with_output_formatter`; neither
 changes the original view. TypeScript provides `mapTools` and
 `filterJobActions`; Rust provides `map_tools` with an owned `FnOnce` mapping.
 
@@ -290,7 +292,7 @@ use SI units.
 Custom loops can register the experimental history tool alongside robot
 tools. Agents have successfully used history to inform a run, but model
 behavior varies in when they search and how they use the results. The tool
-queries live history through the connected server and needs no lease.
+queries live history through the connected server.
 
 The Python example below shows how to register and dispatch calls. See the
 [TypeScript](../typescript-client/README.md#optional-history-tool) and

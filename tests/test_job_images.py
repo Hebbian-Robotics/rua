@@ -48,11 +48,8 @@ def test_missing_camera_does_not_change_job_outcome_or_drop_other_images(
     async def exercise(server_url: str) -> None:
         async with (
             RuaClient(server_url) as server,
-            server.holding_lease("job images") as lease,
         ):
-            robot = RobotTools(
-                server, lease, ARM, optional_cameras=["missing", "front"]
-            )
+            robot = RobotTools(server, ARM, optional_cameras=["missing", "front"])
             missing = await robot.execute_one(
                 RobotToolCall(
                     "missing-history", "observe_robot", {"source": "last_job_run"}

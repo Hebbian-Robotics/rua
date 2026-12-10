@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
-use crate::{error::server_error, lease::NativeLease};
+use crate::{error::server_error, server::NativeRuaClient};
 use hebbian_rua::{
-    LeaseGuard, RobotToolCall, RobotToolOutcome, RobotTools,
+    RobotToolCall, RobotToolOutcome, RobotTools,
     contracts::{JobAction, JobScope, JobToolConfiguration, RejectionReason, RobotToolCapability},
 };
 use pyo3::{
@@ -66,20 +66,27 @@ pub fn tool_catalog<'py>(configuration: &Bound<'py, PyAny>) -> PyResult<Bound<'p
 
 #[pyclass(module = "hebbian_rua.bindings._native")]
 pub struct NativeTools {
-    tools: RobotTools<Arc<LeaseGuard>>,
+    tools: RobotTools,
 }
 
 #[pymethods]
 impl NativeTools {
     #[new]
     fn new(
-        lease: &NativeLease,
+        server: &NativeRuaClient,
         arm: String,
         cameras: Vec<String>,
         optional_cameras: Vec<String>,
     ) -> PyResult<Self> {
+        let required_cameras = cameras
+            .iter()
+            .cloned()
+            .map(hebbian_rua::contracts::SnapshotName::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(Self {
-            tools: RobotTools::new(lease.current()?, arm)
+            tools: RobotTools::new(server.current()?, arm)
+                .with_required_cameras(required_cameras)
                 .with_cameras(cameras)
                 .with_optional_cameras(optional_cameras),
         })
@@ -98,6 +105,13 @@ impl NativeTools {
 
     fn history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         Ok(pythonize(py, &self.tools.job_images())?)
+    }
+
+    fn cancel_active_jobs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let tools = self.tools.clone();
+        future_into_py(py, async move {
+            tools.cancel_active_jobs().await.map_err(server_error)
+        })
     }
 
     fn context<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -135,10 +149,7 @@ impl NativeTools {
                 RobotToolOutcome::Interrupted(_)
                 | RobotToolOutcome::Failed(_)
                 | RobotToolOutcome::Refused {
-                    reason:
-                        RejectionReason::StaleRevision
-                        | RejectionReason::Interlocked
-                        | RejectionReason::LeaseHeldElsewhere,
+                    reason: RejectionReason::StaleRevision | RejectionReason::Interlocked,
                     ..
                 } => "interrupted",
                 RobotToolOutcome::InvalidInput(_)

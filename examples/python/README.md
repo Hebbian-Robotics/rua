@@ -36,8 +36,7 @@ PYTHON
 
 [`hello_robot.py`](hello_robot.py) enables the arm, previews a target, moves,
 and opens the gripper. Check the target and clearance before running on hardware.
-Release any active control lease before starting. If the viewer holds the
-manual lease, follow the [viewer handoff](../../docs/getting-started.md#enable-the-arm-in-agent-mode).
+Wait for any active job on the target arm to finish before starting.
 If hardware is unavailable, use the [simulation quickstart](../../docs/simulation.md#2-run-hello_robot).
 
 ## Run an agent
@@ -45,8 +44,7 @@ If hardware is unavailable, use the [simulation quickstart](../../docs/simulatio
 Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` in the environment
 or `.env`. Configure LiveKit on the server for the normal camera workflow.
 [`agent_quickstart.py`](agent_quickstart.py) enables the arm and gives the model
-motion tools. Pass both the provider and model ID. Release any active control
-lease before starting.
+motion tools. Pass both the provider and model ID.
 
 ```sh
 uv run agent_quickstart.py --provider openai --model gpt-6.2-astra \

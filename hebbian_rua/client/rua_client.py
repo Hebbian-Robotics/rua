@@ -1,4 +1,4 @@
-"""Async server commands and leases over HTTP."""
+"""Async server commands and jobs over HTTP."""
 
 import asyncio
 import logging
@@ -25,7 +25,6 @@ from hebbian_rua.client.contract.server_api import (
     ArmRecord,
     ArmState,
     CameraListing,
-    CommandAccepted,
     CommandRecord,
     CommandRefused,
     CompilationOutcome,
@@ -40,18 +39,14 @@ from hebbian_rua.client.contract.server_api import (
     JobCompiled,
     JobContinuation,
     JobGripper,
-    JobJointStream,
     JobMove,
+    JobOperator,
     JobRehome,
     JobRun,
     JobStep,
     JobTraceContext,
-    LeaseHolder,
-    LeaseStatus,
-    MoveArmsCommand,
     ObservationAnswer,
     ObservationRequest,
-    OnInterruption,
     OperationStatus,
     PhoneInvite,
     PosePreviewBatchRequest,
@@ -79,8 +74,6 @@ from hebbian_rua.client.server_types import (
     CameraUnavailable,
     CommandResult,
     JobUnavailable,
-    LeaseHeldElsewhere,
-    LeaseLost,
     RobotCommand,
     active_command_trace,
     active_job_trace,
@@ -129,17 +122,6 @@ def _command_options(
     }
 
 
-async def _lease_operation[LeaseOperationResult](
-    operation: Awaitable[LeaseOperationResult],
-) -> LeaseOperationResult:
-    try:
-        return await operation
-    except _native.CommandRefused as error:
-        if error.reason == RejectionReason.lease_held_elsewhere:
-            raise LeaseLost from error
-        raise
-
-
 def _command_refusal(error: _native.CommandRefused) -> CommandRefused:
     return CommandRefused(reason=RejectionReason(error.reason), detail=error.detail)
 
@@ -154,14 +136,15 @@ async def _command_result(result: Awaitable[object]) -> CommandResult:
     return CommandResult(CommandRecord.model_validate(record))
 
 
-class Arm(ArmPowerCommands):
-    """Observations and the commands that need no lease for one server arm:
-    power (`enable`, `disable`), fault recovery (`clear_fault`,
-    `approve_recovery`) and `stop`. Motion is on `Lease.arm`."""
+class Arm(ArmPowerCommands, ArmMotionCommands):
+    """Observations, jobs, power and stop controls for one server arm."""
 
-    def __init__(self, client: "RuaClient", name: str) -> None:
+    def __init__(
+        self, client: "RuaClient", name: str, required_cameras: tuple[str, ...] = ()
+    ) -> None:
         self._client = client
         self.name = name
+        self._required_cameras = required_cameras
 
     async def state(self) -> ArmState:
         server = await self._client.state()
@@ -179,6 +162,7 @@ class Arm(ArmPowerCommands):
         options = _command_options(
             {self.name: expected_revision} if expected_revision is not None else {}
         )
+        options["required_cameras"] = list(self._required_cameras)
         return await _command_result(
             self._client._native.run_command(
                 self.name, command.model_dump(mode="json"), options
@@ -211,39 +195,19 @@ class Arm(ArmPowerCommands):
         """Preview independent candidates and return answers in input order."""
         return await self._client.preview_poses(self.name, poses)
 
-
-class LeasedArm(ArmMotionCommands):
-    """The commands that move one arm, which exist only under the lease."""
-
-    def __init__(self, lease: "Lease", name: str) -> None:
-        self._lease = lease
-        self.name = name
-
-    async def _run_command(
-        self, command: RobotCommand, *, expected_revision: int | None = None
-    ) -> CommandResult:
-        options = _command_options(
-            {self.name: expected_revision} if expected_revision is not None else {}
-        )
-        return await _command_result(
-            self._lease._guard.run_command(
-                self.name, command.model_dump(mode="json"), options
-            )
-        )
-
     async def run_job(
         self,
-        steps: list[JobMove | JobGripper | JobRehome | JobJointStream],
+        steps: list[JobMove | JobGripper | JobRehome],
         *,
         expected_revision: int | None = None,
         purpose: str,
     ) -> JobRun:
         """Execute ordered steps and return their final state.
 
-        The server refuses the job while an interlock is active, stops it
-        once one is raised, and stops it if this connection disconnects.
+        The server reserves the arm for the run and stops it on a safety
+        interruption. An accepted run continues if this connection closes.
         """
-        execution = await self._lease.start_job_execution(
+        execution = await self._client.start_job_execution(
             Job(
                 steps=[JobStep(arms={self.name: action}) for action in steps],
                 expected_revisions={self.name: expected_revision}
@@ -251,6 +215,7 @@ class LeasedArm(ArmMotionCommands):
                 else {},
             ),
             purpose=purpose,
+            required_cameras=self._required_cameras,
         )
         return await execution.wait()
 
@@ -266,7 +231,7 @@ class LeasedArm(ArmMotionCommands):
     ) -> CommandResult:
         """As the generated command, but `None` keeps the tool's current orientation."""
         if orientation is None:
-            tool = (await self._lease._client.arm(self.name).state()).tool
+            tool = (await self.state()).tool
             if tool is None:
                 raise ValueError(f"{self.name} has no pose yet; is it enabled?")
             orientation = QuaternionOrientation(quaternion=tool.quaternion)
@@ -302,190 +267,6 @@ class JobRunHandle:
         await self.client.cancel_job_run(self._reference)
 
 
-class Lease:
-    """The lease on the arms, held by one connection and yielded by
-    `RuaClient.holding_lease`. Everything that moves an arm is here; the
-    lease token stays inside."""
-
-    def __init__(self, client: "RuaClient", guard: _native.NativeLease) -> None:
-        self._client = client
-        self._guard = guard
-        self.status = LeaseStatus.model_validate(guard.status())
-
-    def arm(self, name: str) -> LeasedArm:
-        return LeasedArm(self, name)
-
-    async def move_arms(
-        self,
-        command: MoveArmsCommand,
-        *,
-        expected_revisions: dict[str, int] | None = None,
-        operation_id: uuid.UUID | None = None,
-    ) -> list[CommandResult]:
-        """Move several arms together, planned before any moves."""
-        try:
-            records = await self._guard.move_arms(
-                command.model_dump(mode="json"),
-                _command_options(expected_revisions or {}, operation_id),
-            )
-        except _native.CommandRefused as error:
-            return [CommandResult(_command_refusal(error))]
-        return [
-            CommandResult(entry.record)
-            for entry in _arm_records.validate_python(records)
-        ]
-
-    async def start_job(self, job: Job, *, purpose: str) -> str:
-        """Submit an ordered job and return its operation ID.
-        Wait for its result with `RuaClient.wait_for_job_run`."""
-        return (await self.start_job_execution(job, purpose=purpose)).id
-
-    async def start_compiled_job(
-        self,
-        compilation_id: str,
-        *,
-        purpose: str,
-        expected_revisions: dict[str, int] | None = None,
-        continuation: JobContinuation | None = None,
-    ) -> str:
-        """Submit a retained compilation under this lease; return its execution ID."""
-        execution = await self.start_compiled_job_execution(
-            compilation_id,
-            purpose=purpose,
-            expected_revisions=expected_revisions,
-            continuation=continuation,
-        )
-        return execution.id
-
-    async def start_job_execution(
-        self,
-        job: Job,
-        *,
-        demonstration_label: str | None = None,
-        trace_context: JobTraceContext | None = None,
-        purpose: str,
-    ) -> JobRunHandle:
-        """Submit a sequence and bind follow-up requests to the admitting server."""
-        identity = await self._guard.start_job_execution(
-            job.model_dump(mode="json"),
-            purpose,
-            demonstration_label,
-            _job_trace_payload(trace_context),
-        )
-        return JobRunHandle(self._client, *identity)
-
-    async def continue_job_execution(
-        self,
-        prior_job_run_id: str,
-        remaining: Job,
-        *,
-        trace_context: JobTraceContext | None = None,
-        purpose: str,
-    ) -> JobRunHandle:
-        """Replace unattempted steps of a retained execution under this lease."""
-        identity = await self._guard.continue_job_execution(
-            prior_job_run_id,
-            remaining.model_dump(mode="json"),
-            purpose,
-            _job_trace_payload(trace_context),
-        )
-        return JobRunHandle(self._client, *identity)
-
-    async def start_compiled_job_execution(
-        self,
-        compilation_id: str,
-        *,
-        expected_revisions: dict[str, int] | None = None,
-        continuation: JobContinuation | None = None,
-        trace_context: JobTraceContext | None = None,
-        purpose: str,
-    ) -> JobRunHandle:
-        """Submit a retained compilation and return its server-bound handle."""
-        identity = await self._guard.start_compiled_job_execution(
-            compilation_id,
-            expected_revisions or {},
-            continuation.model_dump(mode="json") if continuation else None,
-            purpose,
-            _job_trace_payload(trace_context),
-        )
-        return JobRunHandle(self._client, *identity)
-
-    async def send(
-        self,
-        arm: str,
-        command: RobotCommand,
-        *,
-        expected_revision: int | None = None,
-        operation_id: uuid.UUID | None = None,
-    ) -> CommandAccepted | CommandRefused:
-        """Submit one arm's command and return the server's answer without
-        waiting for its outcome."""
-        try:
-            records = await self._guard.send_operation(
-                arm,
-                str(operation_id or uuid.uuid4()),
-                command.model_dump(mode="json"),
-                expected_revision,
-            )
-        except _native.CommandRefused as error:
-            return _command_refusal(error)
-        return CommandAccepted(records=_arm_records.validate_python(records))
-
-    async def update_stream_goal(
-        self,
-        operation_id: uuid.UUID,
-        sequence: int,
-        joints: list[float],
-        *,
-        gripper_opening: float | None = None,
-        expected_revision: int | None = None,
-    ) -> CommandAccepted | CommandRefused:
-        """Send the next goal to a running stream, using an increasing sequence."""
-        try:
-            records = await self._guard.update_stream_goal(
-                str(operation_id), sequence, joints, gripper_opening, expected_revision
-            )
-        except _native.CommandRefused as error:
-            return _command_refusal(error)
-        return CommandAccepted(records=_arm_records.validate_python(records))
-
-    async def cancel_operation(self, operation_id: uuid.UUID) -> None:
-        await self._guard.cancel_operation(str(operation_id))
-
-    async def finish_stream(
-        self, operation_id: uuid.UUID
-    ) -> CommandAccepted | CommandRefused:
-        """Release a streaming job step and start braking to a hold."""
-        try:
-            records = await self._guard.finish_stream(str(operation_id))
-        except _native.CommandRefused as error:
-            return _command_refusal(error)
-        return CommandAccepted(records=_arm_records.validate_python(records))
-
-    async def wait_for_observation(
-        self, selection: ObservationRequest, arm: str, timeout_milliseconds: int
-    ) -> ObservationAnswer:
-        """Wait for an observation stamped with the current arm revisions."""
-        return ObservationAnswer.model_validate(
-            await _lease_operation(
-                self._guard.wait_for_observation(
-                    selection.model_dump(mode="json", exclude_none=True),
-                    arm,
-                    timeout_milliseconds,
-                )
-            )
-        )
-
-    async def report_camera(self, camera: str, available: bool) -> None:
-        await _lease_operation(self._guard.report_camera(camera, available))
-
-    async def stop_arm(self, arm: str) -> None:
-        await _lease_operation(self._guard.stop_arm(arm))
-
-    async def stop_recording(self) -> None:
-        await self._guard.stop_recording()
-
-
 class RuaClient:
     """Server command client whose lifetime belongs to the calling event loop."""
 
@@ -504,9 +285,6 @@ class RuaClient:
         if server is None:
             server = os.environ.get("HEBBIAN_RUA_SERVER_URL") or DEFAULT_SERVER
         self._native = _native.NativeRuaClient(server, run_after, bearer_token)
-        self._guard: _native.NativeLease | None = None
-        self._closed = False
-        self.lease_lost = asyncio.Event()
 
     async def __aenter__(self) -> Self:
         return self
@@ -520,13 +298,7 @@ class RuaClient:
         await self.close()
 
     async def close(self) -> None:
-        self._closed = True
-        try:
-            if self._guard is not None:
-                await self._guard.release()
-        finally:
-            self.lease_lost.set()
-            self._native.close()
+        self._native.close()
 
     async def connect(self) -> None:
         await self._native.wait_until_connected()
@@ -574,8 +346,9 @@ class RuaClient:
     async def wait_for_change(self, observed: tuple[int, int]) -> None:
         await self._native.wait_for_observation(observed)
 
-    def arm(self, name: str) -> Arm:
-        return Arm(self, name)
+    def arm(self, name: str, *, required_cameras: tuple[str, ...] = ()) -> Arm:
+        """Select an arm and the cameras required by its motion jobs."""
+        return Arm(self, name, required_cameras)
 
     async def resolve_arm_name(self, name: str | None = None) -> str:
         """Select a named arm, or the server's sole arm when no name is given."""
@@ -701,6 +474,75 @@ class RuaClient:
             await self._native.import_compiled_job(artifact.model_dump(mode="json"))
         ).root
 
+    async def start_job_execution(
+        self,
+        job: Job,
+        *,
+        demonstration_label: str | None = None,
+        operation_id: uuid.UUID | None = None,
+        required_cameras: tuple[str, ...] = (),
+        operator: JobOperator | None = None,
+        trace_context: JobTraceContext | None = None,
+        purpose: str,
+    ) -> JobRunHandle:
+        """Submit a sequence and bind follow-up requests to the admitting server."""
+        identity = await self._native.start_job_execution(
+            job.model_dump(mode="json"),
+            purpose,
+            {
+                "demonstration_label": demonstration_label,
+                "required_cameras": list(required_cameras),
+                "trace_context": _job_trace_payload(trace_context),
+                "operation_id": str(operation_id) if operation_id is not None else None,
+                "operator": operator.model_dump(mode="json") if operator else None,
+            },
+        )
+        return JobRunHandle(self, *identity)
+
+    async def continue_job_execution(
+        self,
+        prior_job_run_id: str,
+        remaining: Job,
+        *,
+        required_cameras: tuple[str, ...] = (),
+        trace_context: JobTraceContext | None = None,
+        purpose: str,
+    ) -> JobRunHandle:
+        """Replace unattempted steps of a retained execution as a new run."""
+        identity = await self._native.continue_job_execution(
+            prior_job_run_id,
+            remaining.model_dump(mode="json"),
+            purpose,
+            {
+                "required_cameras": list(required_cameras),
+                "trace_context": _job_trace_payload(trace_context),
+            },
+        )
+        return JobRunHandle(self, *identity)
+
+    async def start_compiled_job_execution(
+        self,
+        compilation_id: str,
+        *,
+        expected_revisions: dict[str, int] | None = None,
+        continuation: JobContinuation | None = None,
+        required_cameras: tuple[str, ...] = (),
+        trace_context: JobTraceContext | None = None,
+        purpose: str,
+    ) -> JobRunHandle:
+        """Submit a retained compilation and return its server-bound handle."""
+        identity = await self._native.start_compiled_job_execution(
+            compilation_id,
+            expected_revisions or {},
+            continuation.model_dump(mode="json") if continuation else None,
+            purpose,
+            {
+                "required_cameras": list(required_cameras),
+                "trace_context": _job_trace_payload(trace_context),
+            },
+        )
+        return JobRunHandle(self, *identity)
+
     async def inspect_compiled_job(self, compilation_id: str) -> CompiledJob:
         """Inspect a retained compilation; missing or expired artifacts return HTTP 404."""
         return CompiledJob.model_validate(
@@ -759,64 +601,6 @@ class RuaClient:
 
     async def cancel_job_run(self, job_run_id: str) -> None:
         await self._native.cancel_job_run(job_run_id)
-
-    @asynccontextmanager
-    async def holding_lease(
-        self,
-        label: str,
-        *,
-        take: bool = False,
-        required_cameras: list[str] | None = None,
-        on_interruption: OnInterruption = OnInterruption.wait_for_approval,
-        holder: LeaseHolder = LeaseHolder.agent,
-    ) -> AsyncGenerator[Lease]:
-        """Acquire the lease (or with `take`, take it from its holder), yield the
-        `Lease` that commands the arms, and return it on exit. Raises
-        `LeaseHeldElsewhere` when someone else holds it."""
-        request = {
-            "label": label,
-            "holder": holder.value,
-            "required_cameras": required_cameras or [],
-            "on_interruption": on_interruption.value,
-        }
-        try:
-            guard = await self._native.acquire_lease(request, take)
-        except _native.LeaseHeld as error:
-            holder_status = error.holder_status
-            raise LeaseHeldElsewhere(
-                LeaseStatus.model_validate(holder_status)
-                if holder_status is not None
-                else None
-            ) from error
-        if self._closed:
-            await guard.release()
-            raise ConnectionError("Server connection closed while acquiring lease")
-        self._guard = guard
-        self.lease_lost.clear()
-
-        loss = guard.lost()
-
-        async def watch_loss() -> None:
-            await loss
-            if self._guard is guard:
-                self.lease_lost.set()
-
-        watcher = asyncio.create_task(watch_loss())
-        try:
-            yield Lease(self, guard)
-        finally:
-            try:
-                await guard.release()
-            except BaseException:
-                watcher.cancel()
-                raise
-            finally:
-                await asyncio.gather(watcher, return_exceptions=True)
-                if self._guard is guard:
-                    self._guard = None
-
-    async def revoke_lease(self) -> None:
-        await self._native.revoke_lease()
 
     async def phone_invite(self, label: str) -> PhoneInvite:
         return PhoneInvite.model_validate(

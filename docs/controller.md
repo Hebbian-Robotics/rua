@@ -96,7 +96,7 @@ serve one arm or a set of arms that operate together.
 
 Point the gateway to the server's private HTTP origin. Each controller
 group's API is mounted below `/groups/<controller-group>` and has its own instance ID,
-lease, jobs, event stream, history, recordings, and LiveKit room. Configure
+jobs, event stream, history, recordings, and LiveKit room. Configure
 any server-side cameras in the corresponding group's `cameras` and
 `usb_cameras` maps. The simulator camera socket is available in the
 unscoped deployment. Protect the HTTP origin so participant requests go
@@ -235,8 +235,7 @@ TLS listener. With the explicit `--server-endpoint` launch above, the controller
 exits if it loses the server connection. Follow the arm recovery procedure
 before restarting it. A controller started from a saved enrollment also ends
 its motor session on disconnect, and its supervisor retries transient failures.
-The server waits for fresh disabled feedback and ends the control lease when
-no controller group remains online.
+The server waits for fresh disabled feedback before accepting new work for that controller.
 
 Keep model meshes under the URDF directory. The assignment transfer supports
 self-contained ONNX policy files. The Unix client uses the
@@ -272,9 +271,8 @@ requires a base pose and collision model for every arm in a multi-arm group.
 Set the base poses in the same coordinate frame. A synchronized
 step must fit in one group. Include the arms whose clearance the step needs
 to check. Arms in different groups may run at different rates
-and execute independent commands under the same server lease. Losing a controller
-fences its arms and their outstanding commands. Other online groups remain
-available. If all groups go offline, the server ends the lease.
+and execute independent jobs. Losing a controller fences its arms and stops
+affected jobs. Other online groups remain available.
 
 Read each group's status at `GET /controllers/{group}`, or list them with
 `GET /controllers`. To reconnect a local controller after supporting its arms,

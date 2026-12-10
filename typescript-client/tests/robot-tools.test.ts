@@ -11,9 +11,9 @@ import {
   positionMetres,
 } from "../src/index.js";
 import { parseRobotToolCall } from "../src/robot-tool-input.js";
-import { fakeLease } from "./server-fakes.js";
+import { stubMotionJob } from "./server-fakes.js";
 
-const connection = createRuaClient("http://localhost", "agent");
+const connection = createRuaClient("http://localhost");
 const robot = createRobotTools({
   tools: [
     "run_job",
@@ -25,7 +25,6 @@ const robot = createRobotTools({
     "observe_robot",
   ],
   connection,
-  lease: fakeLease(),
   arm: "follower",
 });
 
@@ -184,20 +183,17 @@ test("model tools return invalid inputs as errors to the model", async () => {
 test.each([
   { reason: "stale_revision", halt: false, interrupted: true },
   { reason: "interlocked", halt: false, interrupted: true },
-  { reason: "lease_held_elsewhere", halt: false, interrupted: true },
   { reason: "faulted", halt: true, interrupted: false },
   { reason: "malformed", halt: false, interrupted: false },
 ] as const)(
   "classifies a $reason refusal for the model",
   async ({ reason, halt, interrupted }) => {
-    const connection = createRuaClient("http://server", "agent");
-    const lease = fakeLease({
-      runCommand: async () => ({
-        status: "refused",
-        reason,
-        detail: "The server refused the command",
-      }),
-    });
+    const connection = createRuaClient("http://server");
+    stubMotionJob(connection, () => ({
+      status: "refused",
+      reason,
+      detail: "The server refused the command",
+    }));
     const robot = createRobotTools({
       tools: [
         "run_job",
@@ -209,7 +205,6 @@ test.each([
         "observe_robot",
       ],
       connection,
-      lease,
       arm: "follower",
     });
     try {
@@ -289,8 +284,12 @@ test("group outcomes match the shared examples", async () => {
     expected_status: string;
   }[];
   for (const example of examples) {
-    const connection = createRuaClient("http://server", "agent");
+    const connection = createRuaClient("http://server");
     const record = commandRecordSchema.parse(example.record);
+    stubMotionJob(connection, () => ({
+      status: "accepted",
+      records: [{ arm: "follower", record }],
+    }));
     const robot = createRobotTools({
       tools: [
         "run_job",
@@ -302,12 +301,6 @@ test("group outcomes match the shared examples", async () => {
         "observe_robot",
       ],
       connection,
-      lease: fakeLease({
-        runGroup: async () => ({
-          status: "accepted",
-          records: [{ arm: "follower", record }],
-        }),
-      }),
       arm: "follower",
     });
     try {
@@ -329,23 +322,24 @@ test("group outcomes match the shared examples", async () => {
 });
 
 test("tool calls run concurrently and results retain input order", async () => {
-  const connection = createRuaClient("http://server", "agent");
+  const connection = createRuaClient("http://server");
   const started: number[] = [];
   let releaseFirst: (() => void) | undefined;
   const firstFinished = new Promise<void>((resolve) => {
     releaseFirst = resolve;
   });
-  const lease = fakeLease({
-    runCommand: async (_arm, command) => {
-      if (command.kind !== "set_gripper") throw new Error("unexpected command");
-      started.push(command.opening);
-      if (command.opening === 0.1) await firstFinished;
-      return {
-        status: "refused",
-        reason: command.opening === 0.2 ? "stale_revision" : "malformed",
-        detail: "refused",
-      };
-    },
+  stubMotionJob(connection, async (job) => {
+    const action = job.steps[0]?.arms["follower"];
+    const opening =
+      action && "gripper_opening" in action ? action.gripper_opening : null;
+    if (opening == null) throw new Error("unexpected command");
+    started.push(opening);
+    if (opening === 0.1) await firstFinished;
+    return {
+      status: "refused",
+      reason: opening === 0.2 ? "stale_revision" : "malformed",
+      detail: "refused",
+    };
   });
   const robot = createRobotTools({
     tools: [
@@ -358,7 +352,6 @@ test("tool calls run concurrently and results retain input order", async () => {
       "observe_robot",
     ],
     connection,
-    lease,
     arm: "follower",
   });
   const calls = [0.1, 0.2, 0.3].map((opening) => ({
@@ -381,7 +374,6 @@ test("tool calls run concurrently and results retain input order", async () => {
 test("single-arm pose/gripper specialization hides and rejects joint targets and standalone actions", async () => {
   const original = createRobotTools({
     connection,
-    lease: fakeLease(),
     arm: "follower",
     descriptions: { preview_pose: "Preview poses before moving" },
   });

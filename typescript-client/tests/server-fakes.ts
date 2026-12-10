@@ -1,8 +1,12 @@
 import { vi } from "vitest";
+import { jobSchema } from "../src/generated/api-schemas.js";
 import type {
+  CommandAnswer,
   CommandOutcomeSchemaType,
   CommandRecord,
-  Lease,
+  Job,
+  JobRun,
+  RuaClient,
 } from "../src/index.js";
 export function commandRecord(
   commandId: string,
@@ -78,24 +82,11 @@ function armState(options: ArmOptions) {
   };
 }
 
-export function stateMessage(
-  arms: ArmOptions[],
-  lease: { holder: string } | null = null,
-) {
+export function stateMessage(arms: ArmOptions[]) {
   return {
     kind: "state",
     state: {
       arms: arms.map(armState),
-      lease:
-        lease === null
-          ? null
-          : {
-              holder: lease.holder,
-              label: "x",
-              required_cameras: [],
-              on_interruption: "wait_for_approval",
-              expires_in_seconds: 15,
-            },
       description: null,
       jaw_closing_axis: "x",
       joint_names: [],
@@ -106,36 +97,41 @@ export function stateMessage(
   };
 }
 
-/** A lease whose commands are vi.fn stubs the test can answer; `isHeld` is true. */
-export function fakeLease(overrides: Partial<Lease> = {}): Lease {
-  const unexpected = (name: string) =>
-    vi.fn(async () => {
-      throw new Error(`Unexpected ${name}`);
+export function stubMotionJob(
+  connection: RuaClient,
+  respond: (job: Job) => CommandAnswer | Promise<CommandAnswer>,
+) {
+  return vi
+    .spyOn(connection, "startJobExecution")
+    .mockImplementation(async (job, _purpose, _capture, options) => {
+      const id = options?.operationId ?? "run";
+      const answer = await respond(job);
+      const run: JobRun = {
+        id,
+        compilation_id: "compilation",
+        continuation: null,
+        arms: Object.keys(job.steps[0]?.arms ?? {}),
+        requested_steps: jobSchema.parse(job).steps,
+        phase:
+          answer.status === "accepted"
+            ? { state: "completed" }
+            : {
+                state: "stopped",
+                failure: {
+                  stage: "admission",
+                  step: 0,
+                  reason: answer.reason,
+                  detail: answer.detail,
+                },
+              },
+        steps: answer.status === "accepted" ? [answer.records] : [],
+      };
+      return {
+        id,
+        serverInstanceId: "server",
+        wait: async () => run,
+        status: async () => run,
+        cancel: async () => {},
+      };
     });
-  return {
-    status: {
-      holder: "agent",
-      label: "test",
-      required_cameras: [],
-      on_interruption: "wait_for_approval",
-      expires_in_seconds: 15,
-    },
-    leaseSeconds: 15,
-    isHeld: () => true,
-    arm: vi.fn(),
-    sendCommand: unexpected("sendCommand"),
-    cancelOperation: unexpected("cancelOperation"),
-    updateStreamGoal: unexpected("updateStreamGoal"),
-    finishStream: unexpected("finishStream"),
-    sendGroup: unexpected("sendGroup"),
-    runCommand: unexpected("runCommand"),
-    runGroup: unexpected("runGroup"),
-    startJob: unexpected("startJob"),
-    startCompiledJob: unexpected("startCompiledJob"),
-    stopArm: vi.fn(async () => undefined),
-    reportCamera: vi.fn(async () => undefined),
-    stopRecording: vi.fn(async () => undefined),
-    return: vi.fn(),
-    ...overrides,
-  } as Lease;
 }

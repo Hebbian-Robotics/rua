@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use hebbian_rua::contracts::{
     ArmCommand, CommandOutcome, CompilationOutcome, ExecutionFailure, GripperResult, Job,
-    JobMoveGoal, JobRunPhase, JobStep, LeaseHolder, PoseOrientation, PosePreviewBatchRequest,
+    JobMoveGoal, JobRunPhase, JobStep, PoseOrientation, PosePreviewBatchRequest,
     PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent,
     TraceContext,
 };
 use hebbian_rua::{
-    CommandOptions, ConnectOptions, Error, HistoryTool, LeaseRequest, RobotToolCall,
-    RobotToolOutcome, RobotTools, RuaClient, RunUpdate,
+    CommandOptions, ConnectOptions, Error, HistoryTool, RobotToolCall, RobotToolOutcome,
+    RobotTools, RuaClient, RunUpdate,
 };
 use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 use serde_json::json;
@@ -24,9 +24,8 @@ use super::simulated_server::{ARM, REST, SimulatedServer};
 async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("save history"))).await??;
     within(client.enable(ARM)).await??;
-    let execution = within(lease.start_job_execution(
+    let execution = within(client.start_job_execution(
         Job {
             steps: vec![JobStep::single(
                 ARM,
@@ -50,7 +49,6 @@ async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
     ))
     .await??;
     let run = within(execution.wait()).await??;
-    lease.return_lease().await?;
     let history = HistoryTool::new(client);
     let definition = history.definition();
     assert!(definition.parameters.get("$schema").is_none());
@@ -191,10 +189,6 @@ impl std::ops::Deref for TestServer {
     }
 }
 
-fn agent(label: &str) -> LeaseRequest {
-    LeaseRequest::new(LeaseHolder::Agent, label)
-}
-
 async fn within<T>(future: impl Future<Output = T>) -> Result<T, tokio::time::error::Elapsed> {
     tokio::time::timeout(Duration::from_secs(20), future).await
 }
@@ -213,7 +207,6 @@ async fn state_lists_the_arm_and_no_holder() -> TestResult {
             .collect::<Vec<_>>(),
         [ARM]
     );
-    assert!(state.lease.is_none());
     let description = within(client.describe_robot()).await??;
     let configured_arm = &description.arms[ARM];
     assert_eq!(configured_arm.joint_count, 5);
@@ -232,129 +225,19 @@ async fn connecting_to_nothing_is_a_connection_error() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_lease_is_exclusive_revoked_and_returned() -> TestResult {
-    let server = TestServer::start().await?;
-    let first = server.connect().await?;
-    let second = server.connect().await?;
-    let mut lease_lost = first.lease_lost();
-
-    let guard = within(first.acquire_lease(agent("first"))).await??;
-    assert_eq!(guard.status().label, "first");
-    let Err(Error::Connection(detail)) = within(first.acquire_lease(agent("overlapping"))).await?
-    else {
-        return Err("the same client must refuse a second lease while holding one".into());
-    };
-    assert!(detail.contains("already holds or is acquiring"));
-    let Err(Error::LeaseHeldElsewhere(Some(holder))) =
-        within(second.acquire_lease(agent("second"))).await?
-    else {
-        return Err("a second claim must be refused with the holder".into());
-    };
-    assert_eq!(holder.label, "first");
-
-    within(second.revoke_lease()).await??;
-    within(guard.lost()).await?;
-    within(lease_lost.wait_for(|lost| *lost)).await??;
-
-    let new_guard = within(first.acquire_lease(agent("again"))).await??;
-    assert!(!*lease_lost.borrow());
-    within(guard.lost()).await?;
-    let stale_tools = RobotTools::new(&guard, ARM).with_operations(
-        &[hebbian_rua::contracts::RobotToolOperation::SetGripper]
-            .into_iter()
-            .collect(),
-    );
-    let stale_gripper = within(stale_tools.execute(
-        RobotToolCall {
-            id: "stale".into(),
-            name: "set_arm_gripper".into(),
-            arguments: json!({"arm": ARM, "opening": 0.5}),
-        },
-        CommandOptions::default(),
-    ))
-    .await??;
-    assert!(matches!(
-        stale_gripper.outcome,
-        RobotToolOutcome::Refused {
-            reason: RejectionReason::LeaseHeldElsewhere,
-            ..
-        }
-    ));
-    within(new_guard.return_lease()).await??;
-    let guard = within(second.acquire_lease(agent("returned"))).await??;
-    within(guard.return_lease()).await??;
-
-    let guard = within(first.acquire_lease(agent("drop"))).await??;
-    drop(guard);
-    within(async {
-        loop {
-            match second.acquire_lease(agent("next")).await {
-                Err(Error::LeaseHeldElsewhere(_)) => tokio::task::yield_now().await,
-                other => break other,
-            }
-        }
-    })
-    .await??;
-    drop((first, second));
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn retrying_revocation_does_not_revoke_a_replacement_lease() -> TestResult {
-    let server = TestServer::start().await?;
-    let holder = server.connect().await?;
-    let original = within(holder.acquire_lease(agent("original"))).await??;
-    let http = reqwest::Client::new();
-    let instance: serde_json::Value = http
-        .get(format!("{}/instance", server.url))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let revocation = json!({
-        "request_id": uuid::Uuid::new_v4().to_string(),
-        "server_instance_id": instance["id"],
-    });
-    let revoke_url = format!("{}/leases/revoke", server.url);
-    http.post(&revoke_url)
-        .json(&revocation)
-        .send()
-        .await?
-        .error_for_status()?;
-    within(original.lost()).await?;
-
-    let replacement = server.connect().await?;
-    let replacement_guard = within(replacement.acquire_lease(agent("replacement"))).await??;
-    http.post(&revoke_url)
-        .json(&revocation)
-        .send()
-        .await?
-        .error_for_status()?;
-    let attempted = server.connect().await?;
-    assert!(matches!(
-        within(attempted.acquire_lease(agent("later"))).await?,
-        Err(Error::LeaseHeldElsewhere(Some(status))) if status.label == "replacement"
-    ));
-    within(replacement_guard.return_lease()).await??;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_joint_move_completes_and_the_arm_rests_at_the_target() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("test"))).await??;
 
     within(client.enable(ARM)).await??;
-    let record = within(lease.move_to_joints(ARM, vec![0.3, -0.4, 0.6, 0.1, 0.0], None)).await??;
+    let record = within(client.move_to_joints(ARM, vec![0.3, -0.4, 0.6, 0.1, 0.0], None)).await??;
     assert_eq!(record.outcome(), Some(CommandOutcome::Completed));
 
     let state = within(client.state()).await??;
     let arm = &state.arms[0];
     assert!((arm.measured_joints[0] - 0.3).abs() < 0.05);
     assert!((arm.measured_joints[1] + 0.4).abs() < 0.05);
-    drop((lease, client));
+    drop(client);
     Ok(())
 }
 
@@ -362,31 +245,23 @@ async fn a_joint_move_completes_and_the_arm_rests_at_the_target() -> TestResult 
 async fn refused_commands_surface_their_reason() -> TestResult {
     let server = TestServer::start().await?;
     let holder = server.connect().await?;
-    let other = server.connect().await?;
 
-    // WHY: The lease does not need the arm powered; a move on a disabled arm is refused with the way on.
-    let lease = within(holder.acquire_lease(agent("holder"))).await??;
     let Err(Error::Refused { reason, detail }) =
-        within(lease.move_to_joints(ARM, vec![0.1, -0.5, 0.5, 0.0, 0.0], None)).await?
+        within(holder.move_to_joints(ARM, vec![0.1, -0.5, 0.5, 0.0, 0.0], None)).await?
     else {
         return Err("a move before enable must be refused".into());
     };
     assert_eq!(reason, RejectionReason::NotEnabled);
     assert!(detail.contains("enable"), "{detail}");
 
-    assert!(matches!(
-        within(other.acquire_lease(agent("other"))).await?,
-        Err(Error::LeaseHeldElsewhere(_))
-    ));
-
     within(holder.enable(ARM)).await??;
     let Err(Error::Refused { reason, .. }) =
-        within(lease.move_to_joints(ARM, vec![0.1], None)).await?
+        within(holder.move_to_joints(ARM, vec![0.1], None)).await?
     else {
         return Err("the wrong joint count must be refused".into());
     };
     assert_eq!(reason, RejectionReason::InvalidTarget);
-    drop((lease, holder, other));
+    drop(holder);
     Ok(())
 }
 
@@ -394,11 +269,10 @@ async fn refused_commands_surface_their_reason() -> TestResult {
 async fn a_stopped_move_is_an_incomplete_error() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("test"))).await??;
     within(client.enable(ARM)).await??;
 
     let stopper = server.connect().await?;
-    let moving = lease.move_to_joints(ARM, vec![1.0, -0.5, 0.5, 0.0, 0.0], Some(0.05.try_into()?));
+    let moving = client.move_to_joints(ARM, vec![1.0, -0.5, 0.5, 0.0, 0.0], Some(0.05.try_into()?));
     let stopping = async {
         loop {
             let state = stopper.state().await?;
@@ -415,63 +289,7 @@ async fn a_stopped_move_is_an_incomplete_error() -> TestResult {
         return Err("the move must end incomplete".into());
     };
     assert_eq!(outcome, CommandOutcome::Stopped);
-    drop((lease, client, stopper));
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_command_does_not_stop_the_holders_motion() -> TestResult {
-    let server = TestServer::start().await?;
-    let former = server.connect().await?;
-    let holder = server.connect().await?;
-    let former_lease = within(former.acquire_lease(agent("former"))).await??;
-    within(former.enable(ARM)).await??;
-    let lease = within(holder.take_lease(agent("holder"))).await??;
-
-    // WHY: The holder starts a slow move that is still under way when the former holder's
-    // guard, whose lease was taken, probes.
-    let moving = lease.move_to_joints(ARM, vec![1.0, -0.5, 0.5, 0.0, 0.0], Some(0.05.try_into()?));
-    let probing = async {
-        former
-            .wait_for_state(|state| state.arms[0].active_command.is_some())
-            .await?;
-        // WHY: A refused command moved nothing, so it must not send the stop a dropped command
-        // sends: a stop is accepted from anyone and would cut short the holder's motion.
-        let probe = former_lease
-            .move_to_joints(ARM, vec![0.1, -0.5, 0.5, 0.0, 0.0], None)
-            .await;
-        assert!(matches!(probe, Err(Error::Refused { .. })), "{probe:?}");
-        // CONSTRAINT: The server handles one connection's messages in order, so once this answer is
-        // back any stop sent before it has been handled.
-        let tool = former.state().await?.arms[0]
-            .tool
-            .clone()
-            .ok_or("the arm reports no tool pose")?;
-        former
-            .preview_pose(
-                ARM,
-                PreviewPose {
-                    max_joint_speed: None,
-                    max_joint_acceleration: None,
-                    max_joint_jerk: None,
-                    position: tool.position,
-                    orientation: None,
-                },
-            )
-            .await?;
-        let ended = tokio::time::timeout(
-            Duration::from_millis(300),
-            former.wait_for_state(|state| state.arms[0].active_command.is_none()),
-        )
-        .await;
-        assert!(ended.is_err(), "the holder's move was cut short");
-        holder.stop(ARM).await?;
-        Ok::<(), Box<dyn std::error::Error>>(())
-    };
-    let (moved, probed) = Box::pin(within(async { tokio::join!(moving, probing) })).await?;
-    probed?;
-    assert!(matches!(moved, Err(Error::Incomplete { .. })));
-    drop((former_lease, lease, former, holder));
+    drop((client, stopper));
     Ok(())
 }
 
@@ -493,8 +311,33 @@ fn joint_sequence_step(joints: Vec<f64>, at_seconds: Option<f64>) -> JobStep {
     )
 }
 
+fn assert_required_camera_blocked(run: hebbian_rua::contracts::JobRun) {
+    assert_eq!(run.steps.len(), 0);
+    assert!(matches!(
+        run.phase,
+        JobRunPhase::Stopped {
+            failure: ExecutionFailure::Authority { detail, .. },
+        } if detail.contains("Required camera missing is unavailable")
+    ));
+}
+
+async fn verify_compiled_camera_requirement(
+    client: &RuaClient,
+    compilation_id: &str,
+) -> TestResult {
+    let camera_blocked = within(client.run_compiled_job(
+        compilation_id,
+        BTreeMap::new(),
+        vec!["missing".to_owned().try_into()?],
+        "Verify a required camera gates compiled motion".into(),
+    ))
+    .await??;
+    assert_required_camera_blocked(camera_blocked);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn compiled_job_can_run_and_continue_under_a_live_lease() -> TestResult {
+async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     let source = Job {
@@ -509,17 +352,16 @@ async fn compiled_job_can_run_and_continue_under_a_live_lease() -> TestResult {
         return Err("valid source failed compilation".into());
     };
     let state = client.get_state().await?;
-    assert!(state.lease.is_none());
     assert!(state.arms.iter().all(|arm| arm.active_command.is_none()));
     let inspection = client
         .inspect_compiled_job(&artifact.compilation_id)
         .await?;
     assert_eq!(inspection.source, source);
 
-    let lease = within(client.acquire_lease(agent("test"))).await??;
-    let disabled = within(lease.run_compiled_job(
+    let disabled = within(client.run_compiled_job(
         &artifact.compilation_id,
         BTreeMap::new(),
+        Vec::new(),
         "Verify robot execution".into(),
     ))
     .await??;
@@ -535,9 +377,11 @@ async fn compiled_job_can_run_and_continue_under_a_live_lease() -> TestResult {
     ));
     assert_eq!(disabled.steps.len(), 0);
     within(client.enable(ARM)).await??;
-    let explicit = within(lease.run_compiled_job(
+    verify_compiled_camera_requirement(&client, &artifact.compilation_id).await?;
+    let explicit = within(client.run_compiled_job(
         &artifact.compilation_id,
         BTreeMap::new(),
+        Vec::new(),
         "Verify robot execution".into(),
     ))
     .await??;
@@ -560,11 +404,12 @@ async fn compiled_job_can_run_and_continue_under_a_live_lease() -> TestResult {
         prior_job_run_id: explicit.id.clone(),
         next_step: 2,
     };
-    let continuation_id = lease
+    let continuation_id = client
         .continue_compiled_job(
             &revised.compilation_id,
             BTreeMap::new(),
             continuation.clone(),
+            Vec::new(),
             "Verify robot execution".into(),
         )
         .await?;
@@ -576,7 +421,7 @@ async fn compiled_job_can_run_and_continue_under_a_live_lease() -> TestResult {
         continued.steps[0][0].record.destination_joints(),
         Some([0.1, -0.5, 0.5, 0.0, 0.0].as_slice())
     );
-    let repeated = lease
+    let repeated = client
         .continue_compiled_job(
             &revised.compilation_id,
             BTreeMap::new(),
@@ -584,12 +429,13 @@ async fn compiled_job_can_run_and_continue_under_a_live_lease() -> TestResult {
                 prior_job_run_id: explicit.id.clone(),
                 next_step: 1,
             },
+            Vec::new(),
             "Verify robot execution".into(),
         )
         .await;
     assert!(matches!(repeated, Err(Error::Http { status: 409, .. })));
     assert_ne!(disabled.id, explicit.id);
-    drop((lease, client));
+    drop(client);
     Ok(())
 }
 
@@ -597,11 +443,10 @@ async fn compiled_job_can_run_and_continue_under_a_live_lease() -> TestResult {
 async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("rehome job"))).await??;
     within(client.enable(ARM)).await??;
     let saved_home = client.state().await?.arms.remove(0).measured_joints;
-    within(lease.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
-    let rehomed = within(lease.run_job(
+    within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
+    let rehomed = within(client.run_job(
         Job {
             steps: vec![JobStep::single(
                 ARM,
@@ -626,121 +471,22 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn joint_stream_job_accepts_live_targets_and_cancels_under_its_lease() -> TestResult {
-    let server = TestServer::start().await?;
-    let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("manual stream job"))).await??;
-    within(client.enable(ARM)).await??;
-    let source = Job {
-        steps: vec![JobStep::single(
-            ARM,
-            ArmCommand::JointStream {
-                kind: hebbian_rua::contracts::JointStreamKind::JointStream,
-                joints: REST.to_vec(),
-                gripper_opening: None,
-                max_joint_speed: None,
-            },
-        )],
-        expected_revisions: BTreeMap::new(),
-    };
-    let execution = within(lease.start_job_execution(
-        source.clone(),
-        Vec::new(),
-        "Verify robot execution".into(),
-    ))
-    .await??;
-    let run_id = uuid::Uuid::parse_str(execution.id())?;
-    let goal = vec![0.2, -0.5, 0.5, 0.0, 0.0];
-    let update = within(lease.update_stream_goal(run_id, 1, goal.clone(), None, None)).await??;
-    let [entry] = update.as_slice() else {
-        return Err("expected one stream command record".into());
-    };
-    assert!(matches!(
-        &entry.record.command,
-        hebbian_rua::contracts::RecordedCommand::JointStream { goal_joints, .. }
-            if *goal_joints == goal
-    ));
-    let stale = lease
-        .update_stream_goal(run_id, 1, REST.to_vec(), None, None)
-        .await;
-    assert!(matches!(
-        stale,
-        Err(Error::Refused {
-            reason: RejectionReason::InvalidTarget,
-            ..
-        })
-    ));
-    within(lease.cancel_operation(run_id)).await??;
-    let run = within(execution.wait()).await??;
-    assert!(matches!(
-        run.phase,
-        JobRunPhase::Stopped {
-            failure: ExecutionFailure::Cancellation { .. }
-        }
-    ));
-    let released = within(lease.start_job_execution(
-        source.clone(),
-        Vec::new(),
-        "Verify robot execution".into(),
-    ))
-    .await??;
-    let released_id = uuid::Uuid::parse_str(released.id())?;
-    within(lease.update_stream_goal(released_id, 1, goal, None, None)).await??;
-    within(lease.finish_stream(released_id)).await??;
-    let run = within(released.wait()).await??;
-    assert_eq!(run.phase, JobRunPhase::Completed);
-    assert_eq!(run.steps[0][0].record.detail(), Some("Stream released"));
-    let handed_off =
-        within(lease.start_job_execution(source, Vec::new(), "Verify robot execution".into()))
-            .await??;
-    let handed_off_id = uuid::Uuid::parse_str(handed_off.id())?;
-    let other_client = server.connect().await?;
-    let replacement = within(other_client.take_lease(agent("replacement"))).await??;
-    let rejected = replacement
-        .update_stream_goal(handed_off_id, 1, REST.to_vec(), None, None)
-        .await;
-    assert!(matches!(
-        rejected,
-        Err(Error::Refused {
-            reason: RejectionReason::StreamEnded | RejectionReason::LeaseHeldElsewhere,
-            ..
-        })
-    ));
-    let run = within(handed_off.wait()).await??;
-    assert!(matches!(run.phase, JobRunPhase::Stopped { .. }));
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn source_job_can_acknowledge_controller_admission_before_motion_finishes() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     let transport = reqwest::Client::new();
     let instance = client.get_server_instance().await?;
-    let grant: hebbian_rua::contracts::LeaseGrant = transport
-        .post(format!("{}/leases", server.url))
-        .json(&json!({
-            "request_id": uuid::Uuid::new_v4(),
-            "server_instance_id": instance.id,
-            "take": false,
-            "request": { "holder": "manual", "label": "manual job" },
-        }))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
     let target = vec![0.8, -0.5, 0.5, 0.0, 0.0];
     let id = uuid::Uuid::new_v4();
     transport
         .post(format!("{}/jobs", server.url))
         .json(&hebbian_rua::contracts::StartJobRequest {
+            required_cameras: Vec::new(),
             purpose: "Verify robot execution".into(),
             trace_context: None,
             request_id: id.to_string(),
             server_instance_id: instance.id,
-            lease_token: grant.lease_token,
             job: Job {
                 steps: vec![joint_sequence_step(target.clone(), Some(2.0))],
                 expected_revisions: BTreeMap::new(),
@@ -748,6 +494,7 @@ async fn source_job_can_acknowledge_controller_admission_before_motion_finishes(
             capture_cameras: Vec::new(),
             await_first_admission: true,
             demonstration_label: None,
+            operator: None,
         })
         .send()
         .await?
@@ -776,7 +523,6 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
     let prefix_arm = "prefix_arm";
     let server = TestServer::start_with_arms(&[prefix_arm, ARM], None).await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("revise remaining steps"))).await??;
     within(client.enable(prefix_arm)).await??;
     within(client.enable(ARM)).await??;
     let first = JobStep::single(
@@ -791,7 +537,7 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
         steps,
         expected_revisions: BTreeMap::new(),
     };
-    let stopped = within(lease.run_job(
+    let stopped = within(client.run_job(
         program(vec![first.clone(), invalid.clone()]),
         "Verify robot execution".into(),
     ))
@@ -804,11 +550,12 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
             failure: ExecutionFailure::Preparation { step: 1, .. }
         }
     ));
-    within(lease.set_gripper(prefix_arm, 0.75.try_into()?, None)).await??;
+    within(client.set_gripper(prefix_arm, 0.75.try_into()?, None)).await??;
 
-    let invalid_revision = within(lease.continue_job_execution(
+    let invalid_revision = within(client.continue_job_execution(
         &stopped.id,
         program(vec![invalid]),
+        Vec::new(),
         Vec::new(),
         "Verify robot execution".into(),
     ))
@@ -824,9 +571,20 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
 
     let replacement = joint_sequence_step(vec![-0.2, -0.5, 0.5, 0.0, 0.0], None);
     let prior_reference = format!("{}~{}", invalid_revision.server_instance_id(), rejected.id);
-    let execution = within(lease.continue_job_execution(
+    let camera_blocked = within(client.continue_job_execution(
         &prior_reference,
         program(vec![replacement.clone()]),
+        Vec::new(),
+        vec!["missing".to_owned().try_into()?],
+        "Verify a required camera gates continued motion".into(),
+    ))
+    .await??;
+    let camera_blocked = within(camera_blocked.wait()).await??;
+    assert_required_camera_blocked(camera_blocked);
+    let execution = within(client.continue_job_execution(
+        &prior_reference,
+        program(vec![replacement.clone()]),
+        Vec::new(),
         Vec::new(),
         "Verify robot execution".into(),
     ))
@@ -894,23 +652,7 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
             max_joint_speed: None,
         }
     );
-    assert!(client.get_state().await?.lease.is_none());
     assert_eq!(exported.schema_version, 3);
-    let mut legacy = serde_json::to_value(&exported)?;
-    legacy["schema_version"] = json!(1);
-    legacy["source"]["steps"][0]["arms"][ARM]["goal"] = serde_json::Value::Null;
-    let rejected = reqwest::Client::new()
-        .post(format!("{}/jobs/compiled/import", server.url))
-        .json(&legacy)
-        .send()
-        .await?;
-    assert_eq!(rejected.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(
-        rejected
-            .text()
-            .await?
-            .contains("Unsupported compilation schema")
-    );
     Ok(())
 }
 
@@ -956,32 +698,14 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     within(client.enable(ARM)).await??;
     let transport = reqwest::Client::new();
     let instance = client.get_server_instance().await?;
-    let grant: hebbian_rua::contracts::LeaseGrant = transport
-        .post(format!("{}/leases", server.url))
-        .json(&json!({
-            "request_id": uuid::Uuid::new_v4().to_string(),
-            "server_instance_id": instance.id,
-            "take": false,
-            "request": {
-                "holder": "agent",
-                "label": "submission-retry-test",
-                "required_cameras": [],
-                "on_interruption": "wait_for_approval",
-            }
-        }))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
     let submission = hebbian_rua::contracts::RunCompiledJobRequest {
+        required_cameras: Vec::new(),
         purpose: "Verify robot execution".into(),
         trace_context: None,
         continuation: None,
         request_id: uuid::Uuid::new_v4().to_string(),
         server_instance_id: instance.id,
         compilation_id: artifact.compilation_id,
-        lease_token: grant.lease_token,
         expected_revisions: BTreeMap::new(),
     };
     let submit = || {
@@ -1014,7 +738,6 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         .json(&json!({
             "operation_id": submission.request_id,
             "server_instance_id": submission.server_instance_id,
-            "lease_token": submission.lease_token,
             "arm": ARM,
             "command": { "kind": "disable" },
         }))
@@ -1054,13 +777,9 @@ async fn assert_cancelled_program_cannot_start(
     cancelled.request_id = uuid::Uuid::new_v4().to_string();
     let cancellation = transport
         .post(format!(
-            "{server_url}/operations/{}/cancel",
-            cancelled.request_id
+            "{server_url}/job-runs/{}/{}/cancel",
+            cancelled.server_instance_id, cancelled.request_id
         ))
-        .json(&json!({
-            "server_instance_id": cancelled.server_instance_id,
-            "lease_token": cancelled.lease_token,
-        }))
         .send()
         .await?;
     assert_eq!(cancellation.status(), reqwest::StatusCode::NO_CONTENT);
@@ -1108,7 +827,6 @@ async fn a_preview_answers_without_moving_the_arm() -> TestResult {
         without_lease.results[0].answer,
         PreviewAnswer::Refused { .. }
     ));
-    let _lease = within(client.acquire_lease(agent("test"))).await??;
     within(client.enable(ARM)).await??;
     let before = within(client.state()).await??.arms.remove(0);
     let reachable = PreviewPose {
@@ -1153,7 +871,6 @@ async fn per_move_caps_are_resolved_the_same_in_preview_and_execution() -> TestR
 
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("motion limits"))).await??;
     within(client.enable(ARM)).await??;
     let state = within(client.state()).await??;
     let arm = &state.arms[0];
@@ -1191,7 +908,7 @@ async fn per_move_caps_are_resolved_the_same_in_preview_and_execution() -> TestR
             ..
         })
     ));
-    let rejected = lease
+    let rejected = client
         .move_to_joints_with(
             ARM,
             target.clone(),
@@ -1210,7 +927,7 @@ async fn per_move_caps_are_resolved_the_same_in_preview_and_execution() -> TestR
         })
     ));
 
-    let record = within(lease.move_to_joints_with(
+    let record = within(client.move_to_joints_with(
         ARM,
         target,
         requested.max_joint_speed,
@@ -1377,7 +1094,6 @@ fn stub_server_routes() -> axum::Router {
 async fn commands_carry_a_trace_context_and_an_expected_revision() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("test"))).await??;
     let trace_context = TraceContext {
         traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
         tracestate: None,
@@ -1402,7 +1118,8 @@ async fn commands_carry_a_trace_context_and_an_expected_revision() -> TestResult
     };
     let current = within(client.state()).await??.arms[0].revision;
     let stale =
-        within(lease.move_to_joints_with(ARM, REST.to_vec(), None, expecting(current + 1))).await?;
+        within(client.move_to_joints_with(ARM, REST.to_vec(), None, expecting(current + 1)))
+            .await?;
     assert!(matches!(
         stale,
         Err(Error::Refused {
@@ -1410,7 +1127,7 @@ async fn commands_carry_a_trace_context_and_an_expected_revision() -> TestResult
             ..
         })
     ));
-    within(lease.move_to_joints_with(ARM, REST.to_vec(), None, expecting(current))).await??;
+    within(client.move_to_joints_with(ARM, REST.to_vec(), None, expecting(current))).await??;
     Ok(())
 }
 
@@ -1418,7 +1135,6 @@ async fn commands_carry_a_trace_context_and_an_expected_revision() -> TestResult
 async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("test"))).await??;
     within(client.enable(ARM)).await??;
     let completion_client = server.connect().await?;
     completion_client.close_event_stream();
@@ -1427,7 +1143,7 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
         Err(Error::Http { status: 404, .. })
     ));
     let mut updates = client.job_run_updates();
-    let id = within(lease.start_job(
+    let id = within(client.start_job(
         Job {
             steps: vec![JobStep::single(
                 ARM,
@@ -1449,7 +1165,7 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
         "Verify robot execution".into(),
     ))
     .await??;
-    within(lease.cancel_operation(uuid::Uuid::parse_str(&id)?)).await??;
+    within(completion_client.cancel_job_run(&id)).await??;
     let ended = within(completion_client.wait_for_job_run(&id)).await??;
     assert!(matches!(ended.phase, JobRunPhase::Stopped { .. }));
     let published = within(updates.wait_for(|job_run| {
@@ -1463,38 +1179,85 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn taking_the_lease_stops_the_previous_holders_job() -> TestResult {
+async fn cancelling_abandoned_model_tools_stops_their_job() -> TestResult {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    within(client.enable(ARM)).await??;
+    let mut updates = client.job_run_updates();
+    let tools = RobotTools::new(client.clone(), ARM);
+    let waiting_tools = tools.clone();
+    let waiting = tokio::spawn(async move {
+        waiting_tools
+            .execute(
+                RobotToolCall {
+                    id: "slow-motion".into(),
+                    name: "run_job".into(),
+                    arguments: json!({
+                        "purpose": "Verify explicit agent cancellation",
+                        "steps": [{
+                            "goal": {
+                                "joints_degrees": [57, -29, 29, 0, 0],
+                                "max_joint_speed_degrees_per_second": 3
+                            }
+                        }]
+                    }),
+                },
+                CommandOptions::default(),
+            )
+            .await
+    });
+    let id = {
+        let running = within(updates.wait_for(|job| {
+            job.as_ref()
+                .is_some_and(|job| matches!(job.phase, JobRunPhase::Running { .. }))
+        }))
+        .await??;
+        running.as_ref().ok_or("job did not start")?.id.clone()
+    };
+    waiting.abort();
+    let _ = waiting.await;
+    within(tools.cancel_active_jobs()).await??;
+    let ended = within(client.wait_for_job_run(&id)).await??;
+    assert!(matches!(
+        ended.phase,
+        JobRunPhase::Stopped {
+            failure: ExecutionFailure::Cancellation { .. },
+        }
+    ));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accepted_job_outlives_the_submitting_client() -> TestResult {
     let server = TestServer::start().await?;
     let first = server.connect().await?;
     let second = server.connect().await?;
-    let first_lease = within(first.acquire_lease(agent("first"))).await??;
     within(first.enable(ARM)).await??;
-    let id = within(first_lease.start_job(
-        Job {
-            steps: vec![JobStep::single(
-                ARM,
-                ArmCommand::Move {
-                    at_seconds: None,
-                    max_joint_acceleration: None,
-                    max_joint_jerk: None,
-                    waypoints: vec![],
-                    goal: JobMoveGoal::Joints {
-                        joints: vec![1.0, -0.5, 0.5, 0.0, 0.0],
-                        max_joint_speed: Some(0.05),
-                    },
-                    gripper_opening: None,
-                    max_joint_speed: None,
-                },
-            )],
-            expected_revisions: BTreeMap::default(),
-        },
-        "Verify robot execution".into(),
-    ))
-    .await??;
+    let operation_id = uuid::Uuid::new_v4();
+    let options = || hebbian_rua::JobSubmissionOptions {
+        operation_id: Some(operation_id),
+        ..Default::default()
+    };
+    let source = Job {
+        steps: vec![
+            joint_sequence_step(vec![0.2, -0.5, 0.5, 0.0, 0.0], Some(2.0)),
+            joint_sequence_step(REST.to_vec(), None),
+        ],
+        expected_revisions: BTreeMap::default(),
+    };
+    let purpose = "Finish without a submitting client";
+    let admitted =
+        within(first.start_job_execution_with(source.clone(), purpose.into(), options())).await??;
     within(first.wait_for_state(|state| state.arms[0].active_command.is_some())).await??;
-    let _replacement = within(second.take_lease(agent("replacement"))).await??;
-    let outcome = within(first.wait_for_job_run(&id)).await??;
-    assert!(matches!(outcome.phase, JobRunPhase::Stopped { .. }));
+    first.close_event_stream();
+    drop(first);
+
+    let recovered =
+        within(second.start_job_execution_with(source, purpose.into(), options())).await??;
+    assert_eq!(recovered.id(), admitted.id());
+    let outcome = within(recovered.wait()).await??;
+    assert_eq!(outcome.phase, JobRunPhase::Completed);
+    assert_eq!(outcome.steps.len(), 2);
     Ok(())
 }
 
@@ -1502,13 +1265,12 @@ async fn taking_the_lease_stops_the_previous_holders_job() -> TestResult {
 async fn an_out_of_range_sequence_target_prevents_the_first_step_from_running() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("test"))).await??;
     within(client.enable(ARM)).await??;
     let steps = [vec![100.0, -0.5, 0.5, 0.0, 0.0], REST.to_vec()]
         .into_iter()
         .map(|joints| joint_sequence_step(joints, None))
         .collect();
-    let id = within(lease.start_job(
+    let id = within(client.start_job(
         Job {
             steps,
             expected_revisions: BTreeMap::default(),
@@ -1534,7 +1296,7 @@ async fn an_out_of_range_sequence_target_prevents_the_first_step_from_running() 
     Ok(())
 }
 
-async fn assert_model_tool_batches(tools: &RobotTools<&hebbian_rua::LeaseGuard>) -> TestResult {
+async fn assert_model_tool_batches(tools: &RobotTools) -> TestResult {
     let call = |name: &str, arguments| RobotToolCall {
         id: "call-1".into(),
         name: name.into(),
@@ -1612,10 +1374,7 @@ async fn assert_model_tool_batches(tools: &RobotTools<&hebbian_rua::LeaseGuard>)
     Ok(())
 }
 
-async fn assert_constrained_tool_move(
-    tools: &RobotTools<&hebbian_rua::LeaseGuard>,
-    client: &RuaClient,
-) -> TestResult {
+async fn assert_constrained_tool_move(tools: &RobotTools, client: &RuaClient) -> TestResult {
     let examples: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/model-tool-simulation.json"
     ))?;
@@ -1634,11 +1393,7 @@ async fn assert_constrained_tool_move(
     Ok(())
 }
 
-async fn assert_model_pose_previews(
-    client: &RuaClient,
-    lease: &hebbian_rua::LeaseGuard,
-    tools: &RobotTools<&hebbian_rua::LeaseGuard>,
-) -> TestResult {
+async fn assert_model_pose_previews(client: &RuaClient, tools: &RobotTools) -> TestResult {
     let call = |name: &str, arguments| RobotToolCall {
         id: "call-1".into(),
         name: name.into(),
@@ -1686,7 +1441,7 @@ async fn assert_model_pose_previews(
         projection["results"][1]["answer"]["projection"]["outcome"]["within_tolerance"],
         false
     );
-    let absent_arm = RobotTools::new(lease, "not-an-arm").with_operations(
+    let absent_arm = RobotTools::new(client.clone(), "not-an-arm").with_operations(
         &hebbian_rua::contracts::robot_tool_catalog()
             .into_iter()
             .map(|tool| tool.operation)
@@ -1712,9 +1467,7 @@ async fn assert_model_pose_previews(
     Ok(())
 }
 
-async fn assert_specialized_model_tools(
-    tools: &RobotTools<&hebbian_rua::LeaseGuard>,
-) -> TestResult {
+async fn assert_specialized_model_tools(tools: &RobotTools) -> TestResult {
     let specialized = tools
         .clone()
         .map_tools(hebbian_rua::contracts::default_robot_tool_mapping)?
@@ -1765,7 +1518,6 @@ async fn assert_specialized_model_tools(
 async fn model_tools_execute_against_the_simulated_server() -> TestResult {
     let server = TestServer::start_with_jaw_blocked_at(Some(0.2)).await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("model tools"))).await??;
     within(client.enable(ARM)).await??;
     let saved_opening = within(client.state())
         .await??
@@ -1773,7 +1525,7 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
         .remove(0)
         .gripper_opening
         .ok_or("missing saved gripper opening")?;
-    let tools = RobotTools::new(&lease, ARM)
+    let tools = RobotTools::new(client.clone(), ARM)
         .with_operations(
             &hebbian_rua::contracts::robot_tool_catalog()
                 .into_iter()
@@ -1797,7 +1549,7 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
         arguments,
     };
     assert_model_tool_batches(&tools).await?;
-    assert_model_pose_previews(&client, &lease, &tools).await?;
+    assert_model_pose_previews(&client, &tools).await?;
     let invalid_gripper = tools
         .execute(
             call("set_arm_gripper", json!({"arm": ARM, "opening": "half"})),
@@ -1865,9 +1617,8 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
 async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("waypoint stops"))).await??;
     within(client.enable(ARM)).await??;
-    let tools = RobotTools::new(&lease, ARM);
+    let tools = RobotTools::new(client.clone(), ARM);
     let joints_at = |base_offset_degrees: f64| {
         let mut joints = REST.map(f64::to_degrees);
         joints[0] += base_offset_degrees;
@@ -1940,12 +1691,11 @@ async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> Test
 async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("rehome"))).await??;
     within(client.enable(ARM)).await??;
-    within(lease.set_gripper(ARM, 0.5.try_into()?, None)).await??;
+    within(client.set_gripper(ARM, 0.5.try_into()?, None)).await??;
     *server.jaw_obstruction.lock().unwrap() = Some(0.3);
 
-    let error = within(lease.rehome(ARM))
+    let error = within(client.rehome(ARM))
         .await?
         .expect_err("the saved jaw opening is blocked");
     assert!(matches!(
@@ -1958,7 +1708,6 @@ async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> T
     let arm = within(client.state()).await??.arms.remove(0);
     assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
     assert!(arm.gripper_opening.is_some_and(|opening| opening > 0.02));
-    lease.return_lease().await?;
     Ok(())
 }
 
@@ -1966,11 +1715,10 @@ async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> T
 async fn rehome_reports_failure_when_the_saved_gripper_opening_is_clamped() -> TestResult {
     let server = TestServer::start_with_media(&[ARM], -0.1, None, None).await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("rehome clamped jaw"))).await??;
     within(client.enable(ARM)).await??;
-    within(lease.set_gripper(ARM, 0.5.try_into()?, None)).await??;
+    within(client.set_gripper(ARM, 0.5.try_into()?, None)).await??;
 
-    let error = within(lease.rehome(ARM))
+    let error = within(client.rehome(ARM))
         .await?
         .expect_err("the saved opening is outside the calibrated range");
     assert!(matches!(
@@ -1992,10 +1740,9 @@ async fn a_gripper_command_reports_whether_the_jaw_arrived_or_stopped_short() ->
     const BLOCKED_AT_RADIANS: f64 = 0.3;
     let server = TestServer::start_with_jaw_blocked_at(Some(BLOCKED_AT_RADIANS)).await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("jaw"))).await??;
     within(client.enable(ARM)).await??;
 
-    let opened = within(lease.set_gripper(ARM, 0.5.try_into()?, None)).await??;
+    let opened = within(client.set_gripper(ARM, 0.5.try_into()?, None)).await??;
     if !matches!(
         opened.phase,
         hebbian_contracts::CommandPhase::Finished {
@@ -2008,7 +1755,7 @@ async fn a_gripper_command_reports_whether_the_jaw_arrived_or_stopped_short() ->
     ) {
         return Err(format!("opening should arrive: {:?}", opened.phase).into());
     }
-    let closed = within(lease.set_gripper(ARM, 0.0.try_into()?, None)).await??;
+    let closed = within(client.set_gripper(ARM, 0.0.try_into()?, None)).await??;
     let hebbian_contracts::CommandPhase::Finished { completion, .. } = closed.phase else {
         return Err("the close did not finish".into());
     };
@@ -2030,7 +1777,6 @@ async fn a_gripper_command_reports_whether_the_jaw_arrived_or_stopped_short() ->
             .detail
             .is_some_and(|detail| detail.contains("short of"))
     );
-    lease.return_lease().await?;
     Ok(())
 }
 
@@ -2094,7 +1840,6 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
     use hebbian_rua::contracts::ArmCommand;
     let server = TestServer::start_with_arms(&["left", "right"], None).await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("multi-arm sequence"))).await??;
     within(client.enable("left")).await??;
     let action = |pan, gripper_opening| ArmCommand::Move {
         at_seconds: None,
@@ -2108,7 +1853,7 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
         gripper_opening,
         max_joint_speed: None,
     };
-    let first = within(lease.run_job(
+    let first = within(client.run_job(
         Job {
             steps: vec![JobStep {
                 arms: BTreeMap::from([
@@ -2131,7 +1876,7 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
     assert!((left.measured_joints[0] - REST[0]).abs() < 1e-6);
     assert_eq!(left.gripper_opening, Some(0.0));
     within(client.enable("right")).await??;
-    let result = within(lease.run_job(
+    let result = within(client.run_job(
         Job {
             steps: vec![
                 JobStep {
@@ -2194,7 +1939,7 @@ fn job_camera_routes() -> axum::Router {
 
 async fn verify_server_retained_job_images(
     url: &str,
-    lease: &hebbian_rua::LeaseGuard,
+    client: &RuaClient,
     job_run_id: &str,
     history: &hebbian_rua::JobImageHistory,
 ) -> TestResult {
@@ -2206,7 +1951,7 @@ async fn verify_server_retained_job_images(
     assert_eq!(retained.images.len(), history.images.len());
     assert_eq!(retained.missed_samples, history.missed_samples);
 
-    let no_capture = lease
+    let no_capture = client
         .start_job(
             serde_json::from_value(json!({
                 "steps": [{"arms": {(ARM): {"gripper_opening": 0.0}}}]
@@ -2242,9 +1987,9 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
         run_after: None,
     })
     .await?;
-    let lease = client.acquire_lease(agent("job images")).await?;
     client.enable(ARM).await?;
-    let tools = RobotTools::new(&lease, ARM).with_cameras(vec!["front".into(), "missing".into()]);
+    let tools =
+        RobotTools::new(client.clone(), ARM).with_cameras(vec!["front".into(), "missing".into()]);
     let observe_call = |identifier: &str, arguments| RobotToolCall {
         id: identifier.into(),
         name: "observe_robot".into(),
@@ -2272,7 +2017,7 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
     assert_eq!(history.call_id, "grip");
     let sequence = result.data();
     let job_run_id = sequence["id"].as_str().ok_or("missing execution ID")?;
-    verify_server_retained_job_images(&server.url, &lease, job_run_id, &history).await?;
+    verify_server_retained_job_images(&server.url, &client, job_run_id, &history).await?;
     assert!(history.missed_samples > 0);
     assert!(
         history
@@ -2317,7 +2062,6 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
             .keys()
             .all(|name| name.starts_with("Job run grip"))
     );
-    lease.return_lease().await?;
     media_task.abort();
     Ok(())
 }
@@ -2326,13 +2070,12 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
 async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("waypoints"))).await??;
     within(client.enable(ARM)).await??;
     let mut waypoint = REST.to_vec();
     waypoint[0] += 0.1;
     let mut goal = REST.to_vec();
     goal[0] += 0.23;
-    let execution = within(lease.start_job(
+    let execution = within(client.start_job(
         Job {
             steps: vec![
                 JobStep::single(
@@ -2406,13 +2149,12 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
 async fn cancelling_before_a_waypoint_leaves_the_gripper_closed() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("cancel before release"))).await??;
     within(client.enable(ARM)).await??;
     let source: Job = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
         "goal":{"kind":"joints","joints":[0.4,-0.5,0.5,0.0,0.0]},
         "waypoints":[{"at":{"kind":"joints","joints":[0.22,-0.5,0.5,0.0,0.0]},"gripper_opening":1.0}]
     }}}]}))?;
-    let execution = within(lease.start_job(source, "Verify robot execution".into())).await??;
+    let execution = within(client.start_job(source, "Verify robot execution".into())).await??;
     within(client.wait_for_state(|state| (0.01..0.08).contains(&state.arms[0].measured_joints[0])))
         .await??;
     within(client.cancel_job_run(&execution)).await??;
@@ -2432,7 +2174,6 @@ async fn cancelling_before_a_waypoint_leaves_the_gripper_closed() -> TestResult 
 async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    let lease = within(client.acquire_lease(agent("reverse jaw during move"))).await??;
     within(client.enable(ARM)).await??;
     let source = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
         "goal":{"kind":"joints","joints":[0.02,-0.5,0.5,0.0,0.0]},
@@ -2440,7 +2181,7 @@ async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult 
         "max_joint_speed":0.15,
         "waypoints":[{"at":{"kind":"joints","joints":[0.01,-0.5,0.5,0.0,0.0]},"gripper_opening":0.0}]
     }}}]}))?;
-    let execution = within(lease.start_job(source, "Verify robot execution".into())).await??;
+    let execution = within(client.start_job(source, "Verify robot execution".into())).await??;
     let result = within(client.wait_for_job_run(&execution)).await??;
     assert_eq!(result.phase, JobRunPhase::Completed);
     assert_eq!(result.steps[0].len(), 2);

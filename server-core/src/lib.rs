@@ -22,9 +22,9 @@ pub mod guard;
 pub mod ik;
 pub(crate) mod joint_limits;
 pub mod kinematics;
-#[cfg(feature = "host")]
-pub mod lease;
 pub(crate) mod limits;
+#[cfg(feature = "host")]
+pub mod motion_authority;
 mod motion_guards;
 pub(crate) mod motion_values;
 pub(crate) mod numeric;

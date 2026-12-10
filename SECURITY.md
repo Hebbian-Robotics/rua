@@ -12,7 +12,7 @@ enable, move and stop the arms and read camera frames. Therefore:
   `--media-address` to an untrusted network or the public internet.
 - For remote access, use a network you trust and control and protect every
   exposed endpoint with your own authentication. The server API can start
-  recordings, report cameras for a lease, and issue camera tokens. The viewer
+  recordings and issue camera tokens. The viewer
   backend also exposes state and command APIs to the browser.
   Treat remote viewer users as
   robot operators, not anonymous observers.

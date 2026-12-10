@@ -10,20 +10,18 @@ import pytest
 from hebbian_rua import (
     ExecutionTrace,
     HistoryTool,
-    HttpError,
     RobotToolCall,
     RobotToolResult,
 )
 from hebbian_rua.client.contract.server_api import (
     ArmMode,
-    CommandAccepted,
-    DisableCommand,
     HistoryMatches,
     Job,
     JobJointsGoal,
     JobMove,
+    JobOperator,
     JobStep,
-    LeaseHolder,
+    OperatorRole,
 )
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
@@ -168,14 +166,9 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
             )
             if state.arms[0].mode is ArmMode.disabled:
                 assert (await client.arm(ARM).enable()).completed
-            async with (
-                client.holding_lease(
-                    "manual recording", holder=LeaseHolder.manual
-                ) as lease,
-                client.recording() as name,
-            ):
+            async with client.recording() as name:
                 joints = (await client.arm(ARM).state()).measured_joints
-                execution = await lease.start_job_execution(
+                execution = await client.start_job_execution(
                     Job(
                         steps=[
                             JobStep(
@@ -184,6 +177,9 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                         ],
                     ),
                     demonstration_label="recorded manual move",
+                    operator=JobOperator(
+                        holder=OperatorRole.manual, label="manual recording"
+                    ),
                     purpose="Hold position for inspection. Keep the gripper still.",
                 )
                 run = await execution.wait()
@@ -202,7 +198,7 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                 saved = ExecutionTrace.model_validate_json(trace.text)
                 assert saved.submission is not None
                 assert saved.submission.operator is not None
-                assert saved.submission.operator.holder is LeaseHolder.manual
+                assert saved.submission.operator.holder is OperatorRole.manual
                 assert saved.submission.operator.label == "manual recording"
                 assert saved.submission.demonstration_label == "recorded manual move"
                 assert (
@@ -234,43 +230,7 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
     asyncio.run(asyncio.wait_for(exercise(), timeout=30))
 
 
-def test_previous_holder_cannot_stop_recording_after_the_lease_is_taken(
-    server: RunningServer,
-) -> None:
-    async def handover() -> None:
-        async with (
-            RuaClient(server.server) as first,
-            RuaClient(server.server) as second,
-        ):
-            state = await first.wait_for_state(
-                lambda state: all(
-                    arm.sampled_unix_nano is not None for arm in state.arms
-                )
-            )
-            if state.arms[0].mode is ArmMode.disabled:
-                assert (await first.arm(ARM).enable()).completed
-            await wait_until_async(lambda: recording_has_stopped(first))
-            recording = await first.start_recording()
-            async with (
-                first.holding_lease("first") as first_lease,
-                second.holding_lease("second", take=True) as second_lease,
-            ):
-                with pytest.raises(HttpError) as refusal:
-                    await first_lease.stop_recording()
-                assert refusal.value.status == 409
-                status = (await second.recording_status()).root
-                assert status.state == "recording"
-                assert status.name == recording
-                await second_lease.stop_recording()
-                stopped = (await second.recording_status()).root
-                assert stopped.state != "recording"
-                assert stopped.state != "idle"
-                assert stopped.name == recording
-
-    asyncio.run(asyncio.wait_for(handover(), timeout=30))
-
-
-def test_disabling_the_arm_leaves_the_lease_and_recording_running(
+def test_disabling_the_arm_leaves_recording_running(
     server: RunningServer,
 ) -> None:
     async def disable() -> None:
@@ -284,20 +244,15 @@ def test_disabling_the_arm_leaves_the_lease_and_recording_running(
                 assert (await client.arm(ARM).enable()).completed
             await wait_until_async(lambda: recording_has_stopped(client))
             recording_name = await client.start_recording()
-            async with client.holding_lease("holder") as lease:
-                assert isinstance(
-                    await lease.send(ARM, DisableCommand()), CommandAccepted
-                )
+            assert (await client.arm(ARM).disable()).completed
 
-                async def arm_is_disabled() -> bool:
-                    return (await client.arm(ARM).state()).mode is ArmMode.disabled
+            async def arm_is_disabled() -> bool:
+                return (await client.arm(ARM).state()).mode is ArmMode.disabled
 
-                await wait_until_async(arm_is_disabled, timeout=10)
-                assert not client.lease_lost.is_set()
-                assert (await client.state()).lease is not None
-                status = (await client.recording_status()).root
-                assert status.state == "recording"
-                assert status.name == recording_name
+            await wait_until_async(arm_is_disabled, timeout=10)
+            status = (await client.recording_status()).root
+            assert status.state == "recording"
+            assert status.name == recording_name
             await client.stop_recording()
 
     asyncio.run(asyncio.wait_for(disable(), timeout=30))

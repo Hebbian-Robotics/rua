@@ -20,7 +20,7 @@ use super::compiled_jobs::{
 };
 use super::events::{EventJournal, EventSubscription, ServerEvent, StreamPayload};
 use super::job_service::JobService;
-use super::submissions::{JobSubmissionError, LeaseRevocations, LeaseSubmissions};
+use super::submissions::JobSubmissionError;
 use super::telemetry::RunTelemetry;
 
 pub(super) type CameraInventorySource = Arc<
@@ -50,8 +50,6 @@ pub(super) struct ServerHttpState {
     run_changes: watch::Sender<()>,
     pub(super) admission: AdmissionOwner,
     pub(super) instance_id: String,
-    pub(super) lease_submissions: LeaseSubmissions,
-    pub(super) lease_revocations: LeaseRevocations,
     events: Arc<EventJournal>,
 }
 
@@ -78,8 +76,6 @@ impl ServerHttpState {
             run_changes: watch::Sender::new(()),
             admission: AdmissionOwner::start(runtime, Arc::clone(&events)),
             instance_id: Uuid::new_v4().to_string(),
-            lease_submissions: LeaseSubmissions::default(),
-            lease_revocations: LeaseRevocations::default(),
             events,
         }
     }
@@ -124,23 +120,6 @@ impl ServerHttpState {
                 }
             }
         });
-        if let Some(lease_link) = arms.values().next().cloned() {
-            let admission = self.admission.clone();
-            runtime.spawn(async move {
-                let mut interval = tokio::time::interval(Duration::from_millis(100));
-                loop {
-                    interval.tick().await;
-                    let lease_link = lease_link.clone();
-                    if admission
-                        .decide(move |_| lease_link.tick_lease())
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-            });
-        }
         for (arm_name, link) in arms {
             let arm_state = Arc::clone(self);
             let event_link = link.clone();
@@ -285,11 +264,6 @@ impl ServerHttpState {
             .map_err(Clone::clone)
     }
 
-    // INVARIANT: Every arm shares the server lease; any ready arm can handle lease operations.
-    pub(super) fn lease_link(&self) -> Option<&LinkHandle> {
-        self.arms().and_then(|arms| arms.values().next())
-    }
-
     pub(super) fn require_server_instance(
         &self,
         server_instance_id: &str,
@@ -309,26 +283,5 @@ impl ServerHttpState {
             return Ok(job_run_id.to_owned());
         }
         Ok(reference)
-    }
-
-    pub(super) fn validate_submission_id(
-        &self,
-        server_instance_id: &str,
-        request_id: &str,
-    ) -> Result<Uuid, (StatusCode, String)> {
-        self.require_server_instance(server_instance_id)?;
-        let id = Uuid::parse_str(request_id).map_err(|_| {
-            (
-                StatusCode::BAD_REQUEST,
-                "Expected a UUID v4 request ID".to_owned(),
-            )
-        })?;
-        if id.get_version_num() != 4 || id.get_variant() != uuid::Variant::RFC4122 {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Expected a UUID v4 request ID".to_owned(),
-            ));
-        }
-        Ok(id)
     }
 }

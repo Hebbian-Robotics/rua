@@ -273,7 +273,7 @@ pub struct ModelResponseFields {
 /// Shared field selections for server snapshots and command history.
 pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
     state: &["robot", "joint_names", "max_joint_speed", "surface_guard"],
-    server_context: &["description", "lease"],
+    server_context: &["description"],
     arm: &[
         "arm",
         "fixed_joint_origins",
@@ -900,9 +900,6 @@ pub fn parse_job_tool_arguments(
             }
             if matches!(action, crate::ArmCommand::Rehome { .. }) {
                 return Err("Use the dedicated rehome tool to restore the saved pose".into());
-            }
-            if matches!(action, crate::ArmCommand::JointStream { .. }) {
-                return Err("Joint streaming is available through direct job submission".into());
             }
             if let crate::ArmCommand::Move { waypoints, .. } = action {
                 for point in waypoints {

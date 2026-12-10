@@ -1,16 +1,12 @@
 use std::process::ExitCode;
 
-use hebbian_rua::contracts::{LeaseStatus, RejectionReason};
 use hebbian_rua::{ConciseOptions, Error, concise_response_with};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 #[derive(Debug)]
 pub enum Failure {
-    Sdk {
-        error: Error,
-        holder: Option<Box<LeaseStatus>>,
-    },
+    Sdk(Error),
     JobRunStopped {
         detail: String,
         record: Value,
@@ -26,10 +22,7 @@ pub enum Failure {
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        Self::Sdk {
-            error,
-            holder: None,
-        }
+        Self::Sdk(error)
     }
 }
 
@@ -71,12 +64,8 @@ impl Failure {
         ExitCode::from(match self {
             Self::Usage(_) => 2,
             Self::Io(_) | Self::JobRunStopped { .. } | Self::Rejected { .. } => 1,
-            Self::Sdk { error, .. } => match error {
+            Self::Sdk(error) => match error {
                 Error::Connection(_) | Error::Timeout(_) => 3,
-                Error::LeaseHeldElsewhere(_) => 4,
-                Error::Refused { reason, .. } if *reason == RejectionReason::LeaseHeldElsewhere => {
-                    4
-                }
                 Error::Refused { .. }
                 | Error::Incomplete { .. }
                 | Error::FrameTooLarge(_)
@@ -117,30 +106,15 @@ impl Failure {
                 put("kind", json!("io"));
                 put("detail", json!(detail));
             }
-            Self::Sdk { error, holder } => {
+            Self::Sdk(error) => {
                 put("detail", json!(error.to_string()));
                 match error {
                     Error::Connection(_) => put("kind", json!("connection")),
                     Error::Timeout(_) => put("kind", json!("timeout")),
-                    Error::LeaseHeldElsewhere(status) => {
-                        put("kind", json!("lease_held_elsewhere"));
-                        put("holder", json!(status));
-                    }
                     Error::Refused { reason, detail } => {
-                        let elsewhere = *reason == RejectionReason::LeaseHeldElsewhere;
-                        put(
-                            "kind",
-                            json!(if elsewhere {
-                                "lease_held_elsewhere"
-                            } else {
-                                "refused"
-                            }),
-                        );
+                        put("kind", json!("refused"));
                         put("reason", json!(reason));
                         put("detail", json!(detail));
-                        if elsewhere {
-                            put("holder", json!(holder));
-                        }
                     }
                     Error::Incomplete {
                         outcome, record, ..

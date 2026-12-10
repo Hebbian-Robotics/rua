@@ -19,30 +19,25 @@ from examples.python.agent_quickstart import (
 )
 from hebbian_rua import ModelContent, RobotOutput, RobotToolCall, RuaClient
 from hebbian_rua.client.contract.server_api import HistoryQuery
-from hebbian_rua.client.server_types import LeaseHeldElsewhere
 from tests.fixture_server import ARM, running_server
 from tests.fixture_server_http import scripted_http_server
 
 
 @pytest.mark.server
-def test_python_agent_records_a_task_that_cannot_acquire_control(
+def test_python_agent_records_a_task_with_an_unknown_arm(
     server_binary: Path,
 ) -> None:
     task = "hold the workspace pose"
 
     async def exercise(url: str) -> None:
-        async with (
-            RuaClient(url) as owner,
-            owner.holding_lease("occupied") as _,
-            RuaClient(url) as client,
-        ):
-            with pytest.raises(LeaseHeldElsewhere):
+        async with RuaClient(url) as client:
+            with pytest.raises(LookupError, match="no arm unknown"):
                 await run_task(
                     client,
                     "openai",
                     "fixture-model",
                     task,
-                    ARM,
+                    "unknown",
                     [],
                     tracer_provider=trace.NoOpTracerProvider(),
                 )
@@ -110,9 +105,8 @@ def test_finish_reports_completion_and_rejects_combined_robot_actions(
         async def exercise() -> None:
             async with (
                 RuaClient(server.server) as client,
-                client.holding_lease("example finish") as lease,
             ):
-                robot = AgentRobotTools(client, lease, ARM)
+                robot = AgentRobotTools(client, ARM)
                 before = await client.arm(ARM).state()
                 finish = RobotToolCall(
                     "finish",
@@ -278,14 +272,12 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             monkeypatch.setenv(f"{provider.upper()}_API_KEY", "local-test-key")
             monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "false")
             monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-            server.grant_lease.set()
             async with (
                 RuaClient(server.url) as client,
-                client.holding_lease("model loop test") as lease,
             ):
-                robot = AgentRobotTools(
-                    client, lease, "follower"
-                ).with_output_formatter(format_observation)
+                robot = AgentRobotTools(client, "follower").with_output_formatter(
+                    format_observation
+                )
                 robot.task_id = "provider-fixture-task"
                 await run_agent(robot, "initial task", model_id, "instructions")
                 assert all(

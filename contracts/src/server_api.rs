@@ -40,7 +40,6 @@ pub enum RobotCommand {
     #[schemars(title = "DisableCommand")]
     Disable,
     /// End the active motion with outcome stopped and hold where the arm is.
-    /// Anyone may send it, whoever holds the lease.
     #[schemars(title = "StopCommand")]
     Stop,
     /// Acknowledge a fault; the arm is already disabled.
@@ -81,18 +80,6 @@ pub enum RobotCommand {
         #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
         max_joint_jerk: Option<f64>,
     },
-    /// Start streaming joint destinations while the arm is holding. Send
-    /// later goals to the operation's goal endpoint. The stream ends when
-    /// goals stop arriving, on stop, or on a trip.
-    #[schemars(title = "ServerStreamJointsCommand")]
-    StreamJoints {
-        joints: Vec<f64>,
-        #[serde(default)]
-        max_joint_speed: Option<JointSpeed>,
-        /// The initial gripper target, 0 closed to 1 open, if the stream drives it.
-        #[serde(default)]
-        gripper_opening: Option<GripperOpening>,
-    },
     /// Open or close the gripper, 0 closed to 1 open, whether the arm is holding
     /// or moving. It completes on arrival or on contact.
     #[schemars(title = "ServerSetGripperCommand")]
@@ -132,63 +119,13 @@ pub struct CommandSubmissionRequest {
     pub server_instance_id: String,
     pub arm: String,
     pub command: RobotCommand,
-    /// The active lease token, when one is required for this command.
-    #[serde(default)]
-    pub lease_token: Option<String>,
     #[serde(default)]
     pub expected_revision: Option<u64>,
     #[serde(default)]
     pub trace_context: Option<crate::TraceContext>,
 }
 
-/// Submit a coordinated multi-arm move with retry-safe request identity.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GroupCommandSubmissionRequest {
-    /// A caller-generated UUID v4 identifying this operation.
-    pub operation_id: String,
-    pub server_instance_id: String,
-    pub command: MoveArmsCommand,
-    #[serde(default)]
-    pub lease_token: Option<String>,
-    #[serde(default)]
-    pub expected_revisions: BTreeMap<String, u64>,
-    #[serde(default)]
-    pub trace_context: Option<crate::TraceContext>,
-}
-
-/// Cancel the operation identified by the route while its lease is current.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CommandCancellationRequest {
-    pub server_instance_id: String,
-    pub lease_token: String,
-}
-
-/// Update a live joint stream at its original speed.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct StreamGoalUpdateRequest {
-    pub server_instance_id: String,
-    pub lease_token: String,
-    /// Strictly increasing within this operation. Older goals cannot replace newer ones.
-    pub sequence: u32,
-    pub joints: Vec<f64>,
-    #[serde(default)]
-    pub gripper_opening: Option<GripperOpening>,
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
-}
-
-/// Release a live job stream and hold at the braked position.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct FinishStreamRequest {
-    pub server_instance_id: String,
-    pub lease_token: String,
-}
-
-/// Start a job under an explicit server lease.
+/// Start a job with a server-owned arm reservation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartJobRequest {
@@ -198,9 +135,11 @@ pub struct StartJobRequest {
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
     pub server_instance_id: String,
-    pub lease_token: String,
     pub job: Job,
-    /// Explicit label for a human demonstration submitted under a manual lease.
+    /// Operator attribution recorded with the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<crate::JobOperator>,
+    /// Explicit label for a human demonstration submitted by an operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demonstration_label: Option<String>,
     /// Wait for the first controller admission or a terminal run failure.
@@ -209,6 +148,9 @@ pub struct StartJobRequest {
     /// Best-effort image capture for this execution. Empty disables capture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,
+    /// Cameras the server must verify before and during this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_cameras: Vec<crate::SnapshotName>,
 }
 
 /// Continue a retained terminal execution with replacement steps for its unattempted suffix.
@@ -221,13 +163,15 @@ pub struct ContinueJobRequest {
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
     pub server_instance_id: String,
-    pub lease_token: String,
     pub prior_job_run_id: String,
     /// Replacement steps and fresh revision fences. The server supplies the attempted prefix.
     pub remaining: Job,
     /// Best-effort image capture for this execution. Empty disables capture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,
+    /// Cameras the server must verify before and during this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_cameras: Vec<crate::SnapshotName>,
 }
 
 /// Why a best-effort job image was requested.
@@ -281,11 +225,13 @@ pub struct RunCompiledJobRequest {
     pub request_id: String,
     pub server_instance_id: String,
     pub compilation_id: String,
-    pub lease_token: String,
     #[serde(default)]
     pub continuation: Option<JobContinuation>,
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
+    /// Cameras the server must verify before and during this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_cameras: Vec<crate::SnapshotName>,
 }
 
 /// Move several arms together: every target is planned before any arm moves,
@@ -418,7 +364,7 @@ pub struct ObservationRequest {
     pub required_cameras: Vec<crate::SnapshotName>,
     #[serde(default)]
     pub optional_cameras: Vec<crate::SnapshotName>,
-    /// Wait for a selected arm to recover under the current lease.
+    /// Wait for a selected arm and required cameras to recover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<ObservationWait>,
 }
@@ -427,7 +373,6 @@ pub struct ObservationRequest {
 #[serde(deny_unknown_fields)]
 pub struct ObservationWait {
     pub arm: String,
-    pub lease_token: String,
     /// The maximum total wait, including camera capture.
     #[schemars(range(min = 1, max = 5000))]
     pub timeout_milliseconds: u32,

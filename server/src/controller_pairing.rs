@@ -30,8 +30,8 @@ impl PairingIssuer {
     pub(crate) async fn issue(
         &self,
         headers: &axum::http::HeaderMap,
-    ) -> Result<axum::response::Response, crate::lease_routes::Refusal> {
-        use crate::lease_routes::refusal;
+    ) -> Result<axum::response::Response, crate::web_types::Refusal> {
+        use crate::web_types::refusal;
         use axum::Json;
         use axum::http::{StatusCode, header};
         use axum::response::IntoResponse as _;

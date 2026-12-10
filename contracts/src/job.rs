@@ -48,15 +48,6 @@ pub struct JobWaypoint {
 pub enum ArmCommand {
     #[schemars(title = "JobRehome")]
     Rehome { kind: RehomeKind },
-    #[schemars(title = "JobJointStream")]
-    JointStream {
-        kind: JointStreamKind,
-        joints: Vec<f64>,
-        #[serde(default)]
-        gripper_opening: Option<GripperOpening>,
-        #[serde(default)]
-        max_joint_speed: Option<JointSpeed>,
-    },
     #[schemars(title = "JobMove")]
     Move {
         goal: JobMoveGoal,
@@ -99,18 +90,12 @@ pub enum RehomeKind {
     Rehome,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum JointStreamKind {
-    JointStream,
-}
-
 impl ArmCommand {
     #[must_use]
     pub fn goal(&self) -> Option<&JobMoveGoal> {
         match self {
             Self::Move { goal, .. } => Some(goal),
-            Self::Gripper { .. } | Self::Rehome { .. } | Self::JointStream { .. } => None,
+            Self::Gripper { .. } | Self::Rehome { .. } => None,
         }
     }
 
@@ -123,7 +108,7 @@ impl ArmCommand {
             Self::Gripper {
                 gripper_opening, ..
             } => Some(*gripper_opening),
-            Self::Rehome { .. } | Self::JointStream { .. } => None,
+            Self::Rehome { .. } => None,
         }
     }
 }
@@ -147,7 +132,7 @@ impl JobStep {
 /// Maximum number of steps accepted when compiling a job.
 pub const MAX_JOB_STEPS: usize = 1024;
 
-/// An ordered set of steps to execute under the caller's lease.
+/// An ordered set of steps to execute as a server-owned job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Job {
@@ -250,11 +235,6 @@ pub struct CompiledWaypoint {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CompiledArmCommand {
     Rehome,
-    JointStream {
-        joints: Vec<f64>,
-        gripper_opening: Option<GripperOpening>,
-        max_joint_speed: Option<JointSpeed>,
-    },
     Move {
         goal: CompiledGoal,
         /// Pass through these intermediate configurations before settling at the goal.
@@ -333,7 +313,7 @@ pub struct CompiledJob {
     pub diagnostics: Vec<CompilationDiagnostic>,
 }
 
-/// Compilation does not acquire a lease or command hardware.
+/// Compilation only analyzes the requested job.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[schemars(rename = "CompilationOutcome")]

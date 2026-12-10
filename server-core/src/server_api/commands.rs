@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use super::submissions::ControllerStreamCommand;
 use crate::action_step::{PreparedArmAction, PreparedGripper, PreparedMovement};
 use crate::config::ControllerConfig;
 use crate::control_link::LinkHandle;
@@ -8,8 +7,8 @@ use crate::corner_path::StopRequiredWaypoints;
 use crate::planning::Planner;
 use hebbian_contracts::{
     ArmMode, Command, CompiledArmCommand, CompiledGoal, CompiledWaypoint, GripperOpening,
-    JointSpeed, MoveArmsCommand, PlannedMotion, PoseOrientation, PoseProjection, PreviewPose,
-    RejectionReason, RobotCommand, Sample, Waypoint,
+    JointSpeed, PlannedMotion, PoseOrientation, PoseProjection, PreviewPose, RejectionReason,
+    RobotCommand, Sample, Waypoint,
 };
 
 use crate::arm::{Rejection, rejection};
@@ -325,19 +324,6 @@ pub(crate) fn arm_command(
             )
             .map(PreparedMovement::into_command);
         }
-        RobotCommand::StreamJoints {
-            joints,
-            max_joint_speed,
-            gripper_opening,
-        } => {
-            return joint_stream(
-                link,
-                arm,
-                joints,
-                gripper_opening,
-                StreamAdmission::Start { max_joint_speed },
-            );
-        }
         RobotCommand::SetGripper {
             opening,
             max_joint_speed,
@@ -425,11 +411,6 @@ pub(super) fn prepare_compiled_action(
     action: &CompiledArmCommand,
 ) -> Result<PreparedArmAction, ActionPreparationError> {
     match action {
-        CompiledArmCommand::JointStream { .. } => Err(rejection(
-            RejectionReason::InvalidTarget,
-            "A joint stream must be admitted as its own step",
-        )
-        .into()),
         CompiledArmCommand::Rehome => {
             let movement = prepare_movement(link, ServerMovement::Rehome)?;
             Ok(PreparedArmAction::movement(arm.to_owned(), movement))
@@ -518,113 +499,6 @@ pub(super) fn prepare_compiled_action(
             Ok(PreparedArmAction::gripper(arm.to_owned(), gripper))
         }
     }
-}
-
-pub(super) enum StreamAdmission {
-    Start {
-        max_joint_speed: Option<hebbian_contracts::JointSpeed>,
-    },
-    Update(ControllerStreamCommand),
-}
-
-pub(super) fn joint_stream(
-    link: &LinkHandle,
-    arm: &str,
-    positions: Vec<f64>,
-    gripper_opening: Option<hebbian_contracts::GripperOpening>,
-    admission: StreamAdmission,
-) -> Result<Command, Rejection> {
-    if link.has_policy() {
-        return Err(rejection(RejectionReason::InvalidTarget, POLICY_POSES_ONLY));
-    }
-    let gripper_angle = gripper_opening
-        .map(|opening| jaw_angle(link, arm, opening))
-        .transpose()?;
-    let (joint_speed, stream_command_id) = match admission {
-        StreamAdmission::Start { max_joint_speed } => (max_joint_speed, None),
-        StreamAdmission::Update(stream) => (None, Some(stream.into_controller_id())),
-    };
-    Ok(Command::StreamJoints {
-        gripper_angle,
-        positions,
-        joint_speed,
-        stream_command_id,
-    })
-}
-
-pub(crate) fn plan_group_move<'a>(
-    links: &'a BTreeMap<String, LinkHandle>,
-    command: &MoveArmsCommand,
-    expected_revisions: &BTreeMap<String, u64>,
-) -> Result<
-    (
-        &'a LinkHandle,
-        Vec<PreparedArmAction>,
-        Vec<crate::lease::ArmGate>,
-    ),
-    Rejection,
-> {
-    let destinations = command
-        .goals
-        .iter()
-        .map(|(arm, waypoint)| {
-            let link = links.get(arm).ok_or_else(|| {
-                rejection(
-                    RejectionReason::InvalidTarget,
-                    format!("No arm named {arm}"),
-                )
-            })?;
-            Ok((arm, waypoint, link))
-        })
-        .collect::<Result<Vec<_>, Rejection>>()?;
-    let first = destinations
-        .first()
-        .map(|(_, _, link)| *link)
-        .ok_or_else(|| rejection(RejectionReason::InvalidTarget, "move_arms names no arm"))?;
-    first.require_controller_group(
-        destinations
-            .iter()
-            .map(|(_, _, link)| link.controller_group()),
-    )?;
-    let mut moves = Vec::new();
-    let mut gates = Vec::new();
-    for (arm, waypoint, link) in destinations {
-        if link.has_policy() {
-            return Err(rejection(
-                RejectionReason::InvalidTarget,
-                "Use per-arm pose commands for arms with learned control",
-            ));
-        }
-        let prefixed = |Rejection { reason, detail }| rejection(reason, format!("{arm}: {detail}"));
-        let sample = fresh_sample(link).map_err(prefixed)?;
-        let planner = planner_or_refuse(link.planner()).map_err(prefixed)?;
-        let holding = HoldingFeedback::try_from(&sample).map_err(prefixed)?;
-        let motion = plan_trajectory(
-            planner,
-            holding,
-            std::slice::from_ref(waypoint),
-            command.max_joint_speed,
-        )
-        .map_err(prefixed)?;
-        let joint_speed = planned_speed(&motion).map_err(prefixed)?;
-        let PlannedMotion {
-            plan,
-            path_limited,
-            pose_limited,
-        } = motion;
-        gates.push(link.gate(expected_revisions.get(arm).copied()));
-        moves.push(PreparedArmAction::movement(
-            arm.clone(),
-            PreparedMovement::Trajectory {
-                label: "move_arms".into(),
-                plan,
-                joint_speed,
-                path_limited,
-                pose_limited,
-            },
-        ));
-    }
-    Ok((first, moves, gates))
 }
 
 pub fn answer_preview(

@@ -36,7 +36,7 @@ import { SettingsPage } from "../features/settings/settings-page.js";
 import type { useViewerPreferences } from "../features/settings/use-viewer-preferences.js";
 import { LiveTelemetry } from "../features/telemetry/joint-charts.js";
 import { viewerFeedback } from "../live-feedback.js";
-import { armControl, manualLease } from "../manual-lease.js";
+import { armControl } from "../manual-jobs.js";
 import { isRunActive, type Run, type RunRequest } from "../run-logic.js";
 import { formatMotionDetail } from "../shared/measurements.js";
 import {
@@ -186,7 +186,6 @@ export function WorkspaceApp({
   } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [runError, setRunError] = useState("");
-  const globalStopHandler = useRef<(() => void) | null>(null);
   const stopRehomeRef = useRef<(() => void) | null>(null);
   const [startingRun, setStartingRun] = useState(false);
   const [clearedActivityRunId, setClearedActivityRunId] = useState<
@@ -204,15 +203,10 @@ export function WorkspaceApp({
     startingRun || runActive,
     changingArmPower,
   );
-  const canSwitchMode = controlModeLocked === null;
-  useEffect(() => {
-    if (canSwitchMode) void manualLease.returnLease();
-  }, [canSwitchMode]);
   const armNames = serverState?.arms.map((arm) => arm.arm) ?? [];
   const armName = armNames.includes(selectedArm)
     ? selectedArm
     : (armNames[0] ?? "");
-  const stopFollowing = useCallback(() => globalStopHandler.current?.(), []);
   const cameraNames = useMemo(
     () => cameras.feeds.map((feed) => feed.name),
     [cameras.feeds],
@@ -232,16 +226,6 @@ export function WorkspaceApp({
     },
     [projection],
   );
-  useEffect(
-    () =>
-      manualLease.onChange(() => {
-        if (!manualLease.holdsLease()) {
-          setTarget(null);
-          setProjection(null);
-        }
-      }),
-    [setProjection],
-  );
   useEffect(() => {
     const unsubscribeRun = serverConnection.onRun(setLiveRun);
     serverConnection.start();
@@ -249,7 +233,6 @@ export function WorkspaceApp({
     const onHashChange = () => {
       navigatedWithinViewer.current = true;
       const nextRoute = location.hash;
-      if (nextRoute.split("/")[0] === "#settings") stopFollowing();
       setRoute(nextRoute);
     };
     window.addEventListener("hashchange", onHashChange);
@@ -258,7 +241,7 @@ export function WorkspaceApp({
       clearInterval(interval);
       window.removeEventListener("hashchange", onHashChange);
     };
-  }, [stopFollowing]);
+  }, []);
   useEffect(() => {
     if (!route.startsWith("#workspace")) return;
     if (!navigatedWithinViewer.current && route === "#workspace") return;
@@ -292,10 +275,6 @@ export function WorkspaceApp({
     )
       return;
 
-    if (value === "agent") {
-      stopFollowing();
-      void manualLease.returnLease();
-    }
     rememberControlMode(value);
   }
 
@@ -313,8 +292,6 @@ export function WorkspaceApp({
     setStartingRun(true);
     setRunError("");
     try {
-      stopFollowing();
-      await manualLease.returnLease();
       if (beforeAgentStart) await beforeAgentStart();
       const controller = serverState?.arms.find(
         ({ arm }) => arm === request.arm,
@@ -345,10 +322,6 @@ export function WorkspaceApp({
     setStoppingRun(true);
     setRunError("");
     try {
-      globalStopHandler.current?.();
-      void manualLease.returnLease();
-      // WHY: The agent server only signals its loop to exit; its lease ends with
-      // the loop's connection, which stops the arms.
       if (isRunActive(run)) setRun(await agentApi.stopRun(agentUrl, run.id));
     } catch (error: unknown) {
       setRunError(`Could not stop the run: ${errorMessage(error)}`);
@@ -360,7 +333,6 @@ export function WorkspaceApp({
     <ViewerShell
       current={page}
       onStop={() => {
-        stopFollowing();
         stopRehomeRef.current?.();
       }}
       navigationLinks={navigationLinks}
@@ -372,23 +344,11 @@ export function WorkspaceApp({
           serverState={connected ? serverState : null}
           armName={armName}
           onSelectArm={(name) => {
-            stopFollowing();
             setTarget(null);
             setProjection(null);
             setSelectedArm(name);
           }}
-          runActive={
-            startingRun ||
-            (runActive &&
-              !(
-                run?.phase.state === "stopping" &&
-                connected &&
-                serverState?.lease === null
-              ))
-          }
-          manualSelected={controlMode === "manual"}
-          onControlTaken={() => rememberControlMode("manual")}
-          onStopFollowing={stopFollowing}
+          runActive={startingRun || runActive}
           onPowerTransition={setChangingArmPower}
           stopRehomeRef={stopRehomeRef}
         />
@@ -646,7 +606,6 @@ export function WorkspaceApp({
                       : null
                   }
                   dragging={dragging}
-                  globalStopHandler={globalStopHandler}
                 />
               ) : (
                 <p className="manual-unavailable">

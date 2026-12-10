@@ -17,7 +17,7 @@ use hebbian_contracts::RecordingStatus;
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::control_loop::run;
-use hebbian_rua_core::lease::{LEASE, Lease};
+use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::{
     Feedback, NoPhysicsStandIn, Plant, PlantWritePermit, RecoveryObservation,
 };
@@ -182,28 +182,7 @@ fn no_interlocks(arm: &Value) -> bool {
     arm["interlocks"].as_array().is_some_and(Vec::is_empty)
 }
 
-fn acquire_lease(address: SocketAddr, holder: &str, cameras: &[&str]) -> Value {
-    let instance = get_json(address, "/instance");
-    let (status, grant) = post_json(
-        address,
-        "/leases",
-        &json!({
-            "request_id": uuid::Uuid::new_v4().to_string(),
-            "server_instance_id": instance["id"],
-            "request": {"holder": holder, "label": "test", "required_cameras": cameras},
-            "take": false
-        }),
-    );
-    assert_eq!(status, 200, "{grant}");
-    grant
-}
-
-fn submit_command(
-    address: SocketAddr,
-    token: Option<&str>,
-    command: &Value,
-    expected_revision: Option<u64>,
-) -> Value {
+fn submit_command(address: SocketAddr, command: &Value, expected_revision: Option<u64>) -> Value {
     let instance = get_json(address, "/instance");
     let operation_id = uuid::Uuid::new_v4().to_string();
     let (status, mut answer) = post_json(
@@ -212,8 +191,8 @@ fn submit_command(
         &json!({
             "operation_id": operation_id,
             "server_instance_id": instance["id"],
-            "arm": "follower", "command": command,
-            "lease_token": token, "expected_revision": expected_revision
+            "arm": "arm", "command": command,
+            "expected_revision": expected_revision
         }),
     );
     assert_eq!(status, 200, "{answer}");
@@ -236,12 +215,18 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     }
 
     let mut config = ControllerConfig::parse(CONFIG).unwrap().into_input();
+    config.urdf = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../server-core/tests/support/two_joint.urdf"
+    )
+    .into();
+    config.tool_link = Some("lower".into());
     config.trace_directory = std::env::temp_dir()
         .join("hebbian-rua-server-test-traces")
         .to_string_lossy()
         .into_owned();
     let config = ControllerConfig::try_from(config).unwrap();
-    let (link, link_endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+    let (link, link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
     let mut link_endpoint = Some(link_endpoint);
     let scratch = scratch_directory("server");
     let media_status = hebbian_rua_server::media_status::MediaStatus::default();
@@ -275,8 +260,8 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     )
     .unwrap();
     let mounted = mounted.unwrap();
-    let arms = BTreeMap::from([("follower".to_owned(), link.handle())]);
-    mounted.attach_arms(&server.runtime_handle(), &arms);
+    let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
+    mounted.attach_arms(&arms);
     server.attach_arms(arms);
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let loop_shutdown_requested = Arc::clone(&shutdown_requested);
@@ -378,7 +363,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(kept["memory"]["task"], "stack");
-    let enabled = submit_command(address, None, &json!({"kind": "enable"}), None);
+    let enabled = submit_command(address, &json!({"kind": "enable"}), None);
     assert_eq!(enabled["status"], "accepted", "{enabled}");
     loop {
         let state = get_json(address, "/state");
@@ -394,50 +379,10 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let arm = wait_for_arm(address, no_interlocks);
     assert_eq!(arm["revision"], 0);
 
-    // WHY: An agent requiring a camera the media server does not list: the server
-    // raises its interlock, which bumps the revision and refuses the agent's motion.
-    let granted = acquire_lease(address, "agent", &["front"]);
-    let agent_token = granted["lease_token"].as_str().unwrap();
-    let arm = wait_for_arm(address, |arm| {
-        has_interlock(arm, "required_camera_unavailable")
-    });
-    assert_eq!(arm["revision"], 1, "{arm}");
-    let refused = submit_command(address, Some(agent_token), &json!({"kind":"enable"}), None);
-    assert_eq!(refused["reason"], "interlocked", "{refused}");
-    let stale_answer = submit_command(
-        address,
-        Some(agent_token),
-        &json!({"kind":"disable"}),
-        Some(0),
-    );
-    assert_eq!(stale_answer["reason"], "stale_revision", "{stale_answer}");
-    assert_eq!(
-        post_json(
-            address,
-            "/leases/camera",
-            &json!({
-                "lease_token": agent_token, "camera": "front", "available": true
-            })
-        )
-        .0,
-        204
-    );
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "a request waited on the network"
     );
-    assert_eq!(get_json(address, "/recordings")["active"], recording);
-
-    assert_eq!(
-        post_json(
-            address,
-            "/leases/release",
-            &json!({"lease_token": agent_token})
-        )
-        .0,
-        204
-    );
-    wait_for_arm(address, no_interlocks);
     assert_eq!(get_json(address, "/recordings")["active"], recording);
     let (status, stopped) = post_json(address, "/recording/stop", &json!({}));
     assert_eq!(status, 200, "{stopped}");
@@ -457,21 +402,23 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         }
     }
 
-    let granted = acquire_lease(address, "manual", &[]);
-    let manual_token = granted["lease_token"].as_str().unwrap();
     let (status, recording) = post_json(address, "/recording/start", &json!({}));
     assert_eq!(status, 200, "{recording}");
-    let accepted = submit_command(
+    let request_id = uuid::Uuid::new_v4();
+    let instance = get_json(address, "/instance");
+    let (status, accepted) = post_json(
         address,
-        Some(manual_token),
+        "/jobs",
         &json!({
-            "kind":"stream_joints", "joints":[1.5,-1.5], "gripper_opening":null,
-            "max_joint_speed":0.2
+            "request_id": request_id, "server_instance_id": instance["id"],
+            "purpose": "Interrupt a recording job with controller loss",
+            "job": {"steps": [{"arms": {"arm": {
+                "goal": {"kind":"joints", "joints":[1.5,-1.5]},
+                "max_joint_speed":0.2
+            }}}]}
         }),
-        None,
     );
-    assert_eq!(accepted["status"], "accepted", "{accepted}");
-    let interrupted_command = accepted["operation_id"].as_str().unwrap().to_owned();
+    assert_eq!(status, 200, "{accepted}");
     wait_for_arm(address, |arm| arm["mode"] == "moving");
     let revision_before_disconnect = get_json(address, "/state")["arms"][0]["revision"]
         .as_u64()
@@ -482,18 +429,9 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         arm["revision"].as_u64(),
         Some(revision_before_disconnect + 1)
     );
-    loop {
-        let record = get_json(address, &format!("/operations/{interrupted_command}"));
-        if record["records"][0]["record"]["phase"]["kind"] == "outcome_unknown" {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "interrupted command did not finish"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let refused = submit_command(address, Some(manual_token), &json!({"kind":"enable"}), None);
+    let run = get_json(address, &format!("/job-runs/{request_id}/completion"));
+    assert_eq!(run["phase"]["state"], "stopped", "{run}");
+    let refused = submit_command(address, &json!({"kind":"enable"}), None);
     assert_eq!(refused["status"], "refused", "{refused}");
     assert_eq!(get_json(address, "/recordings")["active"], recording);
     bus_down.store(false, Ordering::Relaxed);
@@ -517,12 +455,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
             })
     });
     assert_eq!(recovery_enables.load(Ordering::Relaxed), 0);
-    let approved = submit_command(
-        address,
-        Some(manual_token),
-        &json!({"kind":"approve_recovery"}),
-        None,
-    );
+    let approved = submit_command(address, &json!({"kind":"approve_recovery"}), None);
     assert_eq!(approved["status"], "accepted", "{approved}");
     wait_for_arm(address, no_interlocks);
     assert_eq!(recovery_enables.load(Ordering::Relaxed), 1);

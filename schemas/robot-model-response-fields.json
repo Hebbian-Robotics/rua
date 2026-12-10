@@ -34,8 +34,7 @@
     "path_limited"
   ],
   "server_context": [
-    "description",
-    "lease"
+    "description"
   ],
   "state": [
     "robot",

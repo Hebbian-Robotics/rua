@@ -4,6 +4,7 @@ import subprocess
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import httpx2
 import pytest
@@ -82,7 +83,7 @@ def ready_session(lines: Iterator[str]) -> str:
 
 
 @pytest.mark.typescript
-def test_manual_sessions_release_control_on_disconnect(
+def test_a_viewer_move_completes_after_its_tab_disconnects(
     server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for variable in (
@@ -93,7 +94,7 @@ def test_manual_sessions_release_control_on_disconnect(
     ):
         monkeypatch.setenv(variable, "")
     with (
-        running_server(server_binary, enabled=False) as server,
+        running_server(server_binary) as server,
         viewer_backend(server.server, tmp_path) as viewer,
         httpx2.Client(base_url=viewer, timeout=10) as client,
         client.stream("GET", "/api/manual/events") as observer,
@@ -109,26 +110,42 @@ def test_manual_sessions_release_control_on_disconnect(
         with client.stream("GET", "/api/manual/events") as operator:
             operator_lines = operator.iter_lines()
             operator_id = ready_session(operator_lines)
-            grant = request(operator_id, kind="acquire", label="operator")
-            assert grant.status_code == 200, grant.text
-            lease_id = grant.json()["leaseId"]
-            assert (
-                request(observer_id, kind="return", leaseId=lease_id).status_code == 409
+            arm = server.get("/state").json()["arms"][0]
+            first_joint, *remaining_joints = arm["measured_joints"]
+            run_id = str(uuid4())
+            accepted = request(
+                operator_id,
+                kind="send",
+                operationId=run_id,
+                arm=arm["arm"],
+                expectedRevision=arm["revision"],
+                command={
+                    "kind": "move_to_joints",
+                    "joints": [first_joint + 0.2, *remaining_joints],
+                    "max_joint_speed": 0.1,
+                },
             )
+            assert accepted.json()["status"] == "accepted", accepted.text
             assert (
-                request(observer_id, kind="acquire", label="observer").status_code
-                == 409
+                server.get(f"/job-runs/{run_id}").json()["phase"]["state"] == "running"
             )
-            assert server.get("/state").json()["lease"]["label"] == "operator"
 
         wait_until(
-            lambda: server.get("/state").json()["lease"] is None,
+            lambda: request(operator_id, kind="heartbeat").status_code == 409,
             timeout=5,
             interval=0.05,
-            message="Closing the tab did not release its lease",
+            message="The viewer backend retained a disconnected tab",
         )
-        request(observer_id, kind="acquire", label="observer").raise_for_status()
-        assert request(operator_id, kind="heartbeat").status_code == 409
+        request(observer_id, kind="heartbeat").raise_for_status()
+        wait_until(
+            lambda: (
+                server.get(f"/job-runs/{run_id}").json()["phase"]["state"]
+                == "completed"
+            ),
+            timeout=10,
+            interval=0.05,
+            message="The admitted job did not finish after the submitting tab disconnected",
+        )
 
 
 @pytest.mark.typescript

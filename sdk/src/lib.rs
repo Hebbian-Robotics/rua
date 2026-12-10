@@ -1,9 +1,7 @@
 //! An async client for a Hebbian robot-use server.
 //!
-//! [`RuaClient::connect`] opens a resumable HTTP event stream and submits commands
-//! over HTTP with operation identifiers. Acquire
-//! the lease with [`RuaClient::acquire_lease`]; the [`LeaseGuard`] it returns carries every
-//! command that moves an arm, while power, stop and reads stay on [`RuaClient`].
+//! [`RuaClient::connect`] opens a resumable HTTP event stream. The server executes
+//! motion jobs and accepts immediate controls over HTTP with operation identifiers.
 //! Wire types come from `hebbian-rua-contracts`, re-exported as [`contracts`].
 
 #![warn(clippy::missing_errors_doc, clippy::missing_panics_doc)]
@@ -38,7 +36,7 @@ pub use robot_tools::{
 };
 pub use server::{
     CameraJpeg, CommandOptions, ConnectOptions, DEFAULT_MEDIA_SERVER, DEFAULT_SERVER, JobRunHandle,
-    JobSubmissionOptions, LeaseGuard, LeaseRequest, RuaClient,
+    JobSubmissionOptions, RuaClient,
 };
 
 pub use units::{AngleUnit, LengthUnit};

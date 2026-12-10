@@ -24,7 +24,6 @@ pub(crate) fn requested_joints(action: &CompiledArmCommand) -> Option<&[f64]> {
             ..
         }
         | CompiledArmCommand::Gripper { .. }
-        | CompiledArmCommand::JointStream { .. }
         | CompiledArmCommand::Rehome => None,
     }
 }
@@ -89,7 +88,7 @@ fn compile_program(
         .iter()
         .enumerate()
         .map(|(step_index, step)| {
-            check_step_shape(step_index, step, request.steps.len())?;
+            check_step_shape(step_index, step)?;
             step.arms
                 .iter()
                 .map(|(arm, action)| {
@@ -164,28 +163,12 @@ fn compile_program(
     })
 }
 
-fn check_step_shape(
-    step_index: usize,
-    step: &JobStep,
-    step_count: usize,
-) -> Result<(), CompilationDiagnostic> {
+fn check_step_shape(step_index: usize, step: &JobStep) -> Result<(), CompilationDiagnostic> {
     if step.arms.is_empty() {
         return Err(CompilationDiagnostic {
             step: Some(step_index),
             arm: None,
             detail: "An job step must contain at least one arm".into(),
-        });
-    }
-    if (step.arms.len() != 1 || step_count != 1)
-        && let Some((arm, _)) = step
-            .arms
-            .iter()
-            .find(|(_, command)| matches!(command, ArmCommand::JointStream { .. }))
-    {
-        return Err(CompilationDiagnostic {
-            step: Some(step_index),
-            arm: Some(arm.clone()),
-            detail: "Joint streaming requires a one-step, single-arm job".into(),
         });
     }
     if step.arms.len() > 1
@@ -285,21 +268,6 @@ fn check_support(
         CompiledArmCommand::Rehome if !target.supports_joints => {
             return Err("Returning home requires a planned joint move");
         }
-        CompiledArmCommand::JointStream {
-            joints,
-            gripper_opening,
-            ..
-        } => {
-            if !target.supports_joints {
-                return Err("This arm does not support joint streaming");
-            }
-            if joints.len() != target.joint_count || joints.iter().any(|joint| !joint.is_finite()) {
-                return Err("Joint targets must be finite and match the configured joint count");
-            }
-            if gripper_opening.is_some() && !target.has_gripper {
-                return Err("This arm has no gripper");
-            }
-        }
         CompiledArmCommand::Gripper { .. } | CompiledArmCommand::Rehome => {}
     }
     Ok(())
@@ -318,16 +286,6 @@ fn compile_arm_action(action: ArmCommand) -> Result<CompiledArmCommand, &'static
     };
     match action {
         ArmCommand::Rehome { .. } => Ok(CompiledArmCommand::Rehome),
-        ArmCommand::JointStream {
-            joints,
-            gripper_opening,
-            max_joint_speed,
-            ..
-        } => Ok(CompiledArmCommand::JointStream {
-            joints,
-            gripper_opening,
-            max_joint_speed,
-        }),
         ArmCommand::Move {
             waypoints,
             goal,

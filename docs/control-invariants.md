@@ -2,7 +2,7 @@
 
 The controller checks a plan's structure, admits it against the current arm
 state, and checks live feedback during execution. See the
-[control model](control-model.md) for commands and lease behavior.
+[control model](control-model.md) for job ownership and command behavior.
 
 ## Plan guarantees
 

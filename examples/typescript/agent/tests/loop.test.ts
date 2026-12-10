@@ -18,7 +18,6 @@ const config: LoopConfig = {
   provider: "anthropic",
   model: "claude-fable-5-2",
   reasoningEffort: "high",
-  onInterruption: "wait_for_approval",
   record: false,
 };
 
@@ -39,7 +38,7 @@ async function runLoop(
   overrides: Partial<LoopConfig> = {},
   signal?: AbortSignal,
 ) {
-  const connection = createRuaClient("http://server", "agent");
+  const connection = createRuaClient("http://server");
   connection.start();
   const conversation = new ScriptedConversation(steps);
   const output: { line: string; requestsSent: number }[] = [];
@@ -130,7 +129,7 @@ test("Claude request telemetry is parented to the model turn without model conte
     },
   );
 
-  const connection = createRuaClient("http://server", "agent");
+  const connection = createRuaClient("http://server");
   connection.start();
   try {
     const outcome = await server.run(
@@ -205,7 +204,6 @@ test("a plan, a motion and a finish run end to end and are reported to the serve
     turn(["finish", { outcome: "succeeded", reason: "Touched the block" }]),
   ]);
   expect(result).toBe("Touched the block");
-  expect(server.returned).toBe(true);
 
   const types = server.events.map((event) => event["type"]);
   expect(types[0]).toBe("run_started");
@@ -473,12 +471,11 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
   };
   const inherited = `00-${active.traceId}-${active.spanId}-01`;
   const explicit = "00-00112233445566778899aabbccddeeff-0011223344556677-01";
-  const connection = createRuaClient("http://server", "agent");
+  const connection = createRuaClient("http://server");
   connection.start();
   try {
     await server.run(
       context.with(trace.setSpanContext(context.active(), active), async () => {
-        const lease = await connection.acquireLease("trace inheritance");
         try {
           const job = {
             steps: [
@@ -490,23 +487,23 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
             ],
             expected_revisions: {},
           };
-          const run = await lease.startJobExecution(
+          const run = await connection.startJobExecution(
             job,
             "Check trace inheritance",
           );
-          await lease.continueJobExecution(
+          await connection.continueJobExecution(
             run.id,
             job,
             "Check continuation tracing",
           );
-          await lease.startCompiledJobExecution(
+          await connection.startCompiledJobExecution(
             "compilation",
             "Check compiled tracing",
           );
           const explicitContext = {
             trace: { traceparent: explicit, tracestate: null },
           };
-          await lease.startJobExecution(
+          await connection.startJobExecution(
             job,
             "Check explicit tracing",
             undefined,
@@ -514,21 +511,21 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
               traceContext: explicitContext,
             },
           );
-          await lease.continueJobExecution(
+          await connection.continueJobExecution(
             run.id,
             job,
             "Check explicit continuation tracing",
             undefined,
             explicitContext,
           );
-          await lease.startCompiledJobExecution(
+          await connection.startCompiledJobExecution(
             "compilation",
             "Check explicit compiled tracing",
             {},
             undefined,
             explicitContext,
           );
-          await lease.startJobExecution(
+          await connection.startJobExecution(
             job,
             "Check explicit tracing",
             undefined,
@@ -541,7 +538,6 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
             },
           );
         } finally {
-          await lease.return();
         }
       }),
     );
@@ -593,14 +589,13 @@ test("a refusal ends the run with the provider named", async () => {
   expect(span?.status.message).toBe("The model declined the task");
 });
 
-test("a provider error stops the arm and ends the run", async () => {
+test("a provider error ends the agent task", async () => {
   const { result } = await runLoop([
     new OpenAIResponseError("OpenAI response failed"),
   ]);
   expect(result).toBe(
     "Model provider error; loop stopped: OpenAI response failed",
   );
-  expect(server.leaseStops).toContain("follower");
   expect(
     server.finishedSpans().find((span) => span.name === "chat anthropic")
       ?.status,
@@ -634,46 +629,14 @@ test("an arm that faulted ends the run during recovery", async () => {
   expect(result).toBe("Arm follower is faulted");
 });
 
-test("losing the lease ends the run without stopping the recording", async () => {
-  const { result } = await runLoop(
-    [
-      () => {
-        server.loseLease();
-        return turn(["stop", {}]);
-      },
-    ],
-    { record: true },
-  );
-  expect(result).toBe("The lease was lost, so the agent run ended.");
-  expect(server.requests).toContain("POST /recording/ensure");
-  expect(server.requests).not.toContain("POST /recording/stop-for-lease");
-  expect(server.commands).toHaveLength(0);
-});
-
-test("losing the lease while the arm has no feedback tells the operator to wait for reconnect", async () => {
-  const { result } = await runLoop([
-    () => {
-      server.armMode = "faulted";
-      server.armSampledAt = null;
-      server.loseLease();
-      return turn(["stop", {}]);
-    },
-  ]);
-
-  expect(result).toBe(
-    "The lease was lost. Arm follower had no feedback when the run ended.",
-  );
-  expect(server.commands).toHaveLength(0);
-});
-
 test("a normal finish stops the recording the run started", async () => {
   await runLoop([turn(["finish", { outcome: "succeeded", reason: "ok" }])], {
     record: true,
   });
-  expect(server.requests).toContain("POST /recording/stop-for-lease");
+  expect(server.requests).toContain("POST /recording/stop");
 });
 
-test("cancelling stops the arm and leaves the recording running", async () => {
+test("cancelling before motion leaves the recording running", async () => {
   const cancellation = new AbortController();
   const { result } = await runLoop(
     [
@@ -685,15 +648,13 @@ test("cancelling stops the arm and leaves the recording running", async () => {
     { record: true },
     cancellation.signal,
   );
-  expect(result).toBe("Run cancelled; the arm was stopped");
+  expect(result).toBe("Run cancelled.");
   expect(server.commands).toHaveLength(0);
-  expect(server.leaseStops).toContain("follower");
-  expect(server.requests).not.toContain("POST /recording/stop-for-lease");
-  expect(server.returned).toBe(true);
+  expect(server.requests).not.toContain("POST /recording/stop");
 });
 
-test("cancellation returns the lease while a model request is still pending", async () => {
-  const connection = createRuaClient("http://server", "agent");
+test("cancellation prevents a pending model response from running tools", async () => {
+  const connection = createRuaClient("http://server");
   connection.start();
   const abort = new AbortController();
   let completeModelTurn: () => void = () => {};
@@ -709,16 +670,6 @@ test("cancellation returns the lease while a model request is still pending", as
     { signal: abort.signal, openConversation: () => conversation },
   );
   try {
-    await server.run(
-      new Promise<void>((resolve) => {
-        const checkLease = () => {
-          if (server.returned) resolve();
-          else setImmediate(checkLease);
-        };
-        checkLease();
-      }),
-    );
-    expect(server.leaseStops).toContain("follower");
     const result = await server.run(running);
     expect(result.cancelled).toBe(true);
     // INVARIANT: A late provider response must not execute any of its proposed tools.

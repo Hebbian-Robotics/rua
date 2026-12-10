@@ -461,7 +461,7 @@ fn test_link(
 ) {
     crate::control_link::Link::new(
         config,
-        std::sync::Arc::new(crate::lease::Lease::new(std::time::Duration::from_secs(1))),
+        std::sync::Arc::new(crate::motion_authority::MotionAuthority::new()),
     )
     .unwrap()
 }

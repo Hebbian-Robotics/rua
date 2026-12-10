@@ -9,7 +9,7 @@ import {
   Scope,
   Semaphore,
 } from "effect";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import { HttpClient } from "effect/http";
 import { match, P } from "ts-pattern";
 import type { z } from "zod";
 import {
@@ -24,15 +24,13 @@ import {
   compiledJobSchema,
   continueJobRequestSchema,
   type ExecutionTraceSchemaType,
-  groupCommandSubmissionRequestSchema,
   type HistoryMatchesSchemaType,
   historyQuerySchema,
   type JobCameraHistorySchemaType,
   type JobContinuationSchemaType,
+  type JobOperatorSchemaType,
   type JobTraceContextSchemaType,
   jobSchema,
-  leaseAcquireRequestSchema,
-  leaseRefusalSchema,
   type ObservationAnswerSchemaType,
   type ObservationRequestSchemaType,
   type OperationStatusSchemaType,
@@ -44,15 +42,10 @@ import {
   serverMessageSchema,
   startJobRequestSchema,
 } from "./generated/api-schemas.js";
-import {
-  armMotionCommands,
-  armPowerCommands,
-} from "./generated/arm-commands.js";
+import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
-import { attempt, runSdkEffect, withUnrefTimers } from "./sdk-effect.js";
+import { attempt, runSdkEffect } from "./sdk-effect.js";
 import {
-  LeaseHeldElsewhereError,
-  LeaseLostError,
   RuaConnectionError,
   RuaHttpError,
   RuaTimeoutError,
@@ -64,7 +57,6 @@ import {
   type ServerEvent,
 } from "./server-events.js";
 import {
-  canInstallLease,
   initialServerLifecycle,
   type ServerLifecycleEvent,
   transitionServerLifecycle,
@@ -79,12 +71,7 @@ import type {
   CommandAnswer,
   Job,
   JobRun,
-  LeaseAnswer,
-  LeaseHolder,
-  LeaseStatus,
   LiveRun,
-  MoveArmsCommand,
-  OnInterruption,
   PreviewAnswer,
   PreviewPose,
   RobotCommand,
@@ -135,12 +122,40 @@ export type RunRecord = Extract<
   { kind: "run_event" | "run_span" | "run_resync" }
 >;
 
-/** What a lease asks for besides its holder and label. */
-export interface LeaseOptions {
-  /** Cameras the holder cannot work without. */
-  readonly requiredCameras?: readonly string[];
-  /** Keep the lease and wait for approval (default), or return it, when an arm needs recovery. */
-  readonly onInterruption?: OnInterruption;
+interface JobRequests {
+  /** Start an ordered job and return its server-bound handle. */
+  startJobExecution(
+    job: Job,
+    purpose: string,
+    captureCameras?: readonly string[],
+    options?: {
+      operationId?: string;
+      signal?: AbortSignal;
+      awaitFirstAdmission?: boolean;
+      demonstrationLabel?: string;
+      operator?: JobOperatorSchemaType;
+      requiredCameras?: readonly string[];
+      traceContext?: JobTraceContext;
+    },
+  ): Promise<JobRunHandle>;
+  /** Replace a retained execution's unattempted steps and return a server-bound handle. */
+  continueJobExecution(
+    priorJobRunId: string,
+    remaining: Job,
+    purpose: string,
+    captureCameras?: readonly string[],
+    traceContext?: JobTraceContext,
+    requiredCameras?: readonly string[],
+  ): Promise<JobRunHandle>;
+  /** Submit a retained compilation with fresh admission checks. */
+  startCompiledJobExecution(
+    compilationId: string,
+    purpose: string,
+    expectedRevisions?: Record<string, number>,
+    continuation?: JobContinuationSchemaType,
+    traceContext?: JobTraceContext,
+    requiredCameras?: readonly string[],
+  ): Promise<JobRunHandle>;
 }
 
 export interface RuaClientOptions {
@@ -157,7 +172,7 @@ export interface RuaClientOptions {
 export interface ArmCommandOptions {
   /** Stable ID for retries, status, and cancellation. Generated if omitted. */
   readonly operationId?: string;
-  /** Aborting cancels this operation and rejects. */
+  /** Aborting ends the client wait. */
   readonly signal?: AbortSignal;
   /** Parents the command's span on the server. */
   readonly traceContext?: TraceContext;
@@ -165,11 +180,7 @@ export interface ArmCommandOptions {
   readonly waitForOutcome?: boolean;
 }
 
-/**
- * The lease on the arms, held by one connection. Everything that moves an arm
- * is here, so a command without the lease cannot be written. The lease token is
- * kept inside; the SDK renews the lease while it is held.
- */
+/** An accepted job and the server instance that admitted it. */
 export interface JobRunHandle {
   readonly id: string;
   readonly serverInstanceId: string;
@@ -181,129 +192,7 @@ export interface JobRunHandle {
   cancel(): Promise<void>;
 }
 
-export interface Lease {
-  readonly status: LeaseStatus;
-  readonly leaseSeconds: number;
-  /** Whether this connection still holds the lease. */
-  isHeld(): boolean;
-  /** The commands that move one arm and its gripper. */
-  arm(
-    arm: string,
-    options?: ArmCommandOptions,
-  ): ReturnType<typeof armMotionCommands<Promise<CommandAnswer>>>;
-  /** Send a command and return its admission answer. Aborting cancels its motion until it completes. */
-  sendCommand(
-    arm: string,
-    command: RobotCommand,
-    expectedRevision?: number,
-    traceContext?: TraceContext,
-    signal?: AbortSignal,
-    operationId?: string,
-  ): Promise<CommandAnswer>;
-  /** Cancel the exact operation, including before its admission reply. */
-  cancelOperation(operationId: string): Promise<void>;
-  /** Release a job stream and begin braking to a hold. */
-  finishStream(
-    operationId: string,
-    signal?: AbortSignal,
-  ): Promise<CommandAnswer>;
-  /** Update a stream with a strictly increasing sequence within that operation. */
-  updateStreamGoal(
-    operationId: string,
-    goal: {
-      sequence: number;
-      joints: number[];
-      gripper_opening?: number;
-      expected_revision?: number;
-    },
-    signal?: AbortSignal,
-  ): Promise<CommandAnswer>;
-  /** As `sendCommand` for several arms together. */
-  sendGroup(
-    command: MoveArmsCommand,
-    expectedRevisions?: Record<string, number>,
-    traceContext?: TraceContext,
-    operationId?: string,
-  ): Promise<CommandAnswer>;
-  /**
-   * Run a command to its outcome, and until the server's state shows where the
-   * arm came to rest. Aborting `signal` cancels the submitted command.
-   */
-  runCommand(
-    arm: string,
-    command: RobotCommand,
-    expectedRevision?: number,
-    signal?: AbortSignal,
-    traceContext?: TraceContext,
-    operationId?: string,
-  ): Promise<CommandAnswer>;
-  /** As `runCommand` for several arms together. */
-  runGroup(
-    command: MoveArmsCommand,
-    expectedRevisions?: Record<string, number>,
-    signal?: AbortSignal,
-    traceContext?: TraceContext,
-    operationId?: string,
-  ): Promise<CommandAnswer>;
-  /** Start an ordered job and return its identifier. */
-  startJob(
-    job: Job,
-    purpose: string,
-    captureCameras?: readonly string[],
-  ): Promise<string>;
-  /** Submit a retained compilation with fresh lease and admission checks. */
-  startCompiledJob(
-    compilationId: string,
-    purpose: string,
-    expectedRevisions?: Record<string, number>,
-    continuation?: JobContinuationSchemaType,
-  ): Promise<string>;
-  /** Start an ordered job and return its server-bound handle. */
-  startJobExecution(
-    job: Job,
-    purpose: string,
-    captureCameras?: readonly string[],
-    options?: {
-      operationId?: string;
-      signal?: AbortSignal;
-      awaitFirstAdmission?: boolean;
-      demonstrationLabel?: string;
-      traceContext?: JobTraceContext;
-    },
-  ): Promise<JobRunHandle>;
-  /** Replace a retained execution's unattempted steps and return a server-bound handle. */
-  continueJobExecution(
-    priorJobRunId: string,
-    remaining: Job,
-    purpose: string,
-    captureCameras?: readonly string[],
-    traceContext?: JobTraceContext,
-  ): Promise<JobRunHandle>;
-  /** Submit a retained compilation with fresh lease and admission checks. */
-  startCompiledJobExecution(
-    compilationId: string,
-    purpose: string,
-    expectedRevisions?: Record<string, number>,
-    continuation?: JobContinuationSchemaType,
-    traceContext?: JobTraceContext,
-  ): Promise<JobRunHandle>;
-  /** Stop an arm only while this lease is current; throws `LeaseLostError` once it is not. */
-  stopArm(arm: string): Promise<void>;
-  waitForObservation(
-    selection: ObservationRequestSchemaType,
-    arm: string,
-    timeoutMilliseconds: number,
-    signal?: AbortSignal,
-  ): Promise<ObservationAnswerSchemaType>;
-  /** Report whether a camera the lease requires gives frames; a fresh frame clears its interlock. */
-  reportCamera(camera: string, available: boolean): Promise<void>;
-  /** Stop the recording only while this lease is current; does nothing once it is not. */
-  stopRecording(): Promise<void>;
-  /** Give the lease up; the arms keep doing what they were told. */
-  return(): Promise<void>;
-}
-
-export interface RuaClient {
+export interface RuaClient extends JobRequests {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
   /** Connect, and keep reconnecting while the page is open. */
@@ -315,7 +204,7 @@ export interface RuaClient {
    */
   waitUntilConnected(): Promise<void>;
   /**
-   * The commands that need no lease for one arm: `enable`, `disable`,
+   * Immediate controls for one arm: `enable`, `disable`,
    * `clear_fault`, `approve_recovery` and `stop`. They run to their outcome
    * unless `waitForOutcome` is false.
    */
@@ -355,18 +244,6 @@ export interface RuaClient {
   ): Promise<JobRun>;
   cancelJobRun(jobRunId: string): Promise<void>;
   onJobRun(listener: (job: JobRun | null) => void): () => void;
-  /**
-   * Acquire the lease when no one holds it, and return the handle that
-   * commands the arms. Throws `LeaseHeldElsewhereError`, naming the holder,
-   * when someone else holds it.
-   */
-  acquireLease(label: string, options?: LeaseOptions): Promise<Lease>;
-  /** Take the lease from whoever holds it, stopping every arm first. */
-  takeLease(label: string, options?: LeaseOptions): Promise<Lease>;
-  /**
-   * Revoke the current holder and wait for the server to confirm the stop.
-   */
-  revokeLease(): Promise<void>;
   /** The latest state, waiting up to 10 s for the first one. */
   state(): Promise<RobotState>;
   /**
@@ -405,8 +282,6 @@ export interface RuaClient {
   onConnectionChange(listener: (connected: boolean) => void): () => void;
   getState(): RobotState | null;
   isConnected(): boolean;
-  /** The lease ended without being returned: taken, revoked, returned for an interruption, lapsed or disconnected. */
-  onLeaseLost(listener: () => void): () => void;
 }
 
 interface WaitDeadline {
@@ -431,7 +306,6 @@ export function newOperationId(): string {
 
 export function createRuaClient(
   serverUrl: string | (() => string),
-  holder: LeaseHolder,
   options: RuaClientOptions = {},
 ): RuaClient {
   const stateListeners = new Set<(state: RobotState) => void>();
@@ -441,7 +315,6 @@ export function createRuaClient(
   let latestJobRun: JobRun | null | undefined;
   const serverAddress = typeof serverUrl === "string" ? serverUrl : serverUrl();
   const connectionListeners = new Set<(connected: boolean) => void>();
-  const leaseLostListeners = new Set<() => void>();
   const changeListeners = new Set<() => void>();
   const api = createServerEffectApi(serverAddress);
   const { provide: provideServerHttpClient, run: runServerEffect } =
@@ -450,13 +323,10 @@ export function createRuaClient(
   let runAfter = options.runAfter;
   let runInstance: string | undefined;
   let eventReader: Scope.Closeable | undefined;
-  let renewal: Scope.Closeable | undefined;
   let eventCursor: string | null = null;
   let lifecycle = initialServerLifecycle;
   const isClosed = () => lifecycle.connection.kind === "closed";
   const isConnected = () => lifecycle.connection.kind === "streaming";
-  const heldLeaseToken = (): string | null =>
-    lifecycle.lease.kind === "held" ? lifecycle.lease.token : null;
   let latestState: RobotState | null = null;
   let stateFrameCount = 0;
   const telemetry = Semaphore.makeUnsafe(1);
@@ -531,24 +401,6 @@ export function createRuaClient(
       );
       if (reader) stopScope(reader, "Could not stop the event reader");
     }
-    if (previous.lease.kind === "held" && next.lease.kind !== "held") {
-      const scope = renewal;
-      renewal = undefined;
-      if (scope) stopScope(scope, "Could not stop lease renewal");
-      if (event.kind === "close") {
-        startBackground(
-          releaseLease(previous.lease.token, true).pipe(
-            provideServerHttpClient,
-          ),
-          "Could not release lease",
-        );
-      }
-      if (event.kind !== "return_lease")
-        for (const listener of leaseLostListeners) listener();
-    }
-    if (event.kind === "install_lease" && next.lease.kind === "held")
-      scheduleLeaseRenewal(next.lease.token, next.lease.seconds);
-
     // WHY: A listener can close or reopen the connection while notifications are in flight.
     if (
       lifecycle.connection === next.connection &&
@@ -611,12 +463,6 @@ export function createRuaClient(
         );
   }
 
-  function loseLease(): void {
-    const token = heldLeaseToken();
-    if (token !== null) dispatch({ kind: "lose_lease", token });
-  }
-
-  /** Deliver a run record once, in order, after a resume or a duplicate. */
   function deliverRunRecord(record: Extract<RunRecord, { seq: number }>): void {
     if (runAfter !== undefined && record.seq <= runAfter) return;
     runAfter = record.seq;
@@ -647,14 +493,12 @@ export function createRuaClient(
         for (const listener of jobRunListeners) listener(latestJobRun);
         notify();
       })
-      .with({ kind: "lease_lost" }, loseLease)
       .with(
         {
           kind: P.union(
             "job_accepted",
             "hello",
             "frame",
-            "lease",
             "command_answer",
             "preview_answer",
             "refused",
@@ -777,7 +621,7 @@ export function createRuaClient(
               ),
             );
             // WHY: The gateway rotates healthy streams to recheck authorization.
-            // A clean, marked end can resume the cursor without abandoning the lease.
+            // A clean, marked end can resume the cursor.
             if (rotated && !replayGap) return;
             if (!replayGap)
               return yield* Effect.fail(
@@ -822,7 +666,6 @@ export function createRuaClient(
                   : "Server event stream could not connect. Retrying.",
                 {
                   reason: networkFailureReason(error),
-                  leaseLost: heldLeaseToken() !== null,
                 },
               );
               reportedOutage = true;
@@ -901,19 +744,11 @@ export function createRuaClient(
     awaitCompletion = false,
     operationId?: string,
   ): Promise<CommandAnswer> {
-    const mayRunWithoutLease = [
-      "enable",
-      "disable",
-      "stop",
-      "clear_fault",
-      "approve_recovery",
-    ].includes(command.kind);
     return runCommandSubmission(
-      (identity, lease_token) =>
+      (identity) =>
         api.submitCommandHttp(
           commandSubmissionRequestSchema.parse({
             ...identity,
-            lease_token,
             arm,
             command,
             ...(expectedRevision === undefined
@@ -922,35 +757,6 @@ export function createRuaClient(
             ...(traceContext ? { trace_context: traceContext } : {}),
           }),
         ),
-      mayRunWithoutLease,
-      signal,
-      awaitCompletion,
-      operationId,
-    );
-  }
-
-  function sendGroup(
-    command: MoveArmsCommand,
-    expectedRevisions?: Record<string, number>,
-    traceContext?: TraceContext,
-    signal?: AbortSignal,
-    awaitCompletion = false,
-    operationId?: string,
-  ): Promise<CommandAnswer> {
-    return runCommandSubmission(
-      (identity, lease_token) =>
-        api.submitGroupCommandHttp(
-          groupCommandSubmissionRequestSchema.parse({
-            ...identity,
-            command,
-            lease_token,
-            ...(expectedRevisions
-              ? { expected_revisions: expectedRevisions }
-              : {}),
-            ...(traceContext ? { trace_context: traceContext } : {}),
-          }),
-        ),
-      false,
       signal,
       awaitCompletion,
       operationId,
@@ -958,11 +764,10 @@ export function createRuaClient(
   }
 
   function runCommandSubmission(
-    submit: (
-      identity: { operation_id: string; server_instance_id: string },
-      token: string | null,
-    ) => Effect.Effect<unknown, unknown, HttpClient.HttpClient>,
-    mayRunWithoutLease: boolean,
+    submit: (identity: {
+      operation_id: string;
+      server_instance_id: string;
+    }) => Effect.Effect<unknown, unknown, HttpClient.HttpClient>,
     signal?: AbortSignal,
     awaitCompletion = false,
     operationId?: string,
@@ -970,20 +775,15 @@ export function createRuaClient(
     const lifetime = requestSignal(signal);
     return runServerEffect(
       Effect.gen(function* () {
-        const token = heldLeaseToken();
-        if (token === null && !mayRunWithoutLease)
-          return yield* Effect.fail(new LeaseLostError());
         const { id: server_instance_id } = yield* api.getServerInstance();
         const operation_id = operationId ?? newOperationId();
         const request = yield* attempt(() =>
-          submit({ operation_id, server_instance_id }, token),
+          submit({ operation_id, server_instance_id }),
         );
         return yield* submitHttpCommand(
           request,
-          { operation_id, server_instance_id, token },
+          { operation_id, server_instance_id },
           awaitCompletion,
-          lifetime,
-          signal,
         );
       }),
       lifetime,
@@ -1025,76 +825,23 @@ export function createRuaClient(
     identity: {
       operation_id: string;
       server_instance_id: string;
-      token: string | null;
     },
     awaitCompletion: boolean,
-    lifetime: AbortSignal,
-    signal?: AbortSignal,
   ) {
-    const { operation_id, server_instance_id, token } = identity;
-    const cancel = () => {
-      if (token === null) return;
-      startBackground(
-        api
-          .cancelOperationHttp(operation_id, {
-            server_instance_id,
-            lease_token: token,
-          })
-          .pipe(provideServerHttpClient),
-        "Could not cancel command",
-      );
-    };
+    const { operation_id, server_instance_id } = identity;
     const completion = waitForCompletion(
       api.waitOperationHttp(operation_id, { id: server_instance_id }),
     );
 
-    const whilePending = <Value, Requirements>(
-      operation: Effect.Effect<Value, unknown, Requirements>,
-    ) =>
-      operation.pipe(
-        Effect.onExit((exit) =>
-          Effect.sync(() => {
-            if (
-              Exit.isFailure(exit) &&
-              (signal?.aborted ||
-                (!lifetime.aborted &&
-                  !(Cause.squash(exit.cause) instanceof RuaHttpError)))
-            )
-              cancel();
-          }),
-        ),
-      );
-
     return Effect.gen(function* () {
-      const answer = yield* whilePending(
-        retryOperationEffect(request).pipe(
-          Effect.flatMap((response) =>
-            attempt(() => parseCommandAnswer(operation_id, response)),
-          ),
+      const answer = yield* retryOperationEffect(request).pipe(
+        Effect.flatMap((response) =>
+          attempt(() => parseCommandAnswer(operation_id, response)),
         ),
       );
       if (answer.status === "refused") return answer;
-      if (!awaitCompletion) {
-        if (
-          signal &&
-          answer.records.some(({ record }) => record.phase.kind === "pending")
-        ) {
-          // INVARIANT: A failed completion lookup leaves an accepted command cancellable.
-          startBackground(
-            whilePending(
-              completion.pipe(
-                Effect.retry(Schedule.spaced(RECONNECT_CAP_MILLISECONDS)),
-                withUnrefTimers,
-                provideServerHttpClient,
-              ),
-            ),
-            "Command completion tracking stopped",
-            lifetime,
-          );
-        }
-        return answer;
-      }
-      const result = yield* whilePending(completion);
+      if (!awaitCompletion) return answer;
+      const result = yield* completion;
       if (isConnected()) {
         const prefix = `${server_instance_id}:`;
         const requiredSequence = BigInt(result.state_sequence);
@@ -1186,181 +933,6 @@ export function createRuaClient(
     );
   }
 
-  function releaseLease(token: string, keepalive = false) {
-    const release = ignoreHttpStatus(
-      api.releaseLeaseHttp({ lease_token: token }),
-      409,
-    );
-    return keepalive
-      ? release.pipe(
-          Effect.provideService(FetchHttpClient.RequestInit, {
-            keepalive: true,
-          }),
-        )
-      : release;
-  }
-
-  function returnLease() {
-    return Effect.suspend(() => {
-      const token = heldLeaseToken();
-      if (token === null) return Effect.void;
-      dispatch({ kind: "return_lease", token });
-      return releaseLease(token);
-    });
-  }
-
-  function requestLease(
-    kind: "acquire_lease" | "take_lease",
-    label: string,
-    options: LeaseOptions,
-  ) {
-    return Effect.suspend(() => {
-      const reservation = Symbol();
-      if (!dispatch({ kind: "reserve_lease", reservation }))
-        return Effect.fail(
-          new RuaConnectionError(
-            "This client already holds or is acquiring a lease",
-          ),
-        );
-      const lostDuringAcquisition = () =>
-        new RuaConnectionError(
-          "The server connection was lost while acquiring the lease",
-        );
-      // WHY: Let a submitted acquisition read its grant even after close so it can release the token.
-      return Effect.gen(function* () {
-        yield* connected;
-        const acquisitionGeneration = lifecycle.generation;
-        const instance = yield* api.getServerInstance();
-        const body = yield* attempt(() =>
-          leaseAcquireRequestSchema.parse({
-            request_id: newOperationId(),
-            server_instance_id: instance.id,
-            take: kind === "take_lease",
-            request: {
-              holder,
-              label,
-              required_cameras: options.requiredCameras ?? [],
-              on_interruption: options.onInterruption ?? "wait_for_approval",
-            },
-          }),
-        );
-        if (!canInstallLease(lifecycle, reservation, acquisitionGeneration))
-          return yield* Effect.fail(lostDuringAcquisition());
-        const answer: LeaseAnswer = yield* retryOperationEffect(
-          api.acquireLeaseHttp(body),
-        ).pipe(
-          Effect.map((grant) => ({ ...grant, kind: "granted" as const })),
-          Effect.catch((error) => {
-            if (!(error instanceof RuaHttpError && error.status === 409))
-              return Effect.fail(error);
-            return Effect.try({
-              try: () => leaseRefusalSchema.parse(JSON.parse(error.body)),
-              catch: () => error,
-            }).pipe(
-              Effect.flatMap((refusal) =>
-                refusal.kind === "held"
-                  ? Effect.succeed({
-                      kind: "holder" as const,
-                      status: refusal.status,
-                    })
-                  : Effect.fail(error),
-              ),
-            );
-          }),
-        );
-        if (answer.kind !== "granted") return answer;
-        const token = { lease_token: answer.lease_token };
-        yield* Effect.gen(function* () {
-          if (
-            !(answer.lease_seconds > 0 && Number.isFinite(answer.lease_seconds))
-          )
-            return yield* Effect.fail(
-              new RuaConnectionError(
-                `Invalid granted lease duration: ${answer.lease_seconds}`,
-              ),
-            );
-          if (canInstallLease(lifecycle, reservation, acquisitionGeneration)) {
-            yield* api.renewLeaseHttp(token);
-            if (
-              dispatch({
-                kind: "install_lease",
-                reservation,
-                generation: acquisitionGeneration,
-                token: answer.lease_token,
-                seconds: answer.lease_seconds,
-              })
-            )
-              return;
-          }
-          return yield* Effect.fail(lostDuringAcquisition());
-        }).pipe(
-          Effect.onExit((exit) =>
-            Exit.isSuccess(exit)
-              ? Effect.void
-              : releaseLease(answer.lease_token).pipe(
-                  Effect.catch((error) =>
-                    Effect.sync(() =>
-                      console.warn(
-                        "Could not release uninstalled lease",
-                        error,
-                      ),
-                    ),
-                  ),
-                ),
-          ),
-        );
-        return answer;
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() =>
-            dispatch({ kind: "finish_acquisition", reservation }),
-          ),
-        ),
-      );
-    });
-  }
-
-  function scheduleLeaseRenewal(token: string, leaseSeconds: number): void {
-    // WHY: Effect splits long sleeps across JavaScript timers, preserving the renewal interval.
-    const interval = Math.max(100, (leaseSeconds / 3) * 1000);
-    const renewLease = Effect.gen(function* () {
-      while (true) {
-        yield* Effect.sleep(interval);
-        if (
-          heldLeaseToken() !== token ||
-          !isConnected() ||
-          latestState === null
-        )
-          return;
-        yield* api.renewLeaseHttp({ lease_token: token }).pipe(
-          Effect.timeoutOrElse({
-            duration: interval,
-            orElse: () =>
-              Effect.fail(new RuaTimeoutError("Lease renewal timed out")),
-          }),
-        );
-      }
-    }).pipe(provideServerHttpClient);
-    const scope = Scope.makeUnsafe();
-    renewal = scope;
-    const fiber = Effect.runFork(
-      Effect.forkIn(renewLease, scope).pipe(Effect.flatMap(Fiber.join)),
-    );
-    fiber.addObserver((exit) => {
-      if (renewal !== scope) return;
-      if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
-        console.warn(
-          "Lease renewal failed. The local control lease was lost.",
-          {
-            reason: networkFailureReason(Cause.squash(exit.cause)),
-            timeoutMs: interval,
-          },
-        );
-      }
-      dispatch({ kind: "lose_lease", token });
-    });
-  }
-
   function baseUrl(): string {
     return serverAddress;
   }
@@ -1400,23 +972,6 @@ export function createRuaClient(
       traceContext,
       signal,
       waitForOutcome,
-      operationId,
-    );
-  }
-
-  function runGroup(
-    command: MoveArmsCommand,
-    expectedRevisions?: Record<string, number>,
-    signal?: AbortSignal,
-    traceContext?: TraceContext,
-    operationId?: string,
-  ): Promise<CommandAnswer> {
-    return sendGroup(
-      command,
-      expectedRevisions,
-      traceContext,
-      signal,
-      true,
       operationId,
     );
   }
@@ -1494,285 +1049,88 @@ export function createRuaClient(
     job: Job,
     purpose: string,
     captureCameras?: readonly string[],
-    options?: Parameters<Lease["startJobExecution"]>[3],
+    options?: Parameters<JobRequests["startJobExecution"]>[3],
   ) {
-    return Effect.suspend(() => {
-      const token = heldLeaseToken();
-      if (token === null) return Effect.fail(new LeaseLostError());
-      return submitJob(
-        {
-          lease_token: token,
-          job,
-          await_first_admission: options?.awaitFirstAdmission,
-          demonstration_label: options?.demonstrationLabel,
-          purpose,
-          trace_context: jobTraceContext(options?.traceContext),
-          ...(captureCameras?.length
-            ? { capture_cameras: captureCameras }
-            : {}),
-        },
-        (submission) =>
-          api.startJobHttp(startJobRequestSchema.parse(submission)),
-        options?.operationId,
-      );
-    });
-  }
-
-  function requireLease(
-    kind: "acquire_lease" | "take_lease",
-    label: string,
-    options: LeaseOptions,
-  ) {
-    return requestLease(kind, label, options).pipe(
-      Effect.flatMap((answer) =>
-        answer.kind === "granted"
-          ? Effect.succeed(answer)
-          : Effect.fail(new LeaseHeldElsewhereError(answer)),
-      ),
+    return submitJob(
+      {
+        job,
+        await_first_admission: options?.awaitFirstAdmission,
+        demonstration_label: options?.demonstrationLabel,
+        operator: options?.operator,
+        required_cameras: options?.requiredCameras
+          ? [...options.requiredCameras]
+          : undefined,
+        purpose,
+        trace_context: jobTraceContext(options?.traceContext),
+        ...(captureCameras?.length ? { capture_cameras: captureCameras } : {}),
+      },
+      (submission) => api.startJobHttp(startJobRequestSchema.parse(submission)),
+      options?.operationId,
     );
   }
 
-  async function grantedLease(
-    kind: "acquire_lease" | "take_lease",
-    label: string,
-    options: LeaseOptions,
-  ): Promise<Lease> {
-    const answer = await runServerEffect(requireLease(kind, label, options));
-    const token = answer.lease_token;
-    const isHeld = () => heldLeaseToken() === token;
-    const requireCurrentLease = () => {
-      if (!isHeld()) throw new LeaseLostError();
-    };
-    const runLeasedRequest = <Value>(
-      request: Effect.Effect<Value, unknown, HttpClient.HttpClient>,
-      signal?: AbortSignal,
-    ) =>
-      runServerEffect(
-        attempt(requireCurrentLease).pipe(
-          Effect.andThen(request),
-          Effect.mapError((error) =>
-            error instanceof RuaHttpError && error.status === 403
-              ? new LeaseLostError()
-              : error,
-          ),
-        ),
-        requestSignal(signal),
-      );
-    const lease: Lease = {
-      status: answer.status,
-      leaseSeconds: answer.lease_seconds,
-      isHeld,
-      arm: (arm, armOptions = {}) =>
-        armMotionCommands((command, revision) => {
-          requireCurrentLease();
-          return sendAs(arm, armOptions)(command, revision);
-        }),
-      sendCommand(arm, command, revision, traceContext, signal, operationId) {
-        requireCurrentLease();
-        return sendCommand(
-          arm,
-          command,
-          revision,
-          traceContext,
-          signal,
-          false,
-          operationId,
-        );
-      },
-      cancelOperation(operationId) {
-        return runLeasedRequest(
-          Effect.gen(function* () {
-            const { id: server_instance_id } = yield* api.getServerInstance();
-            yield* attempt(requireCurrentLease);
-            yield* api.cancelOperationHttp(operationId, {
-              server_instance_id,
-              lease_token: token,
-            });
-          }),
-        );
-      },
-      updateStreamGoal(operationId, goal, signal) {
-        return runLeasedRequest(
-          Effect.gen(function* () {
-            const { id: server_instance_id } = yield* api.getServerInstance();
-            yield* attempt(requireCurrentLease);
-            const answer = yield* api.updateStreamGoalHttp(operationId, {
-              ...goal,
-              server_instance_id,
-              lease_token: token,
-              expected_revision: goal.expected_revision ?? null,
-              gripper_opening: goal.gripper_opening ?? null,
-            });
-            return yield* attempt(() =>
-              parseCommandAnswer(operationId, answer),
-            );
-          }),
-          signal,
-        );
-      },
-      finishStream(operationId, signal) {
-        return runLeasedRequest(
-          Effect.gen(function* () {
-            const { id: server_instance_id } = yield* api.getServerInstance();
-            yield* attempt(requireCurrentLease);
-            const answer = yield* api.finishStreamHttp(operationId, {
-              server_instance_id,
-              lease_token: token,
-            });
-            return yield* attempt(() =>
-              parseCommandAnswer(operationId, answer),
-            );
-          }),
-          signal,
-        );
-      },
-      sendGroup(command, revisions, traceContext, operationId) {
-        requireCurrentLease();
-        return sendGroup(
-          command,
-          revisions,
-          traceContext,
-          undefined,
-          false,
-          operationId,
-        );
-      },
-      runCommand(arm, command, revision, signal, traceContext, operationId) {
-        requireCurrentLease();
-        return runCommand(
-          arm,
-          command,
-          revision,
-          signal,
-          traceContext,
-          true,
-          operationId,
-        );
-      },
-      runGroup(...args) {
-        requireCurrentLease();
-        return runGroup(...args);
-      },
-      async startCompiledJob(
-        compilationId,
-        purpose,
-        expectedRevisions,
-        continuation,
-      ) {
-        return (
-          await lease.startCompiledJobExecution(
-            compilationId,
+  const jobRequests: JobRequests = {
+    async startCompiledJobExecution(
+      compilationId,
+      purpose,
+      expectedRevisions = {},
+      continuation,
+      traceContext,
+      requiredCameras,
+    ) {
+      return runServerEffect(
+        submitJob(
+          {
+            compilation_id: compilationId,
+            continuation: continuation ?? null,
+            required_cameras: requiredCameras
+              ? [...requiredCameras]
+              : undefined,
+            trace_context: jobTraceContext(traceContext),
             purpose,
-            expectedRevisions,
-            continuation,
-          )
-        ).id;
-      },
-      async startCompiledJobExecution(
-        compilationId,
-        purpose,
-        expectedRevisions = {},
-        continuation,
-        traceContext,
-      ) {
-        return runLeasedRequest(
-          submitJob(
-            {
-              compilation_id: compilationId,
-              continuation: continuation ?? null,
-              trace_context: jobTraceContext(traceContext),
-              purpose,
-              lease_token: token,
-              expected_revisions: expectedRevisions,
-            },
-            (submission) =>
-              api.runCompiledJobHttp(
-                runCompiledJobRequestSchema.parse(submission),
-              ),
-          ),
-        );
-      },
-      async startJob(job, purpose, captureCameras) {
-        return (await lease.startJobExecution(job, purpose, captureCameras)).id;
-      },
-      startJobExecution(job, purpose, captureCameras, options) {
-        return runLeasedRequest(
-          startJob(job, purpose, captureCameras, options),
-          options?.signal,
-        );
-      },
-      continueJobExecution(
-        priorJobRunId,
-        remaining,
-        purpose,
-        captureCameras,
-        traceContext,
-      ) {
-        return runLeasedRequest(
-          submitJob(
-            {
-              lease_token: token,
-              prior_job_run_id: priorJobRunId,
-              remaining,
-              trace_context: jobTraceContext(traceContext),
-              purpose,
-              capture_cameras: captureCameras ? [...captureCameras] : undefined,
-            },
-            (submission) =>
-              api.continueJobHttp(continueJobRequestSchema.parse(submission)),
-          ),
-        );
-      },
-      stopArm(arm) {
-        return runLeasedRequest(
-          Effect.suspend(() =>
-            api.stopLeasedArmHttp(arm, { lease_token: token }),
-          ),
-        );
-      },
-      async waitForObservation(selection, arm, timeoutMilliseconds, signal) {
-        try {
-          return await runLeasedRequest(
-            api.captureObservationHttp({
-              ...selection,
-              wait: {
-                arm,
-                lease_token: token,
-                timeout_milliseconds: timeoutMilliseconds,
-              },
-            }),
-            signal,
-          );
-        } catch (error) {
-          if (!isHeld()) throw new LeaseLostError();
-          throw error;
-        }
-      },
-      reportCamera(camera, available) {
-        return runLeasedRequest(
-          Effect.suspend(() =>
-            api.reportLeaseCameraHttp({
-              lease_token: token,
-              camera,
-              available,
-            }),
-          ),
-        );
-      },
-      stopRecording() {
-        return runServerEffect(
-          ignoreHttpStatus(
-            api.stopRecordingForLease({ lease_token: token }),
-            409,
-          ),
-        );
-      },
-      async return() {
-        if (isHeld()) await runServerEffect(returnLease());
-      },
-    };
-    return lease;
-  }
+            expected_revisions: expectedRevisions,
+          },
+          (submission) =>
+            api.runCompiledJobHttp(
+              runCompiledJobRequestSchema.parse(submission),
+            ),
+        ),
+        requestSignal(),
+      );
+    },
+    startJobExecution(job, purpose, captureCameras, options) {
+      return runServerEffect(
+        startJob(job, purpose, captureCameras, options),
+        requestSignal(options?.signal),
+      );
+    },
+    continueJobExecution(
+      priorJobRunId,
+      remaining,
+      purpose,
+      captureCameras,
+      traceContext,
+      requiredCameras,
+    ) {
+      return runServerEffect(
+        submitJob(
+          {
+            prior_job_run_id: priorJobRunId,
+            remaining,
+            required_cameras: requiredCameras
+              ? [...requiredCameras]
+              : undefined,
+            trace_context: jobTraceContext(traceContext),
+            purpose,
+            capture_cameras: captureCameras ? [...captureCameras] : undefined,
+          },
+          (submission) =>
+            api.continueJobHttp(continueJobRequestSchema.parse(submission)),
+        ),
+        requestSignal(),
+      );
+    },
+  };
 
   const previewPoses = (body: Parameters<RuaClient["previewPoses"]>[0]) =>
     attempt(() => posePreviewBatchRequestSchema.parse(body)).pipe(
@@ -1780,6 +1138,7 @@ export function createRuaClient(
     );
 
   const connection: RuaClient = {
+    ...jobRequests,
     baseUrl,
     start: connect,
     close: () => {
@@ -1870,25 +1229,6 @@ export function createRuaClient(
       runServerEffect(api.inspectExecutionTrace(runId), requestSignal()),
     previewPoses: (body, signal) =>
       runServerEffect(previewPoses(body), requestSignal(signal)),
-    acquireLease: (label, leaseOptions = {}) =>
-      grantedLease("acquire_lease", label, leaseOptions),
-    takeLease: (label, leaseOptions = {}) =>
-      grantedLease("take_lease", label, leaseOptions),
-    revokeLease: () =>
-      runServerEffect(
-        Effect.gen(function* () {
-          const token = heldLeaseToken();
-          const instance = yield* api.getServerInstance();
-          yield* retryOperationEffect(
-            api.revokeLeaseHttp({
-              request_id: newOperationId(),
-              server_instance_id: instance.id,
-            }),
-          );
-          if (token !== null) dispatch({ kind: "lose_lease", token });
-        }),
-        requestSignal(),
-      ),
     state: () => runSdkEffect(serverState, requestSignal()),
     waitForState: (predicate, options) =>
       runSdkEffect(
@@ -1956,12 +1296,6 @@ export function createRuaClient(
       connectionListeners.add(listener);
       return () => {
         connectionListeners.delete(listener);
-      };
-    },
-    onLeaseLost(listener) {
-      leaseLostListeners.add(listener);
-      return () => {
-        leaseLostListeners.delete(listener);
       };
     },
   };

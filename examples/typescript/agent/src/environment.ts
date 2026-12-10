@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { TracerProvider } from "@opentelemetry/api";
-import type { createRobotTools, Lease, RuaClient } from "hebbian-rua";
+import type { createRobotTools, RuaClient } from "hebbian-rua";
 import {
   type AgentHistoryPayloadSchemaType,
   RuaConnectionError,
@@ -15,15 +15,12 @@ export interface RunEnvironment {
   connection: RuaClient;
   robot: RobotTools;
 
-  lease: Lease;
   withSpan: SpanRunner;
   tracerProvider: TracerProvider;
   progress: TaskProgress;
   arm: string;
 
   cameras: readonly string[];
-
-  leaseLost: () => boolean;
 
   print: (line: string) => void;
 }

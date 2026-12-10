@@ -18,7 +18,7 @@ use crate::controller_bridge::ServerSession;
 #[cfg(test)]
 use crate::controller_transport::ControllerTransport;
 use crate::controller_transport::{ControllerEvent, ControllerInstanceId, ControllerMessage};
-use crate::lease::Lease;
+use crate::motion_authority::MotionAuthority;
 
 const OUTBOUND_CAPACITY: usize = 512;
 const MAXIMUM_IN_FLIGHT_REQUESTS: usize = 128;
@@ -226,16 +226,16 @@ pub struct ReadyController {
 }
 
 impl ReadyController {
-    pub fn restore_motion_authority(&self, lease: &Lease) {
-        lease.controller_ready();
+    pub fn restore_motion_authority(&self, motion_authority: &MotionAuthority) {
+        motion_authority.controller_ready();
     }
 
-    pub fn restore_group_motion_authority(&self, lease: &Lease, group: &str) {
-        lease.controller_group_ready(group);
+    pub fn restore_group_motion_authority(&self, motion_authority: &MotionAuthority, group: &str) {
+        motion_authority.controller_group_ready(group);
     }
 }
 
-// ROBOT-SAFETY: The controller must exclusively own the bus and complete startup checks before admitting commands. Fence handoffs before invalidating the server lease on disconnect.
+// ROBOT-SAFETY: The controller must exclusively own the bus and complete startup checks before admitting commands. Fence handoffs before invalidating the server motion authority on disconnect.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "This session owns and shuts down the connected socket on return."
@@ -471,7 +471,7 @@ mod tests {
     use crate::control_link::Link;
     use crate::control_loop::apply_single_request;
     use crate::controller_transport::{ControllerAnswer, ControllerRequest, ControllerRequestId};
-    use crate::lease::{LEASE, Lease};
+    use crate::motion_authority::MotionAuthority;
     use hebbian_contracts::{ArmMode, Command};
     use std::time::Instant;
 
@@ -494,7 +494,7 @@ mod tests {
     #[test]
     fn readiness_waits_for_fresh_disabled_loop_feedback() {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
-        let (link, _endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+        let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let link = Arc::new(link);
         let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
         let (server_socket, controller_socket) = UnixStream::pair().unwrap();
@@ -531,7 +531,7 @@ mod tests {
     fn healthy_holding_feedback_is_ready_only_for_a_settled_reconnect() {
         for reconnect in [false, true] {
             let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
-            let (link, _endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+            let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
             let link = Arc::new(link);
             let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
             let (server_socket, controller_socket) = UnixStream::pair().unwrap();
@@ -575,7 +575,7 @@ mod tests {
     #[test]
     fn a_controller_executes_a_request_once_and_rejects_a_repeated_id() {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
-        let (link, endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+        let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let link = Arc::new(link);
         let inbox = endpoint.inbox;
         let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
@@ -642,7 +642,7 @@ mod tests {
     #[test]
     fn a_lost_loop_reply_closes_the_connection_without_sending_a_refusal() {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
-        let (link, endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+        let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let link = Arc::new(link);
         let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
         let (server_socket, controller_socket) = UnixStream::pair().unwrap();
@@ -733,13 +733,13 @@ mod tests {
     )]
     fn server_and_controller_exchange_a_command_and_fence_requests_on_tcp_disconnect() {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
-        let server_lease = Arc::new(Lease::new(LEASE));
-        server_lease.controller_lost();
+        let server_motion_authority = Arc::new(MotionAuthority::new());
+        server_motion_authority.controller_lost();
         let (server_link, server_arm) =
-            Link::for_server(&config, Arc::clone(&server_lease)).unwrap();
+            Link::for_server(&config, Arc::clone(&server_motion_authority)).unwrap();
         let server_link = Arc::new(server_link);
         let (controller_link, controller_endpoint) =
-            Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+            Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let controller_link = Arc::new(controller_link);
         let mut session = ServerSession::new(BTreeMap::from([("arm".into(), server_arm)]));
         let server_links = BTreeMap::from([("arm".into(), Arc::clone(&server_link))]);
@@ -749,7 +749,7 @@ mod tests {
         let (server_socket, _) = listener.accept().unwrap();
         let disconnect_socket = server_socket.try_clone().unwrap();
         let instance = ControllerInstanceId([9; 16]);
-        let callback_lease = Arc::clone(&server_lease);
+        let callback_motion_authority = Arc::clone(&server_motion_authority);
         let (notify_ready, readiness) = sync_channel(1);
         let server = thread::spawn(move || {
             serve_server_connection(
@@ -759,10 +759,10 @@ mod tests {
                 &server_links,
                 &AtomicBool::new(false),
                 |ready| {
-                    ready.restore_motion_authority(&callback_lease);
+                    ready.restore_motion_authority(&callback_motion_authority);
                     notify_ready.send(()).unwrap();
                 },
-                || callback_lease.controller_lost(),
+                || callback_motion_authority.controller_lost(),
             )
         });
         let controller = thread::spawn(move || {
@@ -773,7 +773,11 @@ mod tests {
                 &AtomicBool::new(false),
             )
         });
-        assert!(server_lease.with_captured_lease(None, || {}).is_none());
+        assert!(
+            server_motion_authority
+                .admit_recovery_approval(&[], || ())
+                .is_err()
+        );
         let publishing = Arc::new(AtomicBool::new(false));
         let publisher = publish_feedback(
             Arc::clone(&controller_link),
@@ -781,7 +785,11 @@ mod tests {
             ArmMode::Disabled,
         );
         readiness.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert!(server_lease.with_captured_lease(None, || {}).is_some());
+        assert!(
+            server_motion_authority
+                .admit_recovery_approval(&[], || ())
+                .is_ok()
+        );
         let deadline = Instant::now() + Duration::from_secs(3);
         let pending = loop {
             if let Ok(pending) =
@@ -826,7 +834,11 @@ mod tests {
             recorded.outcome(),
             Some(hebbian_contracts::CommandOutcome::Interrupted)
         );
-        assert!(server_lease.with_captured_lease(None, || {}).is_none());
+        assert!(
+            server_motion_authority
+                .admit_recovery_approval(&[], || ())
+                .is_err()
+        );
         assert!(
             server_link
                 .controller_loop_arm()

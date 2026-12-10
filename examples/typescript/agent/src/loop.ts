@@ -6,8 +6,6 @@ import {
   createRecordingClient,
   createRobotTools,
   filterJobActions,
-  LeaseLostError,
-  type OnInterruption,
   type RobotToolsOptions,
   type RuaClient,
   RuaConnectionError,
@@ -48,8 +46,6 @@ import { AGENT_TOOLS, systemPrompt, TaskProgress } from "./tools.js";
 import { KIND_ATTRIBUTE, markSpanError, withServerTrace } from "./tracing.js";
 import { estimateModelCost, RunUsage, type UsageSnapshot } from "./usage.js";
 
-const MAXIMUM_LEASE_LABEL_CHARACTERS = 200;
-
 export interface LoopConfig {
   arm?: string;
   task: string;
@@ -67,8 +63,6 @@ export interface LoopConfig {
   motionLimits?: RobotToolsOptions["motionLimits"];
   reasoningEffort: ReasoningEffort;
   inferenceMode?: InferenceMode;
-
-  onInterruption: OnInterruption;
 
   record: boolean;
 }
@@ -133,7 +127,7 @@ async function awaitModelTurn(
   }
 }
 
-const CANCELLED_RESULT = "Run cancelled; the arm was stopped";
+const CANCELLED_RESULT = "Run cancelled.";
 
 type ResolvedLoopConfig = LoopConfig & { arm: string };
 
@@ -203,19 +197,8 @@ async function driveTask(
     arm: requested.arm ?? (await resolveSoleArm(connection)),
   };
   const usage = new RunUsage(taskId);
-  const label = config.task.slice(0, MAXIMUM_LEASE_LABEL_CHARACTERS);
-  const leaseOptions = {
-    requiredCameras: config.cameras,
-    onInterruption: config.onInterruption,
-  };
-  const lease = await connection.acquireLease(label, leaseOptions);
-  let leaseLost = false;
-  const stopListeningForLease = connection.onLeaseLost(() => {
-    leaseLost = true;
-  });
   const robot = createRobotTools({
     connection,
-    lease,
     arm: config.arm,
     cameras: config.cameras,
     optionalCameras: config.optionalCameras,
@@ -226,23 +209,22 @@ async function driveTask(
   }).mapTools(filterJobActions((action) => action !== "joints"));
   let cancellationStop: Promise<void> | undefined;
   const stopOnAbort = (): void => {
-    // INVARIANT: Return the lease even if another operation is still waiting to finish.
-    cancellationStop = lease
-      .stopArm(config.arm)
-      .catch(() => undefined)
-      .finally(() => lease.return());
+    cancellationStop = robot.cancelActiveJobs().then(
+      () => {},
+      () => {},
+    );
   };
   options.signal?.addEventListener("abort", stopOnAbort, { once: true });
   if (options.signal?.aborted) stopOnAbort();
   try {
-    if (config.record) {
-      const { bearerToken, serverUrl } = endpoints;
-      const recording = createRecordingClient(
-        serverUrl,
-        bearerToken === undefined ? {} : { bearerToken },
-      );
-      await recording.ensure();
-    }
+    const { bearerToken, serverUrl } = endpoints;
+    const recording = config.record
+      ? createRecordingClient(
+          serverUrl,
+          bearerToken === undefined ? {} : { bearerToken },
+        )
+      : undefined;
+    if (recording) await recording.ensure();
     let taskEnded = false;
     let cancelled = false;
     let incomplete = false;
@@ -263,13 +245,11 @@ async function driveTask(
           taskId,
           connection,
           robot,
-          lease,
           withSpan,
           tracerProvider,
           progress: new TaskProgress(config.task),
           arm: config.arm,
           cameras: config.cameras,
-          leaseLost: () => leaseLost,
           print,
         };
         const outcome = await runLoop(config, environment, usage, options).then(
@@ -286,17 +266,6 @@ async function driveTask(
               incomplete = true;
               return error.message;
             }
-            if (error instanceof LeaseLostError) {
-              incomplete = true;
-              const state = await connection.state().catch(() => undefined);
-              const arm = state?.arms.find(
-                (snapshot) => snapshot.arm === config.arm,
-              );
-              if (arm?.mode === "faulted" && arm.sampled_unix_nano === null) {
-                return `The lease was lost. Arm ${config.arm} had no feedback when the run ended.`;
-              }
-              return "The lease was lost, so the agent run ended.";
-            }
             if (error instanceof RunCancelledError) {
               cancelled = true;
               taskOutcome = "abandoned";
@@ -309,7 +278,7 @@ async function driveTask(
         return outcome;
       },
     );
-    if (taskEnded) await lease.stopRecording();
+    if (taskEnded && recording) await recording.stop();
     return {
       result,
       cancelled,
@@ -321,17 +290,12 @@ async function driveTask(
     options.signal?.removeEventListener("abort", stopOnAbort);
     await cancellationStop;
     robot.close();
-    stopListeningForLease();
-    await lease.return().finally(() => connection.flushRunTelemetry());
+    await connection.flushRunTelemetry();
   }
 }
 
-function throwIfInterrupted(
-  environment: RunEnvironment,
-  signal: AbortSignal | undefined,
-): void {
+function throwIfInterrupted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new RunCancelledError();
-  if (environment.leaseLost()) throw new LeaseLostError();
 }
 
 async function runLoop(
@@ -340,7 +304,7 @@ async function runLoop(
   usage: RunUsage,
   options: DriveOptions,
 ): Promise<LoopEnding> {
-  const { connection, robot, lease } = environment;
+  const { connection, robot } = environment;
   reportEvent(connection, {
     type: "run_started",
     task: config.task,
@@ -400,9 +364,8 @@ async function runLoop(
       throw new RunCancelledError();
     }
     if (!isProviderError(error)) throw error;
-    if (environment.leaseLost()) throw new LeaseLostError();
-    // ROBOT-SAFETY: Stop the arm rather than leave a motion queued after a provider error.
-    await lease.stopArm(config.arm);
+    // ROBOT-SAFETY: Cancel only jobs submitted by the failing agent.
+    await robot.cancelActiveJobs();
     ending = incompleteEnding(
       `Model provider error; loop stopped: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -500,14 +463,14 @@ async function runTurns(
   signal: AbortSignal | undefined,
   toolNames: readonly string[],
 ): Promise<LoopEnding> {
-  const { connection, lease, withSpan, arm } = environment;
+  const { connection, withSpan, arm } = environment;
   let lastObservation = firstObservation;
   let modelTurns = 0;
   while (
     config.maxModelTurns === undefined ||
     modelTurns < config.maxModelTurns
   ) {
-    throwIfInterrupted(environment, signal);
+    throwIfInterrupted(signal);
     if (
       armRevisionChangedSinceObservation(
         await connection.state(),
@@ -575,7 +538,7 @@ async function runTurns(
             }))
           : [],
     });
-    throwIfInterrupted(environment, signal);
+    throwIfInterrupted(signal);
     reportEvent(connection, { type: "model_turn", turn: wireTurn(turn) });
     if (turn.usage) {
       usage.turns.push(turn.usage);
@@ -636,11 +599,15 @@ async function runTurns(
         )
       )
         throw error;
-      for (const snapshot of (await connection.state()).arms)
-        await lease.stopArm(snapshot.arm);
-      return incompleteEnding(
-        `Server communication error; loop stopped: ${error.message}`,
-      );
+      const detail = `Server communication error; loop stopped: ${error.message}`;
+      try {
+        await environment.robot.cancelActiveJobs();
+      } catch (cancellationError) {
+        return incompleteEnding(
+          `${detail}. Could not confirm job cancellation: ${String(cancellationError)}`,
+        );
+      }
+      return incompleteEnding(detail);
     }
     for (const result of outcome.results)
       if (result.halt)

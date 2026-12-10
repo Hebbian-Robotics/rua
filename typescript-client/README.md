@@ -22,7 +22,7 @@ Save the following as `read-state.ts` in the checkout root:
 ```ts
 import { createRuaClient } from "hebbian-rua";
 
-const connection = createRuaClient("http://127.0.0.1:8792", "agent");
+const connection = createRuaClient("http://127.0.0.1:8792");
 connection.start();
 
 try {
@@ -38,21 +38,17 @@ Run it with `pnpm exec tsx --conditions=development read-state.ts`.
 ## Run a job
 
 Start a server from this checkout and enable the arm before running this
-example. If you use the viewer, [enable the arm in Agent mode](../docs/getting-started.md#enable-the-arm-in-agent-mode)
-so the example can acquire its own lease.
+example.
 
 ```ts
 import { createRuaClient } from "hebbian-rua";
 
 const server = "http://127.0.0.1:8792";
-const connection = createRuaClient(server, "agent");
+const connection = createRuaClient(server);
 connection.start();
 
-let lease: Awaited<ReturnType<typeof connection.acquireLease>> | undefined;
 try {
-  // Motion exists only on the lease; throws LeaseHeldElsewhereError when someone else holds it.
-  lease = await connection.acquireLease("my program");
-  const execution = await lease.startJobExecution({
+  const execution = await connection.startJobExecution({
     steps: [
       { arms: { arm: { goal: { kind: "joints", joints: [0, 0, 0, 0, 0] }, gripper_opening: 1 } } },
     ],
@@ -60,19 +56,15 @@ try {
   const result = await execution.wait();
   console.log(result.phase, result.steps);
 } finally {
-  try {
-    await lease?.return();
-  } finally {
-    connection.close();
-  }
+  connection.close();
 }
 ```
 
 Use targets appropriate for your arm and workspace. A completed job
-reached its planned targets; a stopped result explains why it ended. If a
-dropped connection prevents lease renewal, the server stops the job
-when the lease expires. See the
-[control model](../docs/control-model.md) for lease and interruption behavior.
+reached its planned targets. A stopped result explains why it ended.
+An accepted run continues when the connection closes. Reconnect and look up
+the run by ID. Supply an `operationId` in the submission options to retry a
+lost response with the same job ID. See the [control model](../docs/control-model.md).
 
 Pass `signal` or `timeoutMilliseconds` to `execution.wait()` to bound the
 client's wait. To stop a running job, call `execution.cancel()` and wait for a terminal result before submitting another move.
@@ -88,7 +80,7 @@ Jobs compile automatically on submission. You can compile first to inspect the a
 const outcome = await connection.compileJob(source);
 if (outcome.kind === "compiled") {
   console.log(outcome.artifact.compiled);
-  const execution = await lease.startCompiledJobExecution(
+  const execution = await connection.startCompiledJobExecution(
     outcome.artifact.compilation_id,
     "Run the inspected job.",
   );
@@ -99,12 +91,11 @@ if (outcome.kind === "compiled") {
 }
 ```
 
-Here `source` has the same shape passed to `startJob`, and `lease`
-is a current lease handle. Compilation needs no lease; running still requires an
-enabled arm and live admission checks. `connection.inspectCompiledJob(id)` retrieves
+Here `source` has the same shape passed to `startJobExecution`. Running
+requires an enabled arm and live admission checks. `connection.inspectCompiledJob(id)` retrieves
 a retained artifact; save its JSON for portable export and load it with
-`connection.importCompiledJob(artifact)`. An optional third argument to
-`lease.startCompiledJobExecution` supplies `{ prior_job_run_id, next_step }` for
+`connection.importCompiledJob(artifact)`. The optional continuation argument to
+`connection.startCompiledJobExecution` supplies `{ prior_job_run_id, next_step }` for
 explicit continuation. See [compilation and artifact semantics](../docs/control-model.md#compile-before-running).
 
 ## Model-facing tools
@@ -115,12 +106,12 @@ implicitly. You can use these defaults without a mapping.
 To restrict the model to pose and gripper actions:
 
 ```ts
-const robot = createRobotTools({ connection, lease, arm: "arm" })
+const robot = createRobotTools({ connection, arm: "arm" })
   .mapTools(filterJobActions((action) => action !== "joints"));
 ```
 
 `mapTools` receives typed capability definitions and returns a new view sharing
-its connection and lease. Mappings compose in order, and definitions retain the
+its connection and job tracking. Mappings compose in order, and definitions retain the
 order returned by the mapping. Filtering job actions regenerates both the schema
 and accepted arguments. The original view stays unchanged. Close the shared
 views only when finished using them.
@@ -150,42 +141,17 @@ what to do next. An operation request that times out throws `RuaTimeoutError`.
 Supply an operation ID when submitting if you need to check its outcome after a timeout.
 `waitUntilConnected()` rejects when the server refuses the connection.
 `close()` interrupts requests and waits owned by the connection, discards queued
-telemetry, and attempts to release its lease. Call `start()` to reopen it.
+telemetry, and leaves accepted jobs running. Call `start()` to reopen it.
 
-- `connection.arm("arm")` has the commands that need no lease: `enable()`,
-  `disable()`, `clearFault()`, `approveRecovery()` and `stop()`. `lease.arm("arm")`
-  has the ones that move the arm (`moveToJoints(joints, maxJointSpeed?)`, `rehome()`,
-  `moveToPose(..)`, `setGripper(opening)`, ...). Both are generated from the contracts
-  (`armPowerCommands(send)` and `armMotionCommands(send)`, where `send` is any function
-  taking a `RobotCommand`) and run to the outcome; pass `{ waitForOutcome: false }`
-  to resolve once the server accepts the command. Pass `{ signal }` to request cancellation
-  of that operation on abort. Pass `operationId` from `newOperationId()` to keep
-  a handle for `getOperation`, `lease.updateStreamGoal` or `lease.cancelOperation`.
-- By default, the lease's `runCommand` and `runGroup` wait for the server's
-  terminal records. While the event stream is connected, they also wait for
-  the server's completion event sequence to reach the state cache. If the
-  stream disconnects, they can return the terminal records before the cache
-  reflects the result. An aborted `AbortSignal` requests cancellation of that
-  operation in the background. See
-  [SDK recovery behavior](../docs/reference.md#sdk-recovery-behavior).
-- `waitForState(predicate)` returns the first state frame that satisfies it, checking
-  the latest first; `RuaTimeoutError` after 30 s. `state()` waits up to 10 s for
-  the first frame.
-- `acquireLease(label, { requiredCameras, onInterruption })` gets the lease when no
-  one holds it and returns the `Lease` handle (throwing `LeaseHeldElsewhereError`,
-  which names the holder, otherwise); `takeLease` takes it from the holder;
-  `lease.return()` gives it back and `onLeaseLost` reports a lease that ended
-  otherwise. A background renewal that exceeds its renewal interval is treated
-  as lease loss. `revokeLease()` ends whoever holds it and resolves once the server
-  reports no holder. The lease needs no powered arm. See
-  [the control model](../docs/control-model.md).
-- `lease.runCommand(arm, command, expectedRevision)` and `lease.runGroup(command, expectedRevisions)`
-  are refused as `stale_revision` once an interlock was raised on the arm since that
-  revision, and as `interlocked` while one is active.
-- The lease reports a required camera (`lease.reportCamera`), stops an arm only while
-  it is current (`lease.stopArm`) and stops the recording only while it is current
-  (`lease.stopRecording`); `reportCamera` and `stopArm` throw `LeaseLostError`
-  once the lease changes.
+- `connection.arm("arm")` exposes immediate controls: `enable()`, `disable()`,
+  `clearFault()`, `approveRecovery()` and `stop()`. Pass
+  `{ waitForOutcome: false }` to resolve on acceptance or `{ signal }` to stop
+  waiting. Submit motion through `connection.startJobExecution()`.
+- `waitForState(predicate)` checks the cached state and waits for a matching
+  state frame. `state()` waits up to 10 s for the first frame.
+- Use `requiredCameras` when submitting a motion job that depends on cameras.
+  The server checks them throughout the run.
+
 - `onRunRecord` delivers a model loop's run events, spans and resyncs, each
   record once; `recordRunEvent` and `recordRunSpans` report them.
 - `createRuaHttpClient({ serverUrl })` lists cameras, fetches
@@ -197,7 +163,7 @@ telemetry, and attempts to release its lease. Call `start()` to reopen it.
   [job image history](../docs/model-output.md#images-during-jobs).
 
 Errors: `RuaConnectionError`, `RuaTimeoutError`, `CommandRefusedError` (a
-message the server could not act on), `LeaseHeldElsewhereError` and
+message the server could not act on) and
 `RuaHttpError` (`status`, `body`). A refused or unfinished command is reported
 in the answer's records, not thrown. Timeouts: 10 s to connect, 30 s for a reply, an
 awaited state and every HTTP request. The server defaults to `http://127.0.0.1:8792`.
@@ -267,12 +233,11 @@ and timing metadata instead. Automatic `await robot.observe()` calls always
 return current views. If you own the provider integration, attach tool-result
 `cameras` as image inputs alongside their labels. See [job history](../docs/model-output.md#images-during-jobs)
 for capture and retention limits.
-For an existing connected `connection` and acquired `lease`:
+For an existing connected `connection`:
 
 ```ts
 const robot = createRobotTools({
   connection,
-  lease,
   arm: "arm",
   descriptions: { run_job: "Execute ordered robot actions." },
 });
@@ -285,18 +250,16 @@ console.log(definitions, context, results[0]?.data);
 robot.close();
 ```
 
-Acquire the lease before using `observeWhenReady()`. The server waits for arm
-recovery and fresh required camera frames under that lease. Call `robot.close()` when finished to
-remove its lease-loss listener. Interrupted commands do not resume; the next model
-turn receives a fresh observation and decides what to do.
+The server waits for arm recovery and fresh required camera frames in
+`observeWhenReady()`. Interrupted jobs end and the next model turn can decide
+what to do after a fresh observation.
 
 Helpers for a loop: `observeWhenReady({ note, extraLines })` puts lines above the state text and
-throws `ArmRecoveryEndedError` (arm disabled or faulted) or `LeaseLostError`;
+throws `ArmRecoveryEndedError` when the arm is disabled or faulted;
 `waitForArmRecovery()` waits for a recovered hold with no interlock and returns false when
 the arm faulted; `execute(calls, revisions, wrap)` sends each arm's observed revision as
 `expected_revision`, and lets `wrap(call, run)` surround each call
-(for a trace span) and hand `run` the W3C `TraceContext` that parents the server's command span
-(`runCommand` and `runGroup` take it as their last argument).
+(for a trace span) and hand `run` the W3C `TraceContext` used to link execution and agent history.
 
 ### Raw results and model views
 

@@ -22,7 +22,7 @@ use hebbian_rua_core::control_loop::{
 };
 use hebbian_rua_core::controller_service::{ControllerConnection, controller_connection_closed};
 use hebbian_rua_core::controller_transport::ControllerInstanceId;
-use hebbian_rua_core::lease::{LEASE, Lease};
+use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::{CommunicationFailure, NoPhysicsStandIn, Pacing, Plant};
 use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
 use hebbian_rua_core::sim_plant::SocketPlant;
@@ -84,7 +84,7 @@ fn arm_setup(
     plant: Box<dyn ControllerPlant>,
     tracking: TrajectoryTracking,
     verify_torque: bool,
-    control: &Arc<Lease>,
+    control: &Arc<MotionAuthority>,
 ) -> anyhow::Result<(ControllerArm, Link)> {
     let (link, endpoint) = Link::for_controller(&arm.config, Arc::clone(control));
     let mut setup = ArmSetup::new(
@@ -102,7 +102,7 @@ fn simulator_setups(
     arms: &[ConfiguredArm],
     directory: &Path,
     should_stop: impl Fn() -> bool,
-    control: &Arc<Lease>,
+    control: &Arc<MotionAuthority>,
 ) -> anyhow::Result<Vec<(ControllerArm, Link)>> {
     // INVARIANT: Every arm's plant socket exists before the first accept, so a
     // simulator serving several arms can connect to all of them at once.
@@ -144,7 +144,7 @@ fn simulator_setups(
 
 fn hardware_setups(
     arms: &[ConfiguredArm],
-    control: &Arc<Lease>,
+    control: &Arc<MotionAuthority>,
 ) -> anyhow::Result<Vec<(ControllerArm, Link)>> {
     // ROBOT-SAFETY: Refuse an invalid arm configuration before opening any bus.
     let backends = arms
@@ -176,7 +176,7 @@ fn hardware_setups(
 fn no_physics_setups(
     arms: &[ConfiguredArm],
     plant_lag_seconds: f64,
-    control: &Arc<Lease>,
+    control: &Arc<MotionAuthority>,
 ) -> anyhow::Result<Vec<(ControllerArm, Link)>> {
     let mut setups = Vec::new();
     for arm in arms {
@@ -220,7 +220,7 @@ impl ControllerDeployment {
         arms: Vec<(String, PathBuf)>,
         session: hebbian_rua_core::controller_bridge::ServerSession,
         links: BTreeMap<String, Arc<Link>>,
-        lease: Arc<Lease>,
+        motion_authority: Arc<MotionAuthority>,
         shutdown: Arc<AtomicBool>,
     ) -> anyhow::Result<(
         controller_supervisor::ControllerSupervisor,
@@ -236,7 +236,7 @@ impl ControllerDeployment {
                 },
                 session,
                 links,
-                lease,
+                motion_authority,
                 shutdown,
             )),
             Self::Remote(configuration) => controller_supervisor::start_remote(
@@ -245,7 +245,7 @@ impl ControllerDeployment {
                 arms,
                 session,
                 links,
-                lease,
+                motion_authority,
                 shutdown,
             ),
         }
@@ -263,8 +263,7 @@ fn start_controller_groups(
     archive: Option<&recordings::RecordingArchive>,
     shutdown: &Arc<AtomicBool>,
 ) -> anyhow::Result<ControllerGroups> {
-    let lease = Arc::new(Lease::for_controller_groups(
-        LEASE,
+    let motion_authority = Arc::new(MotionAuthority::for_controller_groups(
         groups.iter().map(|group| Arc::from(group.name.as_str())),
     ));
     let mut running = ControllerGroups {
@@ -294,8 +293,11 @@ fn start_controller_groups(
         }
         for arm in group.arms {
             let arm_name = arm.name.as_str().to_owned();
-            let (link, handoff) =
-                Link::for_server_group(&arm.config, Arc::clone(&lease), Arc::clone(&name))?;
+            let (link, handoff) = Link::for_server_group(
+                &arm.config,
+                Arc::clone(&motion_authority),
+                Arc::clone(&name),
+            )?;
             let link = Arc::new(link);
             handoffs.insert(arm_name.clone(), handoff);
             links.insert(arm_name.clone(), Arc::clone(&link));
@@ -310,7 +312,7 @@ fn start_controller_groups(
                 assignments,
                 session,
                 links,
-                Arc::clone(&lease),
+                Arc::clone(&motion_authority),
                 Arc::clone(shutdown),
             )
             .with_context(|| format!("Controller group {}", group.name))?;
@@ -504,7 +506,7 @@ impl RunningApi {
             .map(|(name, link)| (name.clone(), link.handle()))
             .collect();
         mounted.attach_job_cameras(&scope);
-        mounted.attach_arms(runtime, &handles);
+        mounted.attach_arms(&handles);
         scope.attach_arms(handles);
         let routes = scope
             .routes()
@@ -1051,7 +1053,7 @@ fn run_configured(
     let arms = arms.as_slice();
     validate_arms(arms)?;
     validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))?;
-    let control = Arc::new(Lease::new(LEASE));
+    let control = Arc::new(MotionAuthority::new());
     let uses_simulator = |arm: &ConfiguredArm| arm.config.simulator_timeouts().is_some();
     let setups_and_links = if arms.iter().any(uses_simulator) {
         ensure!(

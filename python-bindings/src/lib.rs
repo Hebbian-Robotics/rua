@@ -1,5 +1,4 @@
 mod error;
-mod lease;
 mod model_tools;
 mod server;
 use hebbian_rua::ConciseOptions;
@@ -54,7 +53,6 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "CommandIncomplete",
         module.py().get_type::<error::CommandIncomplete>(),
     )?;
-    module.add("LeaseHeld", module.py().get_type::<error::LeaseHeld>())?;
     module.add(
         "MissingCamera",
         module.py().get_type::<error::MissingCamera>(),
@@ -62,7 +60,6 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(model_tools::tool_names, module)?)?;
     module.add_class::<model_tools::NativeTools>()?;
     module.add_function(wrap_pyfunction!(model_tools::tool_catalog, module)?)?;
-    module.add_class::<lease::NativeLease>()?;
     module.add_class::<server::NativeRuaClient>()?;
     module.add_class::<server::Telemetry>()?;
     module.add_function(wrap_pyfunction!(model_response, module)?)?;

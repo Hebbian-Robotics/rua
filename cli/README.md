@@ -98,13 +98,12 @@ fields `position_mm`, `joints_degrees`, and
 captures selected arms and saves JPEGs, with per-frame timestamps and missing optional
 cameras. The server checks selected arm revisions across capture; frames are not necessarily
 simultaneous. Required cameras fail the observation if unavailable.
-`operation <id>` reads retained operation status. Cancellation requires the original
-lease; use `stop` or `job cancel` where appropriate.
+`operation <id>` reads retained operation status. Use `job cancel` to cancel a named job or `stop` to stop an arm.
 
 `compilation compile <file|->` compiles a job without moving and prints its native-unit
 artifact; `compilation inspect <id>` retrieves it, and `compilation import <file>` recompiles
 a saved artifact for this server. Save an artifact using shell redirection. `compilation run
-<id> --purpose "Run the inspected job"` acquires a motion lease and waits for the result, applying `--expected-revision`.
+<id> --purpose "Run the inspected job"` starts a job and waits for the result, applying `--expected-revision`.
 Compile input uses model units by default or native units with `--input-native`. Artifacts
 are always printed in native units so they can be imported unchanged.
 The run prints `job_run_id` alongside the result. To continue a finished job run from
@@ -175,19 +174,15 @@ Run `rua client camera --help` for CLI commands.
 | 1 | refused or not completed: a refusal, or a motion that ended stopped, faulted or limited |
 | 2 | usage (bad arguments or input JSON) |
 | 3 | connection failure or timeout |
-| 4 | lease held elsewhere (`lease_held_elsewhere`): another client holds the lease; the holder is in the error |
 
-Failures print `{"error": {"kind", "detail", ...}}` on stderr, with `reason`, `holder`,
+Failures print `{"error": {"kind", "detail", ...}}` on stderr, with `reason`,
 `outcome` or `record` when known. Motion commands wait for their outcome.
 
-## Lease
+## Motion ownership
 
-Motion commands (`rehome`, `move-joints`, `move-pose`, `move-arms`, `gripper`, `job run`)
-take a renewable lease for their invocation and return it on exit.
-`lease revoke` explicitly revokes the current holder. Commands refused because
-another client holds control exit with code 4. Use `state` to see interlocks
-and `stop` to request a stop without claiming control. See
-[control leases and command outcomes](../docs/control-model.md#control-leases).
+Motion commands submit jobs that reserve their arms through the run's outcome.
+Use `state` to see interlocks and `stop` to stop an arm immediately. See the
+[control model](../docs/control-model.md#jobs).
 
 ## Run the CLI integration tests
 

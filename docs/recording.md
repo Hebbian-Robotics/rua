@@ -82,12 +82,12 @@ Both calls require a server that supports `POST /recording/ensure`.
 Concurrent callers receive the same recording name. If a recording is stopping,
 wait for it to finish before retrying.
 
-Finish a recording with `await lease.stop_recording()` while holding the lease.
+Finish a recording with `await server.stop_recording()`.
 In the viewer, use **Record** and **Stop recording** for manual sessions. To
 start recording automatically when you run a task, turn on **Auto-record agent
 tasks** in Settings.
 
-Recording continues across lease handover. The TypeScript reference agent can
+Recording can continue across jobs. The TypeScript reference agent can
 stop recording on normal completion. Cancelling its run leaves recording
 active. Server shutdown finalizes the active recording.
 

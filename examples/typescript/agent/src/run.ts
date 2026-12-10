@@ -80,7 +80,7 @@ export async function runAgent(
   const auth = bearerToken === undefined ? {} : { bearerToken };
   let connection: ReturnType<typeof createRuaClient> | undefined;
   try {
-    connection = createRuaClient(serverUrl, "agent", auth);
+    connection = createRuaClient(serverUrl, auth);
     connection.start();
     const driven = await drive(
       loopConfig,

@@ -19,12 +19,15 @@ import type {
   RobotToolResult,
   ToolCallWrapper,
 } from "./robot-tool-types.js";
-import { type Lease, newOperationId, type RuaClient } from "./rua-client.js";
+import {
+  type JobTraceContext,
+  newOperationId,
+  type RuaClient,
+} from "./rua-client.js";
 import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import {
   ArmRecoveryEndedError,
   CommandRefusedError,
-  LeaseLostError,
   RuaTimeoutError,
 } from "./server-errors.js";
 import {
@@ -121,9 +124,7 @@ function toolCommandResult(
     return result(call, answer, "incomplete", {
       interruption: toolInterruption(
         answer.reason === "faulted",
-        ["stale_revision", "interlocked", "lease_held_elsewhere"].includes(
-          answer.reason,
-        ),
+        ["stale_revision", "interlocked"].includes(answer.reason),
       ),
     });
   const records = answer.records.map(({ record }) => record);
@@ -160,13 +161,6 @@ function toolCommandResult(
         outcomes.includes("interrupted"),
       ),
     },
-  );
-}
-
-/** Interlocks other than a required camera's, which only the arm itself can clear. */
-function armInterlocks(selected: ArmState): ArmState["interlocks"] {
-  return selected.interlocks.filter(
-    (interlock) => interlock.kind !== "required_camera_unavailable",
   );
 }
 
@@ -219,7 +213,6 @@ function capJob(request: Job, limits: MotionCaps | undefined): Job {
 
 export type RobotToolsOptions = {
   readonly connection: RuaClient;
-  readonly lease: Lease;
   readonly arm: string;
 
   readonly cameras?: readonly string[];
@@ -229,44 +222,32 @@ export type RobotToolsOptions = {
   readonly descriptions?: Readonly<Record<string, string>>;
 } & RobotToolCatalogConfiguration;
 
-type LeaseTracking = {
-  isLost: () => boolean;
+type ToolTracking = {
+  pendingJobs: Set<string>;
   close: () => void;
   jobImages: JobImages;
 };
 export type RobotToolView = ReturnType<typeof createRobotToolsCore> & {
   mapTools: (transform: ToolTransformation) => RobotToolView;
-  /** Return a view sharing the lease; replaces any previous formatter. */
+  /** Return a view sharing tool tracking with the new formatter. */
   withOutputFormatter: (formatter: OutputFormatter) => RobotToolView;
 };
 
-/** Model-facing tools backed by the server. Acquire the lease first. */
+/** Model-facing tools backed by server-owned jobs. */
 export function createRobotTools(options: RobotToolsOptions): RobotToolView {
   const catalog = createRobotToolCatalog(options);
   const jobImages = new JobImages();
-  let leaseLost = false;
-  const close = options.connection.onLeaseLost(() => {
-    leaseLost = true;
+  return createRobotToolView(options, catalog, {
+    pendingJobs: new Set(),
+    close: () => jobImages.clear(),
+    jobImages,
   });
-  try {
-    return createRobotToolView(options, catalog, {
-      isLost: () => leaseLost,
-      close: () => {
-        close();
-        jobImages.clear();
-      },
-      jobImages,
-    });
-  } catch (error) {
-    close();
-    throw error;
-  }
 }
 
 function createRobotToolView(
   options: RobotToolsOptions,
   catalog: ReturnType<typeof createRobotToolCatalog>,
-  tracking: LeaseTracking,
+  tracking: ToolTracking,
   formatter: OutputFormatter = defaultFormatter,
 ): RobotToolView {
   const capabilities = catalog.capabilities;
@@ -294,10 +275,10 @@ function createRobotToolView(
 function createRobotToolsCore(
   options: RobotToolsOptions,
   catalog: ReturnType<typeof createRobotToolCatalog>,
-  tracking: LeaseTracking,
+  tracking: ToolTracking,
   formatter: OutputFormatter,
 ) {
-  const { connection, lease, arm } = options;
+  const { connection, arm } = options;
   const signal = options.signal;
   const availableToolNames = new Map(
     catalog.tools.map(({ name }) => [name, name]),
@@ -340,14 +321,8 @@ function createRobotToolsCore(
     return selected;
   }
 
-  /** Throw when an interlock inhibits the arm; a camera's is allowed when asked. */
-  function requireNoInterlock(
-    selected: ArmState,
-    allowCameraInterlock: boolean,
-  ) {
-    const blocking = allowCameraInterlock
-      ? armInterlocks(selected)
-      : selected.interlocks;
+  function requireNoInterlock(selected: ArmState) {
+    const blocking = selected.interlocks;
     if (blocking.length > 0)
       throw new Error(
         `Arm ${arm} is interlocked: ${blocking.map((interlock) => interlock.kind).join(", ")}`,
@@ -356,7 +331,7 @@ function createRobotToolsCore(
 
   function captureObservation(
     text: ObservationText,
-    mode: "immediate" | "allow_camera_interlock" | "ready",
+    mode: "immediate" | "ready",
   ) {
     return Effect.gen(function* () {
       const selection = {
@@ -366,7 +341,13 @@ function createRobotToolsCore(
       };
       const capture = yield* fromPromise((signal) =>
         mode === "ready"
-          ? lease.waitForObservation(selection, arm, 5000, signal)
+          ? connection.captureObservation(
+              {
+                ...selection,
+                wait: { arm, timeout_milliseconds: 5000 },
+              },
+              signal,
+            )
           : connection.captureObservation(selection, signal),
       );
       switch (capture.status) {
@@ -384,7 +365,7 @@ function createRobotToolsCore(
           );
         case "observation_captured": {
           const state = robotStateSchema.parse(capture.state);
-          requireNoInterlock(armOf(state), mode === "allow_camera_interlock");
+          requireNoInterlock(armOf(state));
           const output: Extract<RobotOutput, { kind: "observation" }> = {
             kind: "observation",
             data: state,
@@ -423,23 +404,17 @@ function createRobotToolsCore(
     });
   }
 
-  function observe(allowCameraInterlock = false, text: ObservationText = {}) {
-    return captureObservation(
-      text,
-      allowCameraInterlock ? "allow_camera_interlock" : "immediate",
-    );
+  function observe(text: ObservationText = {}) {
+    return captureObservation(text, "immediate");
   }
 
   /**
    * Wait through arm recovery and required-camera interlocks, then observe
-   * again. Needs the lease; throws `LeaseLostError` once it is lost, and
-   * `ArmRecoveryEndedError` when the arm is disabled or faulted.
+   * again. Throws `ArmRecoveryEndedError` when the arm is disabled or faulted.
    */
   function observeWhenReady(text: ObservationText = {}) {
     return Effect.gen(function* () {
       while (true) {
-        if (tracking.isLost() || !lease.isHeld())
-          return yield* Effect.fail(new LeaseLostError());
         const observation = yield* captureObservation(text, "ready").pipe(
           Effect.catch((error) =>
             error instanceof ObservationWaitTimedOut
@@ -449,8 +424,6 @@ function createRobotToolsCore(
         );
         if (observation === null) continue;
         const latest = armOf(yield* serverState());
-        if (tracking.isLost() || !lease.isHeld())
-          return yield* Effect.fail(new LeaseLostError());
         const revision = observation.revisions[arm];
         if (revision !== undefined && latest.revision <= revision)
           return observation;
@@ -481,12 +454,67 @@ function createRobotToolsCore(
     })),
   );
 
+  function beginJob(
+    job: Job,
+    purpose: string,
+    signal: AbortSignal,
+    options: Parameters<RuaClient["startJobExecution"]>[3] = {},
+    captureCameras?: readonly string[],
+  ) {
+    const operationId = newOperationId();
+    tracking.pendingJobs.add(operationId);
+    return connection.startJobExecution(job, purpose, captureCameras, {
+      ...options,
+      operationId,
+      signal,
+      requiredCameras: cameras,
+    });
+  }
+
+  async function runMotionStep(
+    step: Job["steps"][number],
+    expectedRevisions: Readonly<Record<string, number>> | undefined,
+    purpose: string,
+    signal: AbortSignal,
+    traceContext: JobTraceContext,
+  ): Promise<CommandAnswer> {
+    const execution = await beginJob(
+      { steps: [step], expected_revisions: expectedRevisions ?? {} },
+      purpose,
+      signal,
+      { traceContext },
+    );
+    const run = await execution.wait({ signal });
+    tracking.pendingJobs.delete(execution.id);
+    const records = run.steps.flat();
+    if (run.phase.state === "stopped" && records.length === 0) {
+      const { failure } = run.phase;
+      return {
+        status: "refused",
+        reason: "reason" in failure ? failure.reason : "arm_busy",
+        detail: failure.detail,
+      };
+    }
+    return { status: "accepted", records };
+  }
+
   function executeCall(
     item: ReturnType<typeof parseRobotToolCall>,
     revisions: Readonly<Record<string, number>> | undefined,
     traceContext: Parameters<Parameters<ToolCallWrapper>[1]>[0],
     historyContext: Parameters<Parameters<ToolCallWrapper>[1]>[1],
   ) {
+    const jobTrace = {
+      task_id: historyContext?.task_id ?? null,
+      turn_id: historyContext?.turn_id ?? null,
+      tool_call_id: item.call.id,
+      trace: traceContext
+        ? {
+            traceparent: traceContext.traceparent,
+            tracestate: traceContext.tracestate ?? null,
+          }
+        : undefined,
+    };
     return match(item)
       .with({ kind: "invalid" }, ({ call, error }) =>
         Effect.sync(() => result(call, error, "incomplete")),
@@ -568,34 +596,70 @@ function createRobotToolsCore(
         }),
       )
       .with({ kind: "rehome" }, (item) =>
-        fromPromise(() =>
-          lease.arm(arm, { traceContext, signal }).rehome(revisions?.[arm]),
+        fromPromise((signal) =>
+          runMotionStep(
+            { arms: { [arm]: { kind: "rehome" } } },
+            revisions,
+            "Return the arm to its saved home pose.",
+            signal,
+            jobTrace,
+          ),
         ).pipe(Effect.map((answer) => toolCommandResult(item.call, answer))),
       )
       .with(
         { kind: "message", message: { kind: "move_arms" } },
         ({ call, message }) =>
-          fromPromise(() =>
-            lease.runGroup(
-              message.command,
+          fromPromise((signal) =>
+            runMotionStep(
+              {
+                arms: Object.fromEntries(
+                  Object.entries(message.command.goals).map(([arm, goal]) => [
+                    arm,
+                    {
+                      goal: {
+                        ...goal,
+                        max_joint_speed:
+                          message.command.max_joint_speed ?? null,
+                      },
+                      gripper_opening: null,
+                      max_joint_speed: null,
+                    },
+                  ]),
+                ),
+              },
               message.expected_revisions,
+              "Move the selected arms together.",
               signal,
-              traceContext,
+              jobTrace,
             ),
           ).pipe(Effect.map((answer) => toolCommandResult(call, answer))),
       )
       .with(
         { kind: "message", message: { kind: "command" } },
         ({ call, message }) =>
-          fromPromise(() =>
-            lease.runCommand(
-              message.arm,
-              message.command,
-              message.expected_revision ?? undefined,
+          fromPromise((signal) => {
+            const command = message.command;
+            if (command.kind === "stop")
+              return connection
+                .arm(message.arm, { signal, traceContext })
+                .stop();
+            if (command.kind !== "set_gripper")
+              throw new Error("Unsupported robot tool command");
+            return runMotionStep(
+              {
+                arms: {
+                  [message.arm]: {
+                    gripper_opening: command.opening,
+                    max_joint_speed: command.max_joint_speed ?? null,
+                  },
+                },
+              },
+              revisions,
+              "Set the gripper opening.",
               signal,
-              traceContext,
-            ),
-          ).pipe(Effect.map((answer) => toolCommandResult(call, answer))),
+              jobTrace,
+            );
+          }).pipe(Effect.map((answer) => toolCommandResult(call, answer))),
       )
       .with(
         {
@@ -606,24 +670,15 @@ function createRobotToolsCore(
           Effect.gen(function* () {
             const submission = tracking.jobImages.beginSubmission(call.id);
             const { execution, selection } = yield* fromPromise((signal) =>
-              lease.startJobExecution(
+              beginJob(
                 capJob(message.job, options.motionLimits),
                 message.purpose,
-                captureCameras,
+                signal,
                 {
-                  signal,
-                  traceContext: {
-                    task_id: historyContext?.task_id ?? null,
-                    turn_id: historyContext?.turn_id ?? null,
-                    tool_call_id: call.id,
-                    trace: traceContext
-                      ? {
-                          traceparent: traceContext.traceparent,
-                          tracestate: traceContext.tracestate ?? null,
-                        }
-                      : undefined,
-                  },
+                  operator: { holder: "agent", label: "Agent" },
+                  traceContext: jobTrace,
                 },
+                captureCameras,
               ),
             ).pipe(
               Effect.map((execution) => ({
@@ -642,6 +697,7 @@ function createRobotToolsCore(
             const sequence = yield* fromPromise((signal) =>
               execution.wait({ signal }),
             );
+            tracking.pendingJobs.delete(execution.id);
             if (selection) yield* refreshJobImages(selection);
             const outcomes = sequence.steps
               .flat()
@@ -700,10 +756,6 @@ function createRobotToolsCore(
               } catch (error) {
                 if (error instanceof CommandRefusedError)
                   return result(item.call, error.detail, "incomplete");
-                if (error instanceof LeaseLostError)
-                  return result(item.call, error.message, "incomplete", {
-                    interruption: "interrupted",
-                  });
                 throw error;
               }
             }),
@@ -749,15 +801,13 @@ function createRobotToolsCore(
 
   /**
    * Wait until the arm holds again with no interlock of its own after a
-   * disconnect or a recovery approval. False when the arm faulted first;
-   * throws `LeaseLostError` when the lease is lost.
+   * disconnect or a recovery approval. False when the arm faulted first.
    */
   const waitForArmRecovery = Effect.gen(function* () {
     while (true) {
-      if (tracking.isLost()) return yield* Effect.fail(new LeaseLostError());
       const selected = armOf(yield* serverState());
       if (selected.mode === "faulted") return false;
-      if (selected.mode === "holding" && armInterlocks(selected).length === 0)
+      if (selected.mode === "holding" && selected.interlocks.length === 0)
         return true;
       // WHY: A fresh frame wakes recovery immediately. The timeout is a liveness backstop.
       yield* fromPromise((signal) =>
@@ -779,11 +829,8 @@ function createRobotToolsCore(
       ...structuredClone(tool),
       description: options.descriptions?.[tool.name] ?? tool.description,
     })),
-    observe: (
-      allowCameraInterlock?: boolean,
-      text?: ObservationText,
-    ): Promise<RobotObservation> =>
-      runSdkEffect(observe(allowCameraInterlock, text), signal),
+    observe: (text?: ObservationText): Promise<RobotObservation> =>
+      runSdkEffect(observe(text), signal),
     observeWhenReady: (text?: ObservationText): Promise<RobotObservation> =>
       runSdkEffect(observeWhenReady(text), signal),
     context: () => runSdkEffect(context, signal),
@@ -795,6 +842,10 @@ function createRobotToolsCore(
     waitForArmRecovery: () => runSdkEffect(waitForArmRecovery, signal),
     /** Selected images from the latest job run, retained for at most five minutes. */
     jobImages: () => tracking.jobImages.snapshot(),
+    cancelActiveJobs: () =>
+      Promise.all(
+        [...tracking.pendingJobs].map((id) => connection.cancelJobRun(id)),
+      ),
     close: tracking.close,
   };
 }

@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
 import { Tooltip } from "@/components/ui/tooltip.js";
 import { errorMessage } from "../errors.js";
-import { armControl } from "../manual-lease.js";
+import { armControl } from "../manual-jobs.js";
 import { useServerState } from "../use-server-state.js";
 import "./navigation.css";
 

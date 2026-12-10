@@ -15,7 +15,7 @@ from hebbian_rua.client.llm.tool_catalog import (
     create_robot_tool_catalog,
 )
 from hebbian_rua.client.llm.types import RobotToolCall, RobotToolResult, RobotToolSpec
-from hebbian_rua.client.rua_client import Lease, RuaClient
+from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import ARM
 from tests.fixture_server_http import scripted_http_server
 
@@ -80,17 +80,13 @@ def robot() -> Iterator[RobotTools]:
     runner = asyncio.Runner()
     stack = AsyncExitStack()
 
-    async def acquire() -> tuple[RuaClient, Lease]:
+    async def connect() -> RuaClient:
         server = await stack.enter_async_context(scripted_http_server())
-        server.grant_lease.set()
-        client = await stack.enter_async_context(RuaClient(server.url))
-        lease = await stack.enter_async_context(client.holding_lease("model tools"))
-        return client, lease
+        return await stack.enter_async_context(RuaClient(server.url))
 
-    client, lease = runner.run(acquire())
+    client = runner.run(connect())
     yield RobotTools(
         client,
-        lease,
         ARM,
         configuration=RobotToolConfiguration(
             tools=(
@@ -168,7 +164,6 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
 def test_custom_description_is_scoped_to_one_model_tool_view(robot: RobotTools) -> None:
     customized = RobotTools(
         robot.server,
-        robot.lease,
         ARM,
         descriptions={"set_arm_gripper": "Close the inspection gripper"},
         configuration=robot.configuration,
@@ -346,7 +341,6 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
         assert "not available" in result.text
     named = RobotTools(
         robot.server,
-        robot.lease,
         ARM,
         configuration=RobotToolConfiguration(
             job_actions=frozenset({"gripper"}),

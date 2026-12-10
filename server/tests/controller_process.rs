@@ -376,13 +376,7 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let client = RuaClient::connect(&address).await?;
-        let lease = client
-            .acquire_lease(hebbian_rua::LeaseRequest::new(
-                hebbian_contracts::LeaseHolder::Agent,
-                "multi-controller test",
-            ))
-            .await?;
-        verify_grouped_server_job(&client, &lease, &http, &address).await?;
+        verify_grouped_server_job(&client, &http, &address).await?;
         let state = client.get_state().await?;
         let right = state
             .arms
@@ -421,7 +415,6 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
         client.enable("left").await?;
         assert!(client.enable("right").await.is_err());
         verify_preview_refuses_disconnected_arm(&client, "right", pose).await?;
-        drop(lease);
         Ok::<(), Box<dyn std::error::Error>>(())
     };
     let result = tokio::time::timeout(Duration::from_secs(15), exercise).await;
@@ -466,33 +459,11 @@ async fn verify_preview_refuses_disconnected_arm(
 
 async fn verify_grouped_server_job(
     client: &hebbian_rua::RuaClient,
-    lease: &hebbian_rua::LeaseGuard,
     http: &reqwest::Client,
     address: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use hebbian_contracts::{ArmCommand, Job, JobRunPhase, JobStep};
 
-    let grouped_move = hebbian_contracts::MoveArmsCommand {
-        goals: ["left", "right"]
-            .into_iter()
-            .map(|name| {
-                (
-                    name.to_owned(),
-                    hebbian_contracts::Waypoint::Joints {
-                        joints: vec![0.0; 5],
-                    },
-                )
-            })
-            .collect(),
-        max_joint_speed: None,
-    };
-    let refusal = lease.run_arms(grouped_move).await.unwrap_err();
-    assert!(
-        refusal
-            .to_string()
-            .contains("must use arms on one controller"),
-        "{refusal}"
-    );
     client.enable("left").await?;
     client.enable("right").await?;
     let state = client.get_state().await?;
@@ -530,7 +501,7 @@ async fn verify_grouped_server_job(
             .contains("must use arms on one controller")
     );
 
-    let error = lease
+    let error = client
         .run_job(invalid_job, "Reject a cross-controller step".into())
         .await
         .unwrap_err();
@@ -557,7 +528,7 @@ async fn verify_grouped_server_job(
         "A job may contain at most 1024 steps"
     );
 
-    let run = lease
+    let run = client
         .run_job(
             job,
             "Verify sequential steps on separate controllers".into(),
@@ -751,18 +722,12 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
         };
         assert_eq!(initial.mode, ArmMode::Disabled);
         assert_eq!(initial.measured_joints, [0.1, -0.4, 0.5, 0.0, 0.0]);
-        let lease = client
-            .acquire_lease(hebbian_rua::LeaseRequest::new(
-                hebbian_contracts::LeaseHolder::Agent,
-                "observe test arm",
-            ))
-            .await?;
         let refusal = client.enable("arm").await.unwrap_err();
         assert!(
             refusal.to_string().contains("observation-only"),
             "{refusal}"
         );
-        let motion = lease
+        let motion = client
             .move_to_joints("arm", vec![0.2, -0.4, 0.5, 0.0, 0.0], None)
             .await;
         assert!(
@@ -779,7 +744,6 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
         let arm = &state.arms[0];
         assert_eq!(arm.mode, ArmMode::Disabled);
         assert_eq!(arm.measured_joints, initial.measured_joints);
-        drop(lease);
         Ok::<(), Box<dyn std::error::Error>>(())
     };
     let result = tokio::time::timeout(Duration::from_secs(10), exercise).await;

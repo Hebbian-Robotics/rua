@@ -1,9 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  createServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setImmediate } from "node:timers/promises";
 import { expect, test, vi } from "vitest";
@@ -11,7 +7,7 @@ import { createRuaClient, type JobRun, RuaTimeoutError } from "../src/index.js";
 import { commandRecord, stateMessage } from "./server-fakes.js";
 
 test("a cancelled acceptance-only command rejects with its abort reason", async () => {
-  const connection = createRuaClient("http://127.0.0.1:1", "agent");
+  const connection = createRuaClient("http://127.0.0.1:1");
   const reason = new Error("Operator cancelled before sending the command");
   try {
     await expect(
@@ -54,7 +50,7 @@ test("a stalled command request times out and cancels its transport", async () =
       });
     });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const connection = createRuaClient("http://127.0.0.1:1", "agent");
+  const connection = createRuaClient("http://127.0.0.1:1");
   try {
     const result = expect(
       connection.arm("follower", { waitForOutcome: false }).enable(),
@@ -70,50 +66,60 @@ test("a stalled command request times out and cancels its transport", async () =
   }
 });
 
-test("an authenticated event stream preserves its token and cursor on reconnect", async () => {
-  const cursor = "11111111-1111-4111-8111-111111111111:1";
-  const requestedCursors: (string | string[] | undefined)[] = [];
-  const bearerToken = "test-team-token";
-  let onFreshSnapshotRequest: () => void = () => {};
-  const freshSnapshotRequested = new Promise<void>((resolve) => {
-    onFreshSnapshotRequest = resolve;
-  });
-  const server = createServer((request, response) => {
-    if (request.headers.authorization !== `Bearer ${bearerToken}`) {
-      response.writeHead(401).end();
-      return;
+test.each(["idle timeout", "planned rotation"] as const)(
+  "an authenticated event stream preserves its token and cursor after %s",
+  async (reconnect) => {
+    const cursor = "11111111-1111-4111-8111-111111111111:1";
+    let firstStream: ServerResponse | undefined;
+    const requestedCursors: (string | string[] | undefined)[] = [];
+    const bearerToken = "test-team-token";
+    let onFreshSnapshotRequest: () => void = () => {};
+    const freshSnapshotRequested = new Promise<void>((resolve) => {
+      onFreshSnapshotRequest = resolve;
+    });
+    const server = createServer((request, response) => {
+      if (request.headers.authorization !== `Bearer ${bearerToken}`) {
+        response.writeHead(401).end();
+        return;
+      }
+      requestedCursors.push(request.headers["last-event-id"]);
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.write(
+        `id: ${cursor}\nevent: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
+      );
+      if (requestedCursors.length === 2) onFreshSnapshotRequest();
+      else firstStream = response;
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address() as AddressInfo;
+    const connection = createRuaClient(`http://127.0.0.1:${address.port}`, {
+      bearerToken,
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      connection.start();
+      await connection.waitUntilConnected();
+      if (reconnect === "planned rotation") {
+        assert(firstStream);
+        firstStream.end("event: rua_stream_rotate\ndata: {}\n\n");
+      } else {
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      await freshSnapshotRequested;
+      expect(requestedCursors).toEqual([undefined, cursor]);
+      await connection.waitUntilConnected();
+    } finally {
+      connection.close();
+      vi.useRealTimers();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
     }
-    requestedCursors.push(request.headers["last-event-id"]);
-    response.writeHead(200, { "Content-Type": "text/event-stream" });
-    response.write(
-      `id: ${cursor}\nevent: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
-    );
-    if (requestedCursors.length === 2) onFreshSnapshotRequest();
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address() as AddressInfo;
-  const connection = createRuaClient(
-    `http://127.0.0.1:${address.port}`,
-    "agent",
-    { bearerToken },
-  );
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  try {
-    connection.start();
-    await connection.waitUntilConnected();
-    await vi.advanceTimersByTimeAsync(30_000);
-    await freshSnapshotRequested;
-    expect(requestedCursors).toEqual([undefined, cursor]);
-    await connection.waitUntilConnected();
-  } finally {
-    connection.close();
-    vi.useRealTimers();
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
-});
+  },
+);
 
 test("the event stream keeps the server URL path prefix", async () => {
   const requestedPaths: Array<string | undefined> = [];
@@ -126,69 +132,11 @@ test("the event stream keeps the server URL path prefix", async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createRuaClient(
-    `http://127.0.0.1:${address.port}/rua/`,
-    "agent",
-  );
+  const connection = createRuaClient(`http://127.0.0.1:${address.port}/rua/`);
   try {
     connection.start();
     await connection.waitUntilConnected();
     expect(requestedPaths).toEqual(["/rua/events"]);
-  } finally {
-    connection.close();
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
-});
-
-test("lease refusal reports the holder from the rejection payload", async () => {
-  const instance = "11111111-1111-4111-8111-111111111111";
-  const bearerToken = "test-team-token";
-  const server = createServer((request, response) => {
-    if (request.headers.authorization !== `Bearer ${bearerToken}`) {
-      response.writeHead(401).end();
-      return;
-    }
-    if (request.url === "/events") {
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
-      response.write(
-        `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
-      );
-    } else if (request.url === "/instance") {
-      response
-        .writeHead(200, { "Content-Type": "application/json" })
-        .end(JSON.stringify({ id: instance }));
-    } else if (request.url === "/leases") {
-      response.writeHead(409, { "Content-Type": "application/json" }).end(
-        JSON.stringify({
-          kind: "held",
-          status: {
-            holder: "manual",
-            label: "other operator",
-            required_cameras: [],
-            on_interruption: "wait_for_approval",
-            expires_in_seconds: 15,
-          },
-        }),
-      );
-    } else {
-      response.writeHead(404).end();
-    }
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address() as AddressInfo;
-  const connection = createRuaClient(
-    `http://127.0.0.1:${address.port}`,
-    "agent",
-    { bearerToken },
-  );
-  try {
-    await expect(connection.acquireLease("test")).rejects.toMatchObject({
-      name: "LeaseHeldElsewhereError",
-      answer: { kind: "holder", status: { label: "other operator" } },
-    });
   } finally {
     connection.close();
     server.closeAllConnections();
@@ -222,10 +170,7 @@ test.each(["after receiving state", "inside a state listener"] as const)(
       server.listen(0, "127.0.0.1", resolve),
     );
     const address = server.address() as AddressInfo;
-    const connection = createRuaClient(
-      `http://127.0.0.1:${address.port}`,
-      "agent",
-    );
+    const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
     try {
       const observedRevisions: number[] = [];
       connection.onState((state) => {
@@ -271,10 +216,7 @@ test("an aborted state wait stops observing later server updates", async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createRuaClient(
-    `http://127.0.0.1:${address.port}`,
-    "agent",
-  );
+  const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
   const controller = new AbortController();
   let evaluations = 0;
   try {
@@ -337,7 +279,7 @@ test("delivers the snapshot and deduplicated run replay on one stream", async ()
   const address = server.address() as AddressInfo;
   const connection = createRuaClient(
     `http://127.0.0.1:${address.port}`,
-    "agent",
+
     { runAfter: 0 },
   );
   connection.onRunRecord((record) => {
@@ -375,10 +317,7 @@ test("a malformed snapshot never publishes its state before reconnecting", async
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createRuaClient(
-    `http://127.0.0.1:${address.port}`,
-    "agent",
-  );
+  const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
   const revisions: (number | undefined)[] = [];
   connection.onState((state) => revisions.push(state.arms[0]?.revision));
   const disconnected = new Promise<void>((resolve) => {
@@ -438,10 +377,7 @@ test("a handshake timeout backs off even when a listener asks to reconnect", asy
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createRuaClient(
-    `http://127.0.0.1:${address.port}`,
-    "agent",
-  );
+  const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const unsubscribe = connection.onConnectionChange((connected) => {
     if (connected) return;
@@ -479,7 +415,7 @@ test("a handshake timeout backs off even when a listener asks to reconnect", asy
 });
 
 test("a job wait can expire or be aborted", async () => {
-  const connection = createRuaClient("http://127.0.0.1:1", "agent");
+  const connection = createRuaClient("http://127.0.0.1:1");
   const cancellation = new AbortController();
   try {
     const cancelled = expect(
@@ -511,7 +447,7 @@ test("aborting a job wait interrupts a network retry delay", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const cancellation = new AbortController();
   const reason = new Error("Run canceled during retry");
-  const connection = createRuaClient("http://127.0.0.1:1", "agent");
+  const connection = createRuaClient("http://127.0.0.1:1");
   try {
     const result = connection
       .waitForJobRun("sequence", {
@@ -542,7 +478,7 @@ test("aborting a job wait interrupts a network retry delay", async () => {
 test.each(["before", "after"] as const)(
   "job waits started %s closing reject instead of hanging",
   async (timing) => {
-    const connection = createRuaClient("http://127.0.0.1:1", "agent");
+    const connection = createRuaClient("http://127.0.0.1:1");
     if (timing === "after") connection.close();
     const rejected = expect(
       connection.waitForJobRun("sequence"),
@@ -596,10 +532,7 @@ test.each(["still running", "retained", "close during wait"] as const)(
       server.listen(0, "127.0.0.1", resolve),
     );
     const address = server.address() as AddressInfo;
-    const connection = createRuaClient(
-      `http://127.0.0.1:${address.port}`,
-      "agent",
-    );
+    const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
     try {
       const waiting = connection.waitForJobRun("sequence");
       if (delivery === "close during wait") {
@@ -665,10 +598,7 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const connection = createRuaClient(
-    `http://127.0.0.1:${address.port}`,
-    "agent",
-  );
+  const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
   try {
     await connection.waitUntilConnected();
     let finished = false;
@@ -703,407 +633,5 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),
     );
-  }
-});
-
-test.each(["reconnection", "close", "close before submission"] as const)(
-  "an acquisition interrupted by %s leaves no lease",
-  async (interruption) => {
-    const instance = "11111111-1111-4111-8111-111111111111";
-    let eventStream: ServerResponse | undefined;
-    let instanceResponse: ServerResponse | undefined;
-    let leaseResponse: ServerResponse | undefined;
-    let leaseRequested: (() => void) | undefined;
-    let leaseReleased: (() => void) | undefined;
-    const requested = new Promise<void>((resolve) => {
-      leaseRequested = resolve;
-    });
-    const released = new Promise<void>((resolve) => {
-      leaseReleased = resolve;
-    });
-    const server = createServer((request, response) => {
-      if (request.url === "/events") {
-        eventStream = response;
-        response.writeHead(200, { "Content-Type": "text/event-stream" });
-        response.write(
-          `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
-        );
-      } else if (request.url === "/instance") {
-        if (interruption === "close before submission") {
-          instanceResponse = response;
-          leaseRequested?.();
-        } else {
-          response.writeHead(200, { "Content-Type": "application/json" }).end(
-            JSON.stringify({
-              id: instance,
-            }),
-          );
-        }
-      } else if (request.url === "/leases") {
-        leaseResponse = response;
-        if (interruption === "close before submission")
-          response.writeHead(500).end("Unexpected lease submission");
-        leaseRequested?.();
-      } else if (request.url === "/leases/renew") {
-        response.writeHead(204).end();
-      } else if (request.url === "/leases/release") {
-        response.writeHead(204).end();
-        leaseReleased?.();
-      } else {
-        response.writeHead(404).end();
-      }
-    });
-    await new Promise<void>((resolve) =>
-      server.listen(0, "127.0.0.1", resolve),
-    );
-    const address = server.address() as AddressInfo;
-    const connection = createRuaClient(
-      `http://127.0.0.1:${address.port}`,
-      "agent",
-    );
-    try {
-      connection.start();
-      await connection.waitUntilConnected();
-      const acquiring = connection.acquireLease("test");
-      const rejected = expect(acquiring).rejects.toThrow(
-        "lost while acquiring",
-      );
-      await requested;
-      if (interruption === "close before submission") {
-        connection.close();
-        instanceResponse
-          ?.writeHead(200, { "Content-Type": "application/json" })
-          .end(
-            JSON.stringify({
-              id: instance,
-            }),
-          );
-        await rejected;
-        expect(leaseResponse).toBeUndefined();
-        return;
-      }
-      if (interruption === "close") {
-        connection.close();
-      } else {
-        let disconnected = false;
-        const reconnected = new Promise<void>((resolve) => {
-          const unsubscribe = connection.onConnectionChange((connected) => {
-            if (!connected) disconnected = true;
-            if (connected && disconnected) {
-              unsubscribe();
-              resolve();
-            }
-          });
-        });
-        eventStream?.destroy();
-        await reconnected;
-      }
-      leaseResponse?.writeHead(200, { "Content-Type": "application/json" }).end(
-        JSON.stringify({
-          lease_token: "token",
-          lease_seconds: 15,
-          status: {
-            holder: "agent",
-            label: "test",
-            required_cameras: [],
-            on_interruption: "wait_for_approval",
-            expires_in_seconds: 15,
-          },
-        }),
-      );
-      await rejected;
-      await released;
-    } finally {
-      connection.close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-    }
-  },
-);
-
-test("a planned stream rotation resumes the cursor and keeps the lease", async () => {
-  let eventStream: ServerResponse | undefined;
-  let reportResume: (cursor: string | string[] | undefined) => void = () => {};
-  const resumed = new Promise<string | string[] | undefined>((resolve) => {
-    reportResume = resolve;
-  });
-  const { connection, close } = await startLeaseServer(
-    15,
-    (_request, response) => response.writeHead(204).end(),
-    (request, response) => {
-      if (eventStream) reportResume(request.headers["last-event-id"]);
-      eventStream = response;
-    },
-  );
-  try {
-    connection.start();
-    await connection.waitUntilConnected();
-    const lease = await connection.acquireLease("test");
-    const onLeaseLost = vi.fn();
-    connection.onLeaseLost(onLeaseLost);
-    assert(eventStream);
-    eventStream.end("event: rua_stream_rotate\ndata: {}\n\n");
-    expect(await resumed).toBe("11111111-1111-4111-8111-111111111111:1");
-    expect(onLeaseLost).not.toHaveBeenCalled();
-    await lease.return();
-  } finally {
-    await close();
-  }
-});
-
-async function startLeaseServer(
-  leaseSeconds: number,
-  handleRequest: (request: IncomingMessage, response: ServerResponse) => void,
-  onEventStream?: (request: IncomingMessage, response: ServerResponse) => void,
-) {
-  const instance = "11111111-1111-4111-8111-111111111111";
-  const server = createServer((request, response) => {
-    if (request.url === "/events") {
-      onEventStream?.(request, response);
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
-      response.write(
-        `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
-      );
-    } else if (request.url === "/instance") {
-      response
-        .writeHead(200, { "Content-Type": "application/json" })
-        .end(JSON.stringify({ id: instance }));
-    } else if (request.url === "/leases") {
-      response.writeHead(200, { "Content-Type": "application/json" }).end(
-        JSON.stringify({
-          lease_token: "token",
-          lease_seconds: leaseSeconds,
-          status: {
-            holder: "agent",
-            label: "test",
-            required_cameras: [],
-            on_interruption: "wait_for_approval",
-            expires_in_seconds: leaseSeconds,
-          },
-        }),
-      );
-    } else handleRequest(request, response);
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address() as AddressInfo;
-  const connection = createRuaClient(
-    `http://127.0.0.1:${address.port}`,
-    "agent",
-  );
-  return {
-    connection,
-    close: async () => {
-      connection.close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-    },
-  };
-}
-
-test("aborting an accepted command cancels it after a completion request fails", async () => {
-  const controller = new AbortController();
-  let receiveCancellation: (body: unknown) => void = () => {};
-  const cancelling = new Promise<unknown>((resolve) => {
-    receiveCancellation = resolve;
-  });
-  let acceptedRequest: unknown;
-  let completionFailed = false;
-  let notifyCompletionRetry: () => void = () => {};
-  const retriedCompletion = new Promise<void>((resolve) => {
-    notifyCompletionRetry = resolve;
-  });
-  const { connection, close } = await startLeaseServer(
-    15,
-    (request, response) => {
-      if (request.url?.endsWith("/completion")) {
-        request.resume();
-        if (completionFailed) {
-          notifyCompletionRetry();
-        } else {
-          completionFailed = true;
-          response.writeHead(503).end();
-        }
-        return;
-      }
-      if (request.url === "/commands" || request.url?.endsWith("/cancel")) {
-        request.setEncoding("utf8");
-        let body = "";
-        request.on("data", (chunk: string) => {
-          body += chunk;
-        });
-        request.on("end", () => {
-          const payload: unknown = JSON.parse(body);
-          if (request.url?.endsWith("/cancel")) {
-            receiveCancellation({ path: request.url, body: payload });
-            response.writeHead(204).end();
-          } else {
-            acceptedRequest = payload;
-            response.writeHead(200, { "Content-Type": "application/json" }).end(
-              JSON.stringify({
-                status: "accepted",
-                records: [{ arm: "follower", record: commandRecord("motion") }],
-              }),
-            );
-          }
-        });
-      } else response.writeHead(204).end();
-    },
-  );
-  try {
-    const lease = await connection.acquireLease("test");
-    const answer = await lease
-      .arm("follower", {
-        waitForOutcome: false,
-        signal: controller.signal,
-      })
-      .streamJoints([0, 0, 0, 0, 0]);
-    expect(answer.status).toBe("accepted");
-    assert.ok(acceptedRequest !== null && typeof acceptedRequest === "object");
-    assert.ok(
-      "operation_id" in acceptedRequest &&
-        "server_instance_id" in acceptedRequest,
-    );
-    await retriedCompletion;
-    controller.abort();
-    await expect(cancelling).resolves.toEqual({
-      path: `/operations/${acceptedRequest.operation_id}/cancel`,
-      body: {
-        server_instance_id: acceptedRequest.server_instance_id,
-        lease_token: "token",
-      },
-    });
-  } finally {
-    await close();
-  }
-});
-
-test.each([
-  { leaseSeconds: 15, expectedError: { status: 503, body: "renewal failed" } },
-  {
-    leaseSeconds: 0,
-    expectedError: { message: "Invalid granted lease duration: 0" },
-  },
-])(
-  "an unusable grant is released ($leaseSeconds seconds)",
-  async ({ leaseSeconds, expectedError }) => {
-    const releaseRequests: unknown[] = [];
-    const { connection, close } = await startLeaseServer(
-      leaseSeconds,
-      (request, response) => {
-        if (request.method === "POST" && request.url === "/leases/renew") {
-          response.writeHead(503).end("renewal failed");
-        } else if (
-          request.method === "POST" &&
-          request.url === "/leases/release"
-        ) {
-          request.setEncoding("utf8");
-          let body = "";
-          request.on("data", (chunk: string) => {
-            body += chunk;
-          });
-          request.on("end", () => {
-            releaseRequests.push(JSON.parse(body) as unknown);
-            response.writeHead(204).end();
-          });
-        } else {
-          response.writeHead(404).end();
-        }
-      },
-    );
-    try {
-      connection.start();
-      await connection.waitUntilConnected();
-      await expect(connection.acquireLease("test")).rejects.toMatchObject(
-        expectedError,
-      );
-      expect(releaseRequests).toEqual([{ lease_token: "token" }]);
-    } finally {
-      await close();
-    }
-  },
-);
-
-test.each(["rejected", "stalled"] as const)(
-  "a %s lease renewal invalidates the lease",
-  async (failure) => {
-    let renewalCount = 0;
-    const { connection, close } = await startLeaseServer(
-      0.3,
-      (request, response) => {
-        if (request.url !== "/leases/renew") {
-          response.writeHead(404).end();
-          return;
-        }
-        renewalCount += 1;
-        if (renewalCount === 1) response.writeHead(204).end();
-        else if (failure === "rejected") response.writeHead(503).end();
-      },
-    );
-    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      connection.start();
-      await connection.waitUntilConnected();
-      const lease = await connection.acquireLease("test");
-      expect(lease.isHeld()).toBe(true);
-      await vi.waitFor(() => expect(lease.isHeld()).toBe(false));
-      expect(warnings.mock.calls).toEqual([
-        [
-          "Lease renewal failed. The local control lease was lost.",
-          {
-            reason: failure === "rejected" ? "HTTP 503" : "timeout",
-            timeoutMs: 100,
-          },
-        ],
-      ]);
-      expect(() =>
-        lease.arm("follower").streamJoints([0, 0, 0, 0, 0]),
-      ).toThrow();
-    } finally {
-      warnings.mockRestore();
-      await close();
-    }
-  },
-);
-
-test("returning a lease interrupts an in-flight renewal", async () => {
-  let renewalCount = 0;
-  let notifyRenewalStarted: () => void = () => {};
-  let notifyRenewalClosed: () => void = () => {};
-  const renewalStarted = new Promise<void>((resolve) => {
-    notifyRenewalStarted = resolve;
-  });
-  const renewalClosed = new Promise<void>((resolve) => {
-    notifyRenewalClosed = resolve;
-  });
-  const { connection, close } = await startLeaseServer(
-    0.3,
-    (request, response) => {
-      if (request.url === "/leases/renew") {
-        renewalCount += 1;
-        if (renewalCount === 1) response.writeHead(204).end();
-        else {
-          response.on("close", notifyRenewalClosed);
-          notifyRenewalStarted();
-        }
-      } else if (request.url === "/leases/release") {
-        response.writeHead(204).end();
-      } else {
-        response.writeHead(404).end();
-      }
-    },
-  );
-  try {
-    connection.start();
-    const lease = await connection.acquireLease("test");
-    await renewalStarted;
-    await lease.return();
-    await renewalClosed;
-    expect(lease.isHeld()).toBe(false);
-  } finally {
-    await close();
   }
 });

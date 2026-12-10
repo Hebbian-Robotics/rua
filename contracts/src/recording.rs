@@ -14,7 +14,7 @@ pub enum RecordingWarning {
 }
 
 /// Where the server's recorder is. Recording starts and stops only on request,
-/// independent of power and the lease.
+/// independent of arm power and job execution.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RecordingStatus {

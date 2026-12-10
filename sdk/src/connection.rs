@@ -108,43 +108,6 @@ enum StreamControl {
 }
 
 #[derive(Default)]
-enum LeaseState {
-    #[default]
-    Idle,
-    Acquiring,
-    Held {
-        token: String,
-    },
-}
-
-impl LeaseState {
-    fn token(&self) -> Option<&str> {
-        match self {
-            Self::Held { token } => Some(token),
-            Self::Idle | Self::Acquiring => None,
-        }
-    }
-
-    fn clear_if_held_by(&mut self, token: &str) -> bool {
-        if self.token() == Some(token) {
-            *self = Self::Idle;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn lose(&mut self) -> bool {
-        if matches!(self, Self::Held { .. }) {
-            *self = Self::Idle;
-            true
-        } else {
-            false
-        }
-    }
-}
-
-#[derive(Default)]
 enum EventStreamState {
     #[default]
     Starting,
@@ -184,8 +147,6 @@ pub(crate) struct Inner {
     pub(crate) job_run_revision: u64,
     records: HashMap<hebbian_contracts::CommandId, ArmRecord>,
     record_order: VecDeque<hebbian_contracts::CommandId>,
-    lease_state: LeaseState,
-    lease_loss_status: bool,
     resume_after: BTreeMap<String, u64>,
     run_after: Option<u64>,
     run_instance: Option<String>,
@@ -200,19 +161,17 @@ impl Inner {
         matches!(self.stream, EventStreamState::Closed)
     }
 
-    fn leave_live_stream(&mut self, next: EventStreamState) -> (bool, bool) {
+    fn leave_live_stream(&mut self, next: EventStreamState) -> bool {
         let was_streaming = self.is_connected();
         if was_streaming {
             self.connection_generation = self.connection_generation.wrapping_add(1);
         }
         self.stream = next;
         self.state = None;
-        let lease_lost = self.lease_state.lose();
-        self.lease_loss_status |= lease_lost;
-        (was_streaming, lease_lost)
+        was_streaming
     }
 
-    fn stream_disconnected(&mut self, now: tokio::time::Instant, error: String) -> (bool, bool) {
+    fn stream_disconnected(&mut self, now: tokio::time::Instant, error: String) -> bool {
         self.leave_live_stream(EventStreamState::Disconnected {
             since: self.stream.disconnected_since().unwrap_or(now),
             error,
@@ -312,7 +271,6 @@ pub(crate) struct Shared {
     pub(crate) authentication: ServerAuthentication,
     inner: Mutex<Inner>,
     changed: watch::Sender<u64>,
-    lease_lost: watch::Sender<bool>,
     diagnostic_reporter: Option<DiagnosticReporter>,
 }
 
@@ -335,7 +293,6 @@ impl Shared {
                 ..Inner::default()
             }),
             changed: watch::channel(0).0,
-            lease_lost: watch::channel(false).0,
             diagnostic_reporter: None,
         }
     }
@@ -412,87 +369,6 @@ impl Shared {
         }
     }
 
-    pub(crate) fn subscribe_lease_lost(&self) -> watch::Receiver<bool> {
-        self.lease_lost.subscribe()
-    }
-
-    pub(crate) fn reserve_lease_acquisition(&self) -> Option<u64> {
-        self.update(|inner| {
-            if !inner.is_connected() || !matches!(inner.lease_state, LeaseState::Idle) {
-                return None;
-            }
-            inner.lease_state = LeaseState::Acquiring;
-            Some(inner.connection_generation)
-        })
-    }
-
-    pub(crate) fn finish_lease_acquisition(&self) {
-        self.update(|inner| {
-            if matches!(inner.lease_state, LeaseState::Acquiring) {
-                inner.lease_state = LeaseState::Idle;
-            }
-        });
-    }
-
-    pub(crate) fn install_lease(&self, generation: u64, token: String) -> bool {
-        let installed = self.update(|inner| {
-            if !inner.is_connected()
-                || inner.connection_generation != generation
-                || !matches!(inner.lease_state, LeaseState::Acquiring)
-            {
-                return false;
-            }
-            inner.lease_state = LeaseState::Held { token };
-            inner.lease_loss_status = false;
-            true
-        });
-        if installed {
-            self.publish_lease_loss_status();
-        }
-        installed
-    }
-
-    pub(crate) fn lose_lease_if_held_by(&self, token: &str) -> bool {
-        let lost = self.update(|inner| {
-            let lost = inner.lease_state.clear_if_held_by(token);
-            inner.lease_loss_status |= lost;
-            lost
-        });
-        if lost {
-            self.publish_lease_loss_status();
-        }
-        lost
-    }
-
-    pub(crate) fn publish_lease_loss_status(&self) {
-        // INVARIANT: Acquire the watch lock with no server lock held. Sample the
-        // latest state once publications are serialized so a late publisher cannot
-        // overwrite a newer transition with its own snapshot.
-        self.lease_lost.send_modify(|published| {
-            *published = self.read(|inner| inner.lease_loss_status);
-        });
-    }
-
-    pub(crate) fn release_lease_if_held_by(&self, token: &str) -> bool {
-        self.update(|inner| inner.lease_state.clear_if_held_by(token))
-    }
-
-    pub(crate) fn lease_token(&self) -> Option<String> {
-        self.read(|inner| inner.lease_state.token().map(str::to_owned))
-    }
-
-    pub(crate) fn observes_lease(&self, token: &str) -> Option<bool> {
-        self.read(|inner| {
-            (inner.lease_state.token() == Some(token))
-                .then_some(inner.is_connected() && inner.state.is_some())
-        })
-    }
-
-    pub(crate) async fn wait_for_lease_loss(&self, token: &str) {
-        self.wait_for(|inner| (inner.lease_state.token() != Some(token)).then_some(()))
-            .await;
-    }
-
     /// Change the shared state and wake everything waiting on it.
     #[expect(
         clippy::expect_used,
@@ -525,15 +401,11 @@ impl Shared {
         }
     }
 
-    pub(crate) fn close_event_stream(&self) -> bool {
-        let Some((lease_lost, updates)) = self.update_stream(|inner| {
-            let (_, lease_lost) = inner.leave_live_stream(EventStreamState::Closed);
-            (lease_lost, inner.stream_updates.take())
-        }) else {
-            return false;
-        };
-        drop(updates);
-        lease_lost
+    pub(crate) fn close_event_stream(&self) {
+        self.update_stream(|inner| {
+            inner.leave_live_stream(EventStreamState::Closed);
+            inner.stream_updates.take()
+        });
     }
 
     // INVARIANT: A frame or transport error already being handled cannot reopen a closed reader.
@@ -548,22 +420,14 @@ impl Shared {
         loop {
             let Err(StreamFailure { reason, detail }) = self.serve().await;
             let now = tokio::time::Instant::now();
-            let Some((was_connected, lease_lost)) =
+            let Some(was_connected) =
                 self.update_stream(|inner| inner.stream_disconnected(now, detail))
             else {
                 return;
             };
-            if lease_lost {
-                self.publish_lease_loss_status();
-            }
             if was_connected {
-                let lease_note = if lease_lost {
-                    " The local control lease was lost."
-                } else {
-                    ""
-                };
                 self.warn_diagnostic(&format!(
-                    "Server event stream disconnected ({reason}). Reconnecting.{lease_note}"
+                    "Server event stream disconnected ({reason}). Reconnecting."
                 ));
                 backoff.reset();
                 reported_outage = true;
@@ -669,7 +533,7 @@ impl Shared {
                 }
             }
             // WHY: The gateway rotates healthy streams to recheck authorization.
-            // A clean, marked end can resume the cursor without abandoning the lease.
+            // A clean, marked end can resume the cursor without discarding the snapshot.
             if !rotated {
                 return Err(StreamFailure::new(
                     StreamFailureReason::Ended,
@@ -768,15 +632,6 @@ impl Shared {
             ServerMessage::Frame { arm, frame } => {
                 self.update_stream(|inner| inner.keep_frame(&arm, &frame));
             }
-            ServerMessage::LeaseLost { .. } => {
-                let received = self.update_stream(|inner| {
-                    inner.lease_state.lose();
-                    inner.lease_loss_status = true;
-                });
-                if received.is_some() {
-                    self.publish_lease_loss_status();
-                }
-            }
             ServerMessage::RunEvent {
                 seq,
                 received_unix_nano,
@@ -820,7 +675,6 @@ impl Shared {
             }
             ServerMessage::Hello { .. }
             | ServerMessage::JobAccepted { .. }
-            | ServerMessage::Lease { .. }
             | ServerMessage::CommandAnswer { .. }
             | ServerMessage::PreviewAnswer { .. }
             | ServerMessage::Refused { .. } => {}
@@ -851,44 +705,5 @@ impl Shared {
         if let Some(sender) = sender {
             let _ = sender.send(update);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{EventStreamState, ServerAuthentication, Shared};
-    use std::time::Duration;
-
-    #[tokio::test]
-    async fn lease_loss_is_visible_while_a_subscriber_holds_the_previous_notification()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let shared = Shared::new(String::new(), None, ServerAuthentication::default());
-        shared.update(|inner| inner.stream = EventStreamState::Streaming);
-        let generation = shared
-            .reserve_lease_acquisition()
-            .ok_or("reservation refused")?;
-        let token = "held";
-        assert!(shared.install_lease(generation, token.into()));
-        let notifications = shared.subscribe_lease_lost();
-        let notification = notifications.borrow();
-        let runtime = tokio::runtime::Handle::current();
-        let (loss_observed, observed) = std::sync::mpsc::channel();
-        let observed_while_borrowed = std::thread::scope(|threads| {
-            threads.spawn(|| shared.lose_lease_if_held_by(token));
-            let shared = &shared;
-            threads.spawn(move || {
-                runtime.block_on(shared.wait_for_lease_loss(token));
-                let _ = loss_observed.send(());
-            });
-            let observed_while_borrowed = observed.recv_timeout(Duration::from_secs(2));
-            drop(notification);
-            observed_while_borrowed
-        });
-        assert!(
-            observed_while_borrowed.is_ok(),
-            "lease state was blocked by a notification reader"
-        );
-        assert!(*notifications.borrow());
-        Ok(())
     }
 }

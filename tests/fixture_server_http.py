@@ -49,7 +49,6 @@ def state_message(
     sampled_at: float | None = None,
     active: str | None = None,
     last: str | None = None,
-    holder: str | None = None,
     revision: int = 0,
 ) -> dict[str, Any]:
     return {
@@ -84,15 +83,6 @@ def state_message(
                     "revision": revision,
                 }
             ],
-            "lease": None
-            if holder is None
-            else {
-                "holder": holder,
-                "label": "x",
-                "required_cameras": [],
-                "on_interruption": "wait_for_approval",
-                "expires_in_seconds": 15,
-            },
             "description": None,
             "jaw_closing_axis": "x",
             "joint_names": [],
@@ -113,10 +103,6 @@ class ScriptedHttpServer:
         self.sequence = 0
         self.last_event_ids: list[str | None] = []
         self.event_authorizations: list[str | None] = []
-        self.lease_requested = asyncio.Event()
-        self.grant_lease = asyncio.Event()
-        self.lease_released = asyncio.Event()
-        self.refuse_lease = False
         self.retained_run_records: list[dict[str, object]] = []
         self.history_events: list[dict[str, Any]] = []
         self.capture_observation = capture_observation
@@ -182,51 +168,12 @@ class ScriptedHttpServer:
                 else:
                     result = {
                         "status": "observation_captured",
-                        "state": state_message(holder="agent")["state"],
+                        "state": state_message()["state"],
                         "cameras": {},
                         "missing_optional_cameras": [],
                     }
             elif method == "POST" and path == "/history/events":
                 self.history_events.append(json.loads(request_body))
-                result = None
-            elif method == "POST" and path == "/leases":
-                if self.refuse_lease:
-                    body = json.dumps(
-                        {
-                            "kind": "held",
-                            "status": {
-                                "holder": "agent",
-                                "label": "x",
-                                "required_cameras": [],
-                                "on_interruption": "wait_for_approval",
-                                "expires_in_seconds": 15,
-                            },
-                        }
-                    ).encode()
-                    writer.write(
-                        b"HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
-                        + str(len(body)).encode()
-                        + b"\r\n\r\n"
-                        + body
-                    )
-                    await writer.drain()
-                    return
-                self.lease_requested.set()
-                await self.grant_lease.wait()
-                result = {
-                    "lease_token": "token",
-                    "lease_seconds": 15,
-                    "status": {
-                        "holder": "agent",
-                        "label": "test",
-                        "required_cameras": [],
-                        "on_interruption": "wait_for_approval",
-                        "expires_in_seconds": 15,
-                    },
-                }
-            elif method == "POST" and path in ("/leases/renew", "/leases/release"):
-                if path == "/leases/release":
-                    self.lease_released.set()
                 result = None
             else:
                 raise AssertionError(f"Unexpected HTTP request {method} {path}")

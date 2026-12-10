@@ -5,16 +5,15 @@ import {
   commandWasLimited,
   type RobotState,
 } from "hebbian-rua";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button.js";
 import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select.js";
 import { describeCommandOutcome } from "../../command-outcome.js";
-import { describeHolder, manualControlView } from "../../control-logic.js";
 import { errorMessage } from "../../errors.js";
-import { armControl, manualLease } from "../../manual-lease.js";
+import { armControl, manualJobs } from "../../manual-jobs.js";
 import { ConfirmationDialog } from "../../shared/confirmation-dialog.js";
 import {
   formatMotionDetail,
@@ -46,9 +45,7 @@ async function waitForServerState(
   if (current && predicate(current)) return;
   await new Promise<void>((resolve, reject) => {
     const deadline = window.setTimeout(() => {
-      finish(() =>
-        reject(new Error("Timed out waiting for the arm or lease state.")),
-      );
+      finish(() => reject(new Error("Timed out waiting for the arm state.")));
     }, 10000);
     const unsubscribe = serverConnection.onState((state) => {
       if (predicate(state)) finish(resolve);
@@ -66,9 +63,6 @@ export function ArmControl({
   armName,
   onSelectArm,
   runActive,
-  manualSelected,
-  onControlTaken,
-  onStopFollowing,
   onPowerTransition,
   stopRehomeRef,
   stopControl,
@@ -78,9 +72,6 @@ export function ArmControl({
   armName: string;
   onSelectArm: (name: string) => void;
   runActive: boolean;
-  manualSelected: boolean;
-  onControlTaken: () => void;
-  onStopFollowing: () => void;
   onPowerTransition: (changing: boolean) => void;
   stopRehomeRef: React.RefObject<(() => void) | null>;
   stopControl: React.ReactNode;
@@ -95,7 +86,6 @@ export function ArmControl({
     stopRehomeRef.current = () => rehomeCancellation.current?.abort();
     return () => {
       stopRehomeRef.current = null;
-      rehomeCancellation.current?.abort();
     };
   }, [stopRehomeRef]);
   const busy = pending || rehoming;
@@ -103,28 +93,13 @@ export function ArmControl({
   const lastOutcome = arm?.last_command
     ? describeCommandOutcome(arm.last_command)
     : null;
-  const holdsLease = useSyncExternalStore(
-    manualLease.onChange,
-    manualLease.holdsLease,
-  );
-  const leaseView = manualControlView(
-    serverState?.lease ?? null,
-    holdsLease,
-    manualLease.label,
-  );
   const powerOff = arm?.mode === "disabled" || arm?.mode === "reconnected";
-  const canReconnectManual =
-    manualSelected &&
-    arm?.mode === "holding" &&
-    !holdsLease &&
-    leaseView.kind !== "elsewhere";
   const canRehome =
     arm?.mode === "holding" &&
     arm.rest_pose !== null &&
     arm.interlocks.length === 0 &&
     !busy &&
-    !runActive &&
-    leaseView.kind !== "elsewhere";
+    !runActive;
   const showDisable =
     arm !== undefined &&
     !["disabled", "reconnected", "disconnected"].includes(arm.mode);
@@ -134,32 +109,17 @@ export function ArmControl({
     !runActive &&
     !["disabled", "reconnected", "disconnected"].includes(arm.mode);
 
-  async function acquireManualLease(
-    mode: "acquire" | "take" = "acquire",
-  ): Promise<void> {
-    const outcome = await manualLease.acquire(mode);
-    if (outcome.kind === "failed") throw new Error(outcome.message);
-    if (outcome.kind === "refused")
-      throw new Error(`${describeHolder(outcome.heldBy)} holds control.`);
-  }
-
   async function rehomeArm(disableAfterRehome: boolean): Promise<void> {
     if (!arm || !canRehome || rehomeCancellation.current !== null) return;
-    onStopFollowing();
     const cancellation = new AbortController();
     rehomeCancellation.current = cancellation;
     setRehoming(true);
     if (disableAfterRehome) onPowerTransition(true);
     setMessage(disableAfterRehome ? "Rehoming, then disabling…" : "Rehoming…");
-    let acquiredLease = false;
     try {
-      if (!manualLease.holdsLease()) {
-        await acquireManualLease();
-        acquiredLease = true;
-      }
       cancellation.signal.throwIfAborted();
       completedArmCommand(
-        await manualLease.rehome(arm.arm, cancellation.signal),
+        await manualJobs.rehome(arm.arm, cancellation.signal),
         arm.arm,
       );
       cancellation.signal.throwIfAborted();
@@ -186,7 +146,6 @@ export function ArmControl({
             : `Could not rehome the arm: ${detail}`,
       );
     } finally {
-      if (acquiredLease) await manualLease.returnLease();
       rehomeCancellation.current = null;
       setRehoming(false);
       if (disableAfterRehome) onPowerTransition(false);
@@ -198,13 +157,7 @@ export function ArmControl({
     setPending(true);
     onPowerTransition(true);
     setMessage("");
-    let acquiredLease = false;
     try {
-      if (kind === "disable") onStopFollowing();
-      if (kind === "enable" && manualSelected && !manualLease.holdsLease()) {
-        await acquireManualLease();
-        acquiredLease = true;
-      }
       const answer =
         kind === "enable"
           ? await armControl(arm.arm).enable()
@@ -229,37 +182,12 @@ export function ArmControl({
       if (completion?.outcome !== "completed")
         throw new Error(completion?.detail ?? `Arm ${kind} did not complete.`);
     } catch (error: unknown) {
-      if (acquiredLease) await manualLease.returnLease();
       setMessage(
         `Could not ${kind === "enable" ? "enable" : "disable"} the arm: ${errorMessage(error)}`,
       );
     } finally {
       setPending(false);
       onPowerTransition(false);
-    }
-  }
-  async function startManualControl(mode: "acquire" | "take"): Promise<void> {
-    if (
-      busy ||
-      (mode === "take"
-        ? leaseView.kind !== "elsewhere"
-        : !canReconnectManual || runActive)
-    )
-      return;
-    setPending(true);
-    setMessage("");
-    try {
-      await acquireManualLease(mode);
-      if (mode === "take") {
-        onControlTaken();
-        setMessage("You now hold manual control.");
-      }
-    } catch (error: unknown) {
-      setMessage(
-        `Could not ${mode === "take" ? "take control" : "reconnect manual control"}: ${errorMessage(error)}`,
-      );
-    } finally {
-      setPending(false);
     }
   }
   return (
@@ -314,12 +242,7 @@ export function ArmControl({
           ) : (
             <Button
               id="enable-arm"
-              disabled={
-                !powerOff ||
-                busy ||
-                runActive ||
-                (manualSelected && leaseView.kind === "elsewhere")
-              }
+              disabled={!powerOff || busy || runActive}
               onClick={() => void changePower("enable")}
             >
               Enable arm
@@ -355,40 +278,6 @@ export function ArmControl({
             No home pose is configured. Turn off Rehome first to disable in
             place.
           </p>
-        )}
-        {leaseView.kind === "elsewhere" && (
-          <>
-            <p role="status">
-              {describeHolder(leaseView.heldBy)} holds control.
-            </p>
-            <ConfirmationDialog
-              trigger={
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-fit"
-                  disabled={busy}
-                >
-                  Take control
-                </Button>
-              }
-              title="Take manual control?"
-              description="This will interrupt the current controller and stop any active arm motion before handing control to you."
-              actionLabel="Take control"
-              actionDisabled={busy}
-              onConfirm={() => void startManualControl("take")}
-            />
-          </>
-        )}
-        {canReconnectManual && (
-          <Button
-            variant="outline"
-            className="w-fit"
-            disabled={busy || runActive}
-            onClick={() => void startManualControl("acquire")}
-          >
-            Reconnect manual control
-          </Button>
         )}
         <p className="empty:hidden" role="status">
           {formatMotionDetail(message)}

@@ -8,8 +8,8 @@ pub use controller_config::*;
 mod backoff;
 pub mod server_sent_events;
 pub use backoff::*;
-mod lease;
-pub use lease::*;
+mod control_state;
+pub use control_state::*;
 mod ik_outcomes;
 pub use ik_outcomes::*;
 mod server_status;
@@ -867,8 +867,6 @@ pub struct RobotState {
     pub jaw_closing_axis: JawClosingAxis,
     pub max_joint_speed: f64,
     pub arms: Vec<ArmState>,
-    /// None while no one holds the lease: anyone may command.
-    pub lease: Option<LeaseStatus>,
 }
 
 /// Nanoseconds since the Unix epoch now; a clock before the epoch reads 0 and

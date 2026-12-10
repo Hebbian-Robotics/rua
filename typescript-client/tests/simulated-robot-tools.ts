@@ -21,9 +21,8 @@ const examples = JSON.parse(
 };
 const server = process.argv[2];
 assert.ok(server);
-const connection = createRuaClient(server, "agent");
+const connection = createRuaClient(server);
 await connection.waitUntilConnected();
-const lease = await connection.acquireLease("SDK tool simulation");
 const robot = createRobotTools({
   tools: [
     "run_job",
@@ -35,7 +34,6 @@ const robot = createRobotTools({
     "observe_robot",
   ],
   connection,
-  lease,
   arm: "arm",
 });
 try {
@@ -233,9 +231,13 @@ try {
         0.02,
     );
   });
-  const rehomed = await lease.arm("arm").rehome();
-  assert.equal(rehomed.status, "accepted");
-  const homeRecord = rehomed.records[0]?.record;
+  const rehome = await connection.startJobExecution(
+    { steps: [{ arms: { arm: { kind: "rehome" } } }] },
+    "Return the arm to its saved home pose.",
+  );
+  const rehomed = await rehome.wait();
+  assert.equal(rehomed.phase.state, "completed");
+  const homeRecord = rehomed.steps[0]?.[0]?.record;
   assert.equal(homeRecord?.label, "rehome");
   assert.ok(homeRecord?.phase.kind === "finished");
   assert.equal(homeRecord.phase.completion.outcome, "completed");

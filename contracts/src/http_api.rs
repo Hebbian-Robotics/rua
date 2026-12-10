@@ -72,9 +72,9 @@ pub enum RecordedJobRequest {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobOperator {
-    pub holder: crate::LeaseHolder,
+    pub holder: crate::OperatorRole,
     pub label: String,
 }
 
@@ -117,7 +117,7 @@ pub struct HistoryQuery {
     pub text: Option<String>,
     pub task_id: Option<String>,
     pub model: Option<String>,
-    pub operator: Option<crate::LeaseHolder>,
+    pub operator: Option<crate::OperatorRole>,
     #[serde(default)]
     pub failures_only: bool,
 }

@@ -77,18 +77,12 @@ type Reply = JsonReply | NonJsonReply
 
 
 @dataclass(frozen=True)
-class RequestBody:
-    schema: SchemaReference
-    sends_lease_token: bool
-
-
-@dataclass(frozen=True)
 class Operation:
     name: str
     method: str
     path: str
     summary: str
-    body: RequestBody | None
+    body: SchemaReference | None
     reply: Reply
 
     @property
@@ -143,7 +137,6 @@ def parse_reply(operation: OpenApiOperation) -> Reply:
 
 def parse_operations(document: object) -> list[Operation]:
     route_document = OpenApiRoutes.model_validate(document)
-    components = route_document.components["schemas"]
     operations = []
     for path, methods in route_document.paths.items():
         for method, operation in methods.items():
@@ -159,11 +152,7 @@ def parse_operations(document: object) -> list[Operation]:
                         raise ValueError(
                             "Expected a component reference for the request body"
                         )
-                    properties = components[schema.name].get("properties")
-                    body = RequestBody(
-                        schema,
-                        isinstance(properties, dict) and "lease_token" in properties,
-                    )
+                    body = schema
                 reply = parse_reply(operation)
             except (KeyError, ValueError) as error:
                 raise ValueError(
@@ -219,7 +208,7 @@ def generate_rust(operations: list[Operation]) -> str:
     names = set()
     for operation in operations:
         if operation.body is not None:
-            names.add(operation.body.schema.name)
+            names.add(operation.body.name)
         if isinstance(operation.reply, JsonReply):
             names |= rust_names(operation.reply.schema)
     lines = [
@@ -235,7 +224,7 @@ def generate_rust(operations: list[Operation]) -> str:
         parameters = ["&self"]
         parameters += [f"{name}: &str" for name in operation.path_parameters]
         if operation.body is not None:
-            parameters.append(f"body: &{operation.body.schema.name}")
+            parameters.append(f"body: &{operation.body.name}")
         reply = operation.reply
         match reply:
             case NonJsonReply.UNIT:
@@ -251,11 +240,10 @@ def generate_rust(operations: list[Operation]) -> str:
             f"self.request(Method::{operation.method}, "
             f"&[{rust_segments(operation)}], {body}).await"
         )
-        # WHY: Lease routes and the retrying history writer have dedicated SDK entry points.
+        # WHY: The retrying history writer owns this route.
         visibility = (
             "pub(crate) "
             if operation.name == "record_agent_history_event_http"
-            or (operation.body and operation.body.sends_lease_token)
             else "pub "
         )
         lines += [
@@ -316,7 +304,7 @@ def generate_typescript(operations: list[Operation]) -> str:
         ]
         if operation.body is not None:
             parameters.append(
-                f"body: z.input<typeof {typescript_component(operation.body.schema.name)}>"
+                f"body: z.input<typeof {typescript_component(operation.body.name)}>"
             )
         path = "/".join(
             f"${{encodeURIComponent({snake_to_camel(segment[1:-1])})}}"

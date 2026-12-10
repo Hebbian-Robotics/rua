@@ -13,7 +13,7 @@ use axum::routing::get;
 use hebbian_contracts::{CameraListing, CommandAnswer, MediaState, ServerInstance};
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::lease::{LEASE, Lease};
+use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::NoPhysicsStandIn;
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::media_status::MediaStatus;
@@ -91,7 +91,7 @@ fn stalled_snapshots_shed_load_and_leave_control_responsive() {
         "../../server-core/tests/support/two_joint_config.json"
     ))
     .unwrap();
-    let (link, link_endpoint) = Link::new(&config, Arc::new(Lease::new(LEASE))).unwrap();
+    let (link, link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
     let mut link_endpoint = Some(link_endpoint);
     forwarding.attach_arms(BTreeMap::from([("follower".into(), link.handle())]));
     let shutdown = Arc::new(AtomicBool::new(false));

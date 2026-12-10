@@ -1,5 +1,3 @@
-import type { LeaseAnswer } from "./server-types.js";
-
 /**
  * The server could not be reached, the connection was lost before an answer
  * arrived, or the server sent something unreadable. A command that failed this
@@ -21,18 +19,6 @@ export class CommandRefusedError extends Error {
   override name = "CommandRefusedError";
   constructor(readonly detail: string) {
     super(detail);
-  }
-}
-
-/** Someone else holds the lease, and it was acquired rather than taken. */
-export class LeaseHeldElsewhereError extends Error {
-  override name = "LeaseHeldElsewhereError";
-  constructor(readonly answer: Exclude<LeaseAnswer, { kind: "granted" }>) {
-    super(
-      answer.status === null
-        ? "The lease is held by someone else"
-        : `The lease is held by ${answer.status.holder} '${answer.status.label}'`,
-    );
   }
 }
 
@@ -79,12 +65,4 @@ export class CameraUnavailableError extends Error {
 /** The arm faulted or was disabled before it recovered. */
 export class ArmRecoveryEndedError extends Error {
   override name = "ArmRecoveryEndedError";
-}
-
-/** This client no longer holds the lease: taken, revoked, returned, lapsed or disconnected. */
-export class LeaseLostError extends Error {
-  override name = "LeaseLostError";
-  constructor() {
-    super("The lease was lost");
-  }
 }

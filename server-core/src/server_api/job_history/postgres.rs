@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::{
     AgentEventReceipt, AgentHistoryEvent, AgentHistoryPage, ExecutionTrace, HistoryJobMatch,
     HistoryMatches, HistoryQuery, HistoryTaskMatch, JobEvent, JobRecordingReference, JobRun,
-    JobSubmissionRecord, LeaseHolder, UnixNanos, event_payload, resolve_interrupted_phase,
+    JobSubmissionRecord, OperatorRole, UnixNanos, event_payload, resolve_interrupted_phase,
     resolve_interrupted_run, resolve_interrupted_submission,
 };
 
@@ -354,8 +354,8 @@ impl PostgresHistory {
             .as_deref()
             .filter(|text| !text.trim().is_empty());
         let role = filters.operator.map(|holder| match holder {
-            LeaseHolder::Agent => "agent",
-            LeaseHolder::Manual => "manual",
+            OperatorRole::Agent => "agent",
+            OperatorRole::Manual => "manual",
         });
         let mut transaction = self.pool.begin().await?;
         query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")

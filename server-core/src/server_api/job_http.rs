@@ -37,13 +37,12 @@ impl From<JobSubmissionError> for HttpFailure {
                 StatusCode::CONFLICT,
                 "This job ID was already submitted and will not execute again".into(),
             ),
-            JobSubmissionError::MissingPurpose => (
-                StatusCode::BAD_REQUEST,
-                "A job needs a purpose".into(),
-            ),
+            JobSubmissionError::MissingPurpose => {
+                (StatusCode::BAD_REQUEST, "A job needs a purpose".into())
+            }
             JobSubmissionError::InvalidDemonstrationLabel => (
                 StatusCode::BAD_REQUEST,
-                "A demonstration label must contain 1 to 200 characters and requires a manual lease".into(),
+                "A demonstration label must contain 1 to 200 characters".into(),
             ),
             JobSubmissionError::MissingCompilation => (
                 StatusCode::NOT_FOUND,
@@ -57,7 +56,7 @@ impl From<JobSubmissionError> for HttpFailure {
                 (StatusCode::CONFLICT, refusal.to_string())
             }
             JobSubmissionError::CompilationRejected(diagnostic) => {
-                (StatusCode::CONFLICT, diagnostic.to_string())
+                (StatusCode::UNPROCESSABLE_ENTITY, diagnostic.to_string())
             }
             JobSubmissionError::Internal(detail) => internal_failure(detail),
         }
@@ -240,9 +239,10 @@ async fn execute_recorded_submission(
         return Err(JobSubmissionError::MissingPurpose);
     }
     let history = server_state.job_history.get().cloned();
-    let operator = server_state
-        .lease_link()
-        .and_then(|link| link.job_operator(request.lease_token()));
+    let operator = match &request {
+        JobSubmissionRequest::Source(source) => source.operator.clone(),
+        JobSubmissionRequest::Continue(_) | JobSubmissionRequest::Compiled(_) => None,
+    };
     let demonstration_label = match &request {
         JobSubmissionRequest::Source(source) => source
             .demonstration_label
@@ -253,10 +253,6 @@ async fn execute_recorded_submission(
     if demonstration_label
         .as_ref()
         .is_some_and(|label| label.is_empty() || label.chars().count() > 200)
-        || (demonstration_label.is_some()
-            && !operator
-                .as_ref()
-                .is_some_and(|operator| operator.holder == hebbian_contracts::LeaseHolder::Manual))
     {
         return Err(JobSubmissionError::InvalidDemonstrationLabel);
     }
@@ -307,6 +303,16 @@ async fn execute_submission(
     let await_first_admission = matches!(&request,
         JobSubmissionRequest::Source(source) if source.await_first_admission
     );
+    let required_cameras = match &request {
+        JobSubmissionRequest::Source(request) => request.required_cameras.clone(),
+        JobSubmissionRequest::Continue(request) => request.required_cameras.clone(),
+        JobSubmissionRequest::Compiled(request) => request.required_cameras.clone(),
+    };
+    let camera_checks = super::job_service::RunCameraChecks::new(
+        required_cameras,
+        server_state.camera_inventory.get().cloned(),
+    )
+    .await;
     let trace_context = request.trace_context().and_then(|context| context.trace);
     let prepared = prepare_submission(Arc::clone(&server_state), request).await?;
     let history = server_state.job_history.get().cloned();
@@ -325,7 +331,7 @@ async fn execute_submission(
             links,
             super::runtime::JobStart {
                 operation_id,
-                token: prepared.lease_token,
+                camera_checks,
                 cancellation,
                 artifact: prepared.artifact,
                 expected_revisions: prepared.expected_revisions,
@@ -341,7 +347,6 @@ async fn execute_submission(
 }
 
 struct PreparedJob {
-    lease_token: String,
     artifact: Arc<RetainedJobArtifact>,
     expected_revisions: BTreeMap<String, u64>,
     continuation: Option<JobContinuation>,
@@ -352,13 +357,8 @@ async fn prepare_submission(
     server_state: Arc<ServerHttpState>,
     request: JobSubmissionRequest,
 ) -> Result<PreparedJob, JobSubmissionError> {
-    let (source, lease_token, capture_cameras, continuation) = match request {
-        JobSubmissionRequest::Source(request) => (
-            request.job,
-            request.lease_token,
-            request.capture_cameras,
-            None,
-        ),
+    let (source, capture_cameras, continuation) = match request {
+        JobSubmissionRequest::Source(request) => (request.job, request.capture_cameras, None),
         JobSubmissionRequest::Continue(request) => {
             let prior = server_state
                 .admission
@@ -371,18 +371,12 @@ async fn prepare_submission(
             let (source, continuation) =
                 super::runtime::revise_remaining_steps(prior, request.remaining)
                     .map_err(JobSubmissionError::ExecutionRefused)?;
-            (
-                source,
-                request.lease_token,
-                request.capture_cameras,
-                Some(continuation),
-            )
+            (source, request.capture_cameras, Some(continuation))
         }
         JobSubmissionRequest::Compiled(request) => {
             return tokio::task::spawn_blocking(move || {
                 let artifact = server_state.lookup_compilation(&request.compilation_id)?;
                 Ok(PreparedJob {
-                    lease_token: request.lease_token,
                     artifact,
                     expected_revisions: request.expected_revisions,
                     continuation: request.continuation,
@@ -400,7 +394,6 @@ async fn prepare_submission(
             .map_err(|error| JobSubmissionError::Internal(format!("{error:#}")))?
         {
             JobCompilation::Ready(artifact) => Ok(PreparedJob {
-                lease_token,
                 artifact,
                 expected_revisions,
                 continuation,

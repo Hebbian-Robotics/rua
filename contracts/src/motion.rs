@@ -202,7 +202,6 @@ pub enum RejectionReason {
     InvalidTarget,
     StreamEnded,
     Unreachable,
-    LeaseHeldElsewhere,
     Malformed,
 }
 

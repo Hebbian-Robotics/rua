@@ -30,19 +30,13 @@ max_joint_speed_degrees_per_second). Use --input-native for native RUA server JS
 Output is the same concise model view the SDKs give their tools: positions in millimetres
 (`position_mm`), joint angles in degrees (`joints_degrees`), rounded, null fields omitted, and
 history and diagnostics left out (checkpoints, trace metadata, render geometry, a sequence's full
-steps, each arm's last command). `state` also keeps the robot `description` (frames) and the lease
-holder. Pass `--raw` for full records with the server's native field units.
+steps, each arm's last command). `state` also keeps the robot `description` (frames). Pass `--raw` for full records with the server's native field units.
 Motion commands wait for the outcome and exit 1 unless it completed.
 
-Lease: motion commands (`rehome`, `move-joints`, `move-pose`, `move-arms`, `gripper`, `job run`) acquire and renew the lease for the invocation; it is released when the command exits
-and expires if the process stops renewing it. Power (`enable`, `disable`, `clear-fault`) is separate and needs no lease of its own.
-While another holder (an agent, the viewer's manual controls) holds the lease, commands are
-refused with exit 4 and the holder in the error; `stop` is always accepted and `lease revoke`
-ends the holder's lease. Motion is refused while an arm has an interlock (see
-`state`); `stop`, `disable` and `clear-fault` are still accepted.
+Motion commands submit jobs. The server reserves the arms until the run ends.
 
 Exit codes: 0 completed, 1 refused or not completed (stopped, faulted, limited...), 2 usage,
-3 connection failure or timeout, 4 lease held elsewhere.
+3 connection failure or timeout.
 Failures print {\"error\": {\"kind\", \"detail\", ...}} as JSON on stderr.";
 
 #[derive(Debug, Parser)]
@@ -60,10 +54,6 @@ pub struct Cli {
     /// `ARM=REVISION` from state's `revision`; repeatable. Not applied to `stop`.
     #[arg(long, global = true, value_name = "ARM=REVISION", value_parser = parse_expected_revision)]
     pub expected_revision: Vec<(String, u64)>,
-    /// Take the lease from its current holder, stopping their arms, instead of being refused
-    /// with exit 4. Only with the operator's authorization; `lease revoke` is the other override.
-    #[arg(long, global = true)]
-    pub take_lease: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -77,7 +67,7 @@ pub(crate) fn duplicate_expected_revision(values: &[(String, u64)]) -> Option<&s
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Print one state snapshot: arms, measured joints, tool pose, faults, interlocks, lease holder.
+    /// Print one state snapshot: arms, measured joints, tool pose, faults, interlocks.
     ///
     /// Example: rua client state
     State,
@@ -112,7 +102,7 @@ pub enum Command {
     ///
     /// Example: rua client disable arm
     Disable { arm: String },
-    /// Stop the active motion and hold. Always accepted, whoever holds the lease.
+    /// Stop the active motion and hold. Always accepted.
     ///
     /// Example: rua client stop arm
     Stop { arm: String },
@@ -189,9 +179,6 @@ pub enum Command {
     /// Run a job across one or more arms, cancel a run, or inspect it.
     #[command(subcommand)]
     Job(JobCommand),
-    /// Who holds the lease, and the operator's override.
-    #[command(subcommand)]
-    Lease(LeaseCommand),
     /// Record the server: spans, state and video.
     #[command(subcommand)]
     Record(RecordCommand),
@@ -393,7 +380,7 @@ fn parse_approach(text: &str) -> Result<Approach, String> {
 #[derive(Debug, Subcommand)]
 pub enum JobCommand {
     /// Run a job in SDK model units from a file or `-` for stdin and wait for it to
-    /// end; exits 1 unless it completed. Acquires the lease for the run: it dies with the socket.
+    /// end; exits 1 unless it completed.
     ///
     /// Example: rua client job run steps.json --purpose "Move to the inspection pose"
     #[command(after_long_help = concat!(
@@ -446,7 +433,7 @@ pub enum CompilationCommand {
     Inspect { id: String },
     /// Import a native-unit artifact, recompiling its source for this server.
     Import { path: PathBuf },
-    /// Run a retained compilation under a motion lease and wait for its outcome.
+    /// Run a retained compilation and wait for its outcome.
     Run {
         id: String,
         /// Prior finished execution whose prefix must match this compilation.
@@ -459,19 +446,6 @@ pub enum CompilationCommand {
         #[arg(long)]
         purpose: String,
     },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum LeaseCommand {
-    /// Print who holds the lease now, or null.
-    ///
-    /// Example: rua client lease status
-    Status,
-    /// The operator's override: end whoever holds the lease. A running loop's commands are then
-    /// refused.
-    ///
-    /// Example: rua client lease revoke
-    Revoke,
 }
 
 #[derive(Debug, Subcommand)]

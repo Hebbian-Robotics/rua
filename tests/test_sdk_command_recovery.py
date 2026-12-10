@@ -22,11 +22,12 @@ from hebbian_rua.client.contract.server_api import (
     Job,
     JobCompiled,
     JobGripper,
+    JobOperator,
     JobRun,
     JobRunCompleted,
     JobStep,
     JobTraceContext,
-    LeaseHolder,
+    OperatorRole,
 )
 from hebbian_rua.client.rua_client import JobRunHandle, RuaClient
 from hebbian_rua.client.server_types import jobs_traced_with
@@ -59,11 +60,8 @@ async def run_python_operation(
             page = await client.read_task_history_events(event.task_id)
             assert page.events == [event]
         return event.event_id
-    async with (
-        RuaClient(server_url) as client,
-        client.holding_lease("lost reply test") as lease,
-    ):
-        arm = lease.arm(ARM)
+    async with RuaClient(server_url) as client:
+        arm = client.arm(ARM)
         if operation == "run_job":
             sequence = await arm.run_job(
                 [JobGripper(gripper_opening=1)], purpose="Verify job execution"
@@ -71,13 +69,12 @@ async def run_python_operation(
             assert isinstance(sequence.phase, JobRunCompleted)
             assert len(sequence.steps) == 1
             return sequence.id
-        result = await arm.set_gripper(1)
+        result = await arm.stop()
         assert result.completed, result
         assert isinstance(result.record, CommandRecord)
         state = await client.arm(ARM).state()
         assert state.last_command is not None
         assert state.last_command.command_id == result.record.command_id
-        assert state.gripper_opening == pytest.approx(1, abs=0.02)
         return result.record.command_id
 
 
@@ -217,11 +214,8 @@ def test_foreign_instance_cannot_read_wait_or_cancel_an_existing_execution(
     server_binary: Path,
 ) -> None:
     async def check(server_url: str) -> None:
-        async with (
-            RuaClient(server_url) as client,
-            client.holding_lease("execution identity test") as lease,
-        ):
-            execution = await lease.start_job_execution(
+        async with RuaClient(server_url) as client:
+            execution = await client.start_job_execution(
                 Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})]),
                 purpose="Verify job execution",
             )
@@ -282,28 +276,11 @@ def test_execution_handle_detects_server_restart_at_same_url(
             headers = {"Content-Type": "application/json"}
             http.request(
                 "POST",
-                "/leases",
-                json.dumps(
-                    {
-                        "request_id": str(uuid4()),
-                        "server_instance_id": current["id"],
-                        "take": False,
-                        "request": {"holder": "agent", "label": "restart retry"},
-                    }
-                ),
-                headers,
-            )
-            receipt = http.getresponse()
-            assert receipt.status == 200
-            token = json.loads(receipt.read())["lease_token"]
-            http.request(
-                "POST",
                 "/jobs",
                 json.dumps(
                     {
                         "request_id": run_id,
                         "server_instance_id": current["id"],
-                        "lease_token": token,
                         "job": job.model_dump(mode="json"),
                         "purpose": "Verify job execution",
                     }
@@ -322,18 +299,18 @@ def test_execution_handle_detects_server_restart_at_same_url(
                 await client.record_agent_history_event(turn)
                 await client.record_agent_history_event(turn)
                 await client.arm(ARM).enable()
-                async with client.holding_lease("restart test") as lease:
-                    job = Job(
-                        steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})]
-                    )
-                    execution = await lease.start_job_execution(
-                        job,
-                        trace_context=context,
-                        purpose="Verify job execution",
-                    )
-                    completed = await execution.wait()
-                    assert isinstance(completed.phase, JobRunCompleted)
-                    assert completed.steps[0][0].record.trace_context == context.trace
+                job = Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})])
+                execution = await client.start_job_execution(
+                    job,
+                    trace_context=context,
+                    operator=JobOperator(
+                        holder=OperatorRole.agent, label="restart recovery"
+                    ),
+                    purpose="Verify job execution",
+                )
+                completed = await execution.wait()
+                assert isinstance(completed.phase, JobRunCompleted)
+                assert completed.steps[0][0].record.trace_context == context.trace
                 original.stop()
                 with server_process(
                     server_binary,
@@ -360,7 +337,7 @@ def test_execution_handle_detects_server_restart_at_same_url(
                             HistoryQuery(
                                 text="ARM ready",
                                 model="fixture",
-                                operator=LeaseHolder.agent,
+                                operator=OperatorRole.agent,
                             )
                         )
                         assert [task.task_id for task in matches.tasks] == [
@@ -371,7 +348,7 @@ def test_execution_handle_detects_server_restart_at_same_url(
                             HistoryQuery(
                                 text="ARM ready",
                                 model="fixture",
-                                operator=LeaseHolder.manual,
+                                operator=OperatorRole.manual,
                             )
                         )
                         assert not unmatched.tasks
@@ -413,11 +390,8 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
     )
 
     async def exercise(url: str) -> None:
-        async with (
-            RuaClient(url) as client,
-            client.holding_lease("trace dispatch") as lease,
-        ):
-            robot = RobotTools(client, lease, ARM)
+        async with RuaClient(url) as client:
+            robot = RobotTools(client, ARM)
             with jobs_traced_with(context), trace.use_span(parent):
                 [result] = await robot.execute(
                     [
@@ -438,7 +412,7 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
                         JobStep(arms={ARM: JobGripper(gripper_opening=0.6)}),
                     ]
                 )
-                continuation = await lease.continue_job_execution(
+                continuation = await client.continue_job_execution(
                     source_run.id,
                     replacement,
                     purpose="Verify job execution",
@@ -446,12 +420,12 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
                 continued = await continuation.wait()
                 compiled = await client.compile_job(replacement)
                 assert isinstance(compiled, JobCompiled)
-                execution = await lease.start_compiled_job_execution(
+                execution = await client.start_compiled_job_execution(
                     compiled.artifact.compilation_id,
                     purpose="Verify job execution",
                 )
                 compiled_run = await execution.wait()
-                explicit_execution = await lease.start_compiled_job_execution(
+                explicit_execution = await client.start_compiled_job_execution(
                     compiled.artifact.compilation_id,
                     trace_context=explicit_metadata,
                     purpose="Verify job execution",

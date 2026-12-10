@@ -13,7 +13,6 @@ from hebbian_rua.client.contract.server_api import (
     QuaternionOrientation,
     RehomeCommand,
     ServerSetGripperCommand,
-    ServerStreamJointsCommand,
     StopCommand,
 )
 
@@ -29,13 +28,12 @@ type RobotCommand = (
     | RehomeCommand
     | MoveToJointsCommand
     | MoveToPoseCommand
-    | ServerStreamJointsCommand
     | ServerSetGripperCommand
 )
 
 
 class ArmPowerCommands:
-    """Power, fault recovery and stop, which need no lease; a subclass supplies `_run_command`."""
+    """Power, fault recovery and stop; a subclass supplies `_run_command`."""
 
     async def _run_command(
         self,
@@ -66,9 +64,7 @@ class ArmPowerCommands:
         )
 
     async def stop(self, *, expected_revision: int | None = None) -> "CommandResult":
-        """End the active motion with outcome stopped and hold where the arm is.
-        Anyone may send it, whoever holds the lease.
-        """
+        """End the active motion with outcome stopped and hold where the arm is."""
         return await self._run_command(
             StopCommand(), expected_revision=expected_revision
         )
@@ -83,7 +79,7 @@ class ArmPowerCommands:
 
 
 class ArmMotionCommands:
-    """The commands that move the arm, which need the lease; a subclass supplies `_run_command`."""
+    """Motion helpers that submit one-step jobs; a subclass supplies `_run_command`."""
 
     async def _run_command(
         self,
@@ -145,29 +141,6 @@ class ArmMotionCommands:
                 orientation=orientation,
                 max_joint_acceleration=max_joint_acceleration,
                 max_joint_jerk=max_joint_jerk,
-                max_joint_speed=max_joint_speed,
-            ),
-            expected_revision=expected_revision,
-        )
-
-    async def stream_joints(
-        self,
-        joints: list[float],
-        *,
-        gripper_opening: float | None = None,
-        max_joint_speed: float | None = None,
-        expected_revision: int | None = None,
-    ) -> "CommandResult":
-        """Start streaming joint destinations while the arm is holding. Send
-        later goals to the operation's goal endpoint. The stream ends when
-        goals stop arriving, on stop, or on a trip.
-
-        `gripper_opening`: The initial gripper target, 0 closed to 1 open, if the stream drives it.
-        """
-        return await self._run_command(
-            ServerStreamJointsCommand(
-                joints=joints,
-                gripper_opening=gripper_opening,
                 max_joint_speed=max_joint_speed,
             ),
             expected_revision=expected_revision,
