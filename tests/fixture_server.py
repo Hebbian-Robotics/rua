@@ -1,6 +1,8 @@
 import asyncio
 import collections
 import json
+import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -68,6 +70,7 @@ class ServerProcess:
     def __init__(self, arguments: list[str], executable: Path) -> None:
         self.process = subprocess.Popen(
             [str(executable), "serve", *arguments],
+            start_new_session=os.name == "posix",
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
@@ -100,6 +103,14 @@ class ServerProcess:
             message="the server never announced its HTTP address",
         )
         return announced[0]
+
+    def crash(self) -> None:
+        """Kill the simulated server and its controller processes without shutdown."""
+        if os.name == "posix":
+            os.killpg(self.process.pid, signal.SIGKILL)
+        else:
+            self.process.kill()
+        self.process.wait(timeout=STOP_SECONDS)
 
     def stop(self) -> None:
         if self.process.poll() is None:

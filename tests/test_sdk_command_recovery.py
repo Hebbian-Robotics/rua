@@ -368,8 +368,7 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                 assert (
                     await client.arm(ARM).state()
                 ).gripper_opening == initial.gripper_opening
-            server.process.kill()
-            server.process.wait(timeout=5)
+            server.crash()
 
         with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
             journal.execute("DROP TRIGGER fail_dispatch_checkpoint")
@@ -464,8 +463,7 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                             break
                         await asyncio.sleep(0.025)
 
-                original.process.kill()
-                original.process.wait(timeout=5)
+                original.crash()
 
         with server_process(
             server_binary,
