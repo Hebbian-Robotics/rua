@@ -2,25 +2,17 @@
 
 use std::time::Instant;
 
-use hebbian_contracts::LeaseHolder;
-
 pub(super) enum LeasePhase<Pending> {
     Active,
     Transferring,
     Interrupted,
-    ExpiredManual(Pending),
+    SettlingAfterExpiry(Pending),
 }
 
 pub(super) enum LeaseEffect<'a, Pending> {
     None,
-    StopExpired(ExpiryPolicy),
+    StopExpired,
     CheckSettling(&'a mut Pending),
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum ExpiryPolicy {
-    KeepFenced,
-    ReleaseWhenSettled,
 }
 
 #[derive(Clone, Copy)]
@@ -51,7 +43,6 @@ pub(super) enum TakeoverResult {
 impl<Pending> LeasePhase<Pending> {
     pub(super) fn on_time(
         &mut self,
-        holder: LeaseHolder,
         expires_at: Instant,
         now: Instant,
     ) -> LeaseEffect<'_, Pending> {
@@ -59,12 +50,9 @@ impl<Pending> LeasePhase<Pending> {
             Self::Active if expires_at <= now => {
                 // INVARIANT: Revoke authority even when the controller cannot accept a stop.
                 *self = Self::Interrupted;
-                LeaseEffect::StopExpired(match holder {
-                    LeaseHolder::Agent => ExpiryPolicy::KeepFenced,
-                    LeaseHolder::Manual => ExpiryPolicy::ReleaseWhenSettled,
-                })
+                LeaseEffect::StopExpired
             }
-            Self::ExpiredManual(pending) => LeaseEffect::CheckSettling(pending),
+            Self::SettlingAfterExpiry(pending) => LeaseEffect::CheckSettling(pending),
             Self::Active | Self::Transferring | Self::Interrupted => LeaseEffect::None,
         }
     }
@@ -73,7 +61,7 @@ impl<Pending> LeasePhase<Pending> {
         match self {
             Self::Active => matches!(mode, TakeoverMode::Replace),
             Self::Transferring => false,
-            Self::Interrupted | Self::ExpiredManual(_) => true,
+            Self::Interrupted | Self::SettlingAfterExpiry(_) => true,
         }
     }
 
@@ -86,12 +74,12 @@ impl<Pending> LeasePhase<Pending> {
                 };
                 Some(result)
             }
-            Self::Active | Self::Interrupted | Self::ExpiredManual(_) => None,
+            Self::Active | Self::Interrupted | Self::SettlingAfterExpiry(_) => None,
         }
     }
 }
 
-pub(super) fn expired_manual_stop(progress: Settling) -> SettlingDecision {
+pub(super) fn settle_expired_lease(progress: Settling) -> SettlingDecision {
     match progress {
         Settling::Pending => SettlingDecision::KeepWaiting,
         Settling::Confirmed => SettlingDecision::Release,

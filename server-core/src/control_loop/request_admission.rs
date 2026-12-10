@@ -651,10 +651,19 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_manual_lease_allows_enable_only_after_every_arm_has_stopped() {
+    fn expired_manual_control_releases_after_every_arm_stops() {
+        expired_control_releases_after_every_arm_stops(LeaseHolder::Manual);
+    }
+
+    #[test]
+    fn expired_agent_control_releases_after_every_arm_stops() {
+        expired_control_releases_after_every_arm_stops(LeaseHolder::Agent);
+    }
+
+    fn expired_control_releases_after_every_arm_stops(holder: LeaseHolder) {
         let lease = Lease::new(Duration::from_secs(1));
         let request = LeaseRequest {
-            holder: LeaseHolder::Manual,
+            holder,
             label: "viewer".into(),
             required_cameras: vec![],
             on_interruption: OnInterruption::WaitForApproval,
