@@ -179,6 +179,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $client client state --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stateError = & $client client --server invalid state 2>&1
+          if ($LASTEXITCODE -ne 3 -or ($stateError | ConvertFrom-Json).error.kind -ne 'connection') {
+            throw "Windows client did not report the expected connection error: $stateError"
+          }
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Compress-Archive -LiteralPath $client, 'sdk/LICENSE' -DestinationPath dist/rua-client-windows-amd64.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
