@@ -1,6 +1,7 @@
 self-hosted-runner:
   labels:
     - nscloud-ubuntu-24.04-amd64-2x4
+    - nscloud-ubuntu-24.04-amd64-4x16
     - nscloud-ubuntu-24.04-amd64-4x16-with-cache
     - nscloud-ubuntu-24.04-arm64-4x8-with-cache
     - nscloud-cache-tag-rua-check-docs

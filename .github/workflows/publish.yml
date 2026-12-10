@@ -4,6 +4,17 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      component:
+        description: Build the full release or one native executable
+        type: choice
+        options: [release, server, client, media]
+        default: release
+      platform:
+        description: Target platform for a single executable
+        type: choice
+        options: [linux-arm64, linux-amd64, macos-arm64]
+        default: linux-arm64
 
 permissions:
   contents: read
@@ -12,10 +23,70 @@ env:
   UV_EXCLUDE_NEWER: "3 days"
 
 concurrency:
-  group: publish-${{ github.event.release.tag_name || github.ref }}
+  group: publish-${{ github.event.release.tag_name || github.ref }}-${{ inputs.component || 'release' }}-${{ inputs.component != 'release' && inputs.platform || 'all' }}
   cancel-in-progress: false
 
 jobs:
+  native-executable:
+    name: Native ${{ inputs.component }} (${{ inputs.platform }})
+    if: github.repository == 'Hebbian-Robotics/rua' && github.event_name == 'workflow_dispatch' && inputs.component != 'release'
+    runs-on:
+      - ${{ inputs.platform == 'linux-arm64' && 'nscloud-ubuntu-24.04-arm64-4x8-with-cache' || inputs.platform == 'linux-amd64' && 'nscloud-ubuntu-24.04-amd64-4x16-with-cache' || 'nscloud-macos-sequoia-arm64-6x14-with-cache' }}
+      - nscloud-cache-tag-rua-native-${{ inputs.platform }}
+      - nscloud-cache-size-50gb
+      - nscloud-cache-allow-commit-from-main
+    timeout-minutes: 45
+    env:
+      RUA_COMPONENT: ${{ inputs.component }}
+      RUA_PLATFORM: ${{ inputs.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.6"
+          python-version: "3.14"
+          enable-cache: false
+      - name: Load the pinned Rust toolchain
+        run: cargo --version
+      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          cache: |
+            rust
+            uv
+      - name: Install build tools
+        shell: bash
+        run: |
+          case "$RUA_PLATFORM:$(uname -s):$(uname -m)" in
+            linux-arm64:Linux:aarch64|linux-amd64:Linux:x86_64)
+              packages=(mold protobuf-compiler)
+              if [[ "$RUA_COMPONENT" == media ]]; then
+                curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+                echo 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' | sudo tee /etc/apt/sources.list.d/llvm.list
+                packages+=(pkg-config libudev-dev libglib2.0-dev clang-21 libclang-21-dev)
+                printf 'CC=clang-21\nCXX=clang++-21\n' >> "$GITHUB_ENV"
+              fi
+              sudo apt-get update
+              sudo apt-get install -y "${packages[@]}"
+              ;;
+            macos-arm64:Darwin:arm64)
+              brew install protobuf pkg-config
+              printf 'MACOSX_DEPLOYMENT_TARGET=14.0\n' >> "$GITHUB_ENV"
+              ;;
+            *) echo 'Runner does not match the requested platform.' >&2; exit 1 ;;
+          esac
+      - name: Build and verify the selected executable
+        shell: bash
+        run: bash tooling/build-native-executable.sh "$RUA_COMPONENT" "$RUA_PLATFORM" "$RUNNER_TEMP/rua-native"
+      - name: Upload selected executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rua-${{ inputs.component }}-${{ inputs.platform }}
+          path: ${{ runner.temp }}/rua-native/*.tar.gz*
+          compression-level: 0
+          if-no-files-found: error
+
   viewer-image:
     if: github.repository == 'Hebbian-Robotics/rua' && github.event_name == 'release'
     needs: build
@@ -42,7 +113,7 @@ jobs:
 
   build:
     name: build (${{ matrix.os }})
-    if: github.repository == 'Hebbian-Robotics/rua'
+    if: github.repository == 'Hebbian-Robotics/rua' && (github.event_name == 'release' || inputs.component == 'release')
     strategy:
       fail-fast: false
       matrix:
@@ -162,7 +233,7 @@ jobs:
           if-no-files-found: error
 
   windows-client:
-    if: github.repository == 'Hebbian-Robotics/rua'
+    if: github.repository == 'Hebbian-Robotics/rua' && (github.event_name == 'release' || inputs.component == 'release')
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -274,7 +345,7 @@ jobs:
           done
 
   sdk-packages:
-    if: github.repository == 'Hebbian-Robotics/rua'
+    if: github.repository == 'Hebbian-Robotics/rua' && (github.event_name == 'release' || inputs.component == 'release')
     runs-on:
       - nscloud-ubuntu-24.04-amd64-4x16-with-cache
       - nscloud-cache-tag-rua-release-sdk-packages
