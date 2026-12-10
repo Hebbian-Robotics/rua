@@ -454,7 +454,7 @@ export function ManualControl({
             disabled={!arm?.tool || blockedReason !== null}
             onClick={setCurrentTarget}
           >
-            Use current position
+            Set goal to current position
           </Button>
           {target && (
             <Button
@@ -470,7 +470,7 @@ export function ManualControl({
         </div>
         {arm?.gripper_opening != null && (
           <label>
-            Gripper {Math.round(opening * 100)}% open
+            Gripper state: {Math.round(opening * 100)}% open
             <input
               type="range"
               min="0"
