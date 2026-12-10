@@ -744,7 +744,9 @@ export function createRuaClient(
               );
             if (response.status < 200 || response.status >= 300)
               return yield* Effect.fail(
-                new RuaConnectionError(
+                new RuaHttpError(
+                  response.status,
+                  "",
                   `Server event stream returned ${response.status}`,
                 ),
               );

@@ -296,7 +296,7 @@ impl Held {
     }
 }
 
-// The token has 192 random bits. A truncated digest correlates requests
+// WHY: The token has 192 random bits. A truncated digest correlates requests
 // without making the bearer credential available to log readers.
 pub(crate) fn lease_diagnostic_id(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
