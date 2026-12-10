@@ -319,6 +319,7 @@ pub fn authenticated_request<T>(message: T, credential: &str) -> anyhow::Result<
 }
 
 pub const CONFIGURATION_LIMIT: usize = 32 * 1024 * 1024;
+const CONFIGURATION_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub async fn redeem_controller_pairing_code(
     endpoint: tonic::transport::Endpoint,
@@ -350,11 +351,12 @@ pub async fn fetch_configuration_with_limit(
         .await?
         .max_decoding_message_size(limit);
     let request = authenticated_request(wire::ConfigurationRequest {}, credential)?;
-    Ok(
-        tokio::time::timeout(Duration::from_secs(30), client.get_configuration(request))
-            .await??
-            .into_inner(),
+    Ok(tokio::time::timeout(
+        CONFIGURATION_DOWNLOAD_TIMEOUT,
+        client.get_configuration(request),
     )
+    .await??
+    .into_inner())
 }
 
 pub async fn connect_controller(
