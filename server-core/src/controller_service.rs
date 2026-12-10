@@ -212,7 +212,8 @@ fn publish_controller_event(
     Ok(())
 }
 
-fn controller_connection_closed(error: &io::Error) -> bool {
+#[must_use]
+pub fn controller_connection_closed(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
@@ -376,17 +377,51 @@ fn forward_events(
     client
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "The session owns the connected socket."
-)]
 pub fn serve_controller(
     socket: impl ControllerConnection,
     instance: ControllerInstanceId,
     arms: &BTreeMap<String, LinkHandle>,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
-    use crate::controller_session::{ControllerEvents, SessionArm, serve_controller_session};
+    serve_controller_with_readiness(
+        socket,
+        instance,
+        arms,
+        shutdown_requested,
+        crate::controller_session::ControllerReadiness::Disabled,
+    )
+}
+
+// ROBOT-SAFETY: The existing controller must confirm the stop before using this entry point.
+pub fn serve_controller_reconnect(
+    socket: impl ControllerConnection,
+    instance: ControllerInstanceId,
+    arms: &BTreeMap<String, LinkHandle>,
+    shutdown_requested: &AtomicBool,
+) -> io::Result<()> {
+    serve_controller_with_readiness(
+        socket,
+        instance,
+        arms,
+        shutdown_requested,
+        crate::controller_session::ControllerReadiness::SettledReconnect,
+    )
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The session owns the connected socket."
+)]
+fn serve_controller_with_readiness(
+    socket: impl ControllerConnection,
+    instance: ControllerInstanceId,
+    arms: &BTreeMap<String, LinkHandle>,
+    shutdown_requested: &AtomicBool,
+    readiness: crate::controller_session::ControllerReadiness,
+) -> io::Result<()> {
+    use crate::controller_session::{
+        ControllerEvents, SessionArm, serve_controller_session_with_readiness,
+    };
 
     let events = ControllerEvents::new(OUTBOUND_CAPACITY);
     let stopped = Arc::clone(&events.stopped);
@@ -414,13 +449,14 @@ pub fn serve_controller(
                 },
             );
         }
-        serve_controller_session(
+        serve_controller_session_with_readiness(
             socket.duplicate()?,
             instance,
             session_arms,
             events,
             shutdown_requested,
             MAXIMUM_IN_FLIGHT_REQUESTS,
+            readiness,
         )
     })();
     close_subscriptions(&socket, &stopped, subscriptions);
@@ -436,16 +472,18 @@ mod tests {
     use crate::control_loop::apply_single_request;
     use crate::controller_transport::{ControllerAnswer, ControllerRequest, ControllerRequestId};
     use crate::motion_authority::MotionAuthority;
-    use hebbian_contracts::Command;
+    use hebbian_contracts::{ArmMode, Command};
     use std::time::Instant;
 
-    fn publish_disabled_feedback(
+    fn publish_feedback(
         link: Arc<Link>,
         stopped: Arc<AtomicBool>,
+        mode: ArmMode,
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             while !stopped.load(Ordering::Acquire) {
                 let mut sample = hebbian_contracts::Sample::blank();
+                sample.mode = mode;
                 sample.positions = vec![0.0, 0.0];
                 link.publish_sample(sample);
                 thread::sleep(Duration::from_millis(10));
@@ -473,7 +511,11 @@ mod tests {
             "preflight alone must not report readiness"
         );
         let publishing = Arc::new(AtomicBool::new(false));
-        let publisher = publish_disabled_feedback(Arc::clone(&link), Arc::clone(&publishing));
+        let publisher = publish_feedback(
+            Arc::clone(&link),
+            Arc::clone(&publishing),
+            ArmMode::Disabled,
+        );
         assert!(matches!(
             server.receive().unwrap(),
             ControllerMessage::Ready
@@ -483,6 +525,51 @@ mod tests {
         drop(server);
         assert!(service.join().unwrap().is_err());
         Arc::try_unwrap(link).ok().unwrap().close();
+    }
+
+    #[test]
+    fn healthy_holding_feedback_is_ready_only_for_a_settled_reconnect() {
+        for reconnect in [false, true] {
+            let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
+            let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+            let link = Arc::new(link);
+            let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
+            let (server_socket, controller_socket) = UnixStream::pair().unwrap();
+            server_socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let instance = ControllerInstanceId([17; 16]);
+            let service = thread::spawn(move || {
+                if reconnect {
+                    serve_controller_reconnect(
+                        controller_socket,
+                        instance,
+                        &arms,
+                        &AtomicBool::new(false),
+                    )
+                } else {
+                    serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
+                }
+            });
+            let publishing = Arc::new(AtomicBool::new(false));
+            let publisher =
+                publish_feedback(Arc::clone(&link), Arc::clone(&publishing), ArmMode::Holding);
+            let mut server = ControllerTransport::new(server_socket, instance);
+            let first = server.receive();
+            if reconnect {
+                assert!(matches!(first, Ok(ControllerMessage::Ready)), "{first:?}");
+            } else {
+                assert!(
+                    first.as_ref().is_err_and(controller_connection_closed),
+                    "{first:?}"
+                );
+            }
+            publishing.store(true, Ordering::Release);
+            publisher.join().unwrap();
+            drop(server);
+            assert!(service.join().unwrap().is_err());
+            Arc::try_unwrap(link).ok().unwrap().close();
+        }
     }
 
     #[test]
@@ -501,7 +588,11 @@ mod tests {
             serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
         });
         let publishing = Arc::new(AtomicBool::new(false));
-        let publisher = publish_disabled_feedback(Arc::clone(&link), Arc::clone(&publishing));
+        let publisher = publish_feedback(
+            Arc::clone(&link),
+            Arc::clone(&publishing),
+            ArmMode::Disabled,
+        );
         let mut server = ControllerTransport::new(server_socket, instance);
         assert!(matches!(
             server.receive().unwrap(),
@@ -563,7 +654,11 @@ mod tests {
             serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
         });
         let publishing = Arc::new(AtomicBool::new(false));
-        let publisher = publish_disabled_feedback(Arc::clone(&link), Arc::clone(&publishing));
+        let publisher = publish_feedback(
+            Arc::clone(&link),
+            Arc::clone(&publishing),
+            ArmMode::Disabled,
+        );
         let mut server = ControllerTransport::new(server_socket, instance);
         assert!(matches!(
             server.receive().unwrap(),
@@ -684,8 +779,11 @@ mod tests {
                 .is_err()
         );
         let publishing = Arc::new(AtomicBool::new(false));
-        let publisher =
-            publish_disabled_feedback(Arc::clone(&controller_link), Arc::clone(&publishing));
+        let publisher = publish_feedback(
+            Arc::clone(&controller_link),
+            Arc::clone(&publishing),
+            ArmMode::Disabled,
+        );
         readiness.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(
             server_motion_authority

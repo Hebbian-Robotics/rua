@@ -339,6 +339,11 @@ export function RecordingsApp() {
     retry: false,
   });
   const loaded = recordingQuery.data ?? null;
+  const loadingMessage = recordingsQuery.isPending
+    ? "Loading recordings…"
+    : recordingQuery.isLoading
+      ? "Loading recording…"
+      : "";
   const loadMessage =
     recordingsQuery.error || recordingQuery.error
       ? errorMessage(
@@ -422,6 +427,14 @@ export function RecordingsApp() {
             </div>
           )}
         </header>
+        {loadingMessage && (
+          <Empty role="status" className="min-h-48">
+            <EmptyHeader>
+              <EmptyTitle>{loadingMessage}</EmptyTitle>
+            </EmptyHeader>
+            <progress aria-hidden="true" className="w-32" />
+          </Empty>
+        )}
         {(message || loadMessage) && (
           <Alert role="status" className="my-4">
             {message || loadMessage}

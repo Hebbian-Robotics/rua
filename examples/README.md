@@ -1,8 +1,9 @@
 # Examples
 
-Start with the [browser viewer quickstart](../docs/getting-started.md) to set up
-your arm and see a robot-use agent in action. Use a real arm whenever available.
-Reserve [MuJoCo simulation](../docs/simulation.md) for testing without hardware.
+If you have an assigned arm, use the [RUA Cloud Quickstart](../docs/cloud-quickstart.md)
+to sign in and verify live feedback before running an example. To run your own
+arm locally, follow the [SO-101 quickstart](../docs/getting-started.md). Use
+[MuJoCo](../docs/simulation.md) for testing without hardware.
 
 | Example | What to try |
 | --- | --- |

@@ -193,7 +193,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
-    /** Run a retained compilation under a current lease. */
+    /** Run a retained compilation as a server-owned job. */
     runCompiledJobHttp(
       body: z.input<typeof schemas.runCompiledJobRequestSchema>,
     ) {

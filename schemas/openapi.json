@@ -962,7 +962,7 @@
         "oneOf": [
           {
             "additionalProperties": false,
-            "description": "Submit an ordered job under this connection's lease.",
+            "description": "Submit an ordered job.",
             "properties": {
               "job": {
                 "$ref": "#/components/schemas/Job"
@@ -1046,117 +1046,6 @@
           },
           {
             "additionalProperties": false,
-            "description": "Acquire the lease on every arm for this connection, answered by\n`lease`: granted when no one holds it, else the holder.",
-            "properties": {
-              "holder": {
-                "$ref": "#/components/schemas/LeaseHolder"
-              },
-              "kind": {
-                "const": "acquire_lease",
-                "type": "string"
-              },
-              "label": {
-                "type": "string"
-              },
-              "on_interruption": {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/OnInterruption"
-                  }
-                ],
-                "default": "wait_for_approval"
-              },
-              "request_id": {
-                "default": null,
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "required_cameras": {
-                "default": [],
-                "description": "Cameras the holder cannot work without.",
-                "items": {
-                  "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-                  "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "holder",
-              "label"
-            ],
-            "title": "AcquireLease",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Take the lease from whoever holds it, stopping every arm first.",
-            "properties": {
-              "holder": {
-                "$ref": "#/components/schemas/LeaseHolder"
-              },
-              "kind": {
-                "const": "take_lease",
-                "type": "string"
-              },
-              "label": {
-                "type": "string"
-              },
-              "on_interruption": {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/OnInterruption"
-                  }
-                ],
-                "default": "wait_for_approval"
-              },
-              "request_id": {
-                "default": null,
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "required_cameras": {
-                "default": [],
-                "description": "Cameras the holder cannot work without.",
-                "items": {
-                  "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-                  "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "holder",
-              "label"
-            ],
-            "title": "TakeLease",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Give the lease up; the arms keep doing what they were told.",
-            "properties": {
-              "kind": {
-                "const": "return_lease",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "title": "ReturnLease",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
             "description": "A command for one arm, answered by `command_answer`. A stop can bypass\nearlier requests.",
             "properties": {
               "arm": {
@@ -1205,64 +1094,6 @@
               "command"
             ],
             "title": "ControllerArmCommand",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Stop one arm only while this connection still holds the lease, answered\nby `command_answer`: accepted with no records once the stop is\nsubmitted, or refused as `lease_held_elsewhere` when the lease changed.\nA plain `stop` command is accepted from anyone.",
-            "properties": {
-              "arm": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "stop_while_leased",
-                "type": "string"
-              },
-              "request_id": {
-                "default": null,
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "arm"
-            ],
-            "title": "StopWhileLeased",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The lease holder reports whether a camera it requires gives frames,\nanswered by `command_answer` like `stop_while_leased`. A fresh frame\nclears the camera's interlock.",
-            "properties": {
-              "available": {
-                "type": "boolean"
-              },
-              "camera": {
-                "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-                "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-                "type": "string"
-              },
-              "kind": {
-                "const": "report_camera",
-                "type": "string"
-              },
-              "request_id": {
-                "default": null,
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "camera",
-              "available"
-            ],
-            "title": "ReportCamera",
             "type": "object"
           },
           {
@@ -1738,7 +1569,7 @@
         "type": "object"
       },
       "CompilationOutcome": {
-        "description": "Compilation does not acquire a lease or command hardware.",
+        "description": "Compilation only analyzes the requested job.",
         "oneOf": [
           {
             "properties": {
@@ -3094,7 +2925,7 @@
           "operator": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/LeaseHolder"
+                "$ref": "#/components/schemas/OperatorRole"
               },
               {
                 "type": "null"
@@ -3205,24 +3036,6 @@
             ],
             "title": "RecoveryApprovalRequiredInterlock",
             "type": "object"
-          },
-          {
-            "description": "A camera in the lease's `required_cameras` dropped. Clears when the\nholder reports a fresh frame, or when the lease ends.",
-            "properties": {
-              "camera": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "required_camera_unavailable",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "camera"
-            ],
-            "title": "RequiredCameraUnavailableInterlock",
-            "type": "object"
           }
         ]
       },
@@ -3277,7 +3090,7 @@
       },
       "Job": {
         "additionalProperties": false,
-        "description": "An ordered set of steps to execute under the caller's lease.",
+        "description": "An ordered set of steps to execute as a server-owned job.",
         "properties": {
           "expected_revisions": {
             "additionalProperties": {
@@ -3463,7 +3276,7 @@
       "JobOperator": {
         "properties": {
           "holder": {
-            "$ref": "#/components/schemas/LeaseHolder"
+            "$ref": "#/components/schemas/OperatorRole"
           },
           "label": {
             "type": "string"
@@ -3826,127 +3639,6 @@
             "type": "object"
           }
         ]
-      },
-      "LeaseAnswer": {
-        "description": "What a request about the lease answers.",
-        "oneOf": [
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/LeaseGrant"
-              }
-            ],
-            "description": "The lease is yours.",
-            "properties": {
-              "kind": {
-                "const": "granted",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "title": "LeaseGranted",
-            "type": "object"
-          },
-          {
-            "description": "Who holds the lease, if anyone.",
-            "properties": {
-              "kind": {
-                "const": "holder",
-                "type": "string"
-              },
-              "status": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/LeaseStatus"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "status"
-            ],
-            "title": "LeaseHeld",
-            "type": "object"
-          }
-        ]
-      },
-      "LeaseGrant": {
-        "description": "Proof of the lease: send the token with every command.",
-        "properties": {
-          "lease_seconds": {
-            "format": "double",
-            "type": "number"
-          },
-          "lease_token": {
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/LeaseStatus"
-          }
-        },
-        "required": [
-          "lease_token",
-          "lease_seconds",
-          "status"
-        ],
-        "type": "object"
-      },
-      "LeaseHolder": {
-        "description": "The kind of controller holding the lease.",
-        "oneOf": [
-          {
-            "const": "agent",
-            "description": "A model loop, started from the terminal or the agent server.",
-            "type": "string"
-          },
-          {
-            "const": "manual",
-            "description": "A person driving the arms from the viewer's manual controls.",
-            "type": "string"
-          }
-        ]
-      },
-      "LeaseStatus": {
-        "description": "The current lease, as everyone may see it.",
-        "properties": {
-          "expires_in_seconds": {
-            "description": "The lease lapses this long after its grant or last explicit renewal.",
-            "format": "double",
-            "type": "number"
-          },
-          "holder": {
-            "$ref": "#/components/schemas/LeaseHolder"
-          },
-          "label": {
-            "type": "string"
-          },
-          "on_interruption": {
-            "$ref": "#/components/schemas/OnInterruption"
-          },
-          "required_cameras": {
-            "description": "Cameras the holder cannot work without.",
-            "items": {
-              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "holder",
-          "label",
-          "required_cameras",
-          "on_interruption",
-          "expires_in_seconds"
-        ],
-        "type": "object"
       },
       "LiveRun": {
         "description": "The model loop's live telemetry, as the viewer draws it.",
@@ -4312,21 +4004,6 @@
         ],
         "type": "object"
       },
-      "OnInterruption": {
-        "description": "What happens to the lease when an arm is interrupted and needs an\noperator's approval to recover.",
-        "oneOf": [
-          {
-            "const": "wait_for_approval",
-            "description": "Keep the lease and wait for an operator's `approve_recovery`.",
-            "type": "string"
-          },
-          {
-            "const": "return_lease",
-            "description": "Give the lease up.",
-            "type": "string"
-          }
-        ]
-      },
       "OperationCompletion": {
         "description": "A terminal operation outcome and the event sequence of the state that reflects it.",
         "properties": {
@@ -4466,6 +4143,21 @@
               "detail"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "OperatorRole": {
+        "description": "The role attributed to a job in execution history.",
+        "oneOf": [
+          {
+            "const": "agent",
+            "description": "A model loop, started from the terminal or the agent server.",
+            "type": "string"
+          },
+          {
+            "const": "manual",
+            "description": "A person driving the arms from the viewer's manual controls.",
+            "type": "string"
           }
         ]
       },
@@ -5394,7 +5086,7 @@
         "type": "object"
       },
       "RecordingStatus": {
-        "description": "Where the server's recorder is. Recording starts and stops only on request,\nindependent of power and the lease.",
+        "description": "Where the server's recorder is. Recording starts and stops only on request,\nindependent of arm power and job execution.",
         "oneOf": [
           {
             "properties": {
@@ -5531,7 +5223,6 @@
           "invalid_target",
           "stream_ended",
           "unreachable",
-          "lease_held_elsewhere",
           "malformed"
         ],
         "type": "string"
@@ -5895,17 +5586,6 @@
             },
             "type": "array"
           },
-          "lease": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LeaseStatus"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "None while no one holds the lease: anyone may command."
-          },
           "max_joint_speed": {
             "format": "double",
             "type": "number"
@@ -5936,8 +5616,7 @@
           "surface_guard",
           "jaw_closing_axis",
           "max_joint_speed",
-          "arms",
-          "lease"
+          "arms"
         ],
         "type": "object"
       },
@@ -6370,31 +6049,6 @@
             "type": "object"
           },
           {
-            "description": "The answer to `acquire_lease` and `take_lease`.",
-            "properties": {
-              "answer": {
-                "$ref": "#/components/schemas/LeaseAnswer"
-              },
-              "kind": {
-                "const": "lease",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "request_id",
-              "answer"
-            ],
-            "title": "LeaseReply",
-            "type": "object"
-          },
-          {
             "description": "The answer to `command` or `move_arms`.",
             "properties": {
               "answer": {
@@ -6442,24 +6096,6 @@
               "answer"
             ],
             "title": "PreviewAnswerMessage",
-            "type": "object"
-          },
-          {
-            "description": "This connection no longer holds the lease: taken, revoked, returned\nfor an interruption, or lapsed.",
-            "properties": {
-              "detail": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "lease_lost",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "detail"
-            ],
-            "title": "LeaseLost",
             "type": "object"
           },
           {
@@ -6971,7 +6607,7 @@
   "info": {
     "description": "Generated by `hebbian-rua-server schema --openapi`.",
     "title": "Hebbian robot-use server",
-    "version": "0.1.13"
+    "version": "0.1.14"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -8264,7 +7900,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Run a retained compilation under a current lease.",
+        "summary": "Run a retained compilation as a server-owned job.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -10886,7 +10522,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Run a retained compilation under a current lease.",
+        "summary": "Run a retained compilation as a server-owned job.",
         "x-sdk": false,
         "x-server": "server"
       }

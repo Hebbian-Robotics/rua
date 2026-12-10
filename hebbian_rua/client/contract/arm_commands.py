@@ -33,7 +33,7 @@ type RobotCommand = (
 
 
 class ArmPowerCommands:
-    """Power, fault recovery and stop, which need no lease; a subclass supplies `_run_command`."""
+    """Power, fault recovery and stop; a subclass supplies `_run_command`."""
 
     async def _run_command(
         self,
@@ -79,7 +79,7 @@ class ArmPowerCommands:
 
 
 class ArmMotionCommands:
-    """The commands that move the arm, which need the lease; a subclass supplies `_run_command`."""
+    """Motion helpers that submit one-step jobs; a subclass supplies `_run_command`."""
 
     async def _run_command(
         self,

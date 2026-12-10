@@ -63,8 +63,6 @@ export function ArmControl({
   armName,
   onSelectArm,
   runActive,
-  manualSelected,
-  onManualControlStarted,
   onPowerTransition,
   stopRehomeRef,
   stopControl,
@@ -74,8 +72,6 @@ export function ArmControl({
   armName: string;
   onSelectArm: (name: string) => void;
   runActive: boolean;
-  manualSelected: boolean;
-  onManualControlStarted?: () => Promise<void>;
   onPowerTransition: (changing: boolean) => void;
   stopRehomeRef: React.RefObject<(() => void) | null>;
   stopControl: React.ReactNode;
@@ -185,8 +181,6 @@ export function ArmControl({
       );
       if (completion?.outcome !== "completed")
         throw new Error(completion?.detail ?? `Arm ${kind} did not complete.`);
-      if (kind === "enable" && manualSelected && onManualControlStarted)
-        await onManualControlStarted();
     } catch (error: unknown) {
       setMessage(
         `Could not ${kind === "enable" ? "enable" : "disable"} the arm: ${errorMessage(error)}`,

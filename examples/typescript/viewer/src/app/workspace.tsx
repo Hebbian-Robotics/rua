@@ -35,6 +35,7 @@ import { RunPanels } from "../features/run/run-panels.js";
 import { SettingsPage } from "../features/settings/settings-page.js";
 import type { useViewerPreferences } from "../features/settings/use-viewer-preferences.js";
 import { LiveTelemetry } from "../features/telemetry/joint-charts.js";
+import { viewerFeedback } from "../live-feedback.js";
 import { armControl } from "../manual-jobs.js";
 import { isRunActive, type Run, type RunRequest } from "../run-logic.js";
 import { formatMotionDetail } from "../shared/measurements.js";
@@ -63,9 +64,7 @@ function RecoveryControls({ state }: { state: RobotState | null }) {
   async function recover(armName: string): Promise<void> {
     const arm = state?.arms.find((candidate) => candidate.arm === armName);
     if (arm?.mode !== "faulted") return;
-    const fresh =
-      arm.sampled_unix_nano !== null &&
-      Date.now() / 1000 - Number(arm.sampled_unix_nano) / 1e9 < 1;
+    const fresh = viewerFeedback.hasRecentSample(armName, 1_000);
     if (!fresh || pending !== null) return;
     setMessages((previous) => ({ ...previous, [armName]: "" }));
     setPending(armName);
@@ -84,12 +83,8 @@ function RecoveryControls({ state }: { state: RobotState | null }) {
   return (
     <div className="recovery">
       {state?.arms.map((arm) => {
-        const fresh =
-          arm.sampled_unix_nano !== null &&
-          Date.now() / 1000 - Number(arm.sampled_unix_nano) / 1e9 < 1;
-        const issue = !fresh
-          ? "Motor feedback is stale. Check controller power and USB."
-          : arm.fault || arm.active_trip;
+        const fresh = viewerFeedback.hasRecentSample(arm.arm, 1_000);
+        const issue = arm.fault || arm.active_trip;
         const error = messages[arm.arm];
         return (
           (issue || error || arm.mode === "faulted") && (
@@ -101,7 +96,10 @@ function RecoveryControls({ state }: { state: RobotState | null }) {
             >
               {(issue || arm.mode === "faulted") && (
                 <p className="m-0">
-                  {arm.arm}: {formatMotionDetail(issue || "Arm faulted.")}
+                  {arm.arm}: {formatMotionDetail(issue || "Arm faulted.")}{" "}
+                  {fresh
+                    ? "Address the reported fault before clearing it."
+                    : "Check the arm’s power and controller connection. Wait for live feedback before clearing the fault."}
                 </p>
               )}
               {error && <p className="m-0">{formatMotionDetail(error)}</p>}
@@ -131,7 +129,6 @@ type WorkspaceAppProps = {
   statusIndicator?: ReactNode;
   renderAdditionalControls?: (run: Run | null) => ReactNode;
   beforeAgentStart?: () => Promise<void>;
-  onManualControlStarted?: () => Promise<void>;
 };
 
 export function WorkspaceApp({
@@ -141,7 +138,6 @@ export function WorkspaceApp({
   statusIndicator,
   renderAdditionalControls,
   beforeAgentStart,
-  onManualControlStarted,
 }: WorkspaceAppProps) {
   const [route, setRoute] = useState(() => location.hash);
   const navigatedWithinViewer = useRef(false);
@@ -353,14 +349,18 @@ export function WorkspaceApp({
             setSelectedArm(name);
           }}
           runActive={startingRun || runActive}
-          manualSelected={controlMode === "manual"}
-          onManualControlStarted={onManualControlStarted}
           onPowerTransition={setChangingArmPower}
           stopRehomeRef={stopRehomeRef}
         />
       )}
     >
       <ControllerRecovery />
+      {connected && serverState && !viewerFeedback.receivingState() && (
+        <Alert role="status" variant="destructive">
+          The viewer stopped receiving arm updates. Check your network and the
+          viewer terminal. Wait for live updates before sending commands.
+        </Alert>
+      )}
       <RecoveryControls state={connected ? serverState : null} />
       <main
         ref={workspacePage}

@@ -142,6 +142,7 @@ impl<P: Plant> Runner<'_, P> {
         feedback: &mut Feedback,
         now: Now,
     ) {
+        self.fresh_feedback = false;
         if self.state.core.shutdown_requested() {
             self.fail_enable("Shutdown requested before startup hold was confirmed", now);
             return;
@@ -164,6 +165,7 @@ impl<P: Plant> Runner<'_, P> {
             }
         }
         *feedback = fresh;
+        self.fresh_feedback = true;
     }
 
     pub(in crate::control_loop) fn fail_enable(&mut self, reason: &str, now: Now) {

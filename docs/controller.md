@@ -10,6 +10,29 @@ Measure on the deployed host under representative load.
 - [Hardware operation](hardware.md)
 - [Simulator adapter contract](simulators.md)
 
+## Building an executable for an existing install
+
+The manual [Publish workflow](../.github/workflows/publish.yml) can build one
+native executable on Linux ARM64, Linux x86-64, or Apple Silicon macOS.
+For example, build the executable used by `rua controller` on a Pi:
+
+```sh
+gh workflow run publish.yml -f component=server -f platform=linux-arm64
+```
+
+Select `client` for `hebbian-rua` or `media` for `hebbian-rua-media`. Select
+`release` to run the full release build. The single-executable artifact has a
+checksum, source revision, and license notices. Linux builds target Ubuntu
+24.04's runtime library baseline, and the macOS build targets macOS 14 or later.
+
+These artifacts are for updating a compatible installation. Keep the existing
+model assets, camera dependencies, and native libraries. Unpack the artifact
+beside a copy of the current install and verify its checksum. For a standalone
+install, resolve the symlink under `bin/` in that copy and replace the file it
+points to, so the executable can still find the adjacent data directory. Check
+its help output on the target host before switching the service to the copy.
+The original installation is the rollback target.
+
 ## Configuring the server
 
 Run `serve` to discover a registered SO-101, or pass a JSON file with
@@ -198,8 +221,13 @@ set the group credential and start the controller.
 hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
 ```
 
-The controller downloads its configuration and model assets, then matches the
-USB adapter by serial. See [server configuration](#configuring-the-server)
+The controller downloads its arm configuration and matches the USB adapter by
+serial. On Unix, controllers under the same OS account share a model cache at
+`$XDG_CACHE_HOME/rua/controller-models` (default
+`~/.cache/rua/controller-models`). The server sends a model digest with the
+configuration. A controller downloads the assets only on a cache miss and
+checks the digest before reusing or saving them. Arms using the same assets
+share one cache entry even when their calibration and USB serials differ. See [server configuration](#configuring-the-server)
 for manual setup and supported model files.
 
 The controller initiates the connection, so it needs outbound TCP access to the
@@ -249,6 +277,12 @@ affected jobs. Other online groups remain available.
 Read each group's status at `GET /controllers/{group}`, or list them with
 `GET /controllers`. To reconnect a local controller after supporting its arms,
 post `{"supported": true}` to `/controllers/{group}/reconnect`.
+
+When an enrolled single-arm controller loses its cloud stream, it can stop
+motion and attempt one quick reconnect while the same process owns the bus.
+The replacement session waits for healthy hold or disabled feedback before
+it accepts commands. A failed attempt falls back to guard recovery and the
+normal torque-off startup check. Start a fresh run after reconnecting.
 
 ## Adding an arm backend
 

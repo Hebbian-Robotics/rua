@@ -770,10 +770,6 @@ export const interlockSchema = z
       kind: z.enum(["recovery_approval_required"]),
       motors: z.array(z.string()),
     }),
-    z.object({
-      camera: z.string(),
-      kind: z.enum(["required_camera_unavailable"]),
-    }),
   ])
   .describe(
     "A condition on an arm that refuses motion until it clears. `stop`,\n`disable`, `approve_recovery` and `clear_fault` are still accepted.",
@@ -987,7 +983,7 @@ export const jobStepSchema = z
 export type JobStepSchemaType = z.infer<typeof jobStepSchema>;
 
 /**
- * An ordered set of steps to execute under the caller's lease.
+ * An ordered set of steps to execute as a server-owned job.
  */
 export const jobSchema = z
   .strictObject({
@@ -1000,30 +996,9 @@ export const jobSchema = z
       .array(jobStepSchema)
       .describe("The compiler accepts at most 1024 steps."),
   })
-  .describe("An ordered set of steps to execute under the caller's lease.");
+  .describe("An ordered set of steps to execute as a server-owned job.");
 
 export type JobSchemaType = z.infer<typeof jobSchema>;
-
-/**
- * The kind of controller holding the lease.
- */
-export const leaseHolderSchema = z
-  .xor([z.enum(["agent"]), z.enum(["manual"])])
-  .describe("The kind of controller holding the lease.");
-
-export type LeaseHolderSchemaType = z.infer<typeof leaseHolderSchema>;
-
-/**
- * What happens to the lease when an arm is interrupted and needs an
- * operator's approval to recover.
- */
-export const onInterruptionSchema = z
-  .xor([z.enum(["wait_for_approval"]), z.enum(["return_lease"])])
-  .describe(
-    "What happens to the lease when an arm is interrupted and needs an\noperator's approval to recover.",
-  );
-
-export type OnInterruptionSchemaType = z.infer<typeof onInterruptionSchema>;
 
 /**
  * A command for one arm.
@@ -1304,7 +1279,7 @@ export const clientMessageSchema = z
   .discriminatedUnion("kind", [
     z.strictObject({
       job: jobSchema.describe(
-        "An ordered set of steps to execute under the caller's lease.",
+        "An ordered set of steps to execute as a server-owned job.",
       ),
       kind: z.enum(["start_job"]),
       request_id: z.string().nullish(),
@@ -1326,47 +1301,6 @@ export const clientMessageSchema = z
         ),
     }),
     z.strictObject({
-      holder: leaseHolderSchema.describe(
-        "The kind of controller holding the lease.",
-      ),
-      kind: z.enum(["acquire_lease"]),
-      label: z.string(),
-      on_interruption: onInterruptionSchema
-        .optional()
-        .default("wait_for_approval")
-        .describe(
-          "What happens to the lease when an arm is interrupted and needs an\noperator's approval to recover.",
-        ),
-      request_id: z.string().nullish(),
-      required_cameras: z
-        .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-        .optional()
-        .default([])
-        .describe("Cameras the holder cannot work without."),
-    }),
-    z.strictObject({
-      holder: leaseHolderSchema.describe(
-        "The kind of controller holding the lease.",
-      ),
-      kind: z.enum(["take_lease"]),
-      label: z.string(),
-      on_interruption: onInterruptionSchema
-        .optional()
-        .default("wait_for_approval")
-        .describe(
-          "What happens to the lease when an arm is interrupted and needs an\noperator's approval to recover.",
-        ),
-      request_id: z.string().nullish(),
-      required_cameras: z
-        .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-        .optional()
-        .default([])
-        .describe("Cameras the holder cannot work without."),
-    }),
-    z.strictObject({
-      kind: z.enum(["return_lease"]),
-    }),
-    z.strictObject({
       arm: z.string(),
       command: robotCommandSchema.describe("A command for one arm."),
       expected_revision: z
@@ -1384,22 +1318,6 @@ export const clientMessageSchema = z
         .describe(
           "The caller's trace context; the command's record carries it.",
         ),
-    }),
-    z.strictObject({
-      arm: z.string(),
-      kind: z.enum(["stop_while_leased"]),
-      request_id: z.string().nullish(),
-    }),
-    z.strictObject({
-      available: z.boolean(),
-      camera: z
-        .string()
-        .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
-        .describe(
-          "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-        ),
-      kind: z.enum(["report_camera"]),
-      request_id: z.string().nullish(),
     }),
     z.strictObject({
       command: moveArmsCommandSchema.describe(
@@ -1457,7 +1375,6 @@ export const rejectionReasonSchema = z
     "invalid_target",
     "stream_ended",
     "unreachable",
-    "lease_held_elsewhere",
     "malformed",
   ])
   .describe("Why a command was not accepted.");
@@ -1671,7 +1588,7 @@ export const compiledJobSchema = z
     schema_version: z.uint32().min(0),
     server_instance_id: z.string(),
     source: jobSchema.describe(
-      "An ordered set of steps to execute under the caller's lease.",
+      "An ordered set of steps to execute as a server-owned job.",
     ),
     structural_compilation_seconds: z.number(),
     targets: z.record(z.string(), compilationTargetSchema),
@@ -1683,7 +1600,7 @@ export const compiledJobSchema = z
 export type CompiledJobSchemaType = z.infer<typeof compiledJobSchema>;
 
 /**
- * Compilation does not acquire a lease or command hardware.
+ * Compilation only analyzes the requested job.
  */
 export const compilationOutcomeSchema = z
   .discriminatedUnion("kind", [
@@ -1698,7 +1615,7 @@ export const compilationOutcomeSchema = z
       kind: z.enum(["rejected"]),
     }),
   ])
-  .describe("Compilation does not acquire a lease or command hardware.");
+  .describe("Compilation only analyzes the requested job.");
 
 export type CompilationOutcomeSchemaType = z.infer<
   typeof compilationOutcomeSchema
@@ -2115,9 +2032,18 @@ export const jobRunSchema = z
 
 export type JobRunSchemaType = z.infer<typeof jobRunSchema>;
 
+/**
+ * The role attributed to a job in execution history.
+ */
+export const operatorRoleSchema = z
+  .xor([z.enum(["agent"]), z.enum(["manual"])])
+  .describe("The role attributed to a job in execution history.");
+
+export type OperatorRoleSchemaType = z.infer<typeof operatorRoleSchema>;
+
 export const jobOperatorSchema = z.object({
-  holder: leaseHolderSchema.describe(
-    "The kind of controller holding the lease.",
+  holder: operatorRoleSchema.describe(
+    "The role attributed to a job in execution history.",
   ),
   label: z.string(),
 });
@@ -2131,7 +2057,7 @@ export const recordedJobRequestSchema = z
   .discriminatedUnion("kind", [
     z.object({
       job: jobSchema.describe(
-        "An ordered set of steps to execute under the caller's lease.",
+        "An ordered set of steps to execute as a server-owned job.",
       ),
       kind: z.enum(["source"]),
     }),
@@ -2147,7 +2073,7 @@ export const recordedJobRequestSchema = z
       kind: z.enum(["continuation"]),
       prior_job_run_id: z.string(),
       remaining: jobSchema.describe(
-        "An ordered set of steps to execute under the caller's lease.",
+        "An ordered set of steps to execute as a server-owned job.",
       ),
     }),
   ])
@@ -2236,7 +2162,7 @@ export const historyQuerySchema = z
   .strictObject({
     failures_only: z.boolean().optional().default(false),
     model: z.string().nullish(),
-    operator: z.union([leaseHolderSchema, z.null().nullable()]).optional(),
+    operator: z.union([operatorRoleSchema, z.null().nullable()]).optional(),
     task_id: z.string().nullish(),
     text: z.string().nullish(),
   })
@@ -2336,63 +2262,6 @@ export const jobCameraHistorySchema = z
 export type JobCameraHistorySchemaType = z.infer<typeof jobCameraHistorySchema>;
 
 /**
- * The current lease, as everyone may see it.
- */
-export const leaseStatusSchema = z
-  .object({
-    expires_in_seconds: z
-      .number()
-      .describe(
-        "The lease lapses this long after its grant or last explicit renewal.",
-      ),
-    holder: leaseHolderSchema.describe(
-      "The kind of controller holding the lease.",
-    ),
-    label: z.string(),
-    on_interruption: onInterruptionSchema.describe(
-      "What happens to the lease when an arm is interrupted and needs an\noperator's approval to recover.",
-    ),
-    required_cameras: z
-      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .describe("Cameras the holder cannot work without."),
-  })
-  .describe("The current lease, as everyone may see it.");
-
-export type LeaseStatusSchemaType = z.infer<typeof leaseStatusSchema>;
-
-/**
- * Proof of the lease: send the token with every command.
- */
-export const leaseGrantSchema = z
-  .object({
-    lease_seconds: z.number(),
-    lease_token: z.string(),
-    status: leaseStatusSchema.describe(
-      "The current lease, as everyone may see it.",
-    ),
-  })
-  .describe("Proof of the lease: send the token with every command.");
-
-export type LeaseGrantSchemaType = z.infer<typeof leaseGrantSchema>;
-
-/**
- * What a request about the lease answers.
- */
-export const leaseAnswerSchema = z
-  .discriminatedUnion("kind", [
-    leaseGrantSchema.extend({
-      kind: z.enum(["granted"]),
-    }),
-    z.object({
-      kind: z.enum(["holder"]),
-      status: z.union([leaseStatusSchema, z.null().nullable()]),
-    }),
-  ])
-  .describe("What a request about the lease answers.");
-
-export type LeaseAnswerSchemaType = z.infer<typeof leaseAnswerSchema>;
-
-/**
  * What the model keeps in mind: its task, its plan and its notes.
  */
 export const runMemorySchema = z
@@ -2481,9 +2350,6 @@ export const robotStateSchema = z
       "The tool-frame axis the jaws close along.",
     ),
     joint_names: z.array(z.string()),
-    lease: z
-      .union([leaseStatusSchema, z.null().nullable()])
-      .describe("None while no one holds the lease: anyone may command."),
     max_joint_speed: z.number(),
     robot: z
       .string()
@@ -2878,7 +2744,7 @@ export type RecordingWarningSchemaType = z.infer<typeof recordingWarningSchema>;
 
 /**
  * Where the server's recorder is. Recording starts and stops only on request,
- * independent of power and the lease.
+ * independent of arm power and job execution.
  */
 export const recordingStatusSchema = z
   .discriminatedUnion("state", [
@@ -2907,7 +2773,7 @@ export const recordingStatusSchema = z
     }),
   ])
   .describe(
-    "Where the server's recorder is. Recording starts and stops only on request,\nindependent of power and the lease.",
+    "Where the server's recorder is. Recording starts and stops only on request,\nindependent of arm power and job execution.",
   );
 
 export type RecordingStatusSchemaType = z.infer<typeof recordingStatusSchema>;
@@ -3061,13 +2927,6 @@ export const serverMessageSchema = z
       kind: z.enum(["frame"]),
     }),
     z.object({
-      answer: leaseAnswerSchema.describe(
-        "What a request about the lease answers.",
-      ),
-      kind: z.enum(["lease"]),
-      request_id: z.string().nullable(),
-    }),
-    z.object({
       answer: commandAnswerSchema.describe(
         "How a command was answered: accepted with its records (one per arm for\n`move_arms`), or refused, in which case nothing moved.",
       ),
@@ -3078,10 +2937,6 @@ export const serverMessageSchema = z
       answer: previewAnswerSchema.describe("How a preview was answered."),
       kind: z.enum(["preview_answer"]),
       request_id: z.string().nullable(),
-    }),
-    z.object({
-      detail: z.string(),
-      kind: z.enum(["lease_lost"]),
     }),
     z.object({
       kind: z.enum(["state"]),
@@ -3155,7 +3010,7 @@ export const startJobRequestSchema = z
         "Explicit label for a human demonstration submitted by an operator.",
       ),
     job: jobSchema.describe(
-      "An ordered set of steps to execute under the caller's lease.",
+      "An ordered set of steps to execute as a server-owned job.",
     ),
     operator: z
       .union([jobOperatorSchema, z.null().nullable()])

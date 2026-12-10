@@ -145,9 +145,29 @@ impl ControllerLink for ControllerIngress {
     ) -> Result<Response<wire::ControllerConfiguration>, Status> {
         self.authenticate(request.metadata())?;
         match &self.assignment {
-            ControllerAssignment::Provisioned(configuration) => {
-                Ok(Response::new(configuration.bundle()))
-            }
+            ControllerAssignment::Provisioned(configuration) => Ok(Response::new(
+                configuration.bundle(request.into_inner().manifest_only),
+            )),
+            ControllerAssignment::LocalLaunch { .. } => Err(Status::failed_precondition(
+                "This listener does not provision controllers",
+            )),
+        }
+    }
+
+    async fn get_model(
+        &self,
+        request: Request<wire::ModelRequest>,
+    ) -> Result<Response<wire::ControllerModel>, Status> {
+        self.authenticate(request.metadata())?;
+        let digest = request.into_inner().digest;
+        if digest.len() != 32 {
+            return Err(Status::invalid_argument("Invalid controller model digest"));
+        }
+        match &self.assignment {
+            ControllerAssignment::Provisioned(configuration) => configuration
+                .model(&digest)
+                .map(Response::new)
+                .ok_or_else(|| Status::not_found("Model is unavailable for this controller")),
             ControllerAssignment::LocalLaunch { .. } => Err(Status::failed_precondition(
                 "This listener does not provision controllers",
             )),
@@ -421,6 +441,40 @@ mod tests {
         let packaged: hebbian_rua_core::config::ControllerConfigInput =
             serde_json::from_slice(&assigned.arms[0].config_json)?;
         assert_eq!(packaged.urdf, "model.urdf");
+        let manifest =
+            hebbian_rua_controller_cloud::fetch_controller_manifest(endpoint.clone(), credential)
+                .await?;
+        assert_eq!(manifest.configuration_id, assigned.configuration_id);
+        assert_eq!(manifest.arms[0].config_json, assigned.arms[0].config_json);
+        assert_eq!(manifest.arms[0].assets.len(), 0);
+        let digest: [u8; 32] = manifest.arms[0].model_digest.as_slice().try_into()?;
+        let model = hebbian_rua_controller_cloud::fetch_controller_model(
+            endpoint.clone(),
+            credential,
+            &digest,
+        )
+        .await?;
+        assert_eq!(model.assets, assigned.arms[0].assets);
+        let refused = hebbian_rua_controller_cloud::fetch_controller_model(
+            endpoint.clone(),
+            credential,
+            &[0; 32],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.downcast::<Status>()?.code(), tonic::Code::NotFound);
+        let refused = hebbian_rua_controller_cloud::fetch_controller_model(
+            endpoint.clone(),
+            "other credential",
+            &digest,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.downcast::<Status>()?.code(),
+            tonic::Code::Unauthenticated
+        );
+
         assert!(assigned.arms[0].assets.iter().any(|asset| {
             std::path::Path::new(&asset.path)
                 .extension()

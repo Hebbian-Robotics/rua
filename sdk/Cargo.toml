@@ -1,6 +1,6 @@
 [package]
 name = "hebbian-rua"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -27,7 +27,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 backon = { version = "1.6.0", default-features = false, features = ["std"] }
 clap = { version = "4.6.9", features = ["derive", "env"], optional = true }
 base64 = "0.22"
-hebbian-contracts = { package = "hebbian-rua-contracts", version = "0.1.13", path = "../contracts" }
+hebbian-contracts = { package = "hebbian-rua-contracts", version = "0.1.14", path = "../contracts" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 schemars = "1"

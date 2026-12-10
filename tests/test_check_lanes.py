@@ -79,6 +79,7 @@ def test_unavailable_push_base_preserves_all_validation(checkout: Path) -> None:
         (
             "documentation",
             "comments",
+            "release_workflow",
             "python",
             "typescript",
             "rust",
@@ -100,3 +101,15 @@ def test_sdk_source_changes_use_the_narrow_rust_check(checkout: Path) -> None:
 
     assert checks["rust_sdk"] == checks["server"] == checks["wheel"] == "true"
     assert checks["rust"] == checks["contracts"] == "false"
+
+
+def test_release_workflow_changes_keep_wheel_checks_without_unrelated_suites(
+    checkout: Path,
+) -> None:
+    before = commit_file(checkout, "README.md")
+    after = commit_file(checkout, ".github/workflows/publish.yml")
+
+    checks = classify_push(checkout, before, after)
+
+    assert checks["release_workflow"] == checks["wheel"] == "true"
+    assert checks["rust"] == checks["server"] == checks["typescript"] == "false"

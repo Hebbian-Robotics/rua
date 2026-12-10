@@ -3,7 +3,7 @@
 The published `hebbian-rua` wheel includes the SDK, native binaries and robot
 models. Source development additionally needs Rust, Python and uv. This workflow
 is exercised on Ubuntu 24.04 x86-64 and macOS 14+ (Apple Silicon).
-Native Windows is not validated for RUA.
+Native Windows server operation is not validated for RUA.
 For Windows setup considerations, see [Windows with WSL2](windows-wsl.md).
 For optional container deployment on Linux, see [Build a RUA container image](../deploy/container/README.md).
 

@@ -71,7 +71,12 @@ export function taskMessages(
             run.phase.outcome.kind === "incomplete"
           ? run.phase.outcome.detail
           : `Task ${run.phase.outcome.kind}.`);
-    messages.push({ id: `${run.id}:result`, role: "assistant", content: text });
+    const outcome = run.phase.outcome.kind;
+    const content =
+      outcome === "failed" || outcome === "incomplete"
+        ? `Run ${outcome}. ${text}`
+        : text;
+    messages.push({ id: `${run.id}:result`, role: "assistant", content });
   }
   return messages;
 }

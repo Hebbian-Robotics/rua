@@ -71,12 +71,19 @@ export function useControlRecording(recordWithControl: boolean) {
     return request;
   }
 
-  async function startWithControl(): Promise<void> {
+  async function startForAgent(): Promise<void> {
     if (enabled && recordWithControl) await changeRecording("start");
   }
 
+  const changeError = change.error ? errorMessage(change.error) : "";
   const error = change.error
-    ? `Could not ${change.variables ?? "change"} recording: ${errorMessage(change.error)}`
+    ? `Could not ${change.variables ?? "change"} recording: ${changeError} ${
+        changeError.includes(
+          "Stored data unavailable for this controller assignment",
+        )
+          ? "Ask your workspace administrator to check recording access for this arm."
+          : "Check the recording status before retrying. If it keeps failing, ask your administrator to check recording storage."
+      }`
     : status.error
       ? `Recording status unavailable: ${errorMessage(status.error)}`
       : status.data?.state === "failed"
@@ -93,7 +100,7 @@ export function useControlRecording(recordWithControl: boolean) {
       status.data?.state === "finished" &&
       status.data.warning === "controller_interrupted",
     changeRecording,
-    startWithControl,
+    startForAgent,
   };
 }
 

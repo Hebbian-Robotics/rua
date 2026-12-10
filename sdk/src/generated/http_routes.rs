@@ -250,7 +250,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Run a retained compilation under a current lease.
+    /// Run a retained compilation as a server-owned job.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].

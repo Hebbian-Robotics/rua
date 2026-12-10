@@ -20,7 +20,9 @@ use hebbian_contracts::{
 use tokio::sync::{broadcast, watch};
 
 use crate::authentication::ServerAuthentication;
-use crate::connection::{EVENT_STREAM_CLOSED, HandshakeError, RunUpdate, Shared};
+use crate::connection::{
+    DiagnosticReporter, EVENT_STREAM_CLOSED, HandshakeError, RunUpdate, Shared,
+};
 use crate::error::{Error, Result};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8792";
@@ -471,8 +473,11 @@ impl RuaClient {
         Fut: std::future::Future<Output = Result<String>> + Send + 'static,
     {
         let url = Self::server_url(&options)?;
-        let (server, updates) =
-            Self::open_authenticated(options, ServerAuthentication::refreshing(url, provider))?;
+        let (server, updates) = Self::open_authenticated(
+            options,
+            ServerAuthentication::refreshing(url, provider),
+            None,
+        )?;
         server.wait_until_connected().await?;
         Ok((server, updates))
     }
@@ -495,7 +500,22 @@ impl RuaClient {
         bearer_token: Option<&str>,
     ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
         let authentication = ServerAuthentication::new(&Self::server_url(&options)?, bearer_token)?;
-        Self::open_authenticated(options, authentication)
+        Self::open_authenticated(options, authentication, None)
+    }
+
+    /// Open a connection whose background warnings go to the caller's logger.
+    ///
+    /// The reporter runs on Tokio and should return promptly.
+    ///
+    /// # Errors
+    /// The server URL or token is invalid or the HTTP client could not be built.
+    pub fn open_with_diagnostic_reporter(
+        options: ConnectOptions,
+        bearer_token: Option<&str>,
+        reporter: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
+        let authentication = ServerAuthentication::new(&Self::server_url(&options)?, bearer_token)?;
+        Self::open_authenticated(options, authentication, Some(Box::new(reporter)))
     }
 
     fn server_url(options: &ConnectOptions) -> Result<reqwest::Url> {
@@ -512,17 +532,17 @@ impl RuaClient {
     fn open_authenticated(
         options: ConnectOptions,
         authentication: ServerAuthentication,
+        diagnostic_reporter: Option<DiagnosticReporter>,
     ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
         let mut server = options.server;
         server.truncate(server.trim_end_matches('/').len());
         let http = authentication
             .configure(reqwest::Client::builder().timeout(REPLY_TIMEOUT))
             .build()?;
-        let shared = Arc::new(Shared::new(
-            server.clone(),
-            options.run_after,
-            authentication,
-        ));
+        let shared = Arc::new(
+            Shared::new(server.clone(), options.run_after, authentication)
+                .with_diagnostic_reporter(diagnostic_reporter),
+        );
         let run_updates = shared.subscribe_run();
         let task = Arc::clone(&shared);
         let runtime = tokio::runtime::Handle::current();

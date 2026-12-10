@@ -167,7 +167,7 @@ export function SettingsPage({
           Recording
         </h2>
         <label className="setting-switch" htmlFor="record-with-control">
-          <span>Auto-record when control starts</span>
+          <span>Auto-record agent tasks</span>
           <Switch
             id="record-with-control"
             checked={preferences.recordWithControl}
@@ -178,9 +178,9 @@ export function SettingsPage({
           />
         </label>
         <p id="auto-record-description">
-          When recording is available, it starts when you run a task or enable
-          the arm in Manual. A completed task stops the recording; if you stop
-          the run early or use Manual, stop the recording yourself.
+          When recording is available, a task starts recording and stops it when
+          it completes. Use the recording controls to record in Manual or stop
+          recording after cancelling a task.
         </p>
       </Card>
       <Card className="my-4 gap-2 p-5">

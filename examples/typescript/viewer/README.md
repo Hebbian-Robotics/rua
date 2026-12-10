@@ -2,7 +2,12 @@
 
 ![RUA viewer workspace](viewer-preview.png)
 
-The example Node server hosts the React viewer and agent loop. Run `pnpm build` and
+For an assigned arm, start with the
+[RUA Cloud Quickstart](../../../docs/cloud-quickstart.md#open-the-viewer) to launch
+and sign in to the viewer.
+
+The example Node server hosts the React viewer and agent loop. For a local
+server, run `pnpm build` and
 `pnpm start:viewer`, then open <http://127.0.0.1:8793/viewer/>. Set
 `HEBBIAN_RUA_SERVER_URL` to connect to a server other than the local default.
 The server URL can include a path prefix such as `/rua`. Follow the

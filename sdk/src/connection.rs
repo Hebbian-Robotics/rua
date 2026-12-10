@@ -13,9 +13,52 @@ use tokio::sync::{broadcast, watch};
 
 use crate::authentication::ServerAuthentication;
 
+pub(crate) type DiagnosticReporter = Box<dyn Fn(&str) + Send + Sync>;
+
 enum StreamUpdate {
     Continue,
     SnapshotRequired,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum StreamFailureReason {
+    #[error("HTTP {0}")]
+    Http(reqwest::StatusCode),
+    #[error("timeout")]
+    Timeout,
+    #[error("transport failure")]
+    Transport,
+    #[error("protocol failure")]
+    Protocol,
+    #[error("could not prepare the request")]
+    RequestPreparation,
+    #[error("stream ended")]
+    Ended,
+}
+
+struct StreamFailure {
+    reason: StreamFailureReason,
+    detail: String,
+}
+
+impl StreamFailure {
+    fn new(reason: StreamFailureReason, detail: &(impl ToString + ?Sized)) -> Self {
+        Self {
+            reason,
+            detail: detail.to_string(),
+        }
+    }
+
+    fn from_http_error(error: &reqwest::Error) -> Self {
+        let reason = if let Some(status) = error.status() {
+            StreamFailureReason::Http(status)
+        } else if error.is_timeout() {
+            StreamFailureReason::Timeout
+        } else {
+            StreamFailureReason::Transport
+        };
+        Self::new(reason, error)
+    }
 }
 
 const RECONNECT_DELAY_CAP: Duration = Duration::from_secs(1);
@@ -228,6 +271,7 @@ pub(crate) struct Shared {
     pub(crate) authentication: ServerAuthentication,
     inner: Mutex<Inner>,
     changed: watch::Sender<u64>,
+    diagnostic_reporter: Option<DiagnosticReporter>,
 }
 
 impl Shared {
@@ -249,6 +293,20 @@ impl Shared {
                 ..Inner::default()
             }),
             changed: watch::channel(0).0,
+            diagnostic_reporter: None,
+        }
+    }
+
+    pub(crate) fn with_diagnostic_reporter(mut self, reporter: Option<DiagnosticReporter>) -> Self {
+        self.diagnostic_reporter = reporter;
+        self
+    }
+
+    pub(crate) fn warn_diagnostic(&self, message: &str) {
+        if let Some(reporter) = &self.diagnostic_reporter {
+            reporter(message);
+        } else {
+            tracing::warn!("{message}");
         }
     }
 
@@ -358,30 +416,43 @@ impl Shared {
     /// Keep the event stream open, reconnecting with its last delivered cursor.
     pub(crate) async fn keep_connected(&self) {
         let mut backoff = hebbian_contracts::Backoff::new(RECONNECT_DELAY_CAP);
+        let mut reported_outage = false;
         loop {
-            let Err(error) = self.serve().await;
+            let Err(StreamFailure { reason, detail }) = self.serve().await;
             let now = tokio::time::Instant::now();
             let Some(was_connected) =
-                self.update_stream(|inner| inner.stream_disconnected(now, error))
+                self.update_stream(|inner| inner.stream_disconnected(now, detail))
             else {
                 return;
             };
             if was_connected {
+                self.warn_diagnostic(&format!(
+                    "Server event stream disconnected ({reason}). Reconnecting."
+                ));
                 backoff.reset();
+                reported_outage = true;
             } else {
-                tokio::time::sleep(backoff.next_delay()).await;
+                if !reported_outage {
+                    self.warn_diagnostic(&format!(
+                        "Server event stream could not connect ({reason}). Retrying."
+                    ));
+                    reported_outage = true;
+                }
+                let delay = backoff.next_delay();
+                tracing::debug!(delay_ms = %delay.as_millis(), "Retrying server event stream");
+                tokio::time::sleep(delay).await;
             }
         }
     }
 
-    async fn serve(&self) -> Result<Infallible, String> {
+    async fn serve(&self) -> Result<Infallible, StreamFailure> {
         let client = self
             .authentication
             .configure(reqwest::Client::builder().read_timeout(EVENT_READ_TIMEOUT))
             .build()
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| StreamFailure::new(StreamFailureReason::RequestPreparation, &error))?;
         let mut url = crate::transport::endpoint(&self.url, &["events"])
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| StreamFailure::new(StreamFailureReason::RequestPreparation, &error))?;
         url.set_query(None);
         url.set_fragment(None);
         'snapshot: loop {
@@ -397,15 +468,17 @@ impl Shared {
                 .authentication
                 .request(&client, reqwest::Method::GET, url.clone())
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(|error| {
+                    StreamFailure::new(StreamFailureReason::RequestPreparation, &error)
+                })?
                 .header("x-rua-run-cursor", run_cursor);
             if let Some(cursor) = &cursor {
                 request = request.header("Last-Event-ID", cursor);
             }
             let response = tokio::time::timeout(HANDSHAKE_TIMEOUT, request.send())
                 .await
-                .map_err(|error| error.to_string())?
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| StreamFailure::new(StreamFailureReason::Timeout, &error))?
+                .map_err(|error| StreamFailure::from_http_error(&error))?;
             let run_instance = response
                 .headers()
                 .get("x-rua-run-cursor")
@@ -413,14 +486,21 @@ impl Shared {
                 .map(str::to_owned);
             let mut response = response
                 .error_for_status()
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| StreamFailure::from_http_error(&error))?;
             let mut decoder =
                 hebbian_contracts::server_sent_events::ServerSentEventDecoder::default();
             let initial_state_count = self.read(|inner| inner.state_count);
             let mut rotated = false;
-            while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|error| StreamFailure::from_http_error(&error))?
+            {
                 decoder.push(&chunk);
-                while let Some(event) = decoder.next_event().map_err(|error| error.to_string())? {
+                while let Some(event) = decoder
+                    .next_event()
+                    .map_err(|error| StreamFailure::new(StreamFailureReason::Protocol, &error))?
+                {
                     if event.kind == "rua_stream_rotate" {
                         rotated = self.read(|inner| {
                             inner.is_connected() && inner.state_count > initial_state_count
@@ -428,12 +508,16 @@ impl Shared {
                         continue;
                     }
                     rotated = false;
-                    let update = self.apply_event(
-                        &event.kind,
-                        event.identifier.as_deref(),
-                        &event.data,
-                        run_instance.as_deref(),
-                    )?;
+                    let update = self
+                        .apply_event(
+                            &event.kind,
+                            event.identifier.as_deref(),
+                            &event.data,
+                            run_instance.as_deref(),
+                        )
+                        .map_err(|error| {
+                            StreamFailure::new(StreamFailureReason::Protocol, &error)
+                        })?;
                     if matches!(update, StreamUpdate::SnapshotRequired) {
                         let retry_without_cursor = self.update_stream(|inner| {
                             inner.event_cursor.take().is_some() && !inner.is_connected()
@@ -441,14 +525,20 @@ impl Shared {
                         if retry_without_cursor == Some(true) {
                             continue 'snapshot;
                         }
-                        return Err("Server event replay requires a snapshot".into());
+                        return Err(StreamFailure::new(
+                            StreamFailureReason::Protocol,
+                            "Server event replay requires a snapshot",
+                        ));
                     }
                 }
             }
             // WHY: The gateway rotates healthy streams to recheck authorization.
             // A clean, marked end can resume the cursor without discarding the snapshot.
             if !rotated {
-                return Err("server event stream ended".into());
+                return Err(StreamFailure::new(
+                    StreamFailureReason::Ended,
+                    "server event stream ended",
+                ));
             }
         }
     }

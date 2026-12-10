@@ -56,9 +56,24 @@ impl NativeRuaClient {
     #[pyo3(signature = (server, run_after=None, bearer_token=None))]
     fn new(server: String, run_after: Option<u64>, bearer_token: Option<&str>) -> PyResult<Self> {
         let _runtime = get_runtime().enter();
-        let (server, initial_telemetry) =
-            RuaClient::open_with_token(ConnectOptions { server, run_after }, bearer_token)
-                .map_err(server_error)?;
+        let (server, initial_telemetry) = RuaClient::open_with_diagnostic_reporter(
+            ConnectOptions { server, run_after },
+            bearer_token,
+            |message| {
+                Python::attach(|py| {
+                    let result = py
+                        .import("logging")
+                        .and_then(|logging| {
+                            logging.call_method1("getLogger", ("hebbian_rua.client",))
+                        })
+                        .and_then(|logger| logger.call_method1("warning", (message,)));
+                    if let Err(error) = result {
+                        error.write_unraisable(py, None);
+                    }
+                });
+            },
+        )
+        .map_err(server_error)?;
         Ok(Self {
             server: Some(server),
             closed: watch::channel(false).0,

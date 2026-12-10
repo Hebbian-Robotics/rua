@@ -271,7 +271,11 @@ function ViewerNavigation({
       <div className="viewer-server-status">
         <div
           role="status"
-          title={connected ? "RUA server connected" : "RUA server offline"}
+          title={
+            connected
+              ? "RUA server connected"
+              : "RUA server offline. Check your network and the viewer terminal."
+          }
         >
           <Badge variant={connected ? "outline" : "destructive"}>
             <CircleIcon

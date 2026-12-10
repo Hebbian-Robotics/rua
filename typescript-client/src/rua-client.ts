@@ -80,6 +80,13 @@ import type {
   TraceContext,
 } from "./server-types.js";
 
+function networkFailureReason(error: unknown): string {
+  if (error instanceof RuaHttpError) return `HTTP ${error.status}`;
+  if (error instanceof RuaTimeoutError) return "timeout";
+  if (error instanceof ServerReplayGap) return "event snapshot required";
+  return "transport or protocol failure";
+}
+
 export type JobTraceContext = JobTraceContextSchemaType;
 
 function jobTraceContext(
@@ -579,7 +586,9 @@ export function createRuaClient(
               );
             if (response.status < 200 || response.status >= 300)
               return yield* Effect.fail(
-                new RuaConnectionError(
+                new RuaHttpError(
+                  response.status,
+                  "",
                   `Server event stream returned ${response.status}`,
                 ),
               );
@@ -636,6 +645,7 @@ export function createRuaClient(
     const url = serverRouteUrl(baseUrl(), "/events");
     if (isClosed()) operationLifetime = new AbortController();
     const reader = Scope.makeUnsafe();
+    let reportedOutage = false;
     eventReader = reader;
     dispatch({ kind: "start" });
     // WHY: Ending a healthy session starts a fresh retry budget. Opening HTTP
@@ -646,7 +656,18 @@ export function createRuaClient(
         Effect.catch((error) =>
           Effect.suspend(() => {
             if (eventReader !== reader) return Effect.interrupt;
-            console.warn("Server event stream ended", error);
+            const wasConnected = isConnected();
+            if (wasConnected || !reportedOutage) {
+              console.warn(
+                wasConnected
+                  ? "Server event stream disconnected. Reconnecting."
+                  : "Server event stream could not connect. Retrying.",
+                {
+                  reason: networkFailureReason(error),
+                },
+              );
+              reportedOutage = true;
+            }
             dispatch({
               kind: "stream_disconnected",
               refusal: "The server refused the connection",

@@ -469,6 +469,32 @@ impl LinkHandle {
         })
     }
 
+    // ROBOT-SAFETY: Fence queued commands and wait for the existing loop to settle
+    // before a replacement cloud session can send commands.
+    #[must_use]
+    pub fn settle_for_controller_reconnect(&self, deadline: Instant) -> bool {
+        let Ok(stop) = self.interrupt(None) else {
+            return false;
+        };
+        if !matches!(
+            stop.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            Ok(Ok(_))
+        ) {
+            return false;
+        }
+        while Instant::now() < deadline {
+            let Ok(readiness) = self.shared.arm.control_handoff_readiness() else {
+                return false;
+            };
+            match readiness.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Ok(true)) => return true,
+                Ok(Ok(false)) => std::thread::sleep(Duration::from_millis(20)),
+                _ => return false,
+            }
+        }
+        false
+    }
+
     pub fn stop(&self) {
         if let Ok(answer) = self.interrupt(None) {
             let _ = answer.recv();

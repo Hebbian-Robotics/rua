@@ -15,7 +15,9 @@ outside the example's scope.
 
 ## Run the agent
 
-Start a [server from this checkout](../../../docs/install-from-source.md#start-the-server)
+For an assigned arm, follow the [RUA Cloud Quickstart](../../../docs/cloud-quickstart.md)
+and use its [terminal agent connection steps](../../../docs/cloud-quickstart.md#run-a-terminal-agent). For local development, start
+a [server from this checkout](../../../docs/install-from-source.md#start-the-server)
 with a real arm whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware. Use the Node.js version in the repository's `.nvmrc`
 and the pnpm version in `package.json`.
@@ -33,9 +35,11 @@ pnpm --filter @hebbian/agent start --provider openai --model gpt-6.2-astra \
 Run `pnpm --filter @hebbian/agent start --help` for arm, server, provider,
 model, camera, and recording options.
 
-For an authenticated RUA gateway, set `HEBBIAN_RUA_SERVER_URL` to the
-gateway's HTTPS URL and supply its team key through
-`HEBBIAN_RUA_BEARER_TOKEN` in the environment or `.env`.
+For RUA Cloud, follow the [terminal agent connection steps](../../../docs/cloud-quickstart.md#run-a-terminal-agent)
+to set `HEBBIAN_RUA_SERVER_URL` to your controller URL and export a fresh
+`HEBBIAN_RUA_BEARER_TOKEN` from `rua auth token`. The example uses that token
+for the run. For another authenticated gateway, use its HTTPS URL and the
+credential supplied by its administrator.
 
 The example uses OpenTelemetry for model and tool spans. It sends span updates
 to the server as work starts and finishes. The viewer shows them live, and

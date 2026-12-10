@@ -38,6 +38,25 @@ impl GripperEffect {
 }
 
 impl Loop<'_> {
+    pub(super) fn reject_inter_arm(
+        &mut self,
+        outputs: &mut CycleOutputs,
+        feedback: &Feedback,
+        detail: String,
+    ) {
+        outputs.trip = Some(self.prepare_trip(Trip::InterArm(detail), feedback));
+        self.next_command.clone_from(&feedback.positions);
+        if matches!(&outputs.gripper, GripperEffect::Write(_))
+            && let Some(measured) = feedback.gripper_angle
+            && let Some(jaw) = &mut self.gripper
+        {
+            jaw.hold(measured);
+            outputs.gripper =
+                GripperEffect::Refused("The arm tripped before the gripper write".into());
+        }
+        outputs.motion = MotionOutput::None;
+    }
+
     pub(super) fn plan_gripper(
         &mut self,
         feedback: &Feedback,
@@ -77,9 +96,11 @@ impl Loop<'_> {
         }: GripperPlan,
         feedback: &Feedback,
         interval: f64,
+        check: impl FnOnce(&Self) -> Result<(), Trip>,
     ) -> CycleOutputs {
         let motion = match motion.and_then(|effects| {
             self.guard_setpoint(&effects, interval, feedback)?;
+            check(self)?;
             Ok(effects)
         }) {
             Ok(effects) => effects,

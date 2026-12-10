@@ -7,7 +7,9 @@ use hebbian_rua_core::config::ControllerConfigInput;
 use prost::Message;
 use sha2::{Digest, Sha256};
 
-use crate::controller_grpc::wire::{AssignedArm, ControllerConfiguration, ModelAsset};
+use crate::controller_grpc::wire::{
+    AssignedArm, ControllerConfiguration, ControllerModel, ModelAsset,
+};
 
 pub(crate) use hebbian_rua_controller_cloud::CONFIGURATION_LIMIT;
 pub use hebbian_rua_controller_cloud::assets::{mesh_paths, relative_asset};
@@ -34,9 +36,48 @@ impl PublishedConfiguration {
         Ok(Self { bundle, id })
     }
 
-    pub fn bundle(&self) -> ControllerConfiguration {
-        self.bundle.clone()
+    pub fn bundle(&self, manifest_only: bool) -> ControllerConfiguration {
+        if !manifest_only {
+            return self.bundle.clone();
+        }
+        ControllerConfiguration {
+            arms: self
+                .bundle
+                .arms
+                .iter()
+                .map(|arm| AssignedArm {
+                    name: arm.name.clone(),
+                    config_json: arm.config_json.clone(),
+                    usb_serial: arm.usb_serial.clone(),
+                    model_digest: arm.model_digest.clone(),
+                    assets: Vec::new(),
+                })
+                .collect(),
+            configuration_id: self.bundle.configuration_id.clone(),
+        }
     }
+
+    pub fn model(&self, digest: &[u8]) -> Option<ControllerModel> {
+        self.bundle
+            .arms
+            .iter()
+            .find(|arm| arm.model_digest == digest)
+            .map(|arm| ControllerModel {
+                assets: arm.assets.clone(),
+            })
+    }
+}
+
+#[doc(hidden)]
+pub fn model_digest(assets: &[ModelAsset]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(b"rua.controller.model.v1\0");
+    for asset in assets {
+        digest.update((asset.path.len() as u64).to_be_bytes());
+        digest.update(asset.path.as_bytes());
+        digest.update(Sha256::digest(&asset.content));
+    }
+    digest.finalize().into()
 }
 
 #[doc(hidden)]
@@ -139,6 +180,7 @@ fn build_configuration(
             config_json: arm.config_json.clone(),
             usb_serial: arm.usb_serial.clone(),
             assets: fingerprints,
+            model_digest: Vec::new(),
         };
         let mut encoded = Vec::new();
         material.encode_length_delimited(&mut encoded)?;
@@ -188,6 +230,11 @@ fn build_arm(
         name: name.into(),
         config_json: serde_json::to_vec(&config)?,
         usb_serial,
+        model_digest: if assets.is_empty() {
+            Vec::new()
+        } else {
+            model_digest(&assets).to_vec()
+        },
         assets,
     };
     Ok((arm, fingerprints))

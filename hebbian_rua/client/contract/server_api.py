@@ -282,54 +282,6 @@ class ClientHello(BaseModel):
     ] = None
 
 
-class RequiredCamera(RootModel[str]):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        str,
-        Field(
-            description="Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-        ),
-    ]
-
-
-class ReturnLease(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["return_lease"] = "return_lease"
-
-
-class StopWhileLeased(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm: str
-    kind: Literal["stop_while_leased"] = "stop_while_leased"
-    request_id: str | None = None
-
-
-class ReportCamera(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    available: bool
-    camera: Annotated[
-        str,
-        Field(
-            description="Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-        ),
-    ]
-    kind: Literal["report_camera"] = "report_camera"
-    request_id: str | None = None
-
-
 type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
 
 
@@ -411,6 +363,19 @@ class CompiledGoal1(BaseModel):
 
 
 class CaptureCamera(RootModel[str]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        str,
+        Field(
+            description="Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+        ),
+    ]
+
+
+class RequiredCamera(RootModel[str]):
     model_config = ConfigDict(
         frozen=True,
     )
@@ -712,15 +677,6 @@ class RecoveryApprovalRequiredInterlock(BaseModel):
     motors: list[str]
 
 
-class RequiredCameraUnavailableInterlock(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    camera: str
-    kind: Literal["required_camera_unavailable"] = "required_camera_unavailable"
-
-
 class JawClosingAxis(StrEnum):
     x = "x"
     y = "y"
@@ -812,11 +768,6 @@ class NotesUpdateEvent(BaseModel):
     )
     notes: list[str]
     type: Literal["notes_update"] = "notes_update"
-
-
-class LeaseHolder(StrEnum):
-    agent = "agent"
-    manual = "manual"
 
 
 class MediaState1(BaseModel):
@@ -966,11 +917,6 @@ class ObservationWait(BaseModel):
     ]
 
 
-class OnInterruption(StrEnum):
-    wait_for_approval = "wait_for_approval"
-    return_lease = "return_lease"
-
-
 class OperationStatus1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -994,6 +940,11 @@ class OperationStatus7(BaseModel):
     )
     detail: str
     state: Literal["outcome_unknown"] = "outcome_unknown"
+
+
+class OperatorRole(StrEnum):
+    agent = "agent"
+    manual = "manual"
 
 
 class PathLimited(BaseModel):
@@ -1256,7 +1207,6 @@ class RejectionReason(StrEnum):
     invalid_target = "invalid_target"
     stream_ended = "stream_ended"
     unreachable = "unreachable"
-    lease_held_elsewhere = "lease_held_elsewhere"
     malformed = "malformed"
 
 
@@ -1494,15 +1444,6 @@ class ServerHello(BaseModel):
     kind: Literal["hello"] = "hello"
 
 
-class LeaseLost(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    detail: str
-    kind: Literal["lease_lost"] = "lease_lost"
-
-
 class RunResync(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1648,42 +1589,6 @@ class JobRehome(BaseModel):
     kind: RehomeKind
 
 
-class AcquireLease(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    holder: LeaseHolder
-    kind: Literal["acquire_lease"] = "acquire_lease"
-    label: str
-    on_interruption: OnInterruption = OnInterruption.wait_for_approval
-    request_id: str | None = None
-    required_cameras: Annotated[
-        list[RequiredCamera],
-        Field(
-            description="Cameras the holder cannot work without.", validate_default=True
-        ),
-    ] = []
-
-
-class TakeLease(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    holder: LeaseHolder
-    kind: Literal["take_lease"] = "take_lease"
-    label: str
-    on_interruption: OnInterruption = OnInterruption.wait_for_approval
-    request_id: str | None = None
-    required_cameras: Annotated[
-        list[RequiredCamera],
-        Field(
-            description="Cameras the holder cannot work without.", validate_default=True
-        ),
-    ] = []
-
-
 class CommandRefused(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1801,7 +1706,7 @@ class HistoryQuery(BaseModel):
     )
     failures_only: bool = False
     model: str | None = None
-    operator: LeaseHolder | None = None
+    operator: OperatorRole | None = None
     task_id: str | None = None
     text: str | None = None
 
@@ -1839,7 +1744,7 @@ class JobOperator(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    holder: LeaseHolder
+    holder: OperatorRole
     label: str
 
 
@@ -1890,26 +1795,6 @@ class UsageUpdateEvent(BaseModel):
     )
     type: Literal["usage_update"] = "usage_update"
     usage: RunUsage
-
-
-class LeaseStatus(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    expires_in_seconds: Annotated[
-        StrictFloat,
-        Field(
-            description="The lease lapses this long after its grant or last explicit renewal."
-        ),
-    ]
-    holder: LeaseHolder
-    label: str
-    on_interruption: OnInterruption
-    required_cameras: Annotated[
-        list[RequiredCamera],
-        Field(description="Cameras the holder cannot work without."),
-    ]
 
 
 class ObservationRequest(BaseModel):
@@ -2102,7 +1987,7 @@ class RecordingStatus(
         | RecordingStatus4
         | RecordingStatus5,
         Field(
-            description="Where the server's recorder is. Recording starts and stops only on request,\nindependent of power and the lease."
+            description="Where the server's recorder is. Recording starts and stops only on request,\nindependent of arm power and job execution."
         ),
     ]
 
@@ -2568,25 +2453,6 @@ class PlanUpdateEvent(BaseModel):
     type: Literal["plan_update"] = "plan_update"
 
 
-class LeaseHeld(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["holder"] = "holder"
-    status: LeaseStatus | None
-
-
-class LeaseGrant(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    lease_seconds: StrictFloat
-    lease_token: str
-    status: LeaseStatus
-
-
 class LiveRun(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2819,11 +2685,7 @@ class ArmState(BaseModel):
         ),
     ]
     interlocks: Annotated[
-        list[
-            ArmDisconnectedInterlock
-            | RecoveryApprovalRequiredInterlock
-            | RequiredCameraUnavailableInterlock
-        ],
+        list[ArmDisconnectedInterlock | RecoveryApprovalRequiredInterlock],
         Field(description="Conditions refusing motion on this arm until they clear."),
     ]
     last_command: CommandRecord | None
@@ -2972,14 +2834,6 @@ class JobStep(BaseModel):
     arms: dict[str, JobRehome | JobMove | JobGripper]
 
 
-class LeaseGranted(LeaseGrant):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["granted"] = "granted"
-
-
 class OperationCompletion(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3083,10 +2937,6 @@ class RobotState(BaseModel):
         JawClosingAxis, Field(description="The tool-frame axis the jaws close along.")
     ]
     joint_names: list[str]
-    lease: Annotated[
-        LeaseStatus | None,
-        Field(description="None while no one holds the lease: anyone may command."),
-    ]
     max_joint_speed: StrictFloat
     robot: Annotated[
         str | None,
@@ -3098,19 +2948,6 @@ class RobotState(BaseModel):
         SurfaceGuardConfig | None,
         Field(description="None when the profile turns the table guard off."),
     ]
-
-
-class LeaseReply(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    answer: Annotated[
-        LeaseGranted | LeaseHeld,
-        Field(description="What a request about the lease answers."),
-    ]
-    kind: Literal["lease"] = "lease"
-    request_id: str | None
 
 
 class CommandAnswerMessage(BaseModel):
@@ -3319,12 +3156,7 @@ class ClientMessage(
         StartJob
         | CancelJobRun
         | ClientHello
-        | AcquireLease
-        | TakeLease
-        | ReturnLease
         | ControllerArmCommand
-        | StopWhileLeased
-        | ReportCamera
         | MoveArms
         | Preview
         | RunEventMessage
@@ -3338,12 +3170,7 @@ class ClientMessage(
         StartJob
         | CancelJobRun
         | ClientHello
-        | AcquireLease
-        | TakeLease
-        | ReturnLease
         | ControllerArmCommand
-        | StopWhileLeased
-        | ReportCamera
         | MoveArms
         | Preview
         | RunEventMessage
@@ -3431,7 +3258,7 @@ class CompilationOutcome(RootModel[JobCompiled | JobCompilationRejected]):
     )
     root: Annotated[
         JobCompiled | JobCompilationRejected,
-        Field(description="Compilation does not acquire a lease or command hardware."),
+        Field(description="Compilation only analyzes the requested job."),
     ]
 
 
@@ -3523,10 +3350,8 @@ class ServerMessage(
         JobAccepted
         | ServerHello
         | ArmFrame
-        | LeaseReply
         | CommandAnswerMessage
         | PreviewAnswerMessage
-        | LeaseLost
         | StateMessage
         | JobRunState
         | RunEventRecord
@@ -3543,10 +3368,8 @@ class ServerMessage(
         JobAccepted
         | ServerHello
         | ArmFrame
-        | LeaseReply
         | CommandAnswerMessage
         | PreviewAnswerMessage
-        | LeaseLost
         | StateMessage
         | JobRunState
         | RunEventRecord
