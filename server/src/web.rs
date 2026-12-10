@@ -39,9 +39,11 @@ pub fn local_http_url(address: SocketAddr) -> String {
     format!("http://{}", connectable_local_address(address))
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CameraPublishIssuerPolicy {
     AllowLocal,
+    #[default]
     RequireGateway,
 }
 

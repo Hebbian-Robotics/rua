@@ -665,7 +665,7 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
     let reply = expected.clone();
     let router = axum::Router::new()
         .route(
-            "/v1/arms",
+            "/v1/arm-assignments",
             axum::routing::get(move |headers: HeaderMap| async move {
                 match headers
                     .get(header::AUTHORIZATION)
@@ -682,6 +682,21 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
             }),
         )
         .route(
+            "/v1/controllers",
+            axum::routing::get(|headers: HeaderMap| async move {
+                if headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    == Some("Bearer account-test-token")
+                {
+                    axum::Json(serde_json::json!([{"id": "controller", "arm_ids": ["left"]}]))
+                        .into_response()
+                } else {
+                    StatusCode::UNAUTHORIZED.into_response()
+                }
+            }),
+        )
+        .route(
             "/destination",
             axum::routing::get(move || async move {
                 redirected.store(true, Ordering::Release);
@@ -690,10 +705,10 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
         );
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
 
-    let run = |api: &str, bearer: &str| {
+    let run = |subcommand: &str, api: &str, bearer: &str| {
         let mut command = tokio::process::Command::new(&rua);
         command
-            .args(["arms", "list", "--api-url", api])
+            .args(["arms", subcommand, "--api-url", api])
             .env("HEBBIAN_RUA_BEARER_TOKEN", bearer)
             .current_dir(install.path())
             .kill_on_drop(true);
@@ -707,15 +722,22 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
         }
     };
 
-    let listed = run(&origin, "account-test-token").await;
+    let listed = run("list", &origin, "account-test-token").await;
     assert_eq!(listed.code(), Some(0), "{:?}", listed.output);
     assert_eq!(listed.stdout_json(), expected);
 
-    let refused = run(&origin, "invalid-account").await;
+    let controllers = run("controllers", &origin, "account-test-token").await;
+    assert_eq!(controllers.code(), Some(0), "{:?}", controllers.output);
+    assert_eq!(
+        controllers.stdout_json(),
+        serde_json::json!([{"id": "controller", "arm_ids": ["left"]}]),
+    );
+
+    let refused = run("list", &origin, "invalid-account").await;
     assert_eq!(refused.code(), Some(1));
     assert_eq!(refused.stderr_json()["error"]["status"], 401);
 
-    let cleartext = run("http://example.invalid", "account-test-token").await;
+    let cleartext = run("list", "http://example.invalid", "account-test-token").await;
     assert_eq!(cleartext.code(), Some(3));
     assert!(
         cleartext.stderr_json()["error"]["detail"]
@@ -724,7 +746,7 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
             .contains("HTTPS or loopback")
     );
 
-    let redirected = run(&origin, "account-redirect-test").await;
+    let redirected = run("list", &origin, "account-redirect-test").await;
     assert_eq!(redirected.code(), Some(3));
     assert!(!redirect_followed.load(Ordering::Acquire));
     server.abort();
@@ -801,7 +823,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
             ),
         )
         .route(
-            "/v1/arms",
+            "/v1/arm-assignments",
             axum::routing::get(|headers: HeaderMap| async move {
                 if headers
                     .get(header::AUTHORIZATION)

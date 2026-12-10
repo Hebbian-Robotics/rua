@@ -115,9 +115,9 @@ async fn execute(cli: Cli) -> Result<Value, Failure> {
     };
     let explicit_token = read_bearer_token()?;
     if explicit_token.is_none()
-        && let Some(origin) = hosted_session::signed_in_arm_origin(&options.server).await?
+        && let Some(origin) = hosted_session::signed_in_robot_origin(&options.server).await?
     {
-        let credentials = std::sync::Arc::new(hosted_session::ArmSession::new(origin)?);
+        let credentials = std::sync::Arc::new(hosted_session::RobotSession::new(origin)?);
         let provider = std::sync::Arc::clone(&credentials);
         let connection = RuaClient::connect_with_token_provider(options, move || {
             let provider = std::sync::Arc::clone(&provider);

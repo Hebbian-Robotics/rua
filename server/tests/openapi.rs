@@ -10,12 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
-use std::sync::Arc;
+use std::process::Stdio;
 use std::time::Duration;
 
-use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_schema::openapi_json;
-use hebbian_rua_server::web::{self, WebSettings};
 use serde_json::Value;
 
 fn probe(address: SocketAddr, path: &str) -> (u16, Option<String>) {
@@ -52,49 +50,56 @@ fn registered_paths(source: &str, prefix: &str) -> BTreeSet<String> {
         .collect()
 }
 
-#[test]
-fn the_openapi_document_matches_the_routers() {
+#[tokio::test]
+async fn the_openapi_document_matches_the_routers() {
     let scratch = tempfile::tempdir().unwrap();
-    let settings = WebSettings {
-        local_cameras_only: true,
-        camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
-        recordings_directory: scratch.path().join("recordings"),
-        recording_archive: None,
-        enable_recording: false,
-        media_address: None,
-        disable_camera_forwarding: false,
-        media_executable: scratch.path().join("hebbian-rua-media"),
-        room: None,
-        shared_cameras: std::collections::BTreeMap::new(),
-        phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
-        media_status: hebbian_rua_server::media_status::MediaStatus::default(),
-    };
-    let live_run = Arc::new(hebbian_rua_server::run_telemetry::LiveRunStore::default());
-    let server = HttpServer::start(
-        "127.0.0.1:0",
-        Vec::new(),
-        live_run.clone(),
-        Arc::default(),
-        |runtime, bound| {
-            let (routes, _manager) = web::mount(
-                runtime,
-                bound,
-                settings,
-                web::MediaCapabilities::LocalOnly,
-                || true,
-            );
-            Ok(routes
-                .merge(hebbian_rua_server::run_telemetry::routes(live_run))
-                .merge(hebbian_rua_server::controller_supervisor::group_router(
-                    std::collections::BTreeMap::from([(
-                        "main".to_owned(),
-                        hebbian_rua_server::controller_supervisor::ControllerSupervisor::unmanaged(
-                        ),
-                    )]),
-                )))
-        },
+    let config = scratch.path().join("server.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "arms": {"arm": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
+            "controllers": {"main": {"arms": ["arm"], "deployment": {"mode": "stand_in"}}},
+        })
+        .to_string(),
     )
     .unwrap();
+    let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
+        .arg("serve")
+        .arg("--config")
+        .arg(config)
+        .arg("--profile-directory")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"))
+        .arg("--work-directory")
+        .arg(scratch.path().join("work"))
+        .arg("--recordings-directory")
+        .arg(scratch.path().join("recordings"))
+        .args([
+            "--http-address",
+            "127.0.0.1:0",
+            "--media-address",
+            "127.0.0.1:0",
+            "--local-only-no-remote-cameras",
+        ])
+        .kill_on_drop(true)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = tokio::io::BufReader::new(server.stderr.take().unwrap());
+    let address = tokio::time::timeout(Duration::from_secs(10), async {
+        use tokio::io::AsyncBufReadExt as _;
+        let mut startup = String::new();
+        loop {
+            let mut line = String::new();
+            let read = stderr.read_line(&mut line).await.unwrap();
+            assert!(read != 0, "The server exited during startup: {startup}");
+            startup.push_str(&line);
+            if let Some(address) = line.trim_end().strip_prefix("HTTP on http://") {
+                break address.parse::<SocketAddr>().unwrap();
+            }
+        }
+    })
+    .await
+    .expect("The server starts within ten seconds");
 
     let document: Value = serde_json::from_str(&openapi_json(env!("CARGO_PKG_VERSION"))).unwrap();
     let mut documented = BTreeMap::new();
@@ -110,8 +115,10 @@ fn the_openapi_document_matches_the_routers() {
         );
     }
     for (path, methods) in &documented {
-        let filled = path.replace(['{', '}'], "");
-        let (status, allow) = probe(server.local_address(), &filled);
+        let filled = path
+            .replace("{controller_id}", "main")
+            .replace(['{', '}'], "");
+        let (status, allow) = probe(address, &filled);
         assert_eq!(status, 405, "{path} is documented but not routed");
         let mut routed_methods: BTreeSet<String> = allow
             .unwrap_or_default()
@@ -127,6 +134,7 @@ fn the_openapi_document_matches_the_routers() {
     }
 
     assert_registered_paths_match_documentation(&documented.into_keys().collect());
+    server.kill().await.unwrap();
 }
 
 fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<String>) {
@@ -152,6 +160,13 @@ fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<Strin
     ));
     registered.extend(registered_paths(&read("server/src/recording.rs"), ""));
     registered.extend(registered_paths(&read("recordings/src/routes.rs"), ""));
+    registered.extend(registered_paths(&read("server/src/run.rs"), ""));
+    let controller_paths = registered
+        .iter()
+        .filter(|path| !path.starts_with("/v1/") && !path.starts_with("/controllers"))
+        .map(|path| format!("/v1/controllers/{{controller_id}}{path}"))
+        .collect::<Vec<_>>();
+    registered.extend(controller_paths);
     assert_eq!(
         &registered, documented_paths,
         "routed paths against documented paths"

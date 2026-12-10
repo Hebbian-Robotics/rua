@@ -101,6 +101,13 @@ To publish to a hosted arm, sign in with `rua auth login`, then find its ID with
 rua camera publish --arm ARM_ID --name wrist --device DEVICE
 ```
 
+For a controller with multiple arms, publish to its room using the controller
+ID returned by `GET /v1/controllers`.
+
+```sh
+rua camera publish --controller CONTROLLER_ID --name overview --device DEVICE
+```
+
 To send a camera to several separate arm rooms on the same LiveKit server,
 repeat `--arm`. RUA requests publishing access for each arm through
 the saved cloud session before starting one camera capture. Arms that share a

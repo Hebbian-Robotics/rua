@@ -186,13 +186,13 @@ pub(super) async fn resolve_saved_account(required_origin: Option<&Url>) -> Resu
     Ok((session.origin, session.access_token))
 }
 
-pub(super) async fn signed_in_arm_origin(server_url: &str) -> Result<Option<Url>> {
+pub(super) async fn signed_in_robot_origin(server_url: &str) -> Result<Option<Url>> {
     let Ok(mut url) = Url::parse(server_url) else {
         return Ok(None);
     };
     if !url.path_segments().is_some_and(|segments| {
         let parts: Vec<_> = segments.collect();
-        matches!(parts.as_slice(), ["v1", "arms", arm] | ["v1", "arms", arm, ""] if !arm.is_empty())
+        matches!(parts.as_slice(), ["v1", "arms" | "controllers", id] | ["v1", "arms" | "controllers", id, ""] if !id.is_empty())
     }) || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -232,13 +232,13 @@ pub(super) async fn account_token(api_origin: &str) -> Result<(String, u64)> {
     Ok((session.access_token, session.expires_at))
 }
 
-pub(super) struct ArmSession {
+pub(super) struct RobotSession {
     origin: Url,
     directory: PathBuf,
     refresh: Mutex<Option<JoinHandle<Result<Option<SavedBearer>>>>>,
 }
 
-impl ArmSession {
+impl RobotSession {
     pub(super) fn new(origin: Url) -> Result<Self> {
         Ok(Self {
             origin,
@@ -382,7 +382,7 @@ mod tests {
             }),
         );
         let oauth = tokio::spawn(async move { axum::serve(listener, app).await });
-        let credentials = ArmSession {
+        let credentials = RobotSession {
             origin,
             directory: directory.path().to_path_buf(),
             refresh: Mutex::new(None),

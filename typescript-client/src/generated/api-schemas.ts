@@ -349,6 +349,18 @@ export const armCommandSchema = z
 export type ArmCommandSchemaType = z.infer<typeof armCommandSchema>;
 
 /**
+ * A configured arm and the controller that owns it.
+ */
+export const armDescriptorSchema = z
+  .object({
+    controller_id: z.string(),
+    id: z.string(),
+  })
+  .describe("A configured arm and the controller that owns it.");
+
+export type ArmDescriptorSchemaType = z.infer<typeof armDescriptorSchema>;
+
+/**
  * Where the arm stands.
  */
 export const armModeSchema = z
@@ -1788,6 +1800,20 @@ export const continueJobRequestSchema = z
 
 export type ContinueJobRequestSchemaType = z.infer<
   typeof continueJobRequestSchema
+>;
+
+/**
+ * A configured controller and its coordinated set of arms.
+ */
+export const controllerDescriptorSchema = z
+  .object({
+    arm_ids: z.array(z.string()),
+    id: z.string(),
+  })
+  .describe("A configured controller and its coordinated set of arms.");
+
+export type ControllerDescriptorSchemaType = z.infer<
+  typeof controllerDescriptorSchema
 >;
 
 /**

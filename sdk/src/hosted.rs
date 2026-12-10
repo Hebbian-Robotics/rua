@@ -36,7 +36,7 @@ pub async fn list_assigned_arms(api_origin: &str, bearer: &str) -> Result<Vec<As
     let client = auth
         .configure(reqwest::Client::builder().timeout(Duration::from_secs(10)))
         .build()?;
-    let url = endpoint(origin.as_str(), &["v1", "arms"])?;
+    let url = endpoint(origin.as_str(), &["v1", "arm-assignments"])?;
     let response = auth
         .request(&client, Method::GET, url)
         .await?

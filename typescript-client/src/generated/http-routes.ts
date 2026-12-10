@@ -487,5 +487,33 @@ export function createServerEffectApi(serverUrl: string | URL) {
         "GET",
       );
     },
+    /** List configured arms and their owning controllers. */
+    listArms() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/arms`),
+        "GET",
+        (payload) => z.array(schemas.armDescriptorSchema).parse(payload),
+      );
+    },
+    /** Read live state for a single arm. */
+    getArmState(armId: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/arms/${encodeURIComponent(armId)}/state`,
+          ),
+        "GET",
+        (payload) => schemas.armStateSchema.parse(payload),
+      );
+    },
+    /** List configured controllers and their arm membership. */
+    listControllers() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/controllers`),
+        "GET",
+        (payload) => z.array(schemas.controllerDescriptorSchema).parse(payload),
+      );
+    },
   };
 }
