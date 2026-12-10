@@ -368,11 +368,10 @@ async fn compilation(
                 }
             };
             let record = server
-                .start_compiled_job_execution_with_trace(
+                .start_compiled_job_execution(
                     &id,
                     session.options.expected_revisions.clone(),
                     continuation,
-                    None,
                     Vec::new(),
                     purpose,
                 )
@@ -451,7 +450,7 @@ async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Resu
         }
         JobCommand::Cancel { id } => {
             let mut record = server.inspect_run(&id).await?;
-            if matches!(record.phase, JobRunPhase::Running { .. }) {
+            if record.phase.is_active() {
                 server.cancel_job_run(&id).await?;
                 record = server.wait_for_job_run(&id).await?;
             }
@@ -490,7 +489,14 @@ fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
             detail: failure.detail().to_owned(),
             record: json!(record),
         }),
-        JobRunPhase::Running { .. } | JobRunPhase::Completed => Ok(()),
+        JobRunPhase::Canceled { .. } => Err(Failure::JobRunStopped {
+            detail: "Job canceled".into(),
+            record: json!(record),
+        }),
+        JobRunPhase::Preparing { .. }
+        | JobRunPhase::Running { .. }
+        | JobRunPhase::Canceling { .. }
+        | JobRunPhase::Completed => Ok(()),
     }
 }
 

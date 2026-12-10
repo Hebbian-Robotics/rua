@@ -384,8 +384,7 @@ impl JobHistory {
                 .query_map([&id], |row| row.get::<_, String>(0))?
                 .map(|payload| Ok(serde_json::from_str(&payload?)?))
                 .collect::<Result<Vec<JobRecordingReference>>>()?;
-            let run = latest_event::<JobRun>(connection, &id, "run_state")?
-                .map(|run| resolve_interrupted_run(run, &server_instance_id, &current_instance));
+            let run = inspect_sqlite_run(connection, &id, &current_instance)?;
             let rejection = resolve_interrupted_submission(
                 latest_event(connection, &id, "rejected")?,
                 run.is_some(),
@@ -414,29 +413,37 @@ impl JobHistory {
         if let HistoryStorage::Postgres(history) = &self.storage {
             return postgres::with_deadline(history.inspect_run(&id, &current_instance)).await;
         }
-        self.access(move |connection| {
-            let saved: Option<(String, String)> = connection
-                .query_row(
-                    "SELECT events.payload, submissions.server_instance_id
-                 FROM job_events events JOIN job_submissions submissions USING (run_id)
-                 WHERE events.run_id = ?1 AND events.kind = 'run_state'
-                 ORDER BY events.sequence DESC LIMIT 1",
-                    [id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let Some((payload, recorded_instance)) = saved else {
-                return Ok(None);
-            };
+        self.access(move |connection| inspect_sqlite_run(connection, &id, &current_instance))
+            .await
+    }
+}
+
+fn inspect_sqlite_run(
+    connection: &Connection,
+    id: &str,
+    current_instance: &str,
+) -> Result<Option<JobRun>> {
+    let saved: Option<(String, String, String)> = connection
+        .query_row(
+            "SELECT events.payload, submissions.server_instance_id, events.received_unix_nano
+             FROM job_events events JOIN job_submissions submissions USING (run_id)
+             WHERE events.run_id = ?1 AND events.kind = 'run_state'
+             ORDER BY events.sequence DESC LIMIT 1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    saved
+        .map(|(payload, recorded_instance, checkpoint_at)| {
             let run = serde_json::from_str(&payload).context("Invalid saved job run")?;
-            Ok(Some(resolve_interrupted_run(
+            Ok(resolve_interrupted_run(
                 run,
                 &recorded_instance,
-                &current_instance,
-            )))
+                current_instance,
+                UnixNanos(checkpoint_at.parse()?),
+            ))
         })
-        .await
-    }
+        .transpose()
 }
 
 fn insert_event(connection: &Connection, id: &str, event: JobEvent) -> Result<()> {
@@ -530,7 +537,21 @@ fn resolve_interrupted_run(
     mut run: JobRun,
     recorded_instance: &str,
     current_instance: &str,
+    checkpoint_at: UnixNanos,
 ) -> JobRun {
+    if recorded_instance != current_instance && run.phase.is_active() {
+        for arm in run
+            .steps
+            .iter_mut()
+            .flatten()
+            .filter(|arm| arm.record.is_pending())
+        {
+            arm.record.phase = hebbian_contracts::CommandPhase::OutcomeUnknown {
+                finished_unix_nano: checkpoint_at,
+                detail: Some("Server restarted before recording the command outcome".into()),
+            };
+        }
+    }
     run.phase = resolve_interrupted_phase(run.phase, recorded_instance, current_instance);
     run
 }
@@ -553,17 +574,27 @@ fn resolve_interrupted_phase(
     recorded_instance: &str,
     current_instance: &str,
 ) -> JobRunPhase {
-    if recorded_instance != current_instance
-        && let JobRunPhase::Running { step } = phase
-    {
-        JobRunPhase::Stopped {
-            failure: ExecutionFailure::AdmissionUnknown {
-                step,
-                detail: "The server restarted before recording the final outcome; the step may have acted".into(),
-            },
+    if recorded_instance == current_instance {
+        return phase;
+    }
+    match phase {
+        JobRunPhase::Preparing { step } | JobRunPhase::Canceling { step, dispatch_started: false } => {
+            JobRunPhase::Stopped {
+                failure: ExecutionFailure::DispatchNotStarted {
+                    step,
+                    detail: "The server restarted before dispatching the step".into(),
+                },
+            }
         }
-    } else {
-        phase
+        JobRunPhase::Running { step } | JobRunPhase::Canceling { step, dispatch_started: true } => {
+            JobRunPhase::Stopped {
+                failure: ExecutionFailure::AdmissionUnknown {
+                    step,
+                    detail: "The server restarted before recording the final outcome; the step may have acted".into(),
+                },
+            }
+        }
+        terminal @ (JobRunPhase::Completed | JobRunPhase::Canceled { .. } | JobRunPhase::Stopped { .. }) => terminal,
     }
 }
 
@@ -668,6 +699,7 @@ mod tests {
 
     fn sample_submission() -> JobSubmissionRecord {
         JobSubmissionRecord {
+            request_fingerprint: None,
             purpose: None,
             request: RecordedJobRequest::Compiled {
                 compilation_id: "compiled".into(),

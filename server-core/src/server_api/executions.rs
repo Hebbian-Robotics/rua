@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
-use hebbian_contracts::{JobRun, JobRunPhase};
+use hebbian_contracts::JobRun;
 use tokio::sync::watch;
 
 #[derive(Clone)]
@@ -57,15 +57,12 @@ impl ExecutionRegistry {
 
 impl ActiveExecution {
     fn is_running(&self) -> bool {
-        matches!(
-            self.progress.updates.borrow().phase,
-            JobRunPhase::Running { .. }
-        )
+        self.progress.updates.borrow().phase.is_active()
     }
 
     fn is_running_on(&self, arms: &[impl AsRef<str>]) -> bool {
         let record = self.progress.updates.borrow();
-        matches!(record.phase, JobRunPhase::Running { .. })
+        record.phase.is_active()
             && arms.iter().any(|arm| {
                 record
                     .arms
@@ -125,6 +122,7 @@ impl ExecutionProgress {
 pub(crate) enum ExecutionRefusal {
     PriorUnknown,
     PriorRunning,
+    FreshRevisionsRequired,
     StepAlreadyAttempted,
     NoRemainingStep,
     PrefixChanged,
@@ -141,6 +139,7 @@ impl std::fmt::Display for ExecutionRefusal {
             Self::Interlocked(interlock) => interlock.fmt(formatter),
             Self::PriorUnknown => formatter.write_str("Prior execution is unknown or expired"),
             Self::PriorRunning => formatter.write_str("Finish or cancel the prior execution before continuing"),
+            Self::FreshRevisionsRequired => formatter.write_str("Observe every arm in the remaining job and supply its current revision after an uncertain outcome"),
             Self::StepAlreadyAttempted => formatter.write_str("Continuation cannot repeat an attempted step; inspect partial outcomes and submit new work explicitly"),
             Self::NoRemainingStep => formatter.write_str("Continuation must select at least one remaining step"),
             Self::PrefixChanged => formatter.write_str("Continuation must preserve the consumed source prefix"),

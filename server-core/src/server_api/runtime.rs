@@ -84,6 +84,7 @@ struct ExecutionAdmission {
 async fn submit_step(
     admission: Arc<ExecutionAdmission>,
     source: PreparationSource,
+    progress: &ExecutionProgress,
     cancellation: watch::Receiver<bool>,
 ) -> Result<Vec<ArmRecord>, ExecutionFailure> {
     let source_step = source.step;
@@ -116,9 +117,18 @@ async fn submit_step(
         }
     })
     .await
-    .map_err(|error| ExecutionFailure::AdmissionUnknown {
+    .map_err(|error| ExecutionFailure::DispatchNotStarted {
         step: source_step,
         detail: format!("Preparation worker failed: {error}"),
+    })??;
+    check_execution_cancellation(&cancellation, source_step)?;
+    update_execution(&admission, progress, move || ExecutionUpdate::Dispatch {
+        step: source_step,
+    })
+    .await
+    .map_err(|_| ExecutionFailure::DispatchNotStarted {
+        step: source_step,
+        detail: "Server admission became unavailable before dispatch".into(),
     })??;
     let admission_started = preparation_seconds.map(|seconds| (seconds, std::time::Instant::now()));
     let result = admit_prepared_step(admission, source_step, actions, cancellation).await;
@@ -206,7 +216,7 @@ async fn execute_job(
     execution: JobExecution,
     progress: &ExecutionProgress,
     cancellation: watch::Receiver<bool>,
-    mut first_admission: Option<oneshot::Sender<()>>,
+    initialized: oneshot::Sender<()>,
 ) {
     let JobExecution {
         first_step,
@@ -244,6 +254,7 @@ async fn execute_job(
     let mut interrupted_records = Vec::new();
     let result = async {
         persist_initial_job(&admission, progress, first_step).await?;
+        let _ = initialized.send(());
         let step_count = steps.len();
         for (source_step, commands) in steps.iter().enumerate().skip(first_step) {
             wait.check_cancellation(source_step)?;
@@ -254,14 +265,16 @@ async fn execute_job(
                     job_run_id: job_run_id.clone(),
                     step: source_step,
                 },
+                progress,
                 wait.cancellation.clone(),
             )
             .await
             .map_err(|failure| wait.submission_failure(failure, source_step))?;
-            if let Some(ready) = first_admission.take() {
-                publish_first_admission(&admission.owner, &job_run_id, &records, ready)
-                    .await
-                    .map_err(|_| admission_lost(source_step))?;
+            if let Err(failure) =
+                persist_step_receipts(&admission, progress, source_step, &records).await
+            {
+                interrupted_records = records;
+                return Err(failure);
             }
             let records = match wait.for_step(records, source_step).await {
                 Ok(records) => records,
@@ -294,32 +307,97 @@ async fn execute_job(
     }
     .await;
     if let Err(failure) = result {
-        stop_job_motion(&admission, &arms).await;
-        settle_interrupted_records(&admission, &mut interrupted_records).await;
-        let _ = update_execution(&admission, progress, move || ExecutionUpdate::Stopped {
-            failure,
-            interrupted_records,
-        })
-        .await;
+        settle_stopped_job(&admission, progress, &arms, failure, interrupted_records).await;
     }
 }
 
-async fn publish_first_admission(
-    owner: &super::admission::AdmissionOwner,
-    job_run_id: &str,
+async fn persist_step_receipts(
+    admission: &ExecutionAdmission,
+    progress: &ExecutionProgress,
+    step: usize,
     records: &[ArmRecord],
-    ready: oneshot::Sender<()>,
-) -> Result<(), super::admission::AdmissionClosed> {
-    let id = super::submissions::OperationId::parse(job_run_id);
-    let admitted_records = records.to_vec();
-    owner
-        .decide(move |state| {
-            if let Some(id) = id {
-                state.operations.track_job_admission(id, admitted_records);
+) -> Result<(), ExecutionFailure> {
+    if let Some(history) = &admission.history {
+        let mut checkpoint = progress.subscribe().borrow().clone();
+        checkpoint.steps.push(records.to_vec());
+        history.append_run(checkpoint).await.map_err(|error| {
+            tracing::error!(%error, "Cannot persist controller receipts");
+            ExecutionFailure::Runtime {
+                step,
+                detail: "Job history is unavailable".into(),
             }
-            let _ = ready.send(());
-        })
-        .await
+        })?;
+    }
+    Ok(())
+}
+
+async fn settle_stopped_job(
+    admission: &ExecutionAdmission,
+    progress: &ExecutionProgress,
+    arms: &[String],
+    failure: ExecutionFailure,
+    mut interrupted_records: Vec<ArmRecord>,
+) {
+    let cancellation_step = if let ExecutionFailure::Cancellation { step, .. } = &failure {
+        Some(*step)
+    } else {
+        None
+    };
+    let dispatch_started = matches!(
+        progress.subscribe().borrow().phase,
+        JobRunPhase::Running { .. }
+    );
+    let mark_canceling = async {
+        if let Some(step) = cancellation_step {
+            let receipts = interrupted_records.clone();
+            let _ = update_execution(admission, progress, move || ExecutionUpdate::Cancel {
+                step,
+                receipts,
+            })
+            .await;
+        }
+    };
+    let (stopped, ()) = tokio::join!(stop_job_motion(admission, arms), mark_canceling);
+    settle_interrupted_records(admission, &mut interrupted_records).await;
+    for arm in interrupted_records
+        .iter_mut()
+        .filter(|entry| entry.record.is_pending())
+    {
+        arm.record.phase = hebbian_contracts::CommandPhase::OutcomeUnknown {
+            finished_unix_nano: hebbian_contracts::UnixNanos::now(),
+            detail: Some("Controller did not confirm the final command outcome".into()),
+        };
+    }
+    let phase = match cancellation_step {
+        Some(step)
+            if stopped
+                && interrupted_records.iter().all(|entry| {
+                    !entry.record.is_pending()
+                        && entry.record.outcome() != Some(CommandOutcome::Interrupted)
+                }) =>
+        {
+            JobRunPhase::Canceled { step }
+        }
+        Some(step) if !dispatch_started => JobRunPhase::Stopped {
+            failure: ExecutionFailure::DispatchNotStarted {
+                step,
+                detail: "Job was canceled before dispatch; the controller stop was unconfirmed"
+                    .into(),
+            },
+        },
+        Some(step) => JobRunPhase::Stopped {
+            failure: ExecutionFailure::AdmissionUnknown {
+                step,
+                detail: "Controller did not confirm that the canceled motion stopped".into(),
+            },
+        },
+        None => JobRunPhase::Stopped { failure },
+    };
+    let _ = update_execution(admission, progress, move || ExecutionUpdate::Stopped {
+        phase,
+        interrupted_records,
+    })
+    .await;
 }
 
 fn admission_lost(step: usize) -> ExecutionFailure {
@@ -330,6 +408,13 @@ fn admission_lost(step: usize) -> ExecutionFailure {
 }
 
 enum ExecutionUpdate {
+    Dispatch {
+        step: usize,
+    },
+    Cancel {
+        step: usize,
+        receipts: Vec<ArmRecord>,
+    },
     StepFinished {
         step: usize,
         records: Vec<ArmRecord>,
@@ -338,7 +423,7 @@ enum ExecutionUpdate {
         authority: ExecutionAuthority,
     },
     Stopped {
-        failure: ExecutionFailure,
+        phase: JobRunPhase,
         interrupted_records: Vec<ArmRecord>,
     },
 }
@@ -352,6 +437,23 @@ enum StepAdvance {
 impl ExecutionUpdate {
     fn apply(self, record: &mut JobRun) -> Result<StepAdvance, ExecutionFailure> {
         match self {
+            Self::Dispatch { step } => {
+                if record.phase != (JobRunPhase::Preparing { step }) {
+                    return Err(ExecutionFailure::DispatchNotStarted {
+                        step,
+                        detail: "Job was no longer preparing this step".into(),
+                    });
+                }
+                record.phase = JobRunPhase::Running { step };
+                Ok(StepAdvance::Continue)
+            }
+            Self::Cancel { step, .. } => {
+                record.phase = JobRunPhase::Canceling {
+                    step,
+                    dispatch_started: matches!(record.phase, JobRunPhase::Running { .. }),
+                };
+                Ok(StepAdvance::End)
+            }
             Self::StepFinished {
                 step,
                 records,
@@ -366,13 +468,13 @@ impl ExecutionUpdate {
                 Ok(finish_step(record, records, step_count, &commands))
             }
             Self::Stopped {
-                failure,
+                phase,
                 interrupted_records,
             } => {
                 if !interrupted_records.is_empty() {
                     record.steps.push(interrupted_records);
                 }
-                record.phase = JobRunPhase::Stopped { failure };
+                record.phase = phase;
                 Ok(StepAdvance::End)
             }
         }
@@ -403,25 +505,38 @@ async fn update_execution(
     observe: impl FnOnce() -> ExecutionUpdate + Send + 'static,
 ) -> Result<Result<StepAdvance, ExecutionFailure>, super::admission::AdmissionClosed> {
     let mut snapshot = progress.subscribe().borrow().clone();
-    let (result, mut snapshot, finished_step) = admission
+    let (result, mut snapshot, finished_step, dispatch_step, receipts) = admission
         .owner
-        .decide(move |state| {
-            let update = observe();
-            let finished_step = match &update {
-                ExecutionUpdate::StepFinished { step, .. } => Some(*step),
-                ExecutionUpdate::Stopped { .. } => None,
+        .decide(move |_| {
+            let mut update = observe();
+            let receipts = if let ExecutionUpdate::Cancel { receipts, .. } = &mut update {
+                std::mem::take(receipts)
+            } else {
+                Vec::new()
+            };
+            let (finished_step, dispatch_step) = match &update {
+                ExecutionUpdate::StepFinished { step, .. } => (Some(*step), None),
+                ExecutionUpdate::Dispatch { step } => (None, Some(*step)),
+                ExecutionUpdate::Cancel { .. } | ExecutionUpdate::Stopped { .. } => (None, None),
             };
             let result = update.apply(&mut snapshot);
-            if let Some(id) = super::submissions::OperationId::parse(&snapshot.id) {
-                state.operations.clear_job_admission(id);
-            }
-            (result, snapshot, finished_step)
+            (result, snapshot, finished_step, dispatch_step, receipts)
         })
         .await?;
+    let mut checkpoint = snapshot.clone();
+    if !receipts.is_empty() {
+        checkpoint.steps.push(receipts);
+    }
     if let Some(history) = &admission.history
-        && let Err(error) = history.append_run(snapshot.clone()).await
+        && let Err(error) = history.append_run(checkpoint).await
     {
         tracing::error!(%error, "Cannot persist job state");
+        if let Some(step) = dispatch_step {
+            return Ok(Err(ExecutionFailure::DispatchNotStarted {
+                step,
+                detail: "The dispatch checkpoint could not be confirmed".into(),
+            }));
+        }
         if let Some(step) = finished_step {
             // INVARIANT: Keep the finished command records for the stopped
             // outcome, and leave the run active until its arms settle.
@@ -439,7 +554,7 @@ async fn update_execution(
     admission
         .owner
         .decide(move |state| {
-            if !matches!(snapshot.phase, JobRunPhase::Running { .. }) {
+            if !snapshot.phase.is_active() {
                 link.release_run(&reservation);
             }
             progress.update(|record| *record = snapshot.clone());
@@ -449,20 +564,19 @@ async fn update_execution(
     Ok(result)
 }
 
-async fn stop_job_motion(admission: &ExecutionAdmission, arms: &[String]) {
+async fn stop_job_motion(admission: &ExecutionAdmission, arms: &[String]) -> bool {
     // INVARIANT: Keep these arms reserved while their stops settle.
     let mut settling_arms = tokio::task::JoinSet::new();
     for (arm, generation) in arms.iter().zip(admission.reservation.iter()) {
         let link = admission.links[arm].clone();
         if let Some(reply) = link.stop_run(generation) {
             settling_arms.spawn(async move {
-                if matches!(reply.await, Ok(Ok(_))) {
-                    link.wait_for_execution_stop().await;
-                }
+                matches!(reply.await, Ok(Ok(_))) && link.wait_for_execution_stop().await
             });
         }
     }
-    settling_arms.join_all().await;
+    let confirmations = settling_arms.join_all().await;
+    confirmations.len() == arms.len() && confirmations.into_iter().all(|confirmed| confirmed)
 }
 
 impl ExecutionAdmission {
@@ -504,7 +618,8 @@ impl ExecutionWait<'_> {
         source_step: usize,
     ) -> ExecutionFailure {
         match failure {
-            ExecutionFailure::AdmissionUnknown { .. } => failure,
+            ExecutionFailure::AdmissionUnknown { .. }
+            | ExecutionFailure::DispatchNotStarted { .. } => failure,
             ExecutionFailure::Preparation { .. }
             | ExecutionFailure::Admission { .. }
             | ExecutionFailure::Execution { .. }
@@ -768,7 +883,7 @@ fn finish_step(
         job_run.phase = JobRunPhase::Completed;
         return StepAdvance::End;
     }
-    job_run.phase = JobRunPhase::Running { step: step + 1 };
+    job_run.phase = JobRunPhase::Preparing { step: step + 1 };
     StepAdvance::Continue
 }
 
@@ -779,14 +894,14 @@ pub(super) struct JobStart {
     pub artifact: Arc<RetainedJobArtifact>,
     pub expected_revisions: BTreeMap<String, u64>,
     pub continuation: Option<hebbian_contracts::JobContinuation>,
-    pub await_first_admission: bool,
+    pub prior_run: Option<JobRun>,
     pub history: Option<JobHistory>,
     pub trace_context: Option<hebbian_contracts::TraceContext>,
 }
 
 pub(super) struct StartedJob {
     pub progress: ExecutionProgress,
-    pub first_admission: Option<oneshot::Receiver<()>>,
+    pub initialized: oneshot::Receiver<()>,
 }
 
 pub(super) fn run_compiled_job(
@@ -802,19 +917,19 @@ pub(super) fn run_compiled_job(
         artifact,
         expected_revisions,
         continuation,
-        await_first_admission,
+        prior_run,
         history,
         trace_context,
     } = start;
     let id = operation_id.canonical_string();
-    let first_step = if let Some(continuation) = &continuation {
+    let (first_step, uncertain_prior) = if let Some(continuation) = &continuation {
         let prior = executions
             .lookup(&continuation.prior_job_run_id)
+            .or(prior_run)
             .ok_or(ExecutionRefusal::PriorUnknown)?;
-        check_continuation(&prior, &artifact.compilation.source, continuation.next_step)?;
-        continuation.next_step
+        continuation_start(&prior, &artifact.compilation.source, continuation)?
     } else {
-        0
+        (0, false)
     };
     let mut execution = JobExecution {
         first_step,
@@ -822,13 +937,20 @@ pub(super) fn run_compiled_job(
         expected_revisions,
     };
     let arms = execution.artifact.plan.participating_arms(first_step);
+    if uncertain_prior
+        && arms
+            .iter()
+            .any(|arm| !execution.expected_revisions.contains_key(arm))
+    {
+        return Err(ExecutionRefusal::FreshRevisionsRequired);
+    }
     validate_job_arms(links, &arms, &mut execution.expected_revisions)?;
     let record = JobRun {
         id,
         compilation_id: execution.artifact.compilation.compilation_id.clone(),
         arms: arms.clone(),
         requested_steps: execution.artifact.compilation.source.steps.clone(),
-        phase: JobRunPhase::Running { step: first_step },
+        phase: JobRunPhase::Preparing { step: first_step },
         continuation,
         steps: vec![],
     };
@@ -867,7 +989,6 @@ pub(super) fn run_compiled_job(
         execution,
         progress,
         cancellation_receiver,
-        await_first_admission,
     ))
 }
 
@@ -898,31 +1019,40 @@ fn spawn_job(
     execution: JobExecution,
     progress: ExecutionProgress,
     cancellation: watch::Receiver<bool>,
-    await_first_admission: bool,
 ) -> StartedJob {
-    let (first_admission_sender, first_admission) = if await_first_admission {
-        let (sender, receiver) = oneshot::channel();
-        (Some(sender), Some(receiver))
-    } else {
-        (None, None)
-    };
+    let (persisted, initialized) = oneshot::channel();
     tokio::spawn({
         let progress = progress.clone();
         async move {
-            execute_job(
-                admission,
-                execution,
-                &progress,
-                cancellation,
-                first_admission_sender,
-            )
-            .await;
+            execute_job(admission, execution, &progress, cancellation, persisted).await;
         }
     });
     StartedJob {
         progress,
-        first_admission,
+        initialized,
     }
+}
+
+fn continuation_start(
+    prior: &JobRun,
+    revised: &Job,
+    continuation: &hebbian_contracts::JobContinuation,
+) -> Result<(usize, bool), ExecutionRefusal> {
+    check_continuation(prior, revised, continuation.next_step)?;
+    let uncertain = matches!(
+        prior.phase,
+        JobRunPhase::Stopped {
+            failure: ExecutionFailure::AdmissionUnknown { .. }
+                | ExecutionFailure::Authority { .. }
+                | ExecutionFailure::Runtime { .. },
+        }
+    ) || prior.steps.iter().flatten().any(|arm| {
+        matches!(
+            arm.record.phase,
+            hebbian_contracts::CommandPhase::OutcomeUnknown { .. }
+        )
+    });
+    Ok((continuation.next_step, uncertain))
 }
 
 fn check_continuation(
@@ -971,11 +1101,15 @@ fn first_unattempted_step(prior: &JobRun) -> Result<usize, ExecutionRefusal> {
         .map_or(0, |continuation| continuation.next_step);
     let recorded = prior_start + prior.steps.len();
     match &prior.phase {
-        JobRunPhase::Running { .. } => Err(ExecutionRefusal::PriorRunning),
+        JobRunPhase::Preparing { .. }
+        | JobRunPhase::Running { .. }
+        | JobRunPhase::Canceling { .. } => Err(ExecutionRefusal::PriorRunning),
         JobRunPhase::Stopped {
             failure: ExecutionFailure::AdmissionUnknown { step, .. },
         } => Ok(recorded.max(step + 1)),
-        JobRunPhase::Completed | JobRunPhase::Stopped { .. } => Ok(recorded),
+        JobRunPhase::Completed | JobRunPhase::Canceled { .. } | JobRunPhase::Stopped { .. } => {
+            Ok(recorded)
+        }
     }
 }
 
@@ -1391,7 +1525,7 @@ mod tests {
     }
 
     #[test]
-    fn an_job_advances_only_when_an_authorized_step_reaches_its_target() {
+    fn a_job_advances_only_when_an_authorized_step_reaches_its_target() {
         let (mut job_run, mut command) = pending_sequence_step();
         let arm_records = |record: CommandRecord| {
             vec![ArmRecord {
@@ -1429,7 +1563,13 @@ mod tests {
             ),
             StepAdvance::Continue
         );
-        let mut after_lease_loss = job_run.clone();
+        assert_eq!(
+            ExecutionUpdate::Dispatch { step: 1 }
+                .apply(&mut job_run)
+                .unwrap(),
+            StepAdvance::Continue
+        );
+        let mut after_authority_loss = job_run.clone();
         let late_completion = ExecutionUpdate::StepFinished {
             step: 1,
             records: arm_records(command.clone()),
@@ -1438,14 +1578,14 @@ mod tests {
             authority: ExecutionAuthority::Lost,
         };
         assert!(matches!(
-            late_completion.apply(&mut after_lease_loss),
+            late_completion.apply(&mut after_authority_loss),
             Err(ExecutionFailure::Authority { step: 1, .. })
         ));
         assert!(matches!(
-            after_lease_loss.phase,
+            after_authority_loss.phase,
             JobRunPhase::Running { step: 1 }
         ));
-        assert_eq!(after_lease_loss.steps.len(), 2);
+        assert_eq!(after_authority_loss.steps.len(), 2);
         let mut limited = command.clone();
         limited.command = RecordedCommand::Move {
             destination_joints: vec![0.2],

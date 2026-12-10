@@ -128,7 +128,7 @@ impl JobService {
     ) -> Result<(), JobSubmissionError> {
         let execution_admission = admission.clone();
         // INVARIANT: Register the job and its observers before later admission decisions run.
-        let first_admission = admission
+        let initialized = admission
             .decide(move |state| {
                 self.check_accepting_jobs()?;
                 if *start.cancellation.borrow() {
@@ -138,7 +138,7 @@ impl JobService {
                 let operation_id = start.operation_id;
                 let StartedJob {
                     progress,
-                    first_admission,
+                    initialized,
                 } = run_compiled_job(execution_admission, &mut state.executions, &links, start)
                     .map_err(JobSubmissionError::ExecutionRefused)?;
                 state.operations.track_job(operation_id, &progress);
@@ -152,14 +152,13 @@ impl JobService {
                         self.cameras.get().cloned(),
                     );
                 }
-                Ok(first_admission)
+                Ok(initialized)
             })
             .await
             .map_err(|_| JobSubmissionError::Unavailable("Server admission is unavailable"))??;
-        if let Some(first_admission) = first_admission {
-            // INVARIANT: The worker drops the notification after publishing a terminal failure.
-            let _ = first_admission.await;
-        }
+        initialized
+            .await
+            .map_err(|_| JobSubmissionError::Unavailable("Job acceptance was not persisted"))?;
         Ok(())
     }
 }

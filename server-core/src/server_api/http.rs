@@ -16,7 +16,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::BufReader;
 use tokio::sync::oneshot;
@@ -320,18 +320,6 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/job-runs/{id}/trace", get(read_execution_trace))
         .route("/job-runs/{id}/completion", get(wait_job_run_completion))
         .route("/job-runs/{id}/images", get(read_job_camera_history))
-        .route(
-            "/job-runs/{server_instance_id}/{id}",
-            get(read_instance_job_run),
-        )
-        .route(
-            "/job-runs/{server_instance_id}/{id}/cancel",
-            post(cancel_instance_job_run),
-        )
-        .route(
-            "/job-runs/{server_instance_id}/{id}/completion",
-            get(wait_instance_job_run_completion),
-        )
         .route("/operations/{id}", get(read_operation))
         .route("/operations/{id}/completion", post(wait_operation))
         .with_state(server_state)
@@ -403,36 +391,15 @@ async fn read_latest_job_run(State(server_state): State<Arc<ServerHttpState>>) -
     }
 }
 
-#[derive(Deserialize)]
-struct InstanceJobRunPath {
-    server_instance_id: uuid::Uuid,
-    id: String,
-}
-
-impl InstanceJobRunPath {
-    fn resolve(self, state: &ServerHttpState) -> Result<String, (StatusCode, String)> {
-        state.require_server_instance(&self.server_instance_id.to_string())?;
-        OperationId::parse(&self.id)
-            .map(OperationId::canonical_string)
-            .ok_or((
-                StatusCode::BAD_REQUEST,
-                "Expected a UUID v4 job ID".to_owned(),
-            ))
-    }
-}
-
 async fn read_job_run(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
-    read_job_run_by_id(&server_state, server_state.job_run_id(id)).await
-}
-
-async fn read_instance_job_run(
-    State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(job_path): UrlPath<InstanceJobRunPath>,
-) -> Response {
-    read_job_run_by_id(&server_state, job_path.resolve(&server_state)).await
+    read_job_run_by_id(
+        &server_state,
+        super::parse_operation_id(&id).map(OperationId::canonical_string),
+    )
+    .await
 }
 
 async fn read_job_run_by_id(
@@ -499,32 +466,43 @@ async fn wait_job_run_completion(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    wait_job_run_completion_by_id(&server_state, server_state.job_run_id(id)?).await
-}
-
-async fn wait_instance_job_run_completion(
-    State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(job_path): UrlPath<InstanceJobRunPath>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
-    wait_job_run_completion_by_id(&server_state, job_path.resolve(&server_state)?).await
+    wait_job_run_completion_by_id(
+        &server_state,
+        super::parse_operation_id(&id)?.canonical_string(),
+    )
+    .await
 }
 
 async fn wait_job_run_completion_by_id(
     server_state: &ServerHttpState,
     id: String,
 ) -> Result<impl IntoResponse + use<>, (StatusCode, String)> {
-    let id = OperationId::parse(&id);
-    let mut progress = server_state
+    let progress = server_state
         .admission
-        .subscribe_job_completion(id)
+        .subscribe_job_completion(OperationId::parse(&id))
         .await
-        .map_err(admission_unavailable)?
-        .ok_or((StatusCode::NOT_FOUND, "Job is not retained".to_owned()))?;
+        .map_err(admission_unavailable)?;
+    let Some(mut progress) = progress else {
+        let run = match server_state.job_history.get() {
+            Some(history) => history
+                .inspect_run(id, server_state.instance_id.clone())
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "Cannot read job history");
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Job history is unavailable".to_owned(),
+                    )
+                })?,
+            None => None,
+        };
+        let run = run.ok_or((StatusCode::NOT_FOUND, "Job is not retained".to_owned()))?;
+        let terminal = (!run.phase.is_active()).then_some(run);
+        return Ok(([(header::CACHE_CONTROL, "no-store")], Json(terminal)));
+    };
     let outcome = tokio::time::timeout(
         OPERATION_WAIT,
-        progress.wait_for(|record| {
-            !matches!(record.phase, hebbian_contracts::JobRunPhase::Running { .. })
-        }),
+        progress.wait_for(|record| !record.phase.is_active()),
     )
     .await;
     let record = match outcome {
@@ -577,12 +555,6 @@ async fn wait_operation(
         let records = match outcome {
             TerminalMotion::Finished(records) => records,
             TerminalMotion::Refused { detail, .. } => return Err((StatusCode::CONFLICT, detail)),
-            TerminalMotion::CancelledBeforeAdmission => {
-                return Err((
-                    StatusCode::CONFLICT,
-                    "Operation was cancelled before admission".to_owned(),
-                ));
-            }
             TerminalMotion::OutcomeUnknown(detail) => {
                 return Err((StatusCode::INTERNAL_SERVER_ERROR, detail.to_string()));
             }
@@ -645,27 +617,14 @@ async fn cancel_job_run(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    cancel_job_run_by_id(&server_state, server_state.job_run_id(id)?).await
-}
-
-async fn cancel_instance_job_run(
-    State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(job_path): UrlPath<InstanceJobRunPath>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    cancel_job_run_by_id(&server_state, job_path.resolve(&server_state)?).await
-}
-
-async fn cancel_job_run_by_id(
-    server_state: &ServerHttpState,
-    id: String,
-) -> Result<StatusCode, (StatusCode, String)> {
+    let operation = super::parse_operation_id(&id)?;
     if server_state
         .admission
-        .cancel_job_run(id)
+        .cancel_job_run(operation)
         .await
         .map_err(admission_unavailable)?
     {
-        Ok(axum::http::StatusCode::NO_CONTENT)
+        Ok(StatusCode::NO_CONTENT)
     } else {
         Err((
             axum::http::StatusCode::NOT_FOUND,

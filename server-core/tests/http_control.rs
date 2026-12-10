@@ -255,7 +255,7 @@ fn cancelling_a_job_stops_both_reserved_arms() {
         "POST",
         "/jobs",
         Some(&json!({
-            "request_id": run_id, "server_instance_id": instance,
+            "request_id": run_id,
             "purpose": "Cancel coordinated motion",
             "job": {"steps":[{"arms":{"first":movement,"second":movement}}]}
         })),
@@ -275,7 +275,7 @@ fn cancelling_a_job_stops_both_reserved_arms() {
         None,
     );
     assert_eq!(status, 200, "{run}");
-    assert_eq!(run["phase"]["state"], "stopped", "{run}");
+    assert_eq!(run["phase"]["state"], "canceled", "{run}");
     wait_for_state(address, |state| {
         state["arms"]
             .as_array()
@@ -335,7 +335,6 @@ fn a_job_stops_when_its_required_camera_becomes_unavailable() {
         "POST",
         "/jobs",
         Some(&json!({
-            "server_instance_id": instance,
             "request_id": run_id,
             "purpose": "Monitor a required simulator camera during motion",
             "required_cameras": ["overhead"],

@@ -24,6 +24,10 @@ function finishedJobAnswer(
   run: JobRun,
 ): CommandAnswer | { status: "stopped"; detail: string } {
   const outcome = jobOutcome(run);
+  if (outcome.kind === "canceled" && outcome.records.length === 0) {
+    return { status: "stopped", detail: "Job canceled" };
+  }
+
   if (outcome.kind === "refused") {
     return {
       status: "refused",
@@ -220,19 +224,10 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
                   ? {}
                   : { [request.arm]: request.expectedRevision },
               signal,
-              awaitFirstAdmission: !request.waitForOutcome,
               demonstrationLabel: request.demonstrationLabel,
               operator: { holder: "manual", label: "Viewer" },
             },
           );
-          if (!request.waitForOutcome) {
-            const operation = await connection.getOperation(execution.id);
-            if (operation.state === "active")
-              return context.json({
-                status: "accepted",
-                records: operation.records,
-              });
-          }
           const answer = finishedJobAnswer(await execution.wait({ signal }));
           return answer.status === "stopped"
             ? context.json({ detail: answer.detail }, 409)

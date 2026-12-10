@@ -2005,9 +2005,6 @@
             },
             "type": "array"
           },
-          "server_instance_id": {
-            "type": "string"
-          },
           "trace_context": {
             "anyOf": [
               {
@@ -2022,7 +2019,6 @@
         "required": [
           "purpose",
           "request_id",
-          "server_instance_id",
           "prior_job_run_id",
           "remaining"
         ],
@@ -2537,6 +2533,29 @@
               "detail"
             ],
             "title": "AdmissionFailure",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "stage": {
+                "const": "dispatch_not_started",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stage",
+              "step",
+              "detail"
+            ],
+            "title": "DispatchNotStarted",
             "type": "object"
           },
           {
@@ -3381,6 +3400,25 @@
           {
             "properties": {
               "state": {
+                "const": "preparing",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "step"
+            ],
+            "title": "JobRunPreparing",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
                 "const": "running",
                 "type": "string"
               },
@@ -3395,6 +3433,49 @@
               "step"
             ],
             "title": "JobRunRunning",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "dispatch_started": {
+                "default": true,
+                "type": "boolean"
+              },
+              "state": {
+                "const": "canceling",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "step",
+              "dispatch_started"
+            ],
+            "title": "JobRunCanceling",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "const": "canceled",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "step"
+            ],
+            "title": "JobRunCanceled",
             "type": "object"
           },
           {
@@ -3471,6 +3552,13 @@
           },
           "request": {
             "$ref": "#/components/schemas/RecordedJobRequest"
+          },
+          "request_fingerprint": {
+            "description": "Digest of the canonical submission for replay across server restarts.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "trace_context": {
             "anyOf": [
@@ -5716,9 +5804,6 @@
             },
             "type": "array"
           },
-          "server_instance_id": {
-            "type": "string"
-          },
           "trace_context": {
             "anyOf": [
               {
@@ -5733,7 +5818,6 @@
         "required": [
           "purpose",
           "request_id",
-          "server_instance_id",
           "compilation_id"
         ],
         "type": "object"
@@ -6353,11 +6437,6 @@
         "additionalProperties": false,
         "description": "Start a job with a server-owned arm reservation.",
         "properties": {
-          "await_first_admission": {
-            "default": false,
-            "description": "Wait for the first controller admission or a terminal run failure.",
-            "type": "boolean"
-          },
           "capture_cameras": {
             "description": "Best-effort image capture for this execution. Empty disables capture.",
             "items": {
@@ -6413,9 +6492,6 @@
             },
             "type": "array"
           },
-          "server_instance_id": {
-            "type": "string"
-          },
           "trace_context": {
             "anyOf": [
               {
@@ -6430,7 +6506,6 @@
         "required": [
           "purpose",
           "request_id",
-          "server_instance_id",
           "job"
         ],
         "type": "object"
@@ -7576,180 +7651,6 @@
           }
         },
         "summary": "Inspect a saved job submission, compilation, outcome, and recording references.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/job-runs/{server_instance_id}/{id}": {
-      "get": {
-        "operationId": "inspect_instance_run",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "server_instance_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobRun"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/job-runs/{server_instance_id}/{id}/cancel": {
-      "post": {
-        "operationId": "cancel_instance_job_run",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "server_instance_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/job-runs/{server_instance_id}/{id}/completion": {
-      "get": {
-        "operationId": "wait_instance_job_run_completion",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "server_instance_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/JobRun"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -10134,204 +10035,6 @@
           }
         },
         "summary": "Inspect a saved job submission, compilation, outcome, and recording references.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/job-runs/{server_instance_id}/{id}": {
-      "get": {
-        "operationId": "controller_inspect_instance_run",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "server_instance_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobRun"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/job-runs/{server_instance_id}/{id}/cancel": {
-      "post": {
-        "operationId": "controller_cancel_instance_job_run",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "server_instance_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/job-runs/{server_instance_id}/{id}/completion": {
-      "get": {
-        "operationId": "controller_wait_instance_job_run_completion",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "server_instance_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/JobRun"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Access a job on its original server instance. An instance mismatch returns HTTP 409.",
         "x-sdk": false,
         "x-server": "server"
       }

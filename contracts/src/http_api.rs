@@ -84,6 +84,9 @@ pub struct JobOperator {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobSubmissionRecord {
+    /// Digest of the canonical submission for replay across server restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
     pub request: RecordedJobRequest,

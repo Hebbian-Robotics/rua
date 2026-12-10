@@ -154,7 +154,7 @@ impl LinkHandle {
             .run_authorized(generations, gates)
     }
 
-    pub(crate) async fn wait_for_execution_stop(&self) {
+    pub(crate) async fn wait_for_execution_stop(&self) -> bool {
         use std::sync::mpsc::TryRecvError;
 
         let wait = async {
@@ -162,27 +162,34 @@ impl LinkHandle {
             let mut changes = self.changes();
             loop {
                 let Ok(reply) = self.shared.arm.control_handoff_readiness() else {
-                    return;
+                    return false;
                 };
                 let ready = loop {
                     match reply.try_recv() {
                         Ok(Ok(ready)) => break ready,
                         Err(TryRecvError::Empty) => tokio::time::sleep(poll_interval).await,
-                        Ok(Err(_)) | Err(TryRecvError::Disconnected) => return,
+                        Ok(Err(_)) | Err(TryRecvError::Disconnected) => return false,
                     }
                 };
                 if ready {
                     // INVARIANT: The core is stopped. Let the sample used to plan the next
                     // command catch up before publishing the terminal sequence state.
-                    let _ = changes
+                    return changes
                         .wait_for(|mode| *mode != Some(ArmMode::Moving))
-                        .await;
-                    return;
+                        .await
+                        .is_ok_and(|mode| {
+                            matches!(
+                                *mode,
+                                Some(ArmMode::Holding | ArmMode::Disabled | ArmMode::Faulted)
+                            )
+                        });
                 }
                 tokio::time::sleep(poll_interval).await;
             }
         };
-        let _ = tokio::time::timeout(Duration::from_secs(5), wait).await;
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .unwrap_or(false)
     }
 
     #[must_use]

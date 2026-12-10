@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
-import { executionTraceSchema, operationStatusSchema } from "hebbian-rua";
+import { executionTraceSchema, jobRunSchema } from "hebbian-rua";
 import { serverConnection } from "../src/viewer-connection.js";
 
 const [viewerUrl, serverUrl] = process.argv.slice(2);
@@ -33,11 +33,12 @@ async function waitFor<T>(read: () => T | undefined | Promise<T | undefined>) {
 }
 
 const operationId = randomUUID();
-const operationUrl = new URL(`/operations/${operationId}`, serverUrl);
-async function operationStatus() {
-  const response = await fetchFromNode(operationUrl);
+const jobRunUrl = new URL(`/job-runs/${operationId}`, serverUrl);
+async function jobRun() {
+  const response = await fetchFromNode(jobRunUrl);
+  if (response.status === 404) return undefined;
   if (!response.ok) throw new Error(await response.text());
-  return operationStatusSchema.parse(await response.json());
+  return jobRunSchema.parse(await response.json());
 }
 
 try {
@@ -51,7 +52,7 @@ try {
   const [firstJoint, ...otherJoints] = arm.measured_joints;
   assert.ok(firstJoint !== undefined);
   const cancellation = new AbortController();
-  const admission = await serverConnection.sendCommand(
+  const motion = serverConnection.sendCommand(
     arm.arm,
     {
       kind: "move_to_joints",
@@ -64,25 +65,31 @@ try {
       demonstrationLabel: "cancelled demonstration",
     },
   );
-  assert.equal(admission.status, "accepted");
-  assert.equal((await operationStatus()).state, "active");
-  cancellation.abort();
-
-  const stopped = await waitFor(async () => {
-    const operation = await operationStatus();
-    return operation.state === "finished" ? operation : undefined;
+  const aborted = assert.rejects(motion, { name: "AbortError" });
+  await waitFor(async () => {
+    const run = await jobRun();
+    const measured = serverConnection
+      .getState()
+      ?.arms.find((entry) => entry.arm === arm.arm)?.measured_joints?.[0];
+    return run?.phase.state === "running" &&
+      measured !== undefined &&
+      Math.abs(measured - firstJoint) > 0.005
+      ? run
+      : undefined;
   });
-  const phase = stopped.records[0]?.record.phase;
-  assert.ok(phase?.kind === "finished");
-  assert.equal(phase.completion.outcome, "stopped");
+  cancellation.abort();
+  await aborted;
   const trace = await waitFor(async () => {
     const response = await fetchFromNode(
       new URL(`/job-runs/${operationId}/trace`, serverUrl),
     );
     if (!response.ok) throw new Error(await response.text());
     const saved = executionTraceSchema.parse(await response.json());
-    return saved.run?.phase.state === "stopped" ? saved : undefined;
+    return saved.run?.phase.state === "canceled" ? saved : undefined;
   });
+  const phase = trace.run?.steps[0]?.[0]?.record.phase;
+  assert.ok(phase?.kind === "finished");
+  assert.equal(phase.completion.outcome, "stopped");
   assert.equal(
     trace.submission?.demonstration_label,
     "cancelled demonstration",

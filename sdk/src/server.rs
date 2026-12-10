@@ -5,7 +5,7 @@ mod http;
 
 pub use http::CameraJpeg;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,7 +92,7 @@ pub struct RuaClient {
     reader: Arc<EventReader>,
     http: reqwest::Client,
     server: String,
-    tracked_jobs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
+    tracked_jobs: Option<Arc<Mutex<BTreeSet<String>>>>,
 }
 
 /// Optional metadata for a source job submission.
@@ -108,19 +108,29 @@ pub struct JobSubmissionOptions {
     pub trace_context: Option<hebbian_contracts::JobTraceContext>,
 }
 
+/// Options for continuing a run or submitting a retained compilation.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetainedJobSubmissionOptions {
+    pub operation_id: Option<uuid::Uuid>,
+    pub required_cameras: Vec<hebbian_contracts::SnapshotName>,
+    pub trace_context: Option<hebbian_contracts::JobTraceContext>,
+}
+
 /// Execution inputs for a continuation of a retained job.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct JobContinuationOptions {
+    pub operation_id: Option<uuid::Uuid>,
     pub expected_revisions: BTreeMap<String, u64>,
     pub capture_cameras: Vec<hebbian_contracts::SnapshotName>,
     pub required_cameras: Vec<hebbian_contracts::SnapshotName>,
     pub trace_context: Option<hebbian_contracts::JobTraceContext>,
 }
 
-/// An accepted job run bound to the server instance that admitted it.
+/// An accepted job run identified by its durable job ID.
 pub struct JobRunHandle {
     server: RuaClient,
-    instance_id: String,
     job_run_id: String,
 }
 
@@ -130,28 +140,19 @@ impl JobRunHandle {
         &self.job_run_id
     }
 
-    #[must_use]
-    pub fn server_instance_id(&self) -> &str {
-        &self.instance_id
-    }
-
     /// # Errors
-    /// The server changed or no longer retains this execution.
+    /// The execution is unavailable.
     pub async fn status(&self) -> Result<JobRun> {
-        self.server
-            .inspect_instance_run(&self.instance_id, &self.job_run_id)
-            .await
+        self.server.inspect_run(&self.job_run_id).await
     }
 
     /// # Errors
-    /// The server changed or cannot report completion.
+    /// The server cannot report completion.
     pub async fn wait(&self) -> Result<JobRun> {
         loop {
-            if let Some(record) = retry_operation_request(|| {
-                self.server
-                    .wait_instance_job_run_completion(&self.instance_id, &self.job_run_id)
-            })
-            .await?
+            if let Some(record) =
+                retry_operation_request(|| self.server.wait_job_run_completion(&self.job_run_id))
+                    .await?
             {
                 if let Some(tracked) = &self.server.tracked_jobs {
                     tracked.lock().await.remove(&self.job_run_id);
@@ -162,11 +163,9 @@ impl JobRunHandle {
     }
 
     /// # Errors
-    /// The server changed or cannot cancel the execution.
+    /// The server cannot confirm the cancellation request.
     pub async fn cancel(&self) -> Result<()> {
-        self.server
-            .cancel_instance_job_run(&self.instance_id, &self.job_run_id)
-            .await
+        self.server.cancel_job_run(&self.job_run_id).await
     }
 }
 
@@ -182,8 +181,8 @@ impl RuaClient {
         };
         let operations = tracked.lock().await.clone();
         let mut result = Ok(());
-        for (id, instance_id) in operations {
-            match self.cancel_instance_job_run(&instance_id, &id).await {
+        for id in operations {
+            match self.cancel_job_run(&id).await {
                 Ok(()) => {
                     tracked.lock().await.remove(&id);
                 }
@@ -227,7 +226,7 @@ impl RuaClient {
             .job_run_id)
     }
 
-    /// Start a sequence and bind follow-up requests to its admitting instance.
+    /// Start a compiled job and return its durable job handle.
     /// # Errors
     /// The server refused admission or could not be reached.
     pub async fn start_job_execution(
@@ -264,19 +263,16 @@ impl RuaClient {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            server_instance_id: self.get_server_instance().await?.id,
             job,
             expected_revisions: options.expected_revisions,
             capture_cameras: options.capture_cameras,
             required_cameras: options.required_cameras,
-            await_first_admission: false,
             demonstration_label: options.demonstration_label,
             operator: options.operator,
         };
-        let instance_id = submission.server_instance_id.clone();
         let job_run_id = if let Some(tracked) = &self.tracked_jobs {
             let mut pending = Arc::clone(tracked).lock_owned().await;
-            pending.insert(submission.request_id.clone(), instance_id.clone());
+            pending.insert(submission.request_id.clone());
             let server = self.clone();
             // WHY: Finish admission even when the caller cancels its wait, so
             // cleanup cannot race ahead of the server's job reservation.
@@ -285,7 +281,7 @@ impl RuaClient {
                 match &result {
                     Ok(job_run_id) => {
                         pending.remove(&submission.request_id);
-                        pending.insert(job_run_id.clone(), submission.server_instance_id.clone());
+                        pending.insert(job_run_id.clone());
                     }
                     Err(Error::Refused { .. }) => {
                         pending.remove(&submission.request_id);
@@ -301,12 +297,11 @@ impl RuaClient {
         };
         Ok(JobRunHandle {
             server: self.clone(),
-            instance_id,
             job_run_id,
         })
     }
 
-    /// Replace a retained execution's unattempted steps and return a server-bound handle.
+    /// Replace a retained execution's unattempted steps and return a durable job handle.
     ///
     /// # Errors
     /// The prior execution is still running or unavailable, the replacement is invalid,
@@ -322,8 +317,10 @@ impl RuaClient {
             purpose,
             required_cameras: options.required_cameras,
             trace_context: options.trace_context,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            server_instance_id: self.get_server_instance().await?.id,
+            request_id: options
+                .operation_id
+                .unwrap_or_else(uuid::Uuid::new_v4)
+                .to_string(),
             prior_job_run_id: prior_job_run_id.to_owned(),
             remaining,
             expected_revisions: options.expected_revisions,
@@ -332,7 +329,6 @@ impl RuaClient {
         let job_run_id = retry_operation_request(|| self.continue_job_http(&submission)).await?;
         Ok(JobRunHandle {
             server: self.clone(),
-            instance_id: submission.server_instance_id,
             job_run_id,
         })
     }
@@ -403,7 +399,7 @@ impl RuaClient {
             .job_run_id)
     }
 
-    /// Start a sequence and bind follow-up requests to its admitting instance.
+    /// Start a compiled job and return its durable job handle.
     /// # Errors
     /// The server refused admission or could not be reached.
     pub async fn start_compiled_job_execution(
@@ -414,36 +410,39 @@ impl RuaClient {
         required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<JobRunHandle> {
-        self.start_compiled_job_execution_with_trace(
+        self.start_compiled_job_execution_with_options(
             compilation_id,
             expected_revisions,
             continuation,
-            None,
-            required_cameras,
             purpose,
+            RetainedJobSubmissionOptions {
+                required_cameras,
+                ..Default::default()
+            },
         )
         .await
     }
 
-    /// Start a compiled job with trace metadata for the run.
+    /// Start a compiled job with a caller-supplied request ID and trace metadata.
     ///
     /// # Errors
     /// The compilation is invalid or the server refuses admission.
-    pub async fn start_compiled_job_execution_with_trace(
+    pub async fn start_compiled_job_execution_with_options(
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
         continuation: Option<hebbian_contracts::JobContinuation>,
-        trace_context: Option<hebbian_contracts::JobTraceContext>,
-        required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
+        options: RetainedJobSubmissionOptions,
     ) -> Result<JobRunHandle> {
         let submission = RunCompiledJobRequest {
             purpose,
-            required_cameras,
-            trace_context,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            server_instance_id: self.get_server_instance().await?.id,
+            required_cameras: options.required_cameras,
+            trace_context: options.trace_context,
+            request_id: options
+                .operation_id
+                .unwrap_or_else(uuid::Uuid::new_v4)
+                .to_string(),
             compilation_id: compilation_id.to_owned(),
             continuation,
             expected_revisions,
@@ -452,7 +451,6 @@ impl RuaClient {
             retry_operation_request(|| self.run_compiled_job_http(&submission)).await?;
         Ok(JobRunHandle {
             server: self.clone(),
-            instance_id: submission.server_instance_id,
             job_run_id,
         })
     }

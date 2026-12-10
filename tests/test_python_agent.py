@@ -27,10 +27,9 @@ from hebbian_rua import (
     agent_task,
 )
 from hebbian_rua.client.contract.server_api import (
-    ExecutionCanceled,
     HistoryQuery,
+    JobRunCanceled,
     JobRunRunning,
-    JobRunStopped,
 )
 from tests.fixture_server import ARM, running_server
 from tests.fixture_server_http import scripted_http_server
@@ -82,8 +81,7 @@ def test_cancelling_python_agent_task_stops_its_running_job(
                     with pytest.raises(asyncio.CancelledError):
                         await running
                     ended = await client.wait_for_job_run(snapshot.id)
-                    assert isinstance(ended.phase, JobRunStopped)
-                    assert isinstance(ended.phase.failure, ExecutionCanceled)
+                    assert isinstance(ended.phase, JobRunCanceled)
                     break
             page = await client.read_task_history_events(task_id)
             started, finished = [entry.event for entry in page.events]

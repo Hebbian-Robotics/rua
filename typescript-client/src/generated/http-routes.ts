@@ -131,41 +131,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.executionTraceSchema.parse(payload),
       );
     },
-    /** Access a job on its original server instance. An instance mismatch returns HTTP 409. */
-    inspectInstanceRun(serverInstanceId: string, id: string) {
-      return serverParsedJsonEffect(
-        () =>
-          serverRouteUrl(
-            serverUrl,
-            `/job-runs/${encodeURIComponent(serverInstanceId)}/${encodeURIComponent(id)}`,
-          ),
-        "GET",
-        (payload) => schemas.jobRunSchema.parse(payload),
-      );
-    },
-    /** Access a job on its original server instance. An instance mismatch returns HTTP 409. */
-    cancelInstanceJobRun(serverInstanceId: string, id: string) {
-      return serverVoidEffect(
-        () =>
-          serverRouteUrl(
-            serverUrl,
-            `/job-runs/${encodeURIComponent(serverInstanceId)}/${encodeURIComponent(id)}/cancel`,
-          ),
-        "POST",
-      );
-    },
-    /** Access a job on its original server instance. An instance mismatch returns HTTP 409. */
-    waitInstanceJobRunCompletion(serverInstanceId: string, id: string) {
-      return serverParsedJsonEffect(
-        () =>
-          serverRouteUrl(
-            serverUrl,
-            `/job-runs/${encodeURIComponent(serverInstanceId)}/${encodeURIComponent(id)}/completion`,
-          ),
-        "GET",
-        (payload) => schemas.jobRunSchema.nullable().parse(payload),
-      );
-    },
     /** Start a job with a server-owned arm reservation. */
     startJobHttp(body: z.input<typeof schemas.startJobRequestSchema>) {
       return serverParsedJsonEffect(

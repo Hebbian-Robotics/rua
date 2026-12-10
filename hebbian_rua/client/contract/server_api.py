@@ -568,6 +568,16 @@ class StopRequiredWaypointIndice(RootModel[int]):
     root: Annotated[int, Field(ge=0)]
 
 
+class DispatchNotStarted(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    detail: str
+    stage: Literal["dispatch_not_started"] = "dispatch_not_started"
+    step: Annotated[int, Field(ge=0)]
+
+
 class UncertainAdmission(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -724,12 +734,40 @@ class JobJointsGoal(BaseModel):
     max_joint_speed: StrictFloat | None = None
 
 
+class JobRunPreparing(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["preparing"] = "preparing"
+    step: Annotated[int, Field(ge=0)]
+
+
 class JobRunRunning(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
     state: Literal["running"] = "running"
+    step: Annotated[int, Field(ge=0)]
+
+
+class JobRunCanceling(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    dispatch_started: bool
+    state: Literal["canceling"] = "canceling"
+    step: Annotated[int, Field(ge=0)]
+
+
+class JobRunCanceled(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["canceled"] = "canceled"
     step: Annotated[int, Field(ge=0)]
 
 
@@ -1766,6 +1804,7 @@ class JobRunStopped(BaseModel):
     failure: Annotated[
         PreparationFailure
         | AdmissionFailure
+        | DispatchNotStarted
         | UncertainAdmission
         | MotionFailure
         | ExecutionCanceled
@@ -2058,7 +2097,6 @@ class RunCompiledJobRequest(BaseModel):
         list[RequiredCamera] | None,
         Field(description="Cameras the server must verify before and during this run."),
     ] = None
-    server_instance_id: str
     trace_context: JobTraceContext | None = None
 
 
@@ -2369,7 +2407,15 @@ class HistoryJobMatch(BaseModel):
     )
     demonstration_label: str | None = None
     operator: JobOperator | None = None
-    phase: JobRunRunning | JobRunCompleted | JobRunStopped | None = None
+    phase: (
+        JobRunPreparing
+        | JobRunRunning
+        | JobRunCanceling
+        | JobRunCanceled
+        | JobRunCompleted
+        | JobRunStopped
+        | None
+    ) = None
     rejection: str | None = None
     run_id: str
     submitted_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
@@ -3004,7 +3050,12 @@ class JobRun(BaseModel):
     continuation: JobContinuation | None
     id: str
     phase: Annotated[
-        JobRunRunning | JobRunCompleted | JobRunStopped,
+        JobRunPreparing
+        | JobRunRunning
+        | JobRunCanceling
+        | JobRunCanceled
+        | JobRunCompleted
+        | JobRunStopped,
         Field(
             description="Progress of a job, including the records of each finished step."
         ),
@@ -3101,12 +3152,6 @@ class StartJobRequest(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: Annotated[
-        bool,
-        Field(
-            description="Wait for the first controller admission or a terminal run failure."
-        ),
-    ] = False
     capture_cameras: Annotated[
         list[CaptureCamera] | None,
         Field(
@@ -3134,7 +3179,6 @@ class StartJobRequest(BaseModel):
         list[RequiredCamera] | None,
         Field(description="Cameras the server must verify before and during this run."),
     ] = None
-    server_instance_id: str
     trace_context: JobTraceContext | None = None
 
 
@@ -3224,7 +3268,6 @@ class ContinueJobRequest(BaseModel):
         list[RequiredCamera] | None,
         Field(description="Cameras the server must verify before and during this run."),
     ] = None
-    server_instance_id: str
     trace_context: JobTraceContext | None = None
 
 
@@ -3240,6 +3283,12 @@ class JobSubmissionRecord(BaseModel):
         RecordedJobRequest1 | RecordedJobRequest2 | RecordedJobRequest3,
         Field(description="Submission fields retained in job history."),
     ]
+    request_fingerprint: Annotated[
+        str | None,
+        Field(
+            description="Digest of the canonical submission for replay across server restarts."
+        ),
+    ] = None
     trace_context: JobTraceContext | None = None
 
 

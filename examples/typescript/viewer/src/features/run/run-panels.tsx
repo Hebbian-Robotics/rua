@@ -42,7 +42,13 @@ function LiveJobRun() {
           ? `Stopped: ${jobRun.phase.failure.detail}`
           : jobRun.phase.state === "completed"
             ? "Completed"
-            : "Running"}
+            : jobRun.phase.state === "canceling"
+              ? "Canceling"
+              : jobRun.phase.state === "canceled"
+                ? "Canceled"
+                : jobRun.phase.state === "preparing"
+                  ? "Preparing"
+                  : "Running"}
       </p>
       <ol>
         {jobRun.requested_steps.map((step, index) => {
@@ -63,7 +69,8 @@ function LiveJobRun() {
                 .join(", ")
             : jobRun.phase.state === "running" && jobRun.phase.step === index
               ? "running"
-              : jobRun.phase.state === "stopped"
+              : jobRun.phase.state === "stopped" ||
+                  jobRun.phase.state === "canceled"
                 ? "not executed"
                 : "pending";
           const action = Object.entries(step.arms)

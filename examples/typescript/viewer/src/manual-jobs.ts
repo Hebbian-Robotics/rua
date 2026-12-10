@@ -27,7 +27,6 @@ export const manualJobs = {
       arm,
       { kind: "rehome" },
       {
-        waitForOutcome: true,
         signal,
         demonstrationLabel: demonstrationLabel.trim() || undefined,
       },

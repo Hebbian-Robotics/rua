@@ -50,7 +50,7 @@ type Refusal = Extract<CommandAnswer, { status: "refused" }>;
 type Records = JobRun["steps"][number];
 
 export type JobOutcome = { records: Records } & (
-  | { kind: "running" | "completed" }
+  | { kind: "preparing" | "running" | "canceling" | "canceled" | "completed" }
   | { kind: "refused"; reason: Refusal["reason"]; detail: string }
   | { kind: "stopped" | "uncertain"; failure: ExecutionFailureSchemaType }
 );

@@ -57,6 +57,51 @@ To measure build feedback, warm the build, make a representative edit, and run
 `target/cargo-timings/cargo-timing.html` to see which crates recompiled and
 where their compilation overlapped.
 
+## Where job behavior lives
+
+| Responsibility | Owner |
+| --- | --- |
+| Parse submissions, deduplicate request IDs, and resolve continuations | [Job HTTP handlers](../server-core/src/server_api/job_http.rs) |
+| Reserve arms, admit steps, and settle a cancellation | [Execution runtime](../server-core/src/server_api/runtime.rs) |
+| Persist acceptance, controller receipts, and terminal outcomes for recovery | [Job history](../server-core/src/server_api/job_history.rs) |
+| Define the public job state machine | [Job contracts](../contracts/src/job.rs) |
+
+See [durable job runs](reference.md#durable-job-runs) for the public contract.
+Keep the following invariants when changing the runtime or an SDK:
+
+- A retry with the same request ID and payload observes the original job.
+  Only a fresh request ID can start new physical work.
+- Every submission acknowledges durable acceptance. Observe job status for
+  controller progress and wait for the terminal result separately.
+- The runtime persists `preparing` before acknowledging acceptance and
+  `running` immediately before controller handoff. A recovered `preparing`
+  step remains eligible for continuation. A recovered `running` step counts
+  as attempted even if the controller reply was lost.
+- A busy arm causes admission to fail. A multi-arm step acquires authority and
+  admits its participating arms together.
+- `canceling` means the server has accepted a cancellation request.
+  `canceled` means the controller confirmed the stop. Maintain the job's arm
+  reservations until the stop settles or the old execution is fenced.
+- An active checkpoint from a previous server instance can contain incomplete
+  controller evidence. Preserve its per-arm receipts and report uncertainty.
+  A continuation creates a linked run and can only address unattempted steps.
+  Continuing an uncertain run requires current revisions for all remaining arms.
+
+With the server binary and SDK built, run the two-arm restart test:
+
+```sh
+uv run --no-sync pytest tests/test_sdk_command_recovery.py -k 'two_arm_job or dispatch_checkpoint'
+```
+
+The test discards the response body, kills the simulator server after controller
+admission, restarts with the same journal, and checks the original job ID, each
+arm's outcome, and the absence of new motion. A second test blocks the dispatch
+checkpoint and verifies that the step remains eligible for continuation.
+The tests use SQLite by default.
+Run the two-arm test with `RUA_HISTORY_DATABASE_URL` and a temporary `RUA_HISTORY_NAMESPACE`
+to exercise a TLS Postgres test database initialized with the hosted history
+schema.
+
 ## Generated contracts and SDKs
 
 Edit the owning Rust types or the [server route table](../server-schema/src/lib.rs),

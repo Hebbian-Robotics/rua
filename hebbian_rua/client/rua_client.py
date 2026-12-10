@@ -247,24 +247,19 @@ class Arm(ArmPowerCommands, ArmMotionCommands):
 
 @dataclass(frozen=True)
 class JobRunHandle:
-    """An accepted sequence bound to the server instance that started it."""
+    """An accepted execution identified by a durable job ID."""
 
     client: "RuaClient"
-    server_instance_id: str
     id: str
 
-    @property
-    def _reference(self) -> str:
-        return f"{self.server_instance_id}~{self.id}"
-
     async def status(self) -> JobRun:
-        return await self.client.inspect_run(self._reference)
+        return await self.client.inspect_run(self.id)
 
     async def wait(self) -> JobRun:
-        return await self.client.wait_for_job_run(self._reference)
+        return await self.client.wait_for_job_run(self.id)
 
     async def cancel(self) -> None:
-        await self.client.cancel_job_run(self._reference)
+        await self.client.cancel_job_run(self.id)
 
 
 class RuaClient:
@@ -486,7 +481,7 @@ class RuaClient:
         trace_context: JobTraceContext | None = None,
         purpose: str,
     ) -> JobRunHandle:
-        """Submit a sequence and bind follow-up requests to the admitting server."""
+        """Submit a sequence and return its durable job handle."""
         identity = await self._native.start_job_execution(
             job.model_dump(mode="json"),
             purpose,
@@ -499,13 +494,14 @@ class RuaClient:
                 "operator": operator.model_dump(mode="json") if operator else None,
             },
         )
-        return JobRunHandle(self, *identity)
+        return JobRunHandle(self, identity)
 
     async def continue_job_execution(
         self,
         prior_job_run_id: str,
         remaining: Job,
         *,
+        operation_id: uuid.UUID | None = None,
         expected_revisions: dict[str, int] | None = None,
         required_cameras: tuple[str, ...] = (),
         trace_context: JobTraceContext | None = None,
@@ -517,12 +513,13 @@ class RuaClient:
             remaining.model_dump(mode="json"),
             purpose,
             {
+                "operation_id": str(operation_id) if operation_id is not None else None,
                 "expected_revisions": expected_revisions or {},
                 "required_cameras": list(required_cameras),
                 "trace_context": _job_trace_payload(trace_context),
             },
         )
-        return JobRunHandle(self, *identity)
+        return JobRunHandle(self, identity)
 
     async def start_compiled_job_execution(
         self,
@@ -530,22 +527,24 @@ class RuaClient:
         *,
         expected_revisions: dict[str, int] | None = None,
         continuation: JobContinuation | None = None,
+        operation_id: uuid.UUID | None = None,
         required_cameras: tuple[str, ...] = (),
         trace_context: JobTraceContext | None = None,
         purpose: str,
     ) -> JobRunHandle:
-        """Submit a retained compilation and return its server-bound handle."""
+        """Submit a retained compilation and return its durable job handle."""
         identity = await self._native.start_compiled_job_execution(
             compilation_id,
             expected_revisions or {},
             continuation.model_dump(mode="json") if continuation else None,
             purpose,
             {
+                "operation_id": str(operation_id) if operation_id is not None else None,
                 "required_cameras": list(required_cameras),
                 "trace_context": _job_trace_payload(trace_context),
             },
         )
-        return JobRunHandle(self, *identity)
+        return JobRunHandle(self, identity)
 
     async def inspect_compiled_job(self, compilation_id: str) -> CompiledJob:
         """Inspect a retained compilation; missing or expired artifacts return HTTP 404."""

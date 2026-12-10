@@ -69,7 +69,6 @@ test("retained job images are optional and only exposed on request", async () =>
   });
   vi.spyOn(connection, "startJobExecution").mockImplementation(async () => ({
     id: sequence.id,
-    serverInstanceId: "server",
     wait: async () => sequence,
     status: async () => sequence,
     cancel: async () => {},
@@ -226,7 +225,6 @@ test("a delayed sequence submission reply cannot replace newer image history", a
     });
     return {
       id,
-      serverInstanceId: "server",
       status: async () => record,
       wait: async () => record,
       cancel: async () => {},

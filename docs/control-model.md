@@ -226,8 +226,8 @@ else:
     print(outcome.diagnostics)
 ```
 
-The `JobRunHandle` handle binds status, wait and cancel requests to the
-server instance that accepted the job.
+The `JobRunHandle` uses the same job ID for status, wait and cancellation
+after reconnecting, including after a server restart.
 
 Enable the arm with `server.arm("arm").enable()` and check its outcome
 before running. Compilation can succeed
@@ -244,7 +244,8 @@ execution beginning at its first step. Inspecting an artifact never moves
 hardware.
 
 A stopped result carries `phase.failure` with a source step and a typed `stage`:
-`preparation`, `admission`, `admission_unknown`, `execution`, `cancellation`,
+`preparation`, `dispatch_not_started`, `admission`, `admission_unknown`,
+`execution`, `cancellation`,
 `authority` or `runtime`. Preparation failures also identify the arm; preparation
 and known admission refusals preserve the server rejection reason.
 `admission_unknown` means the controller may have acted without returning its
@@ -286,9 +287,10 @@ normal execution path. In Rust, pass the execution options through
 or continuing a run that depends on those cameras. The HTTP route is `POST /jobs/continue`.
 
 The server starts at the first unattempted step. A step with recorded
-command outcomes or uncertain admission counts as attempted. Inspect the
-server state before expressing any recovery as new steps. At least one
-replacement step is required. The returned execution reports step numbers
+command outcomes or uncertain admission counts as attempted. For an uncertain
+outcome, supply observed revisions for every arm in the replacement steps. The
+server checks those revisions against live state. At least one replacement
+step is required. The returned execution reports step numbers
 relative to the original job and contains only its own command records.
 
 To choose a later starting step explicitly, compile the revised full action

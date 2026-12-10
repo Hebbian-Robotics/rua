@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 
 use hebbian_contracts::{
@@ -8,6 +8,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const MAX_RETAINED_SUBMISSIONS: usize = 10_000;
+const MAX_EARLY_JOB_CANCELLATIONS: usize = 1024;
 
 type RequestOutcome<Reply, Failure> = Result<Reply, Failure>;
 
@@ -60,7 +61,7 @@ pub(super) async fn wait_for_outcome<Reply: Clone, Failure: Clone>(
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 pub(crate) enum JobSubmissionRequest {
     Source(hebbian_contracts::StartJobRequest),
     Continue(hebbian_contracts::ContinueJobRequest),
@@ -84,12 +85,19 @@ impl JobSubmissionRequest {
         }
     }
 
-    pub(super) fn submission_identity(&self) -> (&str, &str) {
+    pub(super) fn request_id(&self) -> &str {
         match self {
-            Self::Source(request) => (&request.server_instance_id, &request.request_id),
-            Self::Continue(request) => (&request.server_instance_id, &request.request_id),
-            Self::Compiled(request) => (&request.server_instance_id, &request.request_id),
+            Self::Source(request) => &request.request_id,
+            Self::Continue(request) => &request.request_id,
+            Self::Compiled(request) => &request.request_id,
         }
+    }
+
+    pub(super) fn fingerprint(&self) -> serde_json::Result<String> {
+        use sha2::{Digest, Sha256};
+
+        let canonical = serde_json::to_vec(self)?;
+        Ok(format!("{:x}", Sha256::digest(canonical)))
     }
 
     pub(super) fn saved_request(&self) -> hebbian_contracts::RecordedJobRequest {
@@ -118,6 +126,7 @@ pub(crate) enum JobSubmissionError {
     Unavailable(&'static str),
     Cancelled,
     PreviouslySubmitted,
+    PreviouslyRejected(String),
     InvalidDemonstrationLabel,
     MissingPurpose,
     MissingCompilation,
@@ -134,27 +143,6 @@ struct JobSubmission {
     outcome: watch::Sender<JobOutcome>,
     cancellation: watch::Sender<bool>,
     progress: Weak<watch::Sender<JobRun>>,
-    active_step: Option<Vec<ArmRecord>>,
-}
-
-impl JobSubmission {
-    fn operation_status(&self) -> Option<OperationStatus> {
-        let progress = self.progress.upgrade()?;
-        let run = progress.borrow();
-        let status = match &run.phase {
-            hebbian_contracts::JobRunPhase::Running { .. } => match &self.active_step {
-                Some(step) if !*self.cancellation.borrow() => OperationStatus::Active {
-                    records: step.clone(),
-                },
-                _ => OperationStatus::Pending,
-            },
-            hebbian_contracts::JobRunPhase::Completed
-            | hebbian_contracts::JobRunPhase::Stopped { .. } => OperationStatus::Finished {
-                records: run.steps.iter().flatten().cloned().collect(),
-            },
-        };
-        Some(status)
-    }
 }
 
 pub(super) enum JobReservation {
@@ -172,6 +160,7 @@ pub(super) enum JobReservation {
 struct SubmissionHistory<T, Id = Uuid> {
     retained: HashMap<Id, T>,
     seen: HashSet<Id>,
+    early_job_cancellations: VecDeque<Id>,
 }
 
 impl<T, Id> Default for SubmissionHistory<T, Id> {
@@ -179,6 +168,7 @@ impl<T, Id> Default for SubmissionHistory<T, Id> {
         Self {
             retained: HashMap::new(),
             seen: HashSet::new(),
+            early_job_cancellations: VecDeque::new(),
         }
     }
 }
@@ -285,7 +275,6 @@ pub(super) enum TerminalMotion {
         reason: hebbian_contracts::RejectionReason,
         detail: String,
     },
-    CancelledBeforeAdmission,
     OutcomeUnknown(CommandOutcomeUnknown),
 }
 
@@ -299,7 +288,6 @@ impl TerminalMotion {
                 reason: *reason,
                 detail: detail.clone(),
             },
-            Self::CancelledBeforeAdmission => OperationStatus::CancelledBeforeAdmission,
             Self::OutcomeUnknown(failure) => OperationStatus::OutcomeUnknown {
                 detail: failure.to_string(),
             },
@@ -330,7 +318,6 @@ impl Operation {
 enum Submission {
     Operation(Box<Operation>),
     Job(Box<JobSubmission>),
-    JobCancelledBeforeArrival,
 }
 
 impl Submission {
@@ -338,7 +325,6 @@ impl Submission {
         match self {
             Self::Operation(operation) => matches!(operation.state, OperationState::Terminal),
             Self::Job(job) => job.outcome.borrow().is_some() && job.progress.strong_count() == 0,
-            Self::JobCancelledBeforeArrival => true,
         }
     }
 }
@@ -439,8 +425,7 @@ impl Operations {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(match entries.retained.get(&id)? {
-            Submission::JobCancelledBeforeArrival => OperationStatus::CancelledBeforeAdmission,
-            Submission::Job(job) => job.operation_status()?,
+            Submission::Job(_) => return None,
             Submission::Operation(operation) => match &operation.state {
                 OperationState::Pending => OperationStatus::Pending,
                 OperationState::Active(records) => OperationStatus::Active {
@@ -458,33 +443,12 @@ impl Operations {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match entries.retained.get(&id)? {
-                Submission::JobCancelledBeforeArrival => {
-                    return Some(TerminalMotion::CancelledBeforeAdmission);
-                }
                 Submission::Operation(operation) => operation.completion.subscribe(),
                 Submission::Job(_) => return None,
             }
         };
         let result = completion.wait_for(Option::is_some).await.ok()?;
         result.clone()
-    }
-
-    pub(super) fn track_job_admission(&self, id: OperationId, records: Vec<ArmRecord>) {
-        self.set_job_admission(id, Some(records));
-    }
-
-    pub(super) fn clear_job_admission(&self, id: OperationId) {
-        self.set_job_admission(id, None);
-    }
-
-    fn set_job_admission(&self, id: OperationId, active_step: Option<Vec<ArmRecord>>) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(Submission::Job(job)) = entries.retained.get_mut(&id) {
-            job.active_step = active_step;
-        }
     }
 
     pub(super) fn reserve(
@@ -502,9 +466,9 @@ impl Operations {
                     Submission::Operation(operation) if operation.request == request => {
                         SubmissionReservation::Existing(operation.admission.subscribe())
                     }
-                    Submission::Operation(_)
-                    | Submission::Job(_)
-                    | Submission::JobCancelledBeforeArrival => SubmissionReservation::Conflict,
+                    Submission::Operation(_) | Submission::Job(_) => {
+                        SubmissionReservation::Conflict
+                    }
                 };
             }
             Err(ReservationUnavailable::Expired) => return SubmissionReservation::Expired,
@@ -539,13 +503,15 @@ impl Operations {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if entries.early_job_cancellations.contains(&id) {
+            return JobReservation::Cancelled;
+        }
         match entries.reserve_slot(id, Submission::is_evictable) {
             Ok(Some(existing)) => {
                 return match existing {
                     Submission::Job(job) if job.request == request => {
                         JobReservation::Existing(job.outcome.subscribe())
                     }
-                    Submission::JobCancelledBeforeArrival => JobReservation::Cancelled,
                     Submission::Operation(_) | Submission::Job(_) => JobReservation::Conflict,
                 };
             }
@@ -562,7 +528,6 @@ impl Operations {
                 outcome: outcome.clone(),
                 cancellation: cancellation.clone(),
                 progress: Weak::new(),
-                active_step: None,
             })),
         );
         JobReservation::New {
@@ -606,15 +571,14 @@ impl Operations {
                 job.cancellation.send_replace(true);
                 true
             }
-            Some(Submission::JobCancelledBeforeArrival) | None if entries.seen.contains(&id) => {
-                true
-            }
-            Some(_) => false,
+            Some(Submission::Operation(_)) => false,
             None => {
-                if !entries.make_room(Submission::is_evictable) {
-                    return false;
+                if !entries.seen.contains(&id) && !entries.early_job_cancellations.contains(&id) {
+                    if entries.early_job_cancellations.len() == MAX_EARLY_JOB_CANCELLATIONS {
+                        entries.early_job_cancellations.pop_front();
+                    }
+                    entries.early_job_cancellations.push_back(id);
                 }
-                entries.insert(id, Submission::JobCancelledBeforeArrival);
                 true
             }
         }
@@ -638,7 +602,6 @@ mod tests {
         let request = JobSubmissionRequest::Source(
             serde_json::from_value(serde_json::json!({
                 "request_id": request_id.canonical_string(),
-                "server_instance_id": Uuid::new_v4(),
                 "purpose": "Preserve the result of failed admission",
                 "job": {"steps": []}
             }))

@@ -135,7 +135,8 @@ then backs off from 100 ms to a 1 s cap, using the last server event cursor. If
 that cursor is outside retained history, the server sends a fresh snapshot on the reconnect request;
 it cannot recover every missed event. Command submissions retry transport failures
 for up to 30 seconds with the same operation ID and server instance ID, so the
-server can recognize a repeated submission. A failed request does not by itself
+server can recognize a repeated immediate command. Job submissions use a
+request ID that the server can recognize after a restart. A failed request does not by itself
 establish whether the server acted; inspect the resulting state before deciding
 what to do next. An operation request that times out throws `RuaTimeoutError`.
 Supply an operation ID when submitting if you need to check its outcome after a timeout.

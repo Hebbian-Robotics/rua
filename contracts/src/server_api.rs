@@ -134,7 +134,6 @@ pub struct StartJobRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
-    pub server_instance_id: String,
     pub job: Job,
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
@@ -144,9 +143,6 @@ pub struct StartJobRequest {
     /// Explicit label for a human demonstration submitted by an operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demonstration_label: Option<String>,
-    /// Wait for the first controller admission or a terminal run failure.
-    #[serde(default)]
-    pub await_first_admission: bool,
     /// Best-effort image capture for this execution. Empty disables capture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,
@@ -164,7 +160,6 @@ pub struct ContinueJobRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
-    pub server_instance_id: String,
     pub prior_job_run_id: String,
     /// Replacement steps. The server supplies the attempted prefix.
     pub remaining: Job,
@@ -227,7 +222,6 @@ pub struct RunCompiledJobRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<crate::JobTraceContext>,
     pub request_id: String,
-    pub server_instance_id: String,
     pub compilation_id: String,
     #[serde(default)]
     pub continuation: Option<JobContinuation>,

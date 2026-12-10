@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use hebbian_rua::{ConnectOptions, RuaClient, RunUpdate, contracts::ServerMessage};
+use hebbian_rua::{
+    ConnectOptions, RetainedJobSubmissionOptions, RuaClient, RunUpdate, contracts::ServerMessage,
+};
 use pyo3::{
     exceptions::{PyConnectionError, PyRuntimeError},
     prelude::*,
@@ -11,14 +13,6 @@ use serde::Serialize;
 use tokio::sync::{Mutex, broadcast, watch};
 
 use crate::error::server_error;
-
-#[derive(serde::Deserialize)]
-struct RetainedJobOptions {
-    #[serde(default)]
-    expected_revisions: std::collections::BTreeMap<String, u64>,
-    required_cameras: Vec<hebbian_rua::contracts::SnapshotName>,
-    trace_context: Option<hebbian_rua::contracts::JobTraceContext>,
-}
 
 #[pyclass(module = "hebbian_rua.bindings._native")]
 pub struct NativeRuaClient {
@@ -264,10 +258,7 @@ impl NativeRuaClient {
             let execution = server
                 .start_job_execution_with(request, purpose, options)
                 .await?;
-            Ok((
-                execution.server_instance_id().to_owned(),
-                execution.id().to_owned(),
-            ))
+            Ok(execution.id().to_owned())
         })
     }
     fn continue_job_execution<'py>(
@@ -279,25 +270,12 @@ impl NativeRuaClient {
         options: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let remaining = depythonize(remaining)?;
-        let options: RetainedJobOptions = depythonize(options)?;
+        let options: hebbian_rua::JobContinuationOptions = depythonize(options)?;
         self.operation(py, move |server| async move {
             let execution = server
-                .continue_job_execution(
-                    &prior_job_run_id,
-                    remaining,
-                    hebbian_rua::JobContinuationOptions {
-                        expected_revisions: options.expected_revisions,
-                        required_cameras: options.required_cameras,
-                        trace_context: options.trace_context,
-                        ..Default::default()
-                    },
-                    purpose,
-                )
+                .continue_job_execution(&prior_job_run_id, remaining, options, purpose)
                 .await?;
-            Ok((
-                execution.server_instance_id().to_owned(),
-                execution.id().to_owned(),
-            ))
+            Ok(execution.id().to_owned())
         })
     }
     fn start_compiled_job_execution<'py>(
@@ -311,22 +289,18 @@ impl NativeRuaClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let revisions = depythonize(revisions)?;
         let continuation = depythonize(continuation)?;
-        let options: RetainedJobOptions = depythonize(options)?;
+        let options: RetainedJobSubmissionOptions = depythonize(options)?;
         self.operation(py, move |server| async move {
             let execution = server
-                .start_compiled_job_execution_with_trace(
+                .start_compiled_job_execution_with_options(
                     &identifier,
                     revisions,
                     continuation,
-                    options.trace_context,
-                    options.required_cameras,
                     purpose,
+                    options,
                 )
                 .await?;
-            Ok((
-                execution.server_instance_id().to_owned(),
-                execution.id().to_owned(),
-            ))
+            Ok(execution.id().to_owned())
         })
     }
     fn inspect_compiled_job<'py>(

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import socket
+import sqlite3
 import subprocess
 from contextlib import closing
 from http.client import HTTPConnection
@@ -9,7 +10,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import Literal
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from opentelemetry import trace
@@ -29,7 +30,7 @@ from hebbian_rua.client.contract.server_api import (
     JobTraceContext,
     OperatorRole,
 )
-from hebbian_rua.client.rua_client import JobRunHandle, RuaClient
+from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.client.server_types import jobs_traced_with
 from tests.fixture_server import (
     ARM,
@@ -210,31 +211,7 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
 
 
 @pytest.mark.server
-def test_foreign_instance_cannot_read_wait_or_cancel_an_existing_execution(
-    server_binary: Path,
-) -> None:
-    async def check(server_url: str) -> None:
-        async with RuaClient(server_url) as client:
-            execution = await client.start_job_execution(
-                Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})]),
-                purpose="Verify job execution",
-            )
-            foreign = JobRunHandle(client, str(uuid4()), execution.id)
-            for operation in (foreign.status, foreign.wait, foreign.cancel):
-                with pytest.raises(
-                    HttpError, match="Server instance changed"
-                ) as refusal:
-                    await operation()
-                assert refusal.value.status == 409
-            assert isinstance((await execution.wait()).phase, JobRunCompleted)
-            assert (await execution.status()).id == execution.id
-
-    with running_server(server_binary) as server:
-        asyncio.run(check(server.server))
-
-
-@pytest.mark.server
-def test_execution_handle_detects_server_restart_at_same_url(
+def test_execution_handle_recovers_after_server_restart_at_same_url(
     server_binary: Path,
     tmp_path: Path,
 ) -> None:
@@ -268,29 +245,6 @@ def test_execution_handle_detects_server_restart_at_same_url(
         }
     )
 
-    def assert_replay_is_refused(url: str, job: Job, run_id: str) -> None:
-        address = urlsplit(url)
-        with closing(HTTPConnection(address.netloc, timeout=5)) as http:
-            http.request("GET", "/instance")
-            current = json.loads(http.getresponse().read())
-            headers = {"Content-Type": "application/json"}
-            http.request(
-                "POST",
-                "/jobs",
-                json.dumps(
-                    {
-                        "request_id": run_id,
-                        "server_instance_id": current["id"],
-                        "job": job.model_dump(mode="json"),
-                        "purpose": "Verify job execution",
-                    }
-                ),
-                headers,
-            )
-            rejected = http.getresponse()
-            assert rejected.status == 409
-            assert b"already submitted" in rejected.read()
-
     async def check() -> None:
         with server_process(server_binary, recordings_directory=recordings) as original:
             url = original.http_server()
@@ -300,12 +254,13 @@ def test_execution_handle_detects_server_restart_at_same_url(
                 await client.record_agent_history_event(turn)
                 await client.arm(ARM).enable()
                 job = Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})])
+                operator = JobOperator(
+                    holder=OperatorRole.agent, label="restart recovery"
+                )
                 execution = await client.start_job_execution(
                     job,
                     trace_context=context,
-                    operator=JobOperator(
-                        holder=OperatorRole.agent, label="restart recovery"
-                    ),
+                    operator=operator,
                     purpose="Verify job execution",
                 )
                 completed = await execution.wait()
@@ -354,19 +309,269 @@ def test_execution_handle_detects_server_restart_at_same_url(
                         assert not unmatched.tasks
                         assert not unmatched.jobs
                         assert (await replacement_client.arm(ARM).enable()).completed
-                    await asyncio.to_thread(
-                        assert_replay_is_refused, url, job, execution.id
+                        replayed = await replacement_client.start_job_execution(
+                            job,
+                            operation_id=UUID(execution.id),
+                            trace_context=context,
+                            operator=operator,
+                            purpose="Verify job execution",
+                        )
+                        assert replayed.id == execution.id
+                        assert await replayed.wait() == completed
+                        with pytest.raises(HttpError) as conflict:
+                            await replacement_client.start_job_execution(
+                                job,
+                                operation_id=UUID(execution.id),
+                                purpose="Different work",
+                            )
+                        assert conflict.value.status == 409
+                    assert await execution.status() == completed
+                    assert await execution.wait() == completed
+                    await execution.cancel()
+
+    asyncio.run(check())
+
+
+@pytest.mark.server
+def test_retry_explains_a_restart_before_job_acceptance(
+    server_binary: Path, tmp_path: Path
+) -> None:
+    recordings = tmp_path / "recordings"
+    job = Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=0.4)})])
+    request_id = uuid4()
+    purpose = "Verify interrupted submission recovery"
+
+    async def check() -> None:
+        with server_process(server_binary, recordings_directory=recordings) as original:
+            await asyncio.to_thread(wait_until_server_live, original.http_server())
+            with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+                journal.execute("""
+                    CREATE TRIGGER fail_acceptance_checkpoint BEFORE INSERT ON job_events
+                    WHEN NEW.kind IN ('run_state', 'rejected')
+                    BEGIN
+                        SELECT RAISE(ABORT, 'simulated interruption before acceptance');
+                    END
+                """)
+                journal.commit()
+            async with RuaClient(original.http_server()) as client:
+                assert (await client.arm(ARM).enable()).completed
+                with pytest.raises(HttpError) as unconfirmed:
+                    await client.start_job_execution(
+                        job, purpose=purpose, operation_id=request_id
                     )
-                    for operation in (
-                        execution.status,
-                        execution.wait,
-                        execution.cancel,
-                    ):
-                        with pytest.raises(
-                            HttpError, match="Server instance changed"
-                        ) as refusal:
-                            await operation()
-                        assert refusal.value.status == 409
+                assert unconfirmed.value.status == 503
+            original.crash()
+
+        with server_process(
+            server_binary, recordings_directory=recordings
+        ) as replacement:
+            await asyncio.to_thread(wait_until_server_live, replacement.http_server())
+            async with RuaClient(replacement.http_server()) as client:
+                with pytest.raises(
+                    HttpError, match="restarted before the first job step"
+                ) as interrupted:
+                    await client.start_job_execution(
+                        job, purpose=purpose, operation_id=request_id
+                    )
+                assert interrupted.value.status == 409
+                trace = await client.inspect_execution_trace(str(request_id))
+                assert trace.run is None
+                assert trace.rejection is not None
+
+    asyncio.run(asyncio.wait_for(check(), timeout=30))
+
+
+@pytest.mark.server
+def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
+    server_binary: Path, tmp_path: Path
+) -> None:
+    recordings = tmp_path / "recordings"
+    job = Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=0.4)})])
+    request_id = uuid4()
+
+    async def check() -> None:
+        with server_process(server_binary, recordings_directory=recordings) as server:
+            url = server.http_server()
+            await asyncio.to_thread(wait_until_server_live, url)
+            with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+                journal.execute("""
+                    CREATE TRIGGER fail_dispatch_checkpoint BEFORE INSERT ON job_events
+                    WHEN NEW.kind = 'run_state'
+                      AND json_extract(NEW.payload, '$.phase.state') <> 'preparing'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'simulated checkpoint write failure');
+                    END
+                """)
+                journal.commit()
+            async with RuaClient(url) as client:
+                assert (await client.arm(ARM).enable()).completed
+                initial = await client.arm(ARM).state()
+                execution = await client.start_job_execution(
+                    job, operation_id=request_id, purpose="Verify dispatch gate"
+                )
+                assert execution.id == str(request_id)
+                result = await execution.wait()
+                assert result.phase.state == "stopped"
+                assert result.phase.failure.stage == "dispatch_not_started"
+                assert result.steps == []
+                assert (
+                    await client.arm(ARM).state()
+                ).gripper_opening == initial.gripper_opening
+            server.crash()
+
+        with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+            journal.execute("DROP TRIGGER fail_dispatch_checkpoint")
+            journal.commit()
+        with server_process(
+            server_binary, recordings_directory=recordings
+        ) as replacement:
+            url = replacement.http_server()
+            await asyncio.to_thread(wait_until_server_live, url)
+            async with RuaClient(url) as client:
+                stopped = await client.wait_for_job_run(str(request_id))
+                assert stopped.phase.state == "stopped"
+                assert stopped.phase.failure.stage == "dispatch_not_started"
+                assert (await client.arm(ARM).enable()).completed
+                continuation = await client.continue_job_execution(
+                    str(request_id), job, purpose="Run the step that was not sent"
+                )
+                result = await continuation.wait()
+                assert result.phase.state == "completed"
+                assert result.continuation is not None
+                assert result.continuation.next_step == 0
+                assert [arm.arm for arm in result.steps[0]] == [ARM]
+
+    asyncio.run(asyncio.wait_for(check(), timeout=35))
+
+
+@pytest.mark.server
+def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
+    server_binary: Path, tmp_path: Path
+) -> None:
+    request_id = str(uuid4())
+    profile = REPOSITORY_ROOT / "examples/mujoco_sim/profiles/bimanual.toml"
+    recordings = tmp_path / "recordings"
+    arms = ("left", "right")
+    submission = {
+        "request_id": request_id,
+        "purpose": "Verify interrupted coordinated motion is never replayed",
+        "job": {
+            "steps": [
+                {
+                    "arms": {
+                        arm: {
+                            "goal": {
+                                "kind": "joints",
+                                "joints": [pan, -0.5, 0.5, 0, 0],
+                                "max_joint_speed": 0.05,
+                            },
+                        }
+                        for arm, pan in zip(arms, [0.3, -0.3], strict=True)
+                    }
+                },
+                {"arms": {"left": {"gripper_opening": 0.2}}},
+            ],
+        },
+    }
+
+    def submit(url: str, *, discard_response: bool) -> str | None:
+        with closing(HTTPConnection(urlsplit(url).netloc, timeout=10)) as http:
+            http.request(
+                "POST",
+                "/jobs",
+                json.dumps(submission),
+                {"Content-Type": "application/json"},
+            )
+            response = http.getresponse()
+            assert response.status == 200, response.reason
+            return None if discard_response else json.loads(response.read())
+
+    async def enable_arms(client: RuaClient) -> None:
+        for arm in arms:
+            result = await client.arm(arm).enable()
+            assert result.completed, result
+
+    async def check() -> None:
+        with server_process(
+            server_binary, profile=profile, arms=arms, recordings_directory=recordings
+        ) as original:
+            url = original.http_server()
+            await asyncio.to_thread(wait_until_server_live, url)
+            async with RuaClient(url) as client:
+                await enable_arms(client)
+                await asyncio.to_thread(submit, url, discard_response=True)
+                async with asyncio.timeout(5):
+                    while True:
+                        checkpoint = await client.inspect_execution_trace(request_id)
+                        if (
+                            checkpoint.run is not None
+                            and checkpoint.run.phase.state == "running"
+                            and checkpoint.run.steps
+                        ):
+                            break
+                        await asyncio.sleep(0.025)
+
+                original.crash()
+
+        with server_process(
+            server_binary,
+            profile=profile,
+            arms=arms,
+            recordings_directory=recordings,
+            http_address=urlsplit(url).netloc,
+        ) as replacement:
+            assert replacement.http_server() == url
+            await asyncio.to_thread(wait_until_server_live, url)
+            async with RuaClient(url) as client:
+                await enable_arms(client)
+                before = await client.state()
+                await client.cancel_job_run(request_id)
+                unknown_id = str(uuid4())
+                await client.cancel_job_run(unknown_id)
+                with pytest.raises(HttpError) as unknown:
+                    await client.inspect_execution_trace(unknown_id)
+                assert unknown.value.status == 404
+                assert (
+                    await asyncio.to_thread(submit, url, discard_response=False)
+                    == request_id
+                )
+                recovered = await client.wait_for_job_run(request_id)
+                assert recovered.phase.state == "stopped"
+                assert recovered.phase.failure.stage == "admission_unknown"
+                assert [
+                    (entry.arm, entry.record.phase.kind) for entry in recovered.steps[0]
+                ] == [("left", "outcome_unknown"), ("right", "outcome_unknown")]
+                after = await client.state()
+                assert [arm.last_command for arm in before.arms] == [
+                    arm.last_command for arm in after.arms
+                ]
+                assert await client.inspect_run(request_id) == recovered
+                remaining = Job(
+                    steps=[JobStep(arms={"left": JobGripper(gripper_opening=0.2)})]
+                )
+                with pytest.raises(HttpError, match="Observe every arm") as stale:
+                    await client.continue_job_execution(
+                        request_id,
+                        remaining,
+                        purpose="Continue after observing the scene",
+                    )
+                assert stale.value.status == 409
+                left = next(arm for arm in after.arms if arm.arm == "left")
+                continued = await client.continue_job_execution(
+                    request_id,
+                    remaining,
+                    expected_revisions={"left": left.revision},
+                    purpose="Continue after observing the scene",
+                )
+                finished = await continued.wait()
+                assert finished.id != request_id
+                assert finished.phase.state == "completed"
+                assert finished.continuation is not None
+                assert finished.continuation.prior_job_run_id == request_id
+                assert finished.continuation.next_step == 1
+                assert [[entry.arm for entry in step] for step in finished.steps] == [
+                    ["left"]
+                ]
 
     asyncio.run(check())
 

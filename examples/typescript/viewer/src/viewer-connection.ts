@@ -125,7 +125,6 @@ function start() {
 interface ManualMotionOptions {
   gripperOpening?: number;
   expectedRevision?: number;
-  waitForOutcome?: boolean;
   signal?: AbortSignal;
   operationId?: string;
   demonstrationLabel?: string;
@@ -159,7 +158,6 @@ const motionRequests = {
       demonstrationLabel,
       gripperOpening,
       expectedRevision,
-      waitForOutcome,
     }: ManualMotionOptions = {},
   ) =>
     motion(
@@ -169,7 +167,6 @@ const motionRequests = {
         command,
         gripperOpening,
         expectedRevision,
-        waitForOutcome,
         operationId,
         demonstrationLabel,
       },

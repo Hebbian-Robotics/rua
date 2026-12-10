@@ -1662,7 +1662,6 @@ export const continueJobRequestSchema = z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
       .optional()
       .describe("Cameras the server must verify before and during this run."),
-    server_instance_id: z.string(),
     trace_context: z
       .union([jobTraceContextSchema, z.null().nullable()])
       .optional(),
@@ -1928,6 +1927,11 @@ export const executionFailureSchema = z
     }),
     z.object({
       detail: z.string(),
+      stage: z.enum(["dispatch_not_started"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      detail: z.string(),
       stage: z.enum(["admission_unknown"]),
       step: z.int().min(0),
     }),
@@ -1994,7 +1998,20 @@ export type JobContinuationSchemaType = z.infer<typeof jobContinuationSchema>;
 export const jobRunPhaseSchema = z
   .discriminatedUnion("state", [
     z.object({
+      state: z.enum(["preparing"]),
+      step: z.int().min(0),
+    }),
+    z.object({
       state: z.enum(["running"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      dispatch_started: z.boolean().default(true),
+      state: z.enum(["canceling"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      state: z.enum(["canceled"]),
       step: z.int().min(0),
     }),
     z.object({
@@ -2102,6 +2119,12 @@ export const jobSubmissionRecordSchema = z.object({
   request: recordedJobRequestSchema.describe(
     "Submission fields retained in job history.",
   ),
+  request_fingerprint: z
+    .string()
+    .nullish()
+    .describe(
+      "Digest of the canonical submission for replay across server restarts.",
+    ),
   trace_context: z
     .union([jobTraceContextSchema, z.null().nullable()])
     .optional(),
@@ -2872,7 +2895,6 @@ export const runCompiledJobRequestSchema = z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
       .optional()
       .describe("Cameras the server must verify before and during this run."),
-    server_instance_id: z.string(),
     trace_context: z
       .union([jobTraceContextSchema, z.null().nullable()])
       .optional(),
@@ -3002,13 +3024,6 @@ export type ServerMessageSchemaType = z.infer<typeof serverMessageSchema>;
  */
 export const startJobRequestSchema = z
   .strictObject({
-    await_first_admission: z
-      .boolean()
-      .optional()
-      .default(false)
-      .describe(
-        "Wait for the first controller admission or a terminal run failure.",
-      ),
     capture_cameras: z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
       .optional()
@@ -3040,7 +3055,6 @@ export const startJobRequestSchema = z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
       .optional()
       .describe("Cameras the server must verify before and during this run."),
-    server_instance_id: z.string(),
     trace_context: z
       .union([jobTraceContextSchema, z.null().nullable()])
       .optional(),

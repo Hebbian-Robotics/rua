@@ -208,13 +208,9 @@ export class ScriptedServer {
       this.jobSubmissions.set(id, body);
       return Response.json(id);
     }
-    const jobCompletion = path.match(
-      /^\/job-runs\/([^/]+)\/([^/]+)\/completion$/,
-    );
+    const jobCompletion = path.match(/^\/job-runs\/([^/]+)\/completion$/);
     if (jobCompletion) {
-      if (jobCompletion[1] !== SERVER_INSTANCE)
-        return new Response(null, { status: 409 });
-      const id = jobCompletion[2] ?? "";
+      const id = jobCompletion[1] ?? "";
       const submission = this.jobSubmissions.get(id);
       if (!submission) return new Response(null, { status: 404 });
       const job = submission["job"] as { steps: unknown[] };
