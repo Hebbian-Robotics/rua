@@ -1,5 +1,5 @@
 use super::archive::{CompressedVideo, RecordingArchive};
-use cameras::conversion::I420Frame;
+use camera_media::I420Frame;
 use livekit::webrtc::video_frame::VideoRotation;
 use livekit_camera_recorder::CameraWriter;
 use prost::Message;
@@ -38,11 +38,7 @@ fn recording_preserves_irregular_timestamps_and_rotates_segments()
     let mut writer = CameraWriter::new("chest".into(), false, Arc::new(archive.clone()))?;
     let first_at = 1_700_000_000_123_456_000_u64;
     let input_timestamps = [first_at, first_at + 66_667_000, first_at + 175_111_000];
-    let frame = I420Frame {
-        width: 16,
-        height: 8,
-        data: [vec![80; 128], vec![128; 64]].concat(),
-    };
+    let frame = I420Frame::new(16, 8, [vec![80; 128], vec![128; 64]].concat())?;
     for timestamp in input_timestamps {
         writer.write(&frame, VideoRotation::VideoRotation0, timestamp)?;
     }
@@ -51,11 +47,7 @@ fn recording_preserves_irregular_timestamps_and_rotates_segments()
         VideoRotation::VideoRotation90,
         first_at + 250_000_000,
     )?;
-    let resized = I420Frame {
-        width: 32,
-        height: 16,
-        data: [vec![80; 512], vec![128; 256]].concat(),
-    };
+    let resized = I420Frame::new(32, 16, [vec![80; 512], vec![128; 256]].concat())?;
     writer.write(
         &resized,
         VideoRotation::VideoRotation0,

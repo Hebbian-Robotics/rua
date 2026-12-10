@@ -86,15 +86,16 @@ impl Snapshots {
     }
 
     pub(super) fn store_local_frame(&self, name: &str, frame: &CapturedI420Frame) {
-        let Ok(planes) = frame.i420.planes() else {
-            return;
-        };
+        let planes = frame.i420.planes();
+        let width = frame.i420.width();
+        let height = frame.i420.height();
+        let chroma_stride = width.div_ceil(2);
         let mut buffer = livekit::webrtc::video_frame::I420Buffer::with_strides(
-            frame.i420.width,
-            frame.i420.height,
-            frame.i420.width,
-            frame.i420.width.div_ceil(2),
-            frame.i420.width.div_ceil(2),
+            width,
+            height,
+            width,
+            chroma_stride,
+            chroma_stride,
         );
         let (y, u, v) = buffer.data_mut();
         y.copy_from_slice(planes.y);
@@ -148,7 +149,7 @@ impl Snapshots {
             .map(|name| (name.to_string(), false))
             .collect();
         for track in self.frames.tracks() {
-            if cameras::validate_camera_name(&track.participant).is_ok() {
+            if camera_media::validate_camera_name(&track.participant).is_ok() {
                 let fresh = matches!(
                     self.frames.latest(&track.track_sid),
                     LatestFrame::Available(frame) if frame_is_fresh(frame.received_at, now)

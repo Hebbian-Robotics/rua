@@ -2428,6 +2428,7 @@ name = "livekit-cameras"
 version = "0.1.14"
 dependencies = [
  "axum",
+ "camera-media",
  "cameras",
  "clap",
  "futures-util",
