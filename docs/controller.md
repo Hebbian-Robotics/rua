@@ -10,6 +10,29 @@ Measure on the deployed host under representative load.
 - [Hardware operation](hardware.md)
 - [Simulator adapter contract](simulators.md)
 
+## Building an executable for an existing install
+
+The manual [Publish workflow](../.github/workflows/publish.yml) can build one
+native executable on Linux ARM64, Linux x86-64, or Apple Silicon macOS.
+For example, build the executable used by `rua controller` on a Pi:
+
+```sh
+gh workflow run publish.yml -f component=server -f platform=linux-arm64
+```
+
+Select `client` for `hebbian-rua` or `media` for `hebbian-rua-media`. Select
+`release` to run the full release build. The single-executable artifact has a
+checksum, source revision, and license notices. Linux builds target Ubuntu
+24.04's runtime library baseline, and the macOS build targets macOS 14 or later.
+
+These artifacts are for updating a compatible installation. Keep the existing
+model assets, camera dependencies, and native libraries. Unpack the artifact
+beside a copy of the current install and verify its checksum. For a standalone
+install, resolve the symlink under `bin/` in that copy and replace the file it
+points to, so the executable can still find the adjacent data directory. Check
+its help output on the target host before switching the service to the copy.
+The original installation is the rollback target.
+
 ## Configuring the server
 
 Run `serve` to discover a registered SO-101, or pass a JSON file with
