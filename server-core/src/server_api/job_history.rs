@@ -586,7 +586,7 @@ fn resolve_interrupted_phase(
                 },
             }
         }
-        JobRunPhase::Running { step } | JobRunPhase::Canceling { step, dispatch_started: true } => {
+        JobRunPhase::DispatchIntent { step } | JobRunPhase::Running { step } | JobRunPhase::Canceling { step, dispatch_started: true } => {
             JobRunPhase::Stopped {
                 failure: ExecutionFailure::AdmissionUnknown {
                     step,
@@ -704,7 +704,7 @@ mod tests {
             request: RecordedJobRequest::Compiled {
                 compilation_id: "compiled".into(),
                 expected_revisions: std::collections::BTreeMap::new(),
-                continuation: None,
+                prior_job_run_id: None,
             },
             operator: None,
             demonstration_label: None,
@@ -721,6 +721,38 @@ mod tests {
                 .await?
         );
         Ok(id)
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+        #[test]
+        fn retries_across_restarts_only_reserve_each_job_once(
+            attempts in proptest::collection::vec((0_u8..4, proptest::bool::ANY), 1..24),
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path().join("history.sqlite3");
+                let mut history = JobHistory::open(&path, || None).unwrap();
+                let mut server_instance = 0;
+                let mut accepted_ids = std::collections::BTreeSet::new();
+                let request_ids: [_; 4] = std::array::from_fn(|_| uuid::Uuid::new_v4());
+                for (job_number, restart) in attempts {
+                    if restart {
+                        history = JobHistory::open(&path, || None).unwrap();
+                        server_instance += 1;
+                    }
+                    let request_id = request_ids[usize::from(job_number)];
+                    let operation_id = OperationId::parse(&request_id.to_string()).unwrap();
+                    let accepted = history
+                        .reserve(operation_id, server_instance.to_string(), sample_submission())
+                        .await
+                        .unwrap();
+                    proptest::prop_assert_eq!(accepted, accepted_ids.insert(request_id));
+                }
+                Ok(())
+            })?;
+        }
     }
 
     #[tokio::test]
@@ -958,7 +990,7 @@ mod tests {
                 id: id.clone(),
                 compilation_id: "compiled".into(),
                 arms: vec!["arm".into()],
-                phase: JobRunPhase::Running { step: 1 },
+                phase: JobRunPhase::DispatchIntent { step: 1 },
                 continuation: None,
                 requested_steps: Vec::new(),
                 steps: Vec::new(),

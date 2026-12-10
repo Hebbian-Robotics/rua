@@ -94,9 +94,8 @@ if (outcome.kind === "compiled") {
 Here `source` has the same shape passed to `startJobExecution`. Running
 requires an enabled arm and live admission checks. `connection.inspectCompiledJob(id)` retrieves
 a retained artifact; save its JSON for portable export and load it with
-`connection.importCompiledJob(artifact)`. The optional continuation argument to
-`connection.startCompiledJobExecution` supplies `{ prior_job_run_id, next_step }` for
-explicit continuation. See [compilation and artifact semantics](../docs/control-model.md#compile-before-running).
+`connection.importCompiledJob(artifact)`. Pass the optional parent run ID to
+`connection.startCompiledJobExecution` to link new work to a finished execution. See [compilation and artifact semantics](../docs/control-model.md#compile-before-running).
 
 ## Model-facing tools
 

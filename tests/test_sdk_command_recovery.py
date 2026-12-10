@@ -438,7 +438,7 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                 result = await continuation.wait()
                 assert result.phase.state == "completed"
                 assert result.continuation is not None
-                assert result.continuation.next_step == 0
+                assert result.continuation.parent_attempted_steps == 0
                 assert [arm.arm for arm in result.steps[0]] == [ARM]
 
     asyncio.run(asyncio.wait_for(check(), timeout=35))
@@ -568,7 +568,7 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                 assert finished.phase.state == "completed"
                 assert finished.continuation is not None
                 assert finished.continuation.prior_job_run_id == request_id
-                assert finished.continuation.next_step == 1
+                assert finished.continuation.parent_attempted_steps == 1
                 assert [[entry.arm for entry in step] for step in finished.steps] == [
                     ["left"]
                 ]

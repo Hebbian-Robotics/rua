@@ -1958,7 +1958,7 @@
       },
       "ContinueJobRequest": {
         "additionalProperties": false,
-        "description": "Continue a retained terminal execution with replacement steps for its unattempted suffix.",
+        "description": "Submit new work linked to a retained terminal execution.",
         "properties": {
           "capture_cameras": {
             "description": "Best-effort image capture for this execution. Empty disables capture.",
@@ -1991,7 +1991,7 @@
                 "$ref": "#/components/schemas/Job"
               }
             ],
-            "description": "Replacement steps. The server supplies the attempted prefix."
+            "description": "The complete source for the new run."
           },
           "request_id": {
             "type": "string"
@@ -3208,9 +3208,10 @@
       },
       "JobContinuation": {
         "additionalProperties": false,
-        "description": "Explicitly select the unattempted suffix of a finished execution.",
+        "description": "Lineage for a new job linked to a terminal execution.",
         "properties": {
-          "next_step": {
+          "parent_attempted_steps": {
+            "description": "Number of parent steps that reached or may have reached the controller.",
             "format": "uint",
             "minimum": 0,
             "type": "integer"
@@ -3221,7 +3222,7 @@
         },
         "required": [
           "prior_job_run_id",
-          "next_step"
+          "parent_attempted_steps"
         ],
         "type": "object"
       },
@@ -3414,6 +3415,25 @@
               "step"
             ],
             "title": "JobRunPreparing",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "const": "dispatch_intent",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "step"
+            ],
+            "title": "JobRunDispatchIntent",
             "type": "object"
           },
           {
@@ -5120,16 +5140,6 @@
               "compilation_id": {
                 "type": "string"
               },
-              "continuation": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/JobContinuation"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "expected_revisions": {
                 "additionalProperties": {
                   "format": "uint64",
@@ -5141,6 +5151,12 @@
               "kind": {
                 "const": "compiled",
                 "type": "string"
+              },
+              "prior_job_run_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -5768,17 +5784,6 @@
           "compilation_id": {
             "type": "string"
           },
-          "continuation": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobContinuation"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
           "expected_revisions": {
             "additionalProperties": {
               "format": "uint64",
@@ -5787,6 +5792,13 @@
             },
             "default": {},
             "type": "object"
+          },
+          "prior_job_run_id": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "purpose": {
             "description": "A short description of what this job should accomplish.",
@@ -7938,7 +7950,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Continue a retained execution with replacement steps for its unattempted suffix.",
+        "summary": "Start new work linked to a retained terminal execution.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -10380,7 +10392,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Continue a retained execution with replacement steps for its unattempted suffix.",
+        "summary": "Start new work linked to a retained terminal execution.",
         "x-sdk": false,
         "x-server": "server"
       }

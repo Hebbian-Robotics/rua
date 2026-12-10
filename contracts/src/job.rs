@@ -324,12 +324,13 @@ pub enum CompilationOutcome<Artifact = Box<CompiledJob>> {
     },
 }
 
-/// Explicitly select the unattempted suffix of a finished execution.
+/// Lineage for a new job linked to a terminal execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobContinuation {
     pub prior_job_run_id: String,
-    pub next_step: usize,
+    /// Number of parent steps that reached or may have reached the controller.
+    pub parent_attempted_steps: usize,
 }
 
 /// The boundary where an execution stopped; uncertain admission may already have acted.
@@ -390,6 +391,8 @@ impl ExecutionFailure {
 pub enum JobRunPhase {
     #[schemars(title = "JobRunPreparing")]
     Preparing { step: usize },
+    #[schemars(title = "JobRunDispatchIntent")]
+    DispatchIntent { step: usize },
     #[schemars(title = "JobRunRunning")]
     Running { step: usize },
     #[schemars(title = "JobRunCanceling")]
@@ -415,7 +418,10 @@ impl JobRunPhase {
     pub fn is_active(&self) -> bool {
         matches!(
             self,
-            Self::Preparing { .. } | Self::Running { .. } | Self::Canceling { .. }
+            Self::Preparing { .. }
+                | Self::DispatchIntent { .. }
+                | Self::Running { .. }
+                | Self::Canceling { .. }
         )
     }
 }

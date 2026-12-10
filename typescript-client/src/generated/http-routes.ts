@@ -178,7 +178,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.compiledJobSchema.parse(payload),
       );
     },
-    /** Continue a retained execution with replacement steps for its unattempted suffix. */
+    /** Start new work linked to a retained terminal execution. */
     continueJobHttp(body: z.input<typeof schemas.continueJobRequestSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/jobs/continue`),

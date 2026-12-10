@@ -27,7 +27,6 @@ import {
   type HistoryMatchesSchemaType,
   historyQuerySchema,
   type JobCameraHistorySchemaType,
-  type JobContinuationSchemaType,
   type JobOperatorSchemaType,
   type JobTraceContextSchemaType,
   jobSchema,
@@ -140,7 +139,7 @@ interface JobRequests {
       traceContext?: JobTraceContext;
     },
   ): Promise<JobRunHandle>;
-  /** Replace a retained execution's unattempted steps and return a durable job handle. */
+  /** Start new work linked to a retained terminal execution. */
   continueJobExecution(
     priorJobRunId: string,
     remaining: Job,
@@ -158,7 +157,7 @@ interface JobRequests {
     compilationId: string,
     purpose: string,
     expectedRevisions?: Record<string, number>,
-    continuation?: JobContinuationSchemaType,
+    priorJobRunId?: string,
     traceContext?: JobTraceContext,
     requiredCameras?: readonly string[],
     operationId?: string,
@@ -1061,7 +1060,7 @@ export function createRuaClient(
       compilationId,
       purpose,
       expectedRevisions = {},
-      continuation,
+      priorJobRunId,
       traceContext,
       requiredCameras,
       operationId,
@@ -1070,7 +1069,7 @@ export function createRuaClient(
         submitJob(
           {
             compilation_id: compilationId,
-            continuation: continuation ?? null,
+            prior_job_run_id: priorJobRunId ?? null,
             required_cameras: requiredCameras
               ? [...requiredCameras]
               : undefined,

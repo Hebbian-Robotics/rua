@@ -221,11 +221,25 @@ acceptance, an identical retry reports the recorded interruption with HTTP
 409. Inspect the trace for that ID to confirm that dispatch never began
 before submitting again with a fresh ID.
 
-Every job starts in `preparing`. The server commits a `running` checkpoint
-before handing the step to the controller. After restart, `dispatch_not_started`
+Every job starts in `preparing`. The server commits a `dispatch_intent` checkpoint
+before handing the step to the controller, and a `running` checkpoint when
+it records the controller receipts. After restart, `dispatch_not_started`
 identifies a step that remained in preparation. A step that crossed the
 checkpoint without a recorded terminal outcome reports `admission_unknown`. Use current
-feedback when planning recovery or continuing the unattempted steps.
+feedback when planning the next run.
 Cancellation progresses through `canceling` to `canceled` when the controller
 confirms the stop. An unconfirmed stop retains the arm receipts and reports an
 uncertain outcome.
+
+## Job trace export
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` on the server to send job spans to an
+OTLP HTTP collector. For a full traces URL, including the path, use
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Leave both unset to disable export.
+The default service name is `hebbian-rua-server` and can be set with
+`OTEL_SERVICE_NAME`.
+
+The trace includes submission, execution, step preparation, durable dispatch
+intent, controller handoff, and outcome waits. Use the run ID to look up
+the durable job history. Export runs in batches outside the controller
+handoff path.

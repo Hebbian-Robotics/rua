@@ -219,11 +219,9 @@ impl CompiledJobStore {
         let Some(artifact) = artifact else {
             return ArtifactLookup::Missing;
         };
-        if artifact
+        if !artifact
             .plan
-            .participating_arms(0)
-            .iter()
-            .any(|arm| targets.get(arm) != artifact.compilation.targets.get(arm))
+            .matches_targets(&artifact.compilation.targets, targets)
         {
             return ArtifactLookup::Incompatible;
         }

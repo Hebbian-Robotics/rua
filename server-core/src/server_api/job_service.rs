@@ -127,6 +127,7 @@ impl JobService {
         capture_cameras: Vec<SnapshotName>,
     ) -> Result<(), JobSubmissionError> {
         let execution_admission = admission.clone();
+        let submission_span = tracing::Span::current();
         // INVARIANT: Register the job and its observers before later admission decisions run.
         let initialized = admission
             .decide(move |state| {
@@ -139,7 +140,10 @@ impl JobService {
                 let StartedJob {
                     progress,
                     initialized,
-                } = run_compiled_job(execution_admission, &mut state.executions, &links, start)
+                } = submission_span
+                    .in_scope(|| {
+                        run_compiled_job(execution_admission, &mut state.executions, &links, start)
+                    })
                     .map_err(JobSubmissionError::ExecutionRefused)?;
                 state.operations.track_job(operation_id, &progress);
                 let updates = progress.subscribe();

@@ -9,6 +9,7 @@ mod run;
 mod serve;
 mod so101;
 mod status;
+mod telemetry;
 mod timing;
 mod tools;
 
@@ -26,18 +27,9 @@ fn main() -> anyhow::Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("A rustls crypto provider is already installed"))?;
     let _ = dotenvy::dotenv();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new(
-                    "warn,hebbian_rua_server=info,hebbian_rua_core=info",
-                )
-            }),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .init();
-    match Arguments::parse().command {
+    let command = Arguments::parse().command;
+    let _telemetry = telemetry::initialize(matches!(command, Command::Serve { .. }))?;
+    match command {
         Command::Client { arguments } => companion::run_client("rua client", &arguments),
         Command::Auth { arguments } => companion::run_client("rua auth", &arguments),
         Command::Arms { arguments } => companion::run_client("rua arms", &arguments),

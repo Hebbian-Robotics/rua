@@ -58,7 +58,6 @@ Call `await execution.wait()` on the returned handle for the terminal result.
 Compilation returns a `JobCompiled` or `JobCompilationRejected` value.
 Save the inspection artifact's JSON for export and load it with
 `import_compiled_job(artifact)`, which recompiles its source. An optional
-`continuation=JobContinuation(...)` selects a prior execution's unattempted
-suffix explicitly. See the
+`prior_job_run_id` links the new run to a finished execution. See the
 [compile-before-running example](../../docs/control-model.md#compile-before-running)
 for diagnostics, artifact lifetime and execution semantics.

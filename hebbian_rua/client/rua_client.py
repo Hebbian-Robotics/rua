@@ -37,7 +37,6 @@ from hebbian_rua.client.contract.server_api import (
     Job,
     JobCompilationRejected,
     JobCompiled,
-    JobContinuation,
     JobGripper,
     JobMove,
     JobOperator,
@@ -507,7 +506,7 @@ class RuaClient:
         trace_context: JobTraceContext | None = None,
         purpose: str,
     ) -> JobRunHandle:
-        """Replace unattempted steps of a retained execution as a new run."""
+        """Start new work linked to a retained terminal execution."""
         identity = await self._native.continue_job_execution(
             prior_job_run_id,
             remaining.model_dump(mode="json"),
@@ -526,7 +525,7 @@ class RuaClient:
         compilation_id: str,
         *,
         expected_revisions: dict[str, int] | None = None,
-        continuation: JobContinuation | None = None,
+        prior_job_run_id: str | None = None,
         operation_id: uuid.UUID | None = None,
         required_cameras: tuple[str, ...] = (),
         trace_context: JobTraceContext | None = None,
@@ -536,7 +535,7 @@ class RuaClient:
         identity = await self._native.start_compiled_job_execution(
             compilation_id,
             expected_revisions or {},
-            continuation.model_dump(mode="json") if continuation else None,
+            prior_job_run_id,
             purpose,
             {
                 "operation_id": str(operation_id) if operation_id is not None else None,

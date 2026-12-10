@@ -713,7 +713,13 @@ class JobContinuation(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    next_step: Annotated[int, Field(ge=0)]
+    parent_attempted_steps: Annotated[
+        int,
+        Field(
+            description="Number of parent steps that reached or may have reached the controller.",
+            ge=0,
+        ),
+    ]
     prior_job_run_id: str
 
 
@@ -740,6 +746,15 @@ class JobRunPreparing(BaseModel):
         frozen=True,
     )
     state: Literal["preparing"] = "preparing"
+    step: Annotated[int, Field(ge=0)]
+
+
+class JobRunDispatchIntent(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["dispatch_intent"] = "dispatch_intent"
     step: Annotated[int, Field(ge=0)]
 
 
@@ -1168,9 +1183,9 @@ class RecordedJobRequest2(BaseModel):
         frozen=True,
     )
     compilation_id: str
-    continuation: JobContinuation | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
     kind: Literal["compiled"] = "compiled"
+    prior_job_run_id: str | None = None
 
 
 class Recording(BaseModel):
@@ -2086,8 +2101,8 @@ class RunCompiledJobRequest(BaseModel):
         frozen=True,
     )
     compilation_id: str
-    continuation: JobContinuation | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
+    prior_job_run_id: str | None = None
     purpose: Annotated[
         str,
         Field(description="A short description of what this job should accomplish."),
@@ -2409,6 +2424,7 @@ class HistoryJobMatch(BaseModel):
     operator: JobOperator | None = None
     phase: (
         JobRunPreparing
+        | JobRunDispatchIntent
         | JobRunRunning
         | JobRunCanceling
         | JobRunCanceled
@@ -3051,6 +3067,7 @@ class JobRun(BaseModel):
     id: str
     phase: Annotated[
         JobRunPreparing
+        | JobRunDispatchIntent
         | JobRunRunning
         | JobRunCanceling
         | JobRunCanceled
@@ -3257,12 +3274,7 @@ class ContinueJobRequest(BaseModel):
         str,
         Field(description="A short description of what this job should accomplish."),
     ]
-    remaining: Annotated[
-        Job,
-        Field(
-            description="Replacement steps. The server supplies the attempted prefix."
-        ),
-    ]
+    remaining: Annotated[Job, Field(description="The complete source for the new run.")]
     request_id: str
     required_cameras: Annotated[
         list[RequiredCamera] | None,

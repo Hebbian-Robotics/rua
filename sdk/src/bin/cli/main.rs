@@ -13,9 +13,9 @@ use std::process::ExitCode;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::{CommandFactory, FromArgMatches};
 use hebbian_rua::contracts::{
-    CompilationOutcome, CompiledJob, Job, JobContinuation, JobRun, JobRunPhase, JointSpeed,
-    MoveArmsCommand, ObservationAnswer, ObservationFrame, ObservationRequest, PhoneInviteRequest,
-    PreviewPose, RobotCommand, SnapshotName,
+    CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, JointSpeed, MoveArmsCommand,
+    ObservationAnswer, ObservationFrame, ObservationRequest, PhoneInviteRequest, PreviewPose,
+    RobotCommand, SnapshotName,
 };
 use hebbian_rua::{CommandOptions, ConnectOptions, Error, RuaClient};
 use serde::de::DeserializeOwned;
@@ -352,26 +352,13 @@ async fn compilation(
         CompilationCommand::Run {
             id,
             prior_job_run,
-            next_step,
             purpose,
         } => {
-            let continuation = match (prior_job_run, next_step) {
-                (Some(prior_job_run_id), Some(next_step)) => Some(JobContinuation {
-                    prior_job_run_id,
-                    next_step,
-                }),
-                (None, None) => None,
-                _ => {
-                    return Err(Failure::Usage(
-                        "both --prior-job-run and --next-step are required".into(),
-                    ));
-                }
-            };
             let record = server
                 .start_compiled_job_execution(
                     &id,
                     session.options.expected_revisions.clone(),
-                    continuation,
+                    prior_job_run,
                     Vec::new(),
                     purpose,
                 )
@@ -494,6 +481,7 @@ fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
             record: json!(record),
         }),
         JobRunPhase::Preparing { .. }
+        | JobRunPhase::DispatchIntent { .. }
         | JobRunPhase::Running { .. }
         | JobRunPhase::Canceling { .. }
         | JobRunPhase::Completed => Ok(()),

@@ -436,12 +436,9 @@ pub enum CompilationCommand {
     /// Run a retained compilation and wait for its outcome.
     Run {
         id: String,
-        /// Prior finished execution whose prefix must match this compilation.
-        #[arg(long, requires = "next_step")]
+        /// Link this new run to a finished execution.
+        #[arg(long)]
         prior_job_run: Option<String>,
-        /// Zero-based index of the first unattempted step.
-        #[arg(long, requires = "prior_job_run")]
-        next_step: Option<usize>,
         /// A short description of what this job should accomplish.
         #[arg(long)]
         purpose: String,

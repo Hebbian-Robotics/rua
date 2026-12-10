@@ -228,9 +228,7 @@ async fn verify_continuation_and_revision(
 ) -> TestResult {
     std::fs::write(
         source_path,
-        format!(
-            r#"{{"steps":[{{"arms":{{"{ARM}":{{"goal":{{"joints_degrees":[0,-30,30,0,0]}}}}}}}},{{"arms":{{"{ARM}":{{"gripper_opening":0.5}}}}}}]}}"#
-        ),
+        format!(r#"{{"steps":[{{"arms":{{"{ARM}":{{"gripper_opening":0.5}}}}}}]}}"#),
     )?;
     let revised = cli(
         &server.url,
@@ -248,6 +246,7 @@ async fn verify_continuation_and_revision(
     let continued = cli(
         &server.url,
         &[
+            "--raw",
             "compilation",
             "run",
             revised_id,
@@ -255,8 +254,6 @@ async fn verify_continuation_and_revision(
             "Complete the remaining step",
             "--prior-job-run",
             prior_job_run,
-            "--next-step",
-            "1",
         ],
     )
     .await;
@@ -266,10 +263,12 @@ async fn verify_continuation_and_revision(
         "{}",
         String::from_utf8_lossy(&continued.output.stderr)
     );
-    assert_eq!(
-        continued.stdout_json()["result"]["phase"]["state"],
-        "completed"
-    );
+    let continuation = continued.stdout_json();
+    let result = &continuation["result"];
+    assert_eq!(result["phase"]["state"], "completed");
+    assert_eq!(result["continuation"]["prior_job_run_id"], prior_job_run);
+    assert_eq!(result["continuation"]["parent_attempted_steps"], 1);
+    assert_eq!(result["requested_steps"].as_array().unwrap().len(), 1);
     let state = cli(&server.url, &["--raw", "state"]).await.stdout_json();
     let different_revision = state["arms"][0]["revision"].as_u64().unwrap() + 1;
     let rejected_run = cli(

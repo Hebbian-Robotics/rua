@@ -283,19 +283,18 @@ impl NativeRuaClient {
         py: Python<'py>,
         identifier: String,
         revisions: &Bound<'_, PyAny>,
-        continuation: &Bound<'_, PyAny>,
+        prior_job_run_id: Option<String>,
         purpose: String,
         options: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let revisions = depythonize(revisions)?;
-        let continuation = depythonize(continuation)?;
         let options: RetainedJobSubmissionOptions = depythonize(options)?;
         self.operation(py, move |server| async move {
             let execution = server
                 .start_compiled_job_execution_with_options(
                     &identifier,
                     revisions,
-                    continuation,
+                    prior_job_run_id,
                     purpose,
                     options,
                 )

@@ -106,10 +106,10 @@ a saved artifact for this server. Save an artifact using shell redirection. `com
 <id> --purpose "Run the inspected job"` starts a job and waits for the result, applying `--expected-revision`.
 Compile input uses model units by default or native units with `--input-native`. Artifacts
 are always printed in native units so they can be imported unchanged.
-The run prints `job_run_id` alongside the result. To continue a finished job run from
-an unattempted zero-based step in a compatible revised compilation, use
-`compilation run <id> --purpose "Finish the placement" --prior-job-run <job-run-id> --next-step <index>`.
-The server checks that the prior prefix matches and refuses to repeat attempted steps.
+The run prints `job_run_id` alongside the result. Compile the new program and
+link its run to a finished job with
+`compilation run <id> --purpose "Finish the placement" --prior-job-run <job-run-id>`.
+The linked run starts at step zero.
 
 For the full command tree and flags, run `rua client --help` or
 `rua client <command> --help`. The [CLI definitions](../sdk/src/bin/cli/commands/mod.rs)

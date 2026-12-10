@@ -248,8 +248,9 @@ A stopped result carries `phase.failure` with a source step and a typed `stage`:
 `execution`, `cancellation`,
 `authority` or `runtime`. Preparation failures also identify the arm; preparation
 and known admission refusals preserve the server rejection reason.
-`admission_unknown` means the controller may have acted without returning its
-receipts. Continuation treats that step as attempted and will not repeat it.
+`admission_unknown` means the controller may have acted before the server
+could record conclusive evidence. The possibly attempted step counts toward
+the parent boundary recorded by a continuation.
 After a controller disconnects, the server refuses steps still queued for
 transmission and reports steps handed to the connection without a valid reply
 as `admission_unknown`.
@@ -279,30 +280,22 @@ result has a new compilation ID and still requires explicit execution.
 
 Use `server.continue_job_execution(prior_job_run_id, remaining, purpose="Finish the placement")` in
 Python or `connection.continueJobExecution(priorJobRunId, remaining, "Finish the placement")` in
-TypeScript. Pass the replacement steps as a job and any fresh revision fences
-as execution options. The server supplies the earlier steps from the
-retained execution and validates and prepares the new steps through the
-normal execution path. In Rust, pass the execution options through
-`JobContinuationOptions`. Pass required cameras when starting a compiled job
-or continuing a run that depends on those cameras. The HTTP route is `POST /jobs/continue`.
+TypeScript. Supply the complete program for the new run and any revision
+fences or required cameras through the execution options. The server compiles
+the new program against current configuration and starts it at step zero.
+The HTTP route is `POST /jobs/continue`.
 
-The server starts at the first unattempted step. A step with recorded
-command outcomes or uncertain admission counts as attempted. For an uncertain
-outcome, supply observed revisions for every arm in the replacement steps. The
-server checks those revisions against live state. At least one replacement
-step is required. The returned execution reports step numbers
-relative to the original job and contains only its own command records.
+The parent must be terminal. The new run records its parent ID and the number
+of parent steps that reached or may have reached the controller. These fields
+describe lineage. The new run has its own source, step numbers, and outcomes.
+If the parent outcome is uncertain, inspect the available evidence, observe
+every arm in the new job, and pass each observed revision. The server checks
+the revisions against live state before admitting the run.
 
-To choose a later starting step explicitly, compile the revised full action
-job and pass an
-explicit `JobContinuation(prior_job_run_id=execution.id, next_step=N)` to
-`server.start_compiled_job_execution(..., purpose="Finish the placement", continuation=...)`. `next_step` is zero-based,
-and the preceding source prefix must match the prior execution. The runtime rejects
-starts that repeat an attempted step, including a partially executed coordinated
-step. Inspect those partial outcomes and express any deliberate recovery as new
-work. A prior execution must be finished or canceled, and at least one step must
-remain. Continued execution records contain only their newly attempted steps and
-link the prior execution and starting index.
+To continue from a retained compilation, compile the complete new program and
+pass `prior_job_run_id` to `server.start_compiled_job_execution` in Python.
+The Rust and TypeScript SDKs accept the same parent ID. The CLI accepts
+`--prior-job-run` when running a compilation.
 
 Explicit compile and import requests save a `compilation.json` inspection file.
 Executions of these compilations save records and per-step preparation and

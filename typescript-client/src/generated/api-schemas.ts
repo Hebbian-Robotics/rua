@@ -1636,7 +1636,7 @@ export const jobTraceContextSchema = z
 export type JobTraceContextSchemaType = z.infer<typeof jobTraceContextSchema>;
 
 /**
- * Continue a retained terminal execution with replacement steps for its unattempted suffix.
+ * Submit new work linked to a retained terminal execution.
  */
 export const continueJobRequestSchema = z
   .strictObject({
@@ -1654,9 +1654,7 @@ export const continueJobRequestSchema = z
     purpose: z
       .string()
       .describe("A short description of what this job should accomplish."),
-    remaining: jobSchema.describe(
-      "Replacement steps. The server supplies the attempted prefix.",
-    ),
+    remaining: jobSchema.describe("The complete source for the new run."),
     request_id: z.string(),
     required_cameras: z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
@@ -1666,9 +1664,7 @@ export const continueJobRequestSchema = z
       .union([jobTraceContextSchema, z.null().nullable()])
       .optional(),
   })
-  .describe(
-    "Continue a retained terminal execution with replacement steps for its unattempted suffix.",
-  );
+  .describe("Submit new work linked to a retained terminal execution.");
 
 export type ContinueJobRequestSchemaType = z.infer<
   typeof continueJobRequestSchema
@@ -1979,16 +1975,19 @@ export type JobRecordingReferenceSchemaType = z.infer<
 >;
 
 /**
- * Explicitly select the unattempted suffix of a finished execution.
+ * Lineage for a new job linked to a terminal execution.
  */
 export const jobContinuationSchema = z
   .strictObject({
-    next_step: z.int().min(0),
+    parent_attempted_steps: z
+      .int()
+      .min(0)
+      .describe(
+        "Number of parent steps that reached or may have reached the controller.",
+      ),
     prior_job_run_id: z.string(),
   })
-  .describe(
-    "Explicitly select the unattempted suffix of a finished execution.",
-  );
+  .describe("Lineage for a new job linked to a terminal execution.");
 
 export type JobContinuationSchemaType = z.infer<typeof jobContinuationSchema>;
 
@@ -1999,6 +1998,10 @@ export const jobRunPhaseSchema = z
   .discriminatedUnion("state", [
     z.object({
       state: z.enum(["preparing"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      state: z.enum(["dispatch_intent"]),
       step: z.int().min(0),
     }),
     z.object({
@@ -2088,11 +2091,9 @@ export const recordedJobRequestSchema = z
     }),
     z.object({
       compilation_id: z.string(),
-      continuation: z
-        .union([jobContinuationSchema, z.null().nullable()])
-        .optional(),
       expected_revisions: z.record(z.string(), z.int().min(0)),
       kind: z.enum(["compiled"]),
+      prior_job_run_id: z.string().nullish(),
     }),
     z.object({
       expected_revisions: z
@@ -2880,13 +2881,11 @@ export type RoomAccessSchemaType = z.infer<typeof roomAccessSchema>;
 export const runCompiledJobRequestSchema = z
   .strictObject({
     compilation_id: z.string(),
-    continuation: z
-      .union([jobContinuationSchema, z.null().nullable()])
-      .optional(),
     expected_revisions: z
       .record(z.string(), z.int().min(0))
       .optional()
       .default({}),
+    prior_job_run_id: z.string().nullish(),
     purpose: z
       .string()
       .describe("A short description of what this job should accomplish."),

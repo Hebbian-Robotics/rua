@@ -58,30 +58,58 @@ struct CachedOperation {
     compiled: CompiledArmCommand,
 }
 
+// INVARIANT: Each barrier uses one configured controller. The runtime
+// still checks live authority and feedback before executing it.
+#[derive(Debug)]
+pub(crate) struct VerifiedBarrier {
+    controller_group: Option<String>,
+    operations: CompiledStep,
+}
+
+impl VerifiedBarrier {
+    pub(crate) fn operations(&self) -> &CompiledStep {
+        &self.operations
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct VerifiedJobPlan {
-    steps: Vec<CompiledStep>,
+    barriers: Vec<VerifiedBarrier>,
+    arms: Vec<String>,
 }
 
 impl VerifiedJobPlan {
-    pub(crate) fn steps(&self) -> &[CompiledStep] {
-        &self.steps
+    pub(crate) fn barriers(&self) -> &[VerifiedBarrier] {
+        &self.barriers
     }
 
-    pub(crate) fn participating_arms(&self, first_step: usize) -> Vec<String> {
-        self.steps[first_step..]
-            .iter()
-            .flat_map(BTreeMap::keys)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .cloned()
-            .collect()
+    pub(crate) fn participating_arms(&self) -> &[String] {
+        &self.arms
+    }
+
+    pub(crate) fn matches_targets(
+        &self,
+        original: &BTreeMap<String, CompilationTarget>,
+        current: &BTreeMap<String, CompilationTarget>,
+    ) -> bool {
+        self.barriers.iter().all(|barrier| {
+            barrier.operations.keys().all(|arm| {
+                current.get(arm).is_some_and(|target| {
+                    Some(target) == original.get(arm)
+                        && target.controller_group == barrier.controller_group
+                })
+            })
+        })
     }
 
     pub(crate) fn inspection_view(&self) -> CompiledJobPlan {
         CompiledJobPlan {
-            steps: self.steps.clone(),
-            arms: self.participating_arms(0),
+            steps: self
+                .barriers
+                .iter()
+                .map(|barrier| barrier.operations.clone())
+                .collect(),
+            arms: self.arms.clone(),
         }
     }
 }
@@ -117,14 +145,15 @@ fn compile_program(
     }
     let mut reused_operations = 0;
     let mut source_identity = Vec::new();
-    let steps = request
+    let barriers = request
         .steps
         .iter()
         .enumerate()
         .map(|(step_index, step)| {
             check_step_shape(step_index, step)?;
             let mut controller_group = None;
-            step.arms
+            let operations = step
+                .arms
                 .iter()
                 .map(|(arm, action)| {
                     let locate = |detail: &str| CompilationDiagnostic {
@@ -187,11 +216,21 @@ fn compile_program(
                         },
                     ))
                 })
-                .collect()
+                .collect::<Result<CompiledStep, CompilationDiagnostic>>()?;
+            Ok(VerifiedBarrier {
+                controller_group: controller_group.flatten().map(str::to_owned),
+                operations,
+            })
         })
-        .collect::<Result<Vec<CompiledStep>, CompilationDiagnostic>>()?;
+        .collect::<Result<Vec<_>, CompilationDiagnostic>>()?;
+    let arms = barriers
+        .iter()
+        .flat_map(|barrier| barrier.operations.keys().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     Ok(VerifiedCompilation {
-        plan: VerifiedJobPlan { steps },
+        plan: VerifiedJobPlan { barriers, arms },
         reused_operations,
     })
 }
@@ -471,7 +510,7 @@ mod tests {
             waypoints,
             minimum_duration_seconds,
             ..
-        } = &program.plan.steps()[0]["arm"].action
+        } = &program.plan.barriers()[0].operations()["arm"].action
         else {
             panic!("Expected a compiled move");
         };
@@ -601,15 +640,15 @@ mod tests {
         let edited = compiler.compile(&request, &targets).unwrap();
         assert_eq!(edited.reused_operations, 1);
         assert_eq!(
-            original.plan.steps()[0]["arm"].source_operation_id,
-            edited.plan.steps()[0]["arm"].source_operation_id
+            original.plan.barriers()[0].operations()["arm"].source_operation_id,
+            edited.plan.barriers()[0].operations()["arm"].source_operation_id
         );
         assert_ne!(
-            original.plan.steps()[1]["arm"].source_operation_id,
-            edited.plan.steps()[1]["arm"].source_operation_id
+            original.plan.barriers()[1].operations()["arm"].source_operation_id,
+            edited.plan.barriers()[1].operations()["arm"].source_operation_id
         );
         assert_eq!(
-            edited.plan.steps()[1]["arm"].action,
+            edited.plan.barriers()[1].operations()["arm"].action,
             CompiledArmCommand::Gripper {
                 opening: GripperOpening::try_from(0.2).unwrap(),
                 max_joint_speed: None,
