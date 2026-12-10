@@ -142,7 +142,7 @@ impl RegisteredController {
             })?;
         setup
             .motor_ids
-            .validate_calibration_mapping(&self.directory.join("calibration.json"))?;
+            .load_named_calibration(&self.directory.join("calibration.json"))?;
         let mut fragments = Vec::with_capacity(1 + extra_fragments.len());
         if matches!(setup.model_variant, ModelVariant::SoftGripperCamera) {
             fragments.push("so101-soft-gripper-camera-assembly");
