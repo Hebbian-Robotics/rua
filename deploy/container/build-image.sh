@@ -35,7 +35,7 @@ stage_container_notices(Path.cwd(), Path(sys.argv[1]), Path(sys.argv[2]))
 stage_robot_assets(Path.cwd(), Path(sys.argv[1]).parent)
 PYTHON
 
-install -s "$target_directory"/release/{hebbian-rua-server,hebbian-rua-media,livekit-camera-capture} "$image_context/"
+install -s "$target_directory"/release/hebbian-rua-{server,media} "$image_context/"
 
 time docker build --platform "$platform" --label "org.opencontainers.image.revision=$source_revision" \
     --file "$container_directory/Dockerfile" --tag "$image" "$image_context"

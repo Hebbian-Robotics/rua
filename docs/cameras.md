@@ -345,19 +345,10 @@ CC=clang-21 CXX=clang++-21 cargo build -p livekit-cameras
 CC=clang CXX=clang++ cargo build -p livekit-cameras
 ```
 
-The Linux native media archive ships `hebbian-rua-media` and
-`livekit-camera-capture` together. Keep the two executables from the same RUA
-revision. The publisher discovers the helper beside the media binary. For a
-Linux camera service, you can also set the absolute helper path explicitly
-with `LIVEKIT_CAMERA_CAPTURE_HELPER`.
-
-```ini
-[Service]
-Environment=LIVEKIT_CAMERA_CAPTURE_HELPER=/opt/rua/media/livekit-camera-capture
-```
-
-Install the TurboJPEG runtime (`libturbojpeg0` on Debian or `libturbojpeg`
-on Ubuntu) to enable direct decoding for eligible MJPEG 4:2:2 frames.
+On Linux, the embedded camera worker automatically enables direct decoding for
+eligible MJPEG 4:2:2 frames when the TurboJPEG runtime is installed. Use
+`libturbojpeg0` on Debian or `libturbojpeg` on Ubuntu. RUA's Linux server image
+includes the runtime.
 
 Restart the server after changing credentials. Each start creates a new room
 unless you pass `--room NAME`. Give each running server a distinct room.

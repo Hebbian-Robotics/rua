@@ -10,7 +10,6 @@ COPY --link notices/ /usr/share/doc/rua/
 COPY --link robots/ /opt/rua/robots/
 COPY --link --chmod=755 hebbian-rua-server /opt/rua/bin/hebbian-rua-server
 COPY --link --chmod=755 hebbian-rua-media /opt/rua/bin/hebbian-rua-media
-COPY --link --chmod=755 livekit-camera-capture /opt/rua/bin/livekit-camera-capture
 
 WORKDIR /var/lib/rua
 USER 1000:1000

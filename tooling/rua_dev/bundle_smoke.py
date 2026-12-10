@@ -173,9 +173,6 @@ def main() -> None:
         raise RuntimeError("The installed wheel is missing its commands")
     for executable in (command, media, server_cli):
         subprocess.run([executable, "--help"], check=True, stdout=subprocess.DEVNULL)
-    if sysconfig.get_platform().startswith("linux-"):
-        capture_helper = Path(media).with_name("livekit-camera-capture")
-        subprocess.run([capture_helper, "--help"], check=True, stdout=subprocess.DEVNULL)
     subprocess.run([command, "--version"], check=True)
     shared_data = Path(sysconfig.get_path("data")) / "share"
     check_so101_setup(command, shared_data)

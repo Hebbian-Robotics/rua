@@ -394,7 +394,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "camera-capture-protocol"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a61af1f87c68eb0b0712d2f2f6b815bccfb49021#a61af1f87c68eb0b0712d2f2f6b815bccfb49021"
 dependencies = [
  "clap",
 ]
@@ -402,12 +402,12 @@ dependencies = [
 [[package]]
 name = "camera-frame-store"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a61af1f87c68eb0b0712d2f2f6b815bccfb49021#a61af1f87c68eb0b0712d2f2f6b815bccfb49021"
 
 [[package]]
 name = "camera-media"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a61af1f87c68eb0b0712d2f2f6b815bccfb49021#a61af1f87c68eb0b0712d2f2f6b815bccfb49021"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -417,7 +417,7 @@ dependencies = [
 [[package]]
 name = "camera-recording"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a61af1f87c68eb0b0712d2f2f6b815bccfb49021#a61af1f87c68eb0b0712d2f2f6b815bccfb49021"
 dependencies = [
  "camera-media",
  "chrono",
@@ -428,7 +428,7 @@ dependencies = [
 [[package]]
 name = "cameras"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a61af1f87c68eb0b0712d2f2f6b815bccfb49021#a61af1f87c68eb0b0712d2f2f6b815bccfb49021"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
@@ -2398,7 +2398,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-frames"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a61af1f87c68eb0b0712d2f2f6b815bccfb49021#a61af1f87c68eb0b0712d2f2f6b815bccfb49021"
 dependencies = [
  "camera-frame-store",
  "camera-media",
@@ -2412,7 +2412,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-invite"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a61af1f87c68eb0b0712d2f2f6b815bccfb49021#a61af1f87c68eb0b0712d2f2f6b815bccfb49021"
 dependencies = [
  "base64 0.23.1",
  "qrcode",
@@ -2423,7 +2423,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-publisher"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a61af1f87c68eb0b0712d2f2f6b815bccfb49021#a61af1f87c68eb0b0712d2f2f6b815bccfb49021"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
@@ -2440,7 +2440,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-recorder"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=b853be6d811d4947df2446b3675bba2fa96ce815#b853be6d811d4947df2446b3675bba2fa96ce815"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a61af1f87c68eb0b0712d2f2f6b815bccfb49021#a61af1f87c68eb0b0712d2f2f6b815bccfb49021"
 dependencies = [
  "camera-media",
  "camera-recording",
