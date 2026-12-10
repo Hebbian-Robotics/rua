@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 import sys
@@ -14,7 +13,6 @@ from collections.abc import (
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from functools import partial
 from itertools import count
-from time import time_ns
 from typing import Annotated, Literal, TypedDict, cast
 from uuid import uuid4
 
@@ -28,25 +26,21 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from hebbian_rua import (
+    AgentTask,
     RobotToolCall,
     RobotToolResult,
     RobotTools,
     RobotToolSpec,
     RuaClient,
+    TaskOutcome,
+    agent_task,
     filter_job_actions,
 )
 from hebbian_rua.client.contract.server_api import (
-    AgentHistoryEvent,
     ArmMode,
-    CommandOutcomeUnknown,
     CommandRefused,
-    ExecutionAuthorityLost,
-    JobRun,
-    JobRunStopped,
     JobTraceContext,
     RejectionReason,
-    RuntimeFailure,
-    UncertainAdmission,
 )
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.robot_tools import CallWrapper
@@ -148,51 +142,11 @@ class TaskProgressArguments(BaseModel):
     notes: list[str] | None = None
 
 
-def recoverable_refusal(data: object) -> bool:
-    if not isinstance(data, dict) or data.get("status") != "refused":
-        return False
-    try:
-        refusal = CommandRefused.model_validate(data)
-    except ValidationError:
-        return False
-    return refusal.reason in {
-        RejectionReason.stale_revision,
-        RejectionReason.interlocked,
-    }
-
-
-def sequence_outcome_requires_stop(result: RobotToolResult) -> bool:
-    if (
-        result.call.name != "run_job"
-        or not result.is_error
-        or not isinstance(result.data, dict)
-        or result.data.get("status") == "refused"
-    ):
-        return False
-    try:
-        sequence = JobRun.model_validate(result.data)
-    except ValidationError:
-        return True
-    return (
-        isinstance(sequence.phase, JobRunStopped)
-        and isinstance(
-            sequence.phase.failure,
-            (UncertainAdmission, RuntimeFailure, ExecutionAuthorityLost),
-        )
-    ) or any(
-        isinstance(arm.record.phase, CommandOutcomeUnknown)
-        for step in sequence.steps
-        for arm in step
-    )
-
-
 def must_stop_after_tools(results: Sequence[RobotToolResult]) -> bool:
-    # INVARIANT: A refusal confirms this command never ran. An interruption
-    # without that evidence can leave the executed motion uncertain.
     return any(
         result.halt
-        or (result.interrupted and not recoverable_refusal(result.data))
-        or sequence_outcome_requires_stop(result)
+        or (result.interrupted and not result.needs_fresh_observation)
+        or result.motion_outcome_uncertain
         for result in results
     )
 
@@ -210,7 +164,7 @@ def needs_live_observation(call: RobotToolCall) -> bool:
 def next_observation_revisions(
     previous: Mapping[str, int], results: Sequence[RobotToolResult]
 ) -> Mapping[str, int] | None:
-    if any(recoverable_refusal(result.data) for result in results):
+    if any(result.needs_fresh_observation for result in results):
         return None
     live_results = [result for result in results if needs_live_observation(result.call)]
     if not live_results:
@@ -221,36 +175,16 @@ def next_observation_revisions(
     return None
 
 
-async def save_agent_history(
-    client: RuaClient, task_id: str, event: dict[str, object]
-) -> None:
-    envelope = AgentHistoryEvent.model_validate(
-        {
-            "event_id": str(uuid4()),
-            "task_id": task_id,
-            "occurred_unix_nano": str(time_ns()),
-            "event": event,
-        }
-    )
-    try:
-        await client.record_agent_history_event(envelope)
-    except Exception as error:
-        print(
-            f"Could not save history event {envelope.event_id}: {error}",
-            file=sys.stderr,
-        )
-
-
 class AgentRobotTools(RobotTools):
-    task_id: str | None = None
+    task: AgentTask | None = None
     finish: FinishArguments | None = None
     plan: PlanArguments | None = None
     notes: tuple[str, ...] = ()
     tracer_provider: trace.TracerProvider = trace.NoOpTracerProvider()
 
     async def save_history(self, event: dict[str, object]) -> None:
-        if self.task_id is not None:
-            await save_agent_history(self.server, self.task_id, event)
+        if self.task is not None:
+            await self.task.record(event)
 
     @asynccontextmanager
     async def record_model_turn(
@@ -287,7 +221,11 @@ class AgentRobotTools(RobotTools):
                 ],
             }
         )
-        with jobs_traced_with(JobTraceContext(task_id=self.task_id, turn_id=turn_id)):
+        with jobs_traced_with(
+            JobTraceContext(
+                task_id=self.task.id if self.task is not None else None, turn_id=turn_id
+            )
+        ):
             yield turn_id
 
     async def save_tool_results(
@@ -693,17 +631,16 @@ async def run_task(
     optional_cameras: Sequence[str] = (),
     tracer_provider: trace.TracerProvider,
 ) -> None:
-    task_id = str(uuid4())
-    await save_agent_history(
-        server, task_id, {"kind": "task_started", "description": task}
-    )
-    robot: AgentRobotTools | None = None
-    try:
-        robot = AgentRobotTools(
-            server, arm_name, cameras, optional_cameras=optional_cameras
-        ).map_tools(filter_job_actions(lambda action: action != "joints"))
+    async with agent_task(
+        server, task, report_error=lambda message: print(message, file=sys.stderr)
+    ) as lifecycle:
+        robot = lifecycle.robot_tools(
+            AgentRobotTools(
+                server, arm_name, cameras, optional_cameras=optional_cameras
+            ).map_tools(filter_job_actions(lambda action: action != "joints"))
+        )
         robot.tracer_provider = tracer_provider
-        robot.task_id = task_id
+        robot.task = lifecycle
         instructions = (
             "Use the robot tools to carry out the task. You are operating in a "
             "supervised development workspace. Operate the configured SO-101 using "
@@ -737,32 +674,9 @@ async def run_task(
                 await run_anthropic(robot, task, model, instructions)
             case "gemini":
                 await run_gemini(robot, task, model, instructions)
-    except asyncio.CancelledError:
-        if robot is not None:
-            try:
-                await robot.cancel_active_jobs()
-            except Exception as error:
-                print(f"Could not cancel agent jobs: {error}", file=sys.stderr)
-        await save_agent_history(
-            server, task_id, {"kind": "task_finished", "outcome": "abandoned"}
-        )
-        raise
-    except Exception as error:
-        await save_agent_history(
-            server,
-            task_id,
-            {"kind": "task_finished", "outcome": "failed", "detail": str(error)},
-        )
-        raise
-    await save_agent_history(
-        server,
-        task_id,
-        {
-            "kind": "task_finished",
-            "outcome": robot.finish.outcome if robot.finish is not None else "unknown",
-            "detail": robot.finish.reason if robot.finish is not None else None,
-        },
-    )
+        if robot.finish is not None:
+            lifecycle.outcome = TaskOutcome(robot.finish.outcome)
+            lifecycle.detail = robot.finish.reason
 
 
 def configured_api_key(

@@ -1,4 +1,4 @@
-import type { RobotToolCall, RobotToolResult } from "hebbian-rua";
+import type { JobRun, RobotToolCall, RobotToolResult } from "hebbian-rua";
 import { vi } from "vitest";
 import {
   commandRecord,
@@ -30,6 +30,7 @@ export class ScriptedServer {
   spans: WireSpan[] = [];
   commands: SentCommand[] = [];
   historyEvents: Record<string, unknown>[] = [];
+  jobCompletion?: Pick<JobRun, "phase" | "steps">;
   jobSubmissions = new Map<string, Record<string, unknown>>();
 
   requests: string[] = [];
@@ -207,9 +208,13 @@ export class ScriptedServer {
       this.jobSubmissions.set(id, body);
       return Response.json(id);
     }
-    const jobCompletion = path.match(/^\/job-runs\/([^/]+)\/completion$/);
+    const jobCompletion = path.match(
+      /^\/job-runs\/([^/]+)\/([^/]+)\/completion$/,
+    );
     if (jobCompletion) {
-      const id = (jobCompletion[1] ?? "").split("~").at(-1) ?? "";
+      if (jobCompletion[1] !== SERVER_INSTANCE)
+        return new Response(null, { status: 409 });
+      const id = jobCompletion[2] ?? "";
       const submission = this.jobSubmissions.get(id);
       if (!submission) return new Response(null, { status: 404 });
       const job = submission["job"] as { steps: unknown[] };
@@ -221,6 +226,7 @@ export class ScriptedServer {
         requested_steps: job.steps,
         steps: [],
         phase: { state: "completed" },
+        ...this.jobCompletion,
       });
     }
     const completion = path.match(/^\/operations\/([^/]+)\/completion$/);

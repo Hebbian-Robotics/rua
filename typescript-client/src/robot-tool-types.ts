@@ -1,4 +1,4 @@
-import type { RobotState, TraceContext } from "./server-types.js";
+import type { JobOutcome, RobotState, TraceContext } from "./server-types.js";
 
 export interface RobotToolCall {
   id: string;
@@ -7,6 +7,7 @@ export interface RobotToolCall {
 }
 
 export interface RobotToolResult {
+  jobOutcome?: JobOutcome;
   call: RobotToolCall;
   text: string;
   /** Complete payload in original server units and precision. */

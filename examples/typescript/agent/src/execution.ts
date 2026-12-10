@@ -6,11 +6,7 @@ import {
   type ToolCallWrapper,
 } from "hebbian-rua";
 import { z } from "zod";
-import {
-  type RunEnvironment,
-  reportEvent,
-  saveHistory,
-} from "./environment.js";
+import { type RunEnvironment, reportEvent } from "./environment.js";
 import {
   FINISH_TOOL,
   type FinishInput,
@@ -203,7 +199,7 @@ export async function runToolBatch(
     const wrap: ToolCallWrapper = (call, run) =>
       tracedCall(environment, call, (span) =>
         run(traceContextForSpan(span), {
-          task_id: environment.taskId,
+          task_id: environment.task.id,
           turn_id: turnId,
         }),
       );
@@ -250,7 +246,7 @@ export async function saveToolResults(
       type: "tool_result",
       result: wire,
     });
-    await saveHistory(environment, {
+    await environment.task.record({
       kind: "tool_result",
       turn_id: turnId,
       tool_call_id: result.call.id,

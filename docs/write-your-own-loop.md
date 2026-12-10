@@ -147,16 +147,16 @@ job reports `completed`; a stopped job explains why it stopped.
 
 ## Link jobs to agent history
 
-Keep calling the model with its native SDK. Record each model turn with
-`client.record_agent_history_event(event)` in Python or
-`connection.recordAgentHistoryEvent(event)` in TypeScript. Give each task and
-turn a stable ID. Save the provider's tool-call IDs with the model response and
-tool results. Record turns that finish without a tool call too.
+Run provider loops in [Python’s `agent_task`](../hebbian_rua/client/README.md)
+or [TypeScript’s `runAgentTask`](../typescript-client/README.md#write-a-model-loop).
+The SDK records the task start and finish and attaches the task ID to jobs
+started by its robot tools. Record each model turn and tool result with
+`task.record(event)`. Save the provider’s tool-call IDs and use a stable turn ID.
+Record turns that finish without a tool call too.
 
-Pass the same IDs with the job submission. They are SDK request metadata,
-outside the arguments exposed to the model. If a span is active at dispatch,
-RUA propagates its W3C trace context. Supply a `trace` field to override the
-active span.
+For direct job submissions, pass the task, turn and tool-call IDs as SDK request
+metadata. RUA propagates an active span’s W3C trace context at dispatch.
+Supply a `trace` field to override the active span.
 
 ```python
 from hebbian_rua import JobTraceContext

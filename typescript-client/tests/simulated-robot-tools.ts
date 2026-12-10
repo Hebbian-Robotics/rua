@@ -7,6 +7,7 @@ import {
   createRuaClient,
   executionTraceSchema,
   historyMatchesSchema,
+  runAgentTask,
 } from "hebbian-rua";
 
 const examples = JSON.parse(
@@ -37,6 +38,63 @@ const robot = createRobotTools({
   arm: "arm",
 });
 try {
+  const cancellation = new AbortController();
+  const abortReason = new Error("Cancel the running agent task");
+  let stopWatching = () => {};
+  const running = new Promise<string>((resolve) => {
+    stopWatching = connection.onJobRun((run) => {
+      if (run?.phase.state === "running") resolve(run.id);
+    });
+  });
+  try {
+    const drive = assert.rejects(
+      runAgentTask(
+        connection,
+        {
+          id: "cancel-running-agent",
+          description: "Verify agent task cancellation",
+          signal: cancellation.signal,
+          reportError: assert.fail,
+        },
+        async (task) => {
+          const tools = task.robotTools({ arm: "arm" });
+          await tools.execute([
+            {
+              id: "slow-move",
+              name: "run_job",
+              arguments: {
+                purpose: "Verify agent task cancellation",
+                steps: [
+                  {
+                    goal: {
+                      joints_degrees: [57, -29, 29, 0, 0],
+                      max_joint_speed_degrees_per_second: 3,
+                    },
+                  },
+                ],
+              },
+            },
+          ]);
+          return { result: undefined, outcome: "succeeded" };
+        },
+      ),
+      abortReason,
+    );
+    const id = await running;
+    cancellation.abort(abortReason);
+    await drive;
+    const stopped = await connection.waitForJobRun(id);
+    assert.equal(stopped.phase.state, "stopped");
+    assert.equal(stopped.phase.failure.stage, "cancellation");
+    const history = await connection.readTaskHistoryEvents(
+      "cancel-running-agent",
+    );
+    assert.equal(history.events[0]?.event.kind, "task_started");
+    assert.equal(history.events[1]?.event.kind, "task_finished");
+    assert.equal(history.events[1].event.outcome, "abandoned");
+  } finally {
+    stopWatching();
+  }
   const context = await robot.context();
   assert.ok(context.jointNames.length > 0);
   assert.ok(context.description);
@@ -54,7 +112,8 @@ try {
     { arm: enabled.revision + 1 },
   );
   assert.equal(stale?.interrupted, true);
-  assert.equal((stale.data as { reason: string }).reason, "stale_revision");
+  assert.equal(stale.jobOutcome?.kind, "refused");
+  assert.equal(stale.jobOutcome.reason, "stale_revision");
 
   const savedOpening = enabled.gripper_opening;
   assert.ok(savedOpening !== null);

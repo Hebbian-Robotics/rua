@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hebbian_contracts::{
-    ArmRecord, CommandOutcome, Job, JobRunPhase, JobToolConfiguration, ModelOutcome,
-    ObservationSource, ObserveArguments, PreviewPoseArguments, RobotCommand, RobotToolDefinition,
-    RobotToolOperation, StopArguments, parse_job_tool_arguments, robot_tool_context,
+    ArmRecord, CommandOutcome, ExecutionFailure, Job, JobRunPhase, JobToolConfiguration,
+    ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments, RobotCommand,
+    RobotToolDefinition, RobotToolOperation, StopArguments, parse_job_tool_arguments,
+    robot_tool_context,
 };
 use serde_json::Value;
 
@@ -743,11 +744,20 @@ impl RobotTools {
                 let value = serde_json::to_value(&job).map_err(|error| {
                     Error::Connection(format!("cannot serialize tool result: {error}"))
                 })?;
+                let uncertain_admission = matches!(
+                    job.phase,
+                    JobRunPhase::Stopped {
+                        failure: ExecutionFailure::AdmissionUnknown { .. }
+                            | ExecutionFailure::Authority { .. }
+                            | ExecutionFailure::Runtime { .. },
+                    }
+                );
                 return Ok(classify_motion_outcome(
                     job.steps
                         .iter()
                         .flatten()
-                        .filter_map(|record| record.record.outcome()),
+                        .filter_map(|record| record.record.outcome())
+                        .chain(uncertain_admission.then_some(CommandOutcome::Interrupted)),
                     incomplete,
                     value,
                 ));

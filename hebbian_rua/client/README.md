@@ -41,9 +41,19 @@ Custom integrations can use `RobotToolCall`, `RobotToolResult`, `RobotToolSpec`
 and `RobotObservation` from `hebbian_rua` directly. The core SDK does not import
 or require a model provider.
 
+Use `async with agent_task(client, description, report_error=logger.warning) as task`
+for a provider loop. Register its `RobotTools` instance with
+`task.robot_tools(tools)` and set `task.outcome` and `task.detail` when the loop
+finishes. The SDK records task history and requests cancellation of those jobs
+if the enclosing Python task is cancelled. Call `await task.cancel_jobs()`
+when the loop chooses to stop its jobs and needs the cancellation result.
+A connection loss leaves
+server-owned jobs running. Tool results expose a typed `job_run` or `refusal`
+when available and indicate whether the motion outcome is uncertain.
+
 Advanced clients can compile jobs before acquiring control with
 `RuaClient.compile_job(source)`, inspect retained artifacts with
-`inspect_compiled_job(id)`, and submit them with `Lease.start_compiled_job_execution(id, purpose="Move to the inspection pose")`.
+`inspect_compiled_job(id)`, and submit them with `RuaClient.start_compiled_job_execution(id, purpose="Move to the inspection pose")`.
 The returned `JobRunHandle` binds follow-up requests to the admitting
 server instance. Call `await execution.wait()` for the terminal result.
 Compilation returns a `JobCompiled` or `JobCompilationRejected` value.

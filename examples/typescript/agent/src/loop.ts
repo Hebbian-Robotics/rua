@@ -1,22 +1,19 @@
-import { randomUUID } from "node:crypto";
 import type { Span } from "@opentelemetry/api";
 import type { BearerToken } from "hebbian-rua";
 import {
+  type AgentTask,
   ArmRecoveryEndedError,
   createRecordingClient,
-  createRobotTools,
   filterJobActions,
+  newOperationId,
   type RobotToolsOptions,
   type RuaClient,
   RuaConnectionError,
   RuaHttpError,
   RuaTimeoutError,
+  runAgentTask,
 } from "hebbian-rua";
-import {
-  type RunEnvironment,
-  reportEvent,
-  saveHistory,
-} from "./environment.js";
+import { type RunEnvironment, reportEvent } from "./environment.js";
 import {
   createAgentToolResult,
   runToolBatch,
@@ -157,65 +154,52 @@ export async function drive(
 ): Promise<DriveResult> {
   if (requested.maxModelTurns !== undefined)
     requirePositiveModelTurnLimit(requested.maxModelTurns);
-  const history = {
-    taskId: requested.runId ?? randomUUID(),
-    connection: endpoints.connection,
-    print: options.print ?? ((line: string) => console.log(line)),
-  };
-  await saveHistory(history, {
-    kind: "task_started",
-    description: requested.task,
-  });
-  let outcome: DriveResult;
-  try {
-    outcome = await driveTask(requested, endpoints, options, history);
-  } catch (error) {
-    await saveHistory(history, {
-      kind: "task_finished",
-      outcome: "failed",
-      detail: error instanceof Error ? error.message : String(error),
-    });
-    throw error;
-  }
-  await saveHistory(history, {
-    kind: "task_finished",
-    outcome: outcome.taskOutcome,
-    detail: outcome.result,
-  });
-  return outcome;
+  const print = options.print ?? ((line: string) => console.log(line));
+  return runAgentTask(
+    endpoints.connection,
+    {
+      id: requested.runId,
+      description: requested.task,
+      signal: options.signal,
+      reportError: print,
+    },
+    async (task) => {
+      const result = await driveTask(
+        requested,
+        endpoints,
+        options,
+        task,
+        print,
+      );
+      return { result, outcome: result.taskOutcome, detail: result.result };
+    },
+  );
 }
 
 async function driveTask(
   requested: LoopConfig,
   endpoints: ServerEndpoints,
   options: DriveOptions,
-  history: Pick<RunEnvironment, "connection" | "taskId" | "print">,
+  task: AgentTask,
+  print: (line: string) => void,
 ): Promise<DriveResult> {
-  const { connection, taskId, print } = history;
+  const { connection } = endpoints;
+  const taskId = task.id;
   const config: ResolvedLoopConfig = {
     ...requested,
     arm: requested.arm ?? (await resolveSoleArm(connection)),
   };
   const usage = new RunUsage(taskId);
-  const robot = createRobotTools({
-    connection,
-    arm: config.arm,
-    cameras: config.cameras,
-    optionalCameras: config.optionalCameras,
-    ...(config.motionLimits === undefined
-      ? {}
-      : { motionLimits: config.motionLimits }),
-    ...(options.signal === undefined ? {} : { signal: options.signal }),
-  }).mapTools(filterJobActions((action) => action !== "joints"));
-  let cancellationStop: Promise<void> | undefined;
-  const stopOnAbort = (): void => {
-    cancellationStop = robot.cancelActiveJobs().then(
-      () => {},
-      () => {},
-    );
-  };
-  options.signal?.addEventListener("abort", stopOnAbort, { once: true });
-  if (options.signal?.aborted) stopOnAbort();
+  const robot = task
+    .robotTools({
+      arm: config.arm,
+      cameras: config.cameras,
+      optionalCameras: config.optionalCameras,
+      ...(config.motionLimits === undefined
+        ? {}
+        : { motionLimits: config.motionLimits }),
+    })
+    .mapTools(filterJobActions((action) => action !== "joints"));
   try {
     const { bearerToken, serverUrl } = endpoints;
     const recording = config.record
@@ -242,7 +226,7 @@ async function driveTask(
       },
       async (runSpan, withSpan, tracerProvider) => {
         const environment: RunEnvironment = {
-          taskId,
+          task,
           connection,
           robot,
           withSpan,
@@ -287,9 +271,6 @@ async function driveTask(
       usage: usage.snapshot(),
     };
   } finally {
-    options.signal?.removeEventListener("abort", stopOnAbort);
-    await cancellationStop;
-    robot.close();
     await connection.flushRunTelemetry();
   }
 }
@@ -365,7 +346,7 @@ async function runLoop(
     }
     if (!isProviderError(error)) throw error;
     // ROBOT-SAFETY: Cancel only jobs submitted by the failing agent.
-    await robot.cancelActiveJobs();
+    await environment.task.cancelJobs();
     ending = incompleteEnding(
       `Model provider error; loop stopped: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -493,7 +474,7 @@ async function runTurns(
         `Arm fault; loop stopped: ${faultedArms.map((snapshot) => `${snapshot.arm}: ${snapshot.fault}`).join("; ")}`,
       );
     modelTurns += 1;
-    const turnId = randomUUID();
+    const turnId = newOperationId();
     const turn = await withSpan(
       `chat ${config.provider}`,
       {
@@ -513,7 +494,7 @@ async function runTurns(
         return modelTurn;
       },
     );
-    await saveHistory(environment, {
+    await environment.task.record({
       kind: "model_turn",
       turn_id: turnId,
       provider: config.provider,
@@ -601,7 +582,7 @@ async function runTurns(
         throw error;
       const detail = `Server communication error; loop stopped: ${error.message}`;
       try {
-        await environment.robot.cancelActiveJobs();
+        await environment.task.cancelJobs();
       } catch (cancellationError) {
         return incompleteEnding(
           `${detail}. Could not confirm job cancellation: ${String(cancellationError)}`,
@@ -609,9 +590,14 @@ async function runTurns(
       }
       return incompleteEnding(detail);
     }
-    for (const result of outcome.results)
+    for (const result of outcome.results) {
       if (result.halt)
         return incompleteEnding(`Arm fault; loop stopped: ${result.text}`);
+      if (result.jobOutcome?.kind === "uncertain")
+        return incompleteEnding(
+          `Job motion outcome uncertain; loop stopped: ${result.jobOutcome.failure.detail}`,
+        );
+    }
     if (outcome.kind === "finished") {
       signal?.throwIfAborted();
       return { incomplete: false, finish: outcome.finish };

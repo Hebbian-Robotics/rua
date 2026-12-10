@@ -5,6 +5,7 @@ import {
   createRuaClient,
   type Job,
   type JobRun,
+  jobOutcome,
   type RobotCommand,
 } from "hebbian-rua";
 import { Hono } from "hono";
@@ -22,18 +23,21 @@ interface ManualSession {
 function finishedJobAnswer(
   run: JobRun,
 ): CommandAnswer | { status: "stopped"; detail: string } {
-  const records = run.steps.flat();
-  if (run.phase.state === "stopped" && records.length === 0) {
-    const failure = run.phase.failure;
-    if (!("reason" in failure))
-      return { status: "stopped", detail: failure.detail };
+  const outcome = jobOutcome(run);
+  if (outcome.kind === "refused") {
     return {
       status: "refused",
-      reason: failure.reason,
-      detail: failure.detail,
+      reason: outcome.reason,
+      detail: outcome.detail,
     };
   }
-  return { status: "accepted", records };
+  if (
+    (outcome.kind === "stopped" || outcome.kind === "uncertain") &&
+    outcome.records.length === 0
+  ) {
+    return { status: "stopped", detail: outcome.failure.detail };
+  }
+  return { status: "accepted", records: outcome.records };
 }
 
 function manualJobCommand(

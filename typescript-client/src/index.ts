@@ -1,9 +1,11 @@
+export { type AgentTask, runAgentTask } from "./agent-task.js";
 export * from "./generated/api-schemas.js";
 export {
   armMotionCommands,
   armPowerCommands,
 } from "./generated/arm-commands.js";
 export { createHistoryTool } from "./history-tool.js";
+export { jobOutcome } from "./job-outcome.js";
 export type {
   ModelContent,
   OutputFormatter,
