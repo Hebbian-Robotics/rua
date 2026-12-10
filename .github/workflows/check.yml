@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   changes:
-    runs-on: nscloud-ubuntu-24.04-amd64-2x4
+    runs-on: ubuntu-24.04
     outputs:
       documentation: ${{ steps.classify.outputs.documentation }}
       comments: ${{ steps.classify.outputs.comments }}
@@ -71,20 +71,24 @@ jobs:
 
   comments:
     needs: changes
-    if: ${{ needs.changes.outputs.comments == 'true' }}
-    runs-on: nscloud-ubuntu-24.04-amd64-2x4
+    if: ${{ needs.changes.outputs.comments == 'true' || needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install source-doc-lint
+        if: needs.changes.outputs.comments == 'true'
         run: bash tooling/source-doc-lint/install-ci.sh
       - run: source-doc-lint --config source-doc-lint.toml
+        if: needs.changes.outputs.comments == 'true'
+      - run: cargo fmt --all -- --check
+        if: needs.changes.outputs.rust == 'true'
 
   release-workflow:
     needs: changes
     if: needs.changes.outputs.release_workflow == 'true'
-    runs-on: nscloud-ubuntu-24.04-amd64-2x4
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,8 +179,6 @@ jobs:
         if: needs.changes.outputs.rust_full == 'true'
       - run: cargo deny --manifest-path sdk/Cargo.toml --config tooling/architecture/client.toml --all-features --exclude-dev --locked check bans
         if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
-      - run: cargo fmt --all -- --check
-        if: needs.changes.outputs.rust == 'true'
       - run: cargo machete --with-metadata --skip-target-dir
         if: needs.changes.outputs.rust == 'true'
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -198,8 +200,6 @@ jobs:
         if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
         env:
           HEBBIAN_RUA_TEST_CLI: ${{ github.workspace }}/target/debug/hebbian-rua
-      - if: needs.changes.outputs.contracts == 'true' && needs.changes.outputs.rust == 'true' && runner.os == 'macOS'
-        run: uv run --no-sync rua-dev contracts --check --targets python rust
 
   typescript:
     needs: changes
@@ -384,7 +384,7 @@ jobs:
   integration:
     needs: [changes, server-integration, installed-wheel, arm64-installed-wheel, contracts, release-workflow]
     if: always() && (needs.changes.result != 'success' || needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' || needs.changes.outputs.wheel == 'true' || needs.changes.outputs.contracts == 'true' || needs.changes.outputs.release_workflow == 'true')
-    runs-on: nscloud-ubuntu-24.04-amd64-2x4
+    runs-on: ubuntu-24.04
     steps:
       - name: Require selected integration checks to pass
         env:
