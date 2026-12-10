@@ -28,7 +28,7 @@ pub(crate) fn requested_joints(action: &CompiledArmCommand) -> Option<&[f64]> {
     }
 }
 
-pub(crate) fn validate_job_step_limit(request: &Job) -> Result<(), CompilationDiagnostic> {
+fn validate_job_step_limit(request: &Job) -> Result<(), CompilationDiagnostic> {
     if request.steps.len() > MAX_JOB_STEPS {
         return Err(CompilationDiagnostic {
             step: None,
@@ -58,12 +58,46 @@ struct CachedOperation {
     compiled: CompiledArmCommand,
 }
 
+#[derive(Debug)]
+pub(crate) struct VerifiedJobPlan {
+    steps: Vec<CompiledStep>,
+}
+
+impl VerifiedJobPlan {
+    pub(crate) fn steps(&self) -> &[CompiledStep] {
+        &self.steps
+    }
+
+    pub(crate) fn participating_arms(&self, first_step: usize) -> Vec<String> {
+        self.steps[first_step..]
+            .iter()
+            .flat_map(BTreeMap::keys)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn inspection_view(&self) -> CompiledJobPlan {
+        CompiledJobPlan {
+            steps: self.steps.clone(),
+            arms: self.participating_arms(0),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct VerifiedCompilation {
+    pub plan: VerifiedJobPlan,
+    pub reused_operations: usize,
+}
+
 impl RobotUseCompiler {
     pub fn compile(
         &mut self,
         request: &Job,
         targets: &BTreeMap<String, CompilationTarget>,
-    ) -> Result<CompiledJobPlan, CompilationDiagnostic> {
+    ) -> Result<VerifiedCompilation, CompilationDiagnostic> {
         compile_program(request, targets, self)
     }
 }
@@ -72,13 +106,13 @@ fn compile_program(
     request: &Job,
     targets: &BTreeMap<String, CompilationTarget>,
     compilation_cache: &mut RobotUseCompiler,
-) -> Result<CompiledJobPlan, CompilationDiagnostic> {
+) -> Result<VerifiedCompilation, CompilationDiagnostic> {
     validate_job_step_limit(request)?;
     if request.steps.is_empty() {
         return Err(CompilationDiagnostic {
             step: None,
             arm: None,
-            detail: "An job must contain at least one step".into(),
+            detail: "A job must contain at least one step".into(),
         });
     }
     let mut reused_operations = 0;
@@ -89,6 +123,7 @@ fn compile_program(
         .enumerate()
         .map(|(step_index, step)| {
             check_step_shape(step_index, step)?;
+            let mut controller_group = None;
             step.arms
                 .iter()
                 .map(|(arm, action)| {
@@ -98,6 +133,12 @@ fn compile_program(
                         detail: detail.to_owned(),
                     };
                     let target = targets.get(arm).ok_or_else(|| locate("Unknown arm"))?;
+                    let group = target.controller_group.as_deref();
+                    if *controller_group.get_or_insert(group) != group {
+                        return Err(locate(
+                            "A synchronized step must use arms on one controller",
+                        ));
+                    }
                     let location = SourceLocation {
                         step: step_index,
                         arm: arm.clone(),
@@ -149,16 +190,8 @@ fn compile_program(
                 .collect()
         })
         .collect::<Result<Vec<CompiledStep>, CompilationDiagnostic>>()?;
-    let arms = steps
-        .iter()
-        .flat_map(BTreeMap::keys)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .cloned()
-        .collect();
-    Ok(CompiledJobPlan {
-        steps,
-        arms,
+    Ok(VerifiedCompilation {
+        plan: VerifiedJobPlan { steps },
         reused_operations,
     })
 }
@@ -168,7 +201,7 @@ fn check_step_shape(step_index: usize, step: &JobStep) -> Result<(), Compilation
         return Err(CompilationDiagnostic {
             step: Some(step_index),
             arm: None,
-            detail: "An job step must contain at least one arm".into(),
+            detail: "A job step must contain at least one arm".into(),
         });
     }
     if step.arms.len() > 1
@@ -384,6 +417,7 @@ mod tests {
     #[test]
     fn timing_requires_a_complete_increasing_schedule_on_one_arm() {
         let target = CompilationTarget {
+            controller_group: None,
             configuration_identity: "config".into(),
             joint_count: 1,
             jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
@@ -412,7 +446,6 @@ mod tests {
                     max_joint_jerk: None,
                 },
             )],
-            expected_revisions: BTreeMap::new(),
         };
         let mut compiler = RobotUseCompiler::default();
         for (waypoint_seconds, goal_seconds, message) in [
@@ -438,7 +471,7 @@ mod tests {
             waypoints,
             minimum_duration_seconds,
             ..
-        } = &program.steps[0]["arm"].action
+        } = &program.plan.steps()[0]["arm"].action
         else {
             panic!("Expected a compiled move");
         };
@@ -468,6 +501,7 @@ mod tests {
         let targets = BTreeMap::from([(
             "policy".into(),
             CompilationTarget {
+                controller_group: None,
                 configuration_identity: "policy-config".into(),
                 joint_count: 5,
                 jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
@@ -496,7 +530,6 @@ mod tests {
                     max_joint_jerk,
                 },
             )],
-            expected_revisions: BTreeMap::new(),
         };
         let mut compiler = RobotUseCompiler::default();
         let untimed = request(None, vec![], None, None);
@@ -549,11 +582,11 @@ mod tests {
                 hebbian_contracts::JobStep::single("arm", action(0.5)),
                 hebbian_contracts::JobStep::single("arm", action(0.8)),
             ],
-            expected_revisions: BTreeMap::new(),
         };
         let mut targets = BTreeMap::from([(
             "arm".into(),
             CompilationTarget {
+                controller_group: None,
                 configuration_identity: "first-config".into(),
                 joint_count: 1,
                 jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
@@ -568,15 +601,15 @@ mod tests {
         let edited = compiler.compile(&request, &targets).unwrap();
         assert_eq!(edited.reused_operations, 1);
         assert_eq!(
-            original.steps[0]["arm"].source_operation_id,
-            edited.steps[0]["arm"].source_operation_id
+            original.plan.steps()[0]["arm"].source_operation_id,
+            edited.plan.steps()[0]["arm"].source_operation_id
         );
         assert_ne!(
-            original.steps[1]["arm"].source_operation_id,
-            edited.steps[1]["arm"].source_operation_id
+            original.plan.steps()[1]["arm"].source_operation_id,
+            edited.plan.steps()[1]["arm"].source_operation_id
         );
         assert_eq!(
-            edited.steps[1]["arm"].action,
+            edited.plan.steps()[1]["arm"].action,
             CompiledArmCommand::Gripper {
                 opening: GripperOpening::try_from(0.2).unwrap(),
                 max_joint_speed: None,
@@ -616,7 +649,6 @@ mod tests {
                     },
                 ),
             ],
-            expected_revisions: BTreeMap::new(),
         };
         let targets = ["left", "right"]
             .into_iter()
@@ -624,6 +656,7 @@ mod tests {
                 (
                     arm.into(),
                     CompilationTarget {
+                        controller_group: None,
                         configuration_identity: "fixture".into(),
                         joint_count: 1,
                         jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
@@ -666,6 +699,7 @@ mod tests {
         let targets = BTreeMap::from([(
             "arm".into(),
             CompilationTarget {
+                controller_group: None,
                 configuration_identity: "fixture".into(),
                 joint_count: 1,
                 jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
@@ -676,7 +710,6 @@ mod tests {
         )]);
         let mut request = Job {
             steps: vec![step(None, None), step(Some(2.0), Some(10.0))],
-            expected_revisions: BTreeMap::new(),
         };
         let mut compiler = RobotUseCompiler::default();
         assert!(compiler.compile(&request, &targets).is_ok());

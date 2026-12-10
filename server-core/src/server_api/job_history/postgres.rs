@@ -13,8 +13,8 @@ use uuid::Uuid;
 use super::{
     AgentEventReceipt, AgentHistoryEvent, AgentHistoryPage, ExecutionTrace, HistoryJobMatch,
     HistoryMatches, HistoryQuery, HistoryTaskMatch, JobEvent, JobRecordingReference, JobRun,
-    JobSubmissionRecord, OperatorRole, UnixNanos, event_payload, resolve_interrupted_phase,
-    resolve_interrupted_run, resolve_interrupted_submission,
+    JobSubmissionRecord, OperatorRole, UnixNanos, decode_saved_event, event_payload,
+    resolve_interrupted_phase, resolve_interrupted_run, resolve_interrupted_submission,
 };
 
 #[derive(Clone)]
@@ -252,7 +252,9 @@ impl PostgresHistory {
         .bind(kind)
         .fetch_optional(connection)
         .await?;
-        Ok(payload.map(serde_json::from_value).transpose()?)
+        Ok(payload
+            .map(|payload| decode_saved_event(kind, payload))
+            .transpose()?)
     }
 
     pub(super) async fn inspect_run(

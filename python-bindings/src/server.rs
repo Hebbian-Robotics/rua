@@ -14,6 +14,8 @@ use crate::error::server_error;
 
 #[derive(serde::Deserialize)]
 struct RetainedJobOptions {
+    #[serde(default)]
+    expected_revisions: std::collections::BTreeMap<String, u64>,
     required_cameras: Vec<hebbian_rua::contracts::SnapshotName>,
     trace_context: Option<hebbian_rua::contracts::JobTraceContext>,
 }
@@ -280,12 +282,15 @@ impl NativeRuaClient {
         let options: RetainedJobOptions = depythonize(options)?;
         self.operation(py, move |server| async move {
             let execution = server
-                .continue_job_execution_with_trace(
+                .continue_job_execution(
                     &prior_job_run_id,
                     remaining,
-                    Vec::new(),
-                    options.trace_context,
-                    options.required_cameras,
+                    hebbian_rua::JobContinuationOptions {
+                        expected_revisions: options.expected_revisions,
+                        required_cameras: options.required_cameras,
+                        trace_context: options.trace_context,
+                        ..Default::default()
+                    },
                     purpose,
                 )
                 .await?;

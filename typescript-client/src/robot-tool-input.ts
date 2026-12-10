@@ -239,8 +239,8 @@ export function parseRobotToolCall(
                 ),
               };
             }),
-            expected_revisions: context.revisions ?? {},
           },
+          expected_revisions: context.revisions ?? {},
         });
         if (message.kind !== "start_job") throw new Error("Invalid job");
         return {

@@ -490,12 +490,10 @@ function createRobotToolsCore(
     signal: AbortSignal,
     traceContext: JobTraceContext,
   ): Promise<JobRun> {
-    const execution = await beginJob(
-      { steps: [step], expected_revisions: expectedRevisions ?? {} },
-      purpose,
-      signal,
-      { traceContext },
-    );
+    const execution = await beginJob({ steps: [step] }, purpose, signal, {
+      traceContext,
+      expectedRevisions,
+    });
     const run = await execution.wait({ signal });
     tracking.pendingJobs.delete(execution.id);
     return run;
@@ -711,6 +709,7 @@ function createRobotToolsCore(
                 message.purpose,
                 signal,
                 {
+                  expectedRevisions: message.expected_revisions,
                   operator: { holder: "agent", label: "Agent" },
                   traceContext: jobTrace,
                 },

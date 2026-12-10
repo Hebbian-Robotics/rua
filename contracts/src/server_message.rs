@@ -19,6 +19,8 @@ pub enum ClientMessage {
     StartJob {
         request_id: Option<String>,
         job: Job,
+        #[serde(default)]
+        expected_revisions: BTreeMap<String, u64>,
     },
     /// Cancel a job by its identifier.
     #[schemars(title = "CancelJobRun")]

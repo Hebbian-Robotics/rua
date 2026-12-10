@@ -987,11 +987,6 @@ export type JobStepSchemaType = z.infer<typeof jobStepSchema>;
  */
 export const jobSchema = z
   .strictObject({
-    expected_revisions: z
-      .record(z.string(), z.int().min(0))
-      .optional()
-      .default({})
-      .describe("Revisions fence every participating arm throughout the job."),
     steps: z
       .array(jobStepSchema)
       .describe("The compiler accepts at most 1024 steps."),
@@ -1278,6 +1273,10 @@ export type TraceSpanSchemaType = z.infer<typeof traceSpanSchema>;
 export const clientMessageSchema = z
   .discriminatedUnion("kind", [
     z.strictObject({
+      expected_revisions: z
+        .record(z.string(), z.int().min(0))
+        .optional()
+        .default({}),
       job: jobSchema.describe(
         "An ordered set of steps to execute as a server-owned job.",
       ),
@@ -1546,7 +1545,6 @@ export type CompiledOperationSchemaType = z.infer<
 
 export const compiledJobPlanSchema = z.object({
   arms: z.array(z.string()),
-  reused_operations: z.int().min(0),
   steps: z.array(z.record(z.string(), compiledOperationSchema)),
 });
 
@@ -1563,6 +1561,7 @@ export type JawClosingAxisSchemaType = z.infer<typeof jawClosingAxisSchema>;
 
 export const compilationTargetSchema = z.object({
   configuration_identity: z.string(),
+  controller_group: z.string().nullish(),
   has_gripper: z.boolean(),
   jaw_closing_axis: jawClosingAxisSchema.describe(
     "The tool-frame axis the gripper's jaws close along.",
@@ -1585,6 +1584,7 @@ export const compiledJobSchema = z
     compiled: compiledJobPlanSchema,
     compiler_version: z.string(),
     diagnostics: z.array(compilationDiagnosticSchema),
+    reused_operations: z.int().min(0),
     schema_version: z.uint32().min(0),
     server_instance_id: z.string(),
     source: jobSchema.describe(
@@ -1646,12 +1646,16 @@ export const continueJobRequestSchema = z
       .describe(
         "Best-effort image capture for this execution. Empty disables capture.",
       ),
+    expected_revisions: z
+      .record(z.string(), z.int().min(0))
+      .optional()
+      .default({}),
     prior_job_run_id: z.string(),
     purpose: z
       .string()
       .describe("A short description of what this job should accomplish."),
     remaining: jobSchema.describe(
-      "Replacement steps and fresh revision fences. The server supplies the attempted prefix.",
+      "Replacement steps. The server supplies the attempted prefix.",
     ),
     request_id: z.string(),
     required_cameras: z
@@ -2056,6 +2060,10 @@ export type JobOperatorSchemaType = z.infer<typeof jobOperatorSchema>;
 export const recordedJobRequestSchema = z
   .discriminatedUnion("kind", [
     z.object({
+      expected_revisions: z
+        .record(z.string(), z.int().min(0))
+        .optional()
+        .default({}),
       job: jobSchema.describe(
         "An ordered set of steps to execute as a server-owned job.",
       ),
@@ -2070,6 +2078,10 @@ export const recordedJobRequestSchema = z
       kind: z.enum(["compiled"]),
     }),
     z.object({
+      expected_revisions: z
+        .record(z.string(), z.int().min(0))
+        .optional()
+        .default({}),
       kind: z.enum(["continuation"]),
       prior_job_run_id: z.string(),
       remaining: jobSchema.describe(
@@ -3009,6 +3021,10 @@ export const startJobRequestSchema = z
       .describe(
         "Explicit label for a human demonstration submitted by an operator.",
       ),
+    expected_revisions: z
+      .record(z.string(), z.int().min(0))
+      .optional()
+      .default({}),
     job: jobSchema.describe(
       "An ordered set of steps to execute as a server-owned job.",
     ),

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::action_step::PreparedArmAction;
@@ -90,7 +90,7 @@ async fn submit_step(
     let (actions, source, preparation_seconds) = tokio::task::spawn_blocking({
         let admission = Arc::clone(&admission);
         move || {
-            let commands = &source.artifact.compilation.compiled.steps[source_step];
+            let commands = &source.artifact.plan.steps()[source_step];
             let preparation_started = source
                 .artifact
                 .directory()
@@ -227,7 +227,7 @@ async fn execute_job(
             }
         });
     }
-    let steps = &artifact.compilation.compiled.steps;
+    let steps = artifact.plan.steps();
     let execution_updates = progress.subscribe();
     let (job_run_id, arms) = {
         let record = execution_updates.borrow();
@@ -821,17 +821,7 @@ pub(super) fn run_compiled_job(
         artifact,
         expected_revisions,
     };
-    let compiled = &execution.artifact.compilation.compiled;
-    let arms = if first_step > 0 {
-        compiled.steps[first_step..]
-            .iter()
-            .flat_map(|step| step.keys().cloned())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    } else {
-        compiled.arms.clone()
-    };
+    let arms = execution.artifact.plan.participating_arms(first_step);
     validate_job_arms(links, &arms, &mut execution.expected_revisions)?;
     let record = JobRun {
         id,
@@ -966,10 +956,7 @@ pub(super) fn revise_remaining_steps(
     steps.truncate(next_step);
     steps.extend(remaining.steps);
     Ok((
-        Job {
-            steps,
-            expected_revisions: remaining.expected_revisions,
-        },
+        Job { steps },
         JobContinuation {
             prior_job_run_id: prior.id,
             next_step,
@@ -1197,7 +1184,6 @@ mod tests {
             };
             let remaining = Job {
                 steps: vec![gripper_step(0.6)],
-                expected_revisions: BTreeMap::new(),
             };
             let (_, continuation) = revise_remaining_steps(prior, remaining).unwrap();
             assert_eq!(continuation.next_step, usize::from(!controller_refuses));
@@ -1220,7 +1206,6 @@ mod tests {
                     )
                 })
                 .collect(),
-            expected_revisions: BTreeMap::new(),
         };
         let mut attempted = CommandRecord::new(
             "command".into(),
@@ -1291,7 +1276,6 @@ mod tests {
         assert!(check_continuation(&prior, &source, 1).is_ok());
         let remaining = Job {
             steps: vec![source.steps[2].clone()],
-            expected_revisions: BTreeMap::new(),
         };
         let (revised, continuation) = revise_remaining_steps(prior, remaining).unwrap();
         assert_eq!(continuation.next_step, 1);

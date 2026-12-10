@@ -480,12 +480,12 @@ async fn verify_grouped_server_job(
                 )
             })
             .collect(),
-        expected_revisions: state
-            .arms
-            .into_iter()
-            .map(|arm| (arm.arm, arm.revision))
-            .collect(),
     };
+    let expected_revisions = state
+        .arms
+        .into_iter()
+        .map(|arm| (arm.arm, arm.revision))
+        .collect();
     let mut invalid_job = job.clone();
     let right_action = invalid_job.steps[1].arms["right"].clone();
     invalid_job.steps[1]
@@ -501,15 +501,30 @@ async fn verify_grouped_server_job(
             .contains("must use arms on one controller")
     );
 
+    let request_id = uuid::Uuid::new_v4();
     let error = client
-        .run_job(invalid_job, "Reject a cross-controller step".into())
+        .start_job_execution_with(
+            invalid_job,
+            "Reject a cross-controller step".into(),
+            hebbian_rua::JobSubmissionOptions {
+                operation_id: Some(request_id),
+                ..Default::default()
+            },
+        )
         .await
-        .unwrap_err();
+        .err()
+        .ok_or("cross-controller job unexpectedly started")?;
     assert!(
         error
             .to_string()
             .contains("must use arms on one controller")
     );
+
+    let trace = client
+        .inspect_execution_trace(&request_id.to_string())
+        .await?;
+    assert!(trace.run.is_none(), "invalid job acquired a run: {trace:?}");
+    assert!(trace.compilation.is_none() && trace.rejection.is_some());
 
     let mut oversized_job = job.clone();
     oversized_job
@@ -529,10 +544,16 @@ async fn verify_grouped_server_job(
     );
 
     let run = client
-        .run_job(
+        .start_job_execution_with(
             job,
             "Verify sequential steps on separate controllers".into(),
+            hebbian_rua::JobSubmissionOptions {
+                expected_revisions,
+                ..Default::default()
+            },
         )
+        .await?
+        .wait()
         .await?;
     assert!(
         matches!(run.phase, JobRunPhase::Completed),
