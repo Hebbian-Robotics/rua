@@ -1,4 +1,5 @@
 import hashlib
+import os
 import platform
 import shutil
 import subprocess
@@ -51,6 +52,9 @@ def stage_so101_from_source(
     repository: Path, destination: Path, revision: str, version: str
 ) -> None:
     # CONSTRAINT: The pinned SO-101 release has no Linux ARM64 binary.
+    # WHY: Keep Cargo fingerprints and dependency artifacts on the runner's cache volume.
+    cargo_target_directory = repository / os.environ.get("CARGO_TARGET_DIR", "target")
+    target = cargo_target_directory / "so101-controller" / revision
     with tempfile.TemporaryDirectory(prefix="rua-so101-source-") as temporary:
         source = Path(temporary)
         subprocess.run(["git", "init", "--quiet"], cwd=source, check=True)
@@ -70,7 +74,6 @@ def stage_so101_from_source(
         )
         subprocess.run(["pnpm", "install", "--frozen-lockfile"], cwd=source, check=True)
         subprocess.run(["pnpm", "build"], cwd=source, check=True)
-        target = source / "target"
         subprocess.run(
             [
                 "cargo",

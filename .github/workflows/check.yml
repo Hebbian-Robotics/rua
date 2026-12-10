@@ -119,6 +119,8 @@ jobs:
         run: uv run --no-sync python examples/python/agent_quickstart.py --help
 
   windows-client:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,7 +137,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            namespace-runner: nscloud-ubuntu-24.04-amd64-4x16
+            namespace-runner: ${{ needs.changes.outputs.rust_full == 'true' && 'nscloud-ubuntu-24.04-amd64-8x16' || 'nscloud-ubuntu-24.04-amd64-4x16' }}
           - os: macos-15
             namespace-runner: nscloud-macos-sequoia-arm64-6x14
     runs-on:
@@ -181,6 +183,9 @@ jobs:
         if: needs.changes.outputs.rust_full == 'true'
       - run: cargo test --locked --workspace --all-features
         if: needs.changes.outputs.rust_full == 'true'
+        env:
+          # Cargo builds the CLI alongside the SDK's integration test.
+          HEBBIAN_RUA_TEST_CLI: ${{ github.workspace }}/target/debug/hebbian-rua
       - run: cargo test --locked -p hebbian-rua-core --no-default-features
         if: needs.changes.outputs.rust_full == 'true'
       - run: cargo clippy --locked --all-targets --all-features -p hebbian-rua -p hebbian-rua-python -- -D warnings
@@ -191,6 +196,8 @@ jobs:
         if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
       - run: cargo test --locked -p hebbian-rua-server --test sdk
         if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
+        env:
+          HEBBIAN_RUA_TEST_CLI: ${{ github.workspace }}/target/debug/hebbian-rua
       - if: needs.changes.outputs.contracts == 'true' && needs.changes.outputs.rust == 'true' && runner.os == 'macOS'
         run: uv run --no-sync rua-dev contracts --check --targets python rust
 
@@ -258,19 +265,12 @@ jobs:
       - run: uv run --no-sync rua-dev contracts --check
 
   installed-wheel:
+    name: installed-wheel (amd64)
     needs: changes
     if: needs.changes.outputs.wheel == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: nscloud-ubuntu-24.04-amd64-4x16-with-cache
-            cache-tag: nscloud-cache-tag-rua-check-integration
-          - runner: nscloud-ubuntu-24.04-arm64-4x8-with-cache
-            cache-tag: nscloud-cache-tag-rua-check-wheel-arm64
     runs-on:
-      - ${{ matrix.runner }}
-      - ${{ matrix.cache-tag }}
+      - nscloud-ubuntu-24.04-amd64-4x16-with-cache
+      - nscloud-cache-tag-rua-check-integration
       - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
     timeout-minutes: 60
@@ -281,25 +281,6 @@ jobs:
       - uses: ./.github/actions/setup-check-server
         with:
           install-python-sdk: 'false'
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: runner.arch == 'ARM64'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: runner.arch == 'ARM64'
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Install Maturin from its GitHub release
-        if: runner.arch == 'ARM64'
-        shell: bash
-        run: |
-          directory="$(mktemp -d "$RUNNER_TEMP/maturin.XXXXXX")"
-          archive="$directory/maturin.tar.gz"
-          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 30 --retry 2 \
-            --output "$archive" \
-            https://github.com/PyO3/maturin/releases/download/v1.16.0/maturin-aarch64-unknown-linux-musl.tar.gz
-          echo "7b7321340805f90d65f138ba8831c789b706086153f1cfb97d915c5ac6ad6c4d  $archive" | sha256sum --check
-          tar -xzf "$archive" -C "$directory" maturin
-          echo "RUA_MATURIN=$directory/maturin" >> "$GITHUB_ENV"
       - name: Build and check the installed wheel
         shell: bash
         env:
@@ -312,8 +293,96 @@ jobs:
             --format pylock.toml -o "$dependency_lock"
           UV_OFFLINE=1 uv run --no-sync rua-dev package check "$wheel" --dependency-lock "$dependency_lock"
 
+  arm64-wheel-components:
+    needs: changes
+    if: needs.changes.outputs.wheel == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [server, cli, media, sdk]
+    runs-on:
+      - nscloud-ubuntu-24.04-arm64-4x8-with-cache
+      - ${{ matrix.component == 'server' && 'nscloud-cache-tag-rua-check-wheel-arm64' || format('nscloud-cache-tag-rua-check-wheel-arm64-{0}', matrix.component) }}
+      - nscloud-cache-size-50gb
+      - nscloud-cache-allow-commit-from-main
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-check-server
+        if: matrix.component == 'server' || matrix.component == 'media'
+        with:
+          install-python-sdk: 'false'
+      - name: Install the Linux linker
+        if: matrix.component == 'cli' || matrix.component == 'sdk'
+        run: sudo apt-get update && sudo apt-get install -y mold
+      - uses: ./.github/actions/setup-check-rust-python
+        if: matrix.component == 'cli' || matrix.component == 'sdk'
+        with:
+          install-python-sdk: 'false'
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: matrix.component == 'server'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.component == 'server'
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install Maturin from its GitHub release
+        shell: bash
+        run: |
+          directory="$(mktemp -d "$RUNNER_TEMP/maturin.XXXXXX")"
+          archive="$directory/maturin.tar.gz"
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 30 --retry 2 \
+            --output "$archive" \
+            https://github.com/PyO3/maturin/releases/download/v1.16.0/maturin-aarch64-unknown-linux-musl.tar.gz
+          echo "7b7321340805f90d65f138ba8831c789b706086153f1cfb97d915c5ac6ad6c4d  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$directory" maturin
+          echo "RUA_MATURIN=$directory/maturin" >> "$GITHUB_ENV"
+      - name: Build the component wheel
+        env:
+          COMPONENT: ${{ matrix.component }}
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: uv run --no-sync rua-dev package component "$COMPONENT" "$RUNNER_TEMP/component-wheel"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rua-arm64-wheel-${{ matrix.component }}
+          path: ${{ runner.temp }}/component-wheel/*.whl
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  arm64-installed-wheel:
+    needs: arm64-wheel-components
+    runs-on: nscloud-ubuntu-24.04-arm64-4x8
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.6"
+          python-version: "3.14"
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rua-arm64-wheel-*
+          path: ${{ runner.temp }}/component-wheels
+          merge-multiple: true
+      - name: Assemble and check the installed wheel
+        run: |
+          uv sync --locked --no-install-package hebbian-rua
+          wheel="$(uv run --no-sync rua-dev package assemble "$RUNNER_TEMP/component-wheels" "$RUNNER_TEMP/bundle")"
+          dependency_lock="$RUNNER_TEMP/pylock.rua-wheel.toml"
+          uv export --locked --package hebbian-rua --no-dev --no-emit-workspace \
+            --format pylock.toml -o "$dependency_lock"
+          UV_OFFLINE=1 uv run --no-sync rua-dev package check "$wheel" --dependency-lock "$dependency_lock"
+
   integration:
-    needs: [changes, server-integration, installed-wheel, contracts, release-workflow]
+    needs: [changes, server-integration, installed-wheel, arm64-installed-wheel, contracts, release-workflow]
     if: always() && (needs.changes.result != 'success' || needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' || needs.changes.outputs.wheel == 'true' || needs.changes.outputs.contracts == 'true' || needs.changes.outputs.release_workflow == 'true')
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
@@ -326,11 +395,12 @@ jobs:
           RELEASE_WORKFLOW_REQUIRED: ${{ needs.changes.outputs.release_workflow }}
           SERVER_RESULT: ${{ needs.server-integration.result }}
           WHEEL_RESULT: ${{ needs.installed-wheel.result }}
+          ARM64_WHEEL_RESULT: ${{ needs.arm64-installed-wheel.result }}
           CONTRACT_RESULT: ${{ needs.contracts.result }}
           RELEASE_WORKFLOW_RESULT: ${{ needs.release-workflow.result }}
         run: |
           [[ "$CHANGES_RESULT" == success ]]
           [[ "$SERVER_REQUIRED" == false || "$SERVER_RESULT" == success ]]
-          [[ "$WHEEL_REQUIRED" == false || "$WHEEL_RESULT" == success ]]
+          [[ "$WHEEL_REQUIRED" == false || ( "$WHEEL_RESULT" == success && "$ARM64_WHEEL_RESULT" == success ) ]]
           [[ "$CONTRACT_REQUIRED" == false || "$CONTRACT_RESULT" == success ]]
           [[ "$RELEASE_WORKFLOW_REQUIRED" == false || "$RELEASE_WORKFLOW_RESULT" == success ]]

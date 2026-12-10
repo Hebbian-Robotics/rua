@@ -14,3 +14,10 @@ class ValidationLane(StrEnum):
     SERVER = "server"
     CONTRACTS = "contracts"
     FULL = "full"
+
+
+class WheelComponent(StrEnum):
+    SERVER = "server"
+    CLI = "cli"
+    MEDIA = "media"
+    SDK = "sdk"

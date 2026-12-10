@@ -8,7 +8,7 @@ from typing import Annotated
 
 from cyclopts import App, Parameter
 
-from rua_dev.models import SdkTarget, ValidationLane
+from rua_dev.models import SdkTarget, ValidationLane, WheelComponent
 
 
 def setup() -> None:
@@ -69,6 +69,18 @@ def package_rua() -> None:
     print(build_rua_bundle(Path.cwd()))
 
 
+def package_component(component: WheelComponent, output: Path) -> None:
+    from rua_dev.packaging import build_component_wheel
+
+    build_component_wheel(Path.cwd(), component, output)
+
+
+def package_assemble(directory: Path, output: Path) -> None:
+    from rua_dev.bundle import assemble_component_wheels
+
+    print(assemble_component_wheels(Path.cwd(), directory, output))
+
+
 def create_app() -> App:
     app = App(help="Development commands for a RUA source checkout.")
     package_app = App(name="package", help="Wheel distribution commands.")
@@ -76,6 +88,14 @@ def create_app() -> App:
         package_check,
         name="check",
         help="Install a release wheel in an empty environment and check real commands.",
+    )
+    package_app.command(
+        package_component, name="component", help="Build one component wheel."
+    )
+    package_app.command(
+        package_assemble,
+        name="assemble",
+        help="Assemble the release wheel from component wheels.",
     )
     app.command(package_app)
     app.command(setup, help="Prepare pinned robot assets for source development.")

@@ -5,7 +5,7 @@ from zipfile import ZipFile
 
 import pytest
 import tomli_w
-from rua_dev.bundle import NativeComponentWheels, assemble_bundle
+from rua_dev.bundle import assemble_component_wheels
 from rua_dev.generated import check_generated_files
 from rua_dev.packaging import stage_robot_assets
 from rua_dev.versions import check_example_pins
@@ -187,9 +187,6 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
     server_wheel = tmp_path / "hebbian_rua_server-0.1.0-py3-none-linux_x86_64.whl"
     media_wheel = tmp_path / "hebbian_rua_media-0.1.0-py3-none-linux_x86_64.whl"
     cli_wheel = tmp_path / "hebbian_rua_cli-0.1.0-py3-none-linux_x86_64.whl"
-    native_wheels = NativeComponentWheels(
-        server=server_wheel, media=media_wheel, cli=cli_wheel
-    )
     with ZipFile(server_wheel, "w") as archive:
         archive.writestr(
             "hebbian_rua_server-0.1.0.data/scripts/hebbian-rua-server",
@@ -224,7 +221,7 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
         archive.writestr(
             "hebbian_rua-0.1.0.dist-info/WHEEL", "Tag: cp312-abi3-linux_x86_64\n"
         )
-    release = assemble_bundle(repository, sdk_wheel, native_wheels, output_directory)
+    release = assemble_component_wheels(repository, tmp_path, output_directory)
     previous_release = release.read_bytes()
     with ZipFile(release) as archive:
         assert (
@@ -259,6 +256,6 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
             b"conflicting executable",
         )
     with pytest.raises(ValueError, match="Conflicting bundled wheel file"):
-        assemble_bundle(repository, sdk_wheel, native_wheels, output_directory)
+        assemble_component_wheels(repository, tmp_path, output_directory)
     assert release.read_bytes() == previous_release
     assert list(output_directory.iterdir()) == [release]

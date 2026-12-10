@@ -1,4 +1,3 @@
-import subprocess
 import tempfile
 import tomllib
 from dataclasses import dataclass
@@ -8,6 +7,7 @@ from zipfile import ZipFile, ZipInfo
 from packaging.utils import parse_wheel_filename
 from wheel.wheelfile import WheelFile
 
+from rua_dev.models import WheelComponent
 from rua_dev.packaging import robot_model_manifests, tracked_robot_assets
 from rua_dev.robot_assets import RobotAssetSource, asset_path
 
@@ -141,40 +141,31 @@ def include_bundle_asset(relative_path: str, robot_assets: set[str]) -> bool:
     return True
 
 
-def build_rua_bundle(repository: Path, *, source_directory: Path | None = None) -> Path:
-    from rua_dev.packaging import (
-        build_component_wheels,
-        built_wheel,
-        maturin_build_command,
+def assemble_component_wheels(repository: Path, directory: Path, output: Path) -> Path:
+    from rua_dev.packaging import built_wheel
+
+    version = tomllib.loads((repository / "pyproject.toml").read_text())["project"][
+        "version"
+    ]
+    return assemble_bundle(
+        repository,
+        built_wheel(directory, "hebbian_rua", version),
+        NativeComponentWheels(
+            server=built_wheel(directory, "hebbian_rua_server", version),
+            media=built_wheel(directory, "hebbian_rua_media", version),
+            cli=built_wheel(directory, "hebbian_rua_cli", version),
+        ),
+        output,
     )
+
+
+def build_rua_bundle(repository: Path, *, source_directory: Path | None = None) -> Path:
+    from rua_dev.packaging import build_component_wheel
 
     with tempfile.TemporaryDirectory(prefix="rua-native-wheels-") as temporary:
         directory = Path(temporary)
-        build_component_wheels(repository, directory)
-        version = tomllib.loads((repository / "pyproject.toml").read_text())["project"][
-            "version"
-        ]
-        subprocess.run(
-            [
-                *maturin_build_command("maturin>=1.12,<2"),
-                "--locked",
-                "--profile",
-                "python-extension",
-                "--compatibility",
-                "off",
-                "--out",
-                str(directory),
-            ],
-            cwd=repository,
-            check=True,
-        )
-        return assemble_bundle(
-            source_directory or repository,
-            built_wheel(directory, "hebbian_rua", version),
-            NativeComponentWheels(
-                server=built_wheel(directory, "hebbian_rua_server", version),
-                media=built_wheel(directory, "hebbian_rua_media", version),
-                cli=built_wheel(directory, "hebbian_rua_cli", version),
-            ),
-            repository / "dist",
+        for component in WheelComponent:
+            build_component_wheel(repository, component, directory)
+        return assemble_component_wheels(
+            source_directory or repository, directory, repository / "dist"
         )
