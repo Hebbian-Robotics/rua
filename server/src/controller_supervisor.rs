@@ -25,6 +25,7 @@ use crate::controller_pairing::PairingIssuer;
 use crate::controller_process::{ControllerLaunch, ControllerProcess, PlantSelection};
 use crate::recording::RecordingManager;
 
+const WAITING_FOR_ASSIGNED_CONTROLLER: &str = "Waiting for the assigned controller";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CONTROLLER_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const CONTROLLER_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -32,6 +33,7 @@ const CONTROLLER_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 enum ControllerPhase {
     Unmanaged,
     Starting,
+    AwaitingInitialRemote,
     AwaitingRemote {
         reason: String,
     },
@@ -85,7 +87,9 @@ impl ControllerPhase {
                 reports: reports.clone(),
             }),
             Self::Online { .. } => Err("The controller is already online"),
-            Self::AwaitingRemote { .. } => Err("Start the assigned controller on the arm host"),
+            Self::AwaitingInitialRemote | Self::AwaitingRemote { .. } => {
+                Err("Start the assigned controller on the arm host")
+            }
             Self::Unmanaged => Err("The server does not supervise a controller"),
             Self::Stopping => Err("The controller is stopping"),
             Self::Starting | Self::WaitingForGuard { .. } => {
@@ -125,6 +129,7 @@ impl ControllerPhase {
             Self::Online { .. }
             | Self::Stopping
             | Self::Unmanaged
+            | Self::AwaitingInitialRemote
             | Self::AwaitingRemote { .. } => LaunchDecision::Wait,
         }
     }
@@ -134,6 +139,11 @@ impl ControllerPhase {
             Self::Unmanaged => ControllerStatus::Unmanaged,
             Self::Starting => ControllerStatus::Starting,
             Self::Online { .. } => ControllerStatus::Online,
+            Self::AwaitingInitialRemote => ControllerStatus::Unavailable {
+                reason: WAITING_FOR_ASSIGNED_CONTROLLER.into(),
+                guard_released: false,
+                reports: Vec::new(),
+            },
             Self::AwaitingRemote { reason } => ControllerStatus::Unavailable {
                 reason: reason.clone(),
                 guard_released: false,
@@ -338,15 +348,13 @@ pub fn start_remote(
     let supervisor = ControllerSupervisor {
         group: Some(group),
         pairing_issuer: configuration.pairing_issuer,
-        phase: Arc::new(Mutex::new(ControllerPhase::AwaitingRemote {
-            reason: "Waiting for the assigned controller".into(),
-        })),
+        phase: Arc::new(Mutex::new(ControllerPhase::AwaitingInitialRemote)),
         wake_worker,
         recording: Arc::new(Mutex::new(None)),
     };
     supervisor.fence_motion(&motion_authority);
     for link in links.values() {
-        link.controller_unavailable("Waiting for the assigned controller".into());
+        link.controller_unavailable(WAITING_FOR_ASSIGNED_CONTROLLER.into());
     }
     let worker = supervisor.clone();
     let thread = thread::spawn(move || {
@@ -565,6 +573,13 @@ fn serve_connected_controller(
     })
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum DeploymentReadiness {
+    AwaitingInitialConnection,
+    FeedbackRequired,
+}
+
 pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Router {
     use crate::web_types::refusal;
     use axum::extract::Path;
@@ -588,6 +603,26 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
             .get(&group)
             .map(|supervisor| Json(supervisor.status()))
             .ok_or_else(unknown_controller_group)
+    }
+
+    async fn deployment_readiness(
+        State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
+        Path(group): Path<String>,
+    ) -> Result<Json<DeploymentReadiness>, crate::web_types::Refusal> {
+        let supervisor = supervisors
+            .get(&group)
+            .ok_or_else(unknown_controller_group)?;
+        let phase = supervisor
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(Json(
+            if matches!(*phase, ControllerPhase::AwaitingInitialRemote) {
+                DeploymentReadiness::AwaitingInitialConnection
+            } else {
+                DeploymentReadiness::FeedbackRequired
+            },
+        ))
     }
 
     fn unknown_controller_group() -> crate::web_types::Refusal {
@@ -629,6 +664,10 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
     Router::new()
         .route("/controllers", get(statuses))
         .route("/controllers/{group}", get(group_status))
+        .route(
+            "/controllers/{group}/deployment-readiness",
+            get(deployment_readiness),
+        )
         .route("/controllers/{group}/reconnect", post(reconnect_group))
         .route(
             "/controllers/{group}/pairing-code",
@@ -640,6 +679,45 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deployment_readiness_distinguishes_initial_waiting_from_a_lost_connection()
+    -> anyhow::Result<()> {
+        use hebbian_rua_core::server_api::{DiscardTelemetry, HttpServer};
+
+        let supervisor = ControllerSupervisor::unmanaged();
+        supervisor.set_phase(ControllerPhase::AwaitingInitialRemote);
+        let groups = BTreeMap::from([("remote".to_owned(), supervisor.clone())]);
+        let server = HttpServer::start(
+            "127.0.0.1:0",
+            vec![],
+            Arc::new(DiscardTelemetry),
+            Arc::default(),
+            |_, _| Ok(group_router(groups)),
+        )?;
+        let address = server.local_address();
+        server.runtime_handle().block_on(async {
+            let client = reqwest::Client::new();
+            let readiness = || async {
+                client
+                    .get(format!(
+                        "http://{address}/controllers/remote/deployment-readiness"
+                    ))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<serde_json::Value>()
+                    .await
+            };
+            assert_eq!(readiness().await?["state"], "awaiting_initial_connection");
+            supervisor.set_phase(ControllerPhase::AwaitingRemote {
+                reason: "Controller connection ended".to_owned(),
+            });
+            assert_eq!(readiness().await?["state"], "feedback_required");
+            Ok::<_, reqwest::Error>(())
+        })?;
+        Ok(())
+    }
 
     #[test]
     fn pairing_codes_require_the_assigned_group_issuer_and_redeem_once() -> anyhow::Result<()> {
