@@ -449,7 +449,7 @@ jobs:
             examples/python/pyproject.toml examples/mujoco_sim/pyproject.toml
           env -u UV_EXCLUDE_NEWER uv lock --project examples/python
           env -u UV_EXCLUDE_NEWER uv lock --project examples/mujoco_sim
-      - name: Open the example pin pull request and start CI
+      - name: Open the example pin pull request, start CI, and queue auto-merge
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -471,3 +471,4 @@ jobs:
 
           # GitHub restricts event-triggered CI for PRs opened with GITHUB_TOKEN.
           gh workflow run check.yml --ref "${branch}"
+          gh pr merge "${branch}" --auto --squash --match-head-commit "$(git rev-parse HEAD)"
