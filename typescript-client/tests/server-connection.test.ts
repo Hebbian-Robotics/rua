@@ -1043,16 +1043,27 @@ test.each(["rejected", "stalled"] as const)(
         else if (failure === "rejected") response.writeHead(503).end();
       },
     );
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       connection.start();
       await connection.waitUntilConnected();
       const lease = await connection.acquireLease("test");
       expect(lease.isHeld()).toBe(true);
       await vi.waitFor(() => expect(lease.isHeld()).toBe(false));
+      expect(warnings.mock.calls).toEqual([
+        [
+          "Lease renewal failed. The local control lease was lost.",
+          {
+            reason: failure === "rejected" ? "HTTP 503" : "timeout",
+            timeoutMs: 100,
+          },
+        ],
+      ]);
       expect(() =>
         lease.arm("follower").streamJoints([0, 0, 0, 0, 0]),
       ).toThrow();
     } finally {
+      warnings.mockRestore();
       await close();
     }
   },

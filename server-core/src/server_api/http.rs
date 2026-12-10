@@ -791,20 +791,43 @@ async fn renew_lease(
     State(server_state): State<Arc<ServerHttpState>>,
     Json(input): Json<hebbian_contracts::LeaseToken>,
 ) -> Result<axum::http::StatusCode, (axum::http::StatusCode, String)> {
-    let link = lease_link(&server_state)?.clone();
-    if server_state
-        .admission
-        .renew_lease(link, input.lease_token)
-        .await
-        .map_err(admission_unavailable)?
-    {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err((
-            StatusCode::CONFLICT,
-            "The lease has expired or is no longer held".to_owned(),
-        ))
+    let started = std::time::Instant::now();
+    let lease_id = crate::lease::lease_diagnostic_id(&input.lease_token);
+    let arms = server_state
+        .arms()
+        .into_iter()
+        .flat_map(|arms| arms.keys().map(String::as_str))
+        .collect::<Vec<_>>();
+    tracing::debug!(%lease_id, ?arms, "Lease renewal received");
+
+    let renewal = async {
+        let link = lease_link(&server_state)?.clone();
+        if server_state
+            .admission
+            .renew_lease(link, input.lease_token)
+            .await
+            .map_err(admission_unavailable)?
+        {
+            Ok(StatusCode::NO_CONTENT)
+        } else {
+            Err((
+                StatusCode::CONFLICT,
+                "The lease has expired or is no longer held".to_owned(),
+            ))
+        }
     }
+    .await;
+    let status = renewal
+        .as_ref()
+        .map_or_else(|(status, _)| *status, |status| *status)
+        .as_u16();
+    let elapsed = started.elapsed();
+    if renewal.is_err() || elapsed >= std::time::Duration::from_secs(1) {
+        tracing::warn!(%lease_id, ?arms, status, elapsed_ms = %elapsed.as_millis(), "Lease renewal failed or was slow");
+    } else {
+        tracing::debug!(%lease_id, ?arms, status, elapsed_ms = %elapsed.as_millis(), "Lease renewal completed");
+    }
+    renewal
 }
 
 async fn cancel_operation(

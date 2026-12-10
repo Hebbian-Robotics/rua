@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use portable_atomic::AtomicU64;
+use sha2::{Digest, Sha256};
 
 use crate::arm::Rejection;
 use crate::arm_requests::ArmHandle;
@@ -233,7 +234,45 @@ impl<'a> MotionPermission<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum LeaseAuthorityEnd {
+    Expired,
+    TakenOver,
+    Revoked,
+    Released,
+    HolderDisconnected,
+    ControllerDisconnected,
+    RecoveryInterlock,
+}
+
 impl Held {
+    fn log_active_authority_end(&self, reason: LeaseAuthorityEnd, now: Instant) {
+        if matches!(self.phase, LeasePhase::Active) {
+            self.log_authority_end(if self.expires_at <= now {
+                LeaseAuthorityEnd::Expired
+            } else {
+                reason
+            });
+        }
+    }
+
+    fn log_authority_end(&self, reason: LeaseAuthorityEnd) {
+        tracing::info!(
+            lease_id = %lease_diagnostic_id(&self.token.0),
+            holder = ?self.request.holder,
+            ?reason,
+            "Lease authority ended"
+        );
+    }
+
+    fn log_granted(&self) {
+        tracing::info!(
+            lease_id = %lease_diagnostic_id(&self.token.0),
+            holder = ?self.request.holder,
+            "Lease granted"
+        );
+    }
+
     fn status(&self, now: Instant) -> LeaseStatus {
         LeaseStatus {
             holder: self.request.holder,
@@ -255,6 +294,16 @@ impl Held {
     fn is_active_holder(&self, token: Option<&str>) -> bool {
         matches!(self.phase, LeasePhase::Active) && self.is_held_by(token)
     }
+}
+
+// The token has 192 random bits. A truncated digest correlates requests
+// without making the bearer credential available to log readers.
+pub(crate) fn lease_diagnostic_id(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    digest[..16].iter().fold(String::new(), |mut id, byte| {
+        let _ = write!(id, "{byte:02x}");
+        id
+    })
 }
 
 #[derive(Clone)]
@@ -479,7 +528,12 @@ impl Lease {
             if let ControllerPresence::Ready(epoch) = authority.controller {
                 authority.controller = ControllerPresence::Lost(epoch);
             }
-            authority.held = None;
+            if let Some(claim) = authority.held.take() {
+                claim.log_active_authority_end(
+                    LeaseAuthorityEnd::ControllerDisconnected,
+                    Instant::now(),
+                );
+            }
         }
         self.authority_changes.send_replace(());
     }
@@ -510,7 +564,12 @@ impl Lease {
         if let ControllerPresence::Ready(epoch) = authority.controller {
             authority.controller = ControllerPresence::Lost(epoch);
         }
-        authority.held = None;
+        if let Some(claim) = authority.held.take() {
+            claim.log_active_authority_end(
+                LeaseAuthorityEnd::ControllerDisconnected,
+                Instant::now(),
+            );
+        }
         for arm in self.arms.lock_unpoisoned().iter() {
             arm.generation.fetch_add(1, Ordering::AcqRel);
         }
@@ -716,6 +775,7 @@ impl Lease {
             controller_epoch,
         };
         // ROBOT-SAFETY: Fence the old token and queue stops before releasing admission.
+        claim.log_active_authority_end(LeaseAuthorityEnd::Revoked, Instant::now());
         claim.phase = LeasePhase::Transferring;
         cancel_executions(&reservation.token.0);
         let stop_plan = Self::queue_handoff_stops(self.online_arms());
@@ -819,6 +879,7 @@ impl Lease {
         {
             LeaseEffect::None => return,
             LeaseEffect::StopExpired(policy) => {
+                claim.log_authority_end(LeaseAuthorityEnd::Expired);
                 let stops_submitted = self.stop_all_arms();
                 if matches!(policy, ExpiryPolicy::ReleaseWhenSettled)
                     && stops_submitted
@@ -987,14 +1048,11 @@ impl Lease {
         if raised && requires_recovery {
             let mut authority = self.authority.lock_unpoisoned();
             let held = &mut authority.held;
-            if held
-                .as_mut()
-                .filter(|claim| claim.active_at(Instant::now()))
-                .is_some_and(|claim| {
-                    matches!(claim.phase, LeasePhase::Active)
-                        && claim.request.on_interruption == OnInterruption::ReturnLease
-                })
-            {
+            if let Some(claim) = held.as_ref().filter(|claim| {
+                claim.active_at(Instant::now())
+                    && claim.request.on_interruption == OnInterruption::ReturnLease
+            }) {
+                claim.log_authority_end(LeaseAuthorityEnd::RecoveryInterlock);
                 *held = None;
             }
         }
@@ -1034,6 +1092,7 @@ impl Lease {
             lease_seconds: self.duration.as_secs_f64(),
             status: claim.status(now),
         };
+        claim.log_granted();
         *held = Some(claim);
         Ok(grant)
     }
@@ -1070,6 +1129,9 @@ impl Lease {
             token: reservation.token.clone(),
             controller_epoch,
         };
+        if let Some(claim) = held.as_ref() {
+            claim.log_active_authority_end(LeaseAuthorityEnd::TakenOver, now);
+        }
         *held = Some(reservation);
         self.authority_changes.send_replace(());
         Ok((token, enqueue_stops()))
@@ -1086,6 +1148,7 @@ impl Lease {
         self.finish_handoff(token, result, |held, token| {
             let reservation = held.as_mut()?;
             reservation.expires_at = now + self.duration;
+            reservation.log_granted();
             Some(LeaseGrant {
                 lease_token: token.0,
                 lease_seconds: self.duration.as_secs_f64(),
@@ -1130,11 +1193,11 @@ impl Lease {
     pub fn return_lease(&self, token: Option<&str>, now: Instant) {
         let mut authority = self.authority.lock_unpoisoned();
         let held = &mut authority.held;
-        if held
-            .as_mut()
-            .filter(|claim| claim.active_at(now))
-            .is_some_and(|claim| claim.is_active_holder(token))
+        if let Some(claim) = held
+            .as_ref()
+            .filter(|claim| claim.active_at(now) && claim.is_held_by(token))
         {
+            claim.log_authority_end(LeaseAuthorityEnd::Released);
             *held = None;
             self.authority_changes.send_replace(());
         }
@@ -1143,16 +1206,16 @@ impl Lease {
     pub(crate) fn release_with(&self, token: &str, cancel_sequence: impl FnOnce() -> bool) -> bool {
         let mut authority = self.authority.lock_unpoisoned();
         let held = &mut authority.held;
-        if !held
-            .as_mut()
-            .filter(|claim| claim.active_at(Instant::now()))
-            .is_some_and(|claim| claim.is_active_holder(Some(token)))
-        {
+        let Some(claim) = held
+            .as_ref()
+            .filter(|claim| claim.active_at(Instant::now()) && claim.is_held_by(Some(token)))
+        else {
             return false;
-        }
+        };
         if cancel_sequence() {
             self.stop_all_arms();
         }
+        claim.log_authority_end(LeaseAuthorityEnd::Released);
         *held = None;
         self.authority_changes.send_replace(());
         true
@@ -1162,12 +1225,12 @@ impl Lease {
     pub(crate) fn return_after(&self, token: &str, now: Instant, stop: impl FnOnce()) {
         let mut authority = self.authority.lock_unpoisoned();
         let held = &mut authority.held;
-        if held
-            .as_mut()
-            .filter(|claim| claim.active_at(now))
-            .is_some_and(|claim| claim.is_active_holder(Some(token)))
+        if let Some(claim) = held
+            .as_ref()
+            .filter(|claim| claim.active_at(now) && claim.is_held_by(Some(token)))
         {
             stop();
+            claim.log_authority_end(LeaseAuthorityEnd::HolderDisconnected);
             *held = None;
             self.authority_changes.send_replace(());
         }
@@ -1181,7 +1244,8 @@ impl Lease {
             .as_ref()
             .is_none_or(|claim| claim.active_at(Instant::now()))
         {
-            if held.take().is_some() {
+            if let Some(claim) = held.take() {
+                claim.log_authority_end(LeaseAuthorityEnd::Revoked);
                 self.authority_changes.send_replace(());
             }
             true

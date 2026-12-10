@@ -13,6 +13,8 @@ use tokio::sync::{broadcast, watch};
 
 use crate::authentication::ServerAuthentication;
 
+pub(crate) type DiagnosticReporter = Box<dyn Fn(&str) + Send + Sync>;
+
 enum StreamUpdate {
     Continue,
     SnapshotRequired,
@@ -270,6 +272,7 @@ pub(crate) struct Shared {
     inner: Mutex<Inner>,
     changed: watch::Sender<u64>,
     lease_lost: watch::Sender<bool>,
+    diagnostic_reporter: Option<DiagnosticReporter>,
 }
 
 impl Shared {
@@ -292,6 +295,20 @@ impl Shared {
             }),
             changed: watch::channel(0).0,
             lease_lost: watch::channel(false).0,
+            diagnostic_reporter: None,
+        }
+    }
+
+    pub(crate) fn with_diagnostic_reporter(mut self, reporter: Option<DiagnosticReporter>) -> Self {
+        self.diagnostic_reporter = reporter;
+        self
+    }
+
+    pub(crate) fn warn_diagnostic(&self, message: &str) {
+        if let Some(reporter) = &self.diagnostic_reporter {
+            reporter(message);
+        } else {
+            tracing::warn!("{message}");
         }
     }
 
@@ -394,7 +411,7 @@ impl Shared {
         installed
     }
 
-    pub(crate) fn lose_lease_if_held_by(&self, token: &str) {
+    pub(crate) fn lose_lease_if_held_by(&self, token: &str) -> bool {
         let lost = self.update(|inner| {
             let lost = inner.lease_state.clear_if_held_by(token);
             inner.lease_loss_status |= lost;
@@ -403,6 +420,7 @@ impl Shared {
         if lost {
             self.publish_lease_loss_status();
         }
+        lost
     }
 
     pub(crate) fn publish_lease_loss_status(&self) {
@@ -485,6 +503,7 @@ impl Shared {
     /// Keep the event stream open, reconnecting with its last delivered cursor.
     pub(crate) async fn keep_connected(&self) {
         let mut backoff = hebbian_contracts::Backoff::new(RECONNECT_DELAY_CAP);
+        let mut reported_outage = false;
         loop {
             let Err(error) = self.serve().await;
             let now = tokio::time::Instant::now();
@@ -497,9 +516,21 @@ impl Shared {
                 self.publish_lease_loss_status();
             }
             if was_connected {
+                self.warn_diagnostic(if lease_lost {
+                    "Server event stream disconnected. Reconnecting. The local control lease was lost."
+                } else {
+                    "Server event stream disconnected. Reconnecting."
+                });
                 backoff.reset();
+                reported_outage = true;
             } else {
-                tokio::time::sleep(backoff.next_delay()).await;
+                if !reported_outage {
+                    self.warn_diagnostic("Server event stream could not connect. Retrying.");
+                    reported_outage = true;
+                }
+                let delay = backoff.next_delay();
+                tracing::debug!(delay_ms = %delay.as_millis(), "Retrying server event stream");
+                tokio::time::sleep(delay).await;
             }
         }
     }
