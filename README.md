@@ -151,7 +151,8 @@ for hardware setup. Rerun the installer to update the standalone CLI.
 Set `RUA_VERSION` to pin a release tag. The installer verifies the release
 archive and puts the command in `~/.local/bin` by default.
 
-For hosted access, run `rua auth login` with the hosted API origin, the
+For hosted access, see the [RUA Cloud Quickstart](docs/cloud-quickstart.md),
+or run `rua auth login` with the hosted API origin, the
 Supabase project origin, and the registered public OAuth client ID. Supply
 these with `--api-url`, `--auth-url`, and `--client-id`, or set
 `RUA_API_URL`, `RUA_AUTH_URL`, and `RUA_OAUTH_CLIENT_ID`. Open the browser
