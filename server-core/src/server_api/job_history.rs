@@ -474,7 +474,7 @@ fn event_payload(event: JobEvent) -> Result<(&'static str, serde_json::Value)> {
 fn decode_saved_event<Event: serde::de::DeserializeOwned>(
     kind: &str,
     mut payload: serde_json::Value,
-) -> serde_json::Result<Event> {
+) -> serde_json::Result<Option<Event>> {
     // WHY: Archived requests and inspection views predate the split between program
     // data and execution inputs. Normalize them only at the storage boundary.
     match kind {
@@ -495,27 +495,19 @@ fn decode_saved_event<Event: serde::de::DeserializeOwned>(
             }
         }
         "compiled" => {
-            if let Some(compilation) = payload.as_object_mut() {
-                if let Some(source) = compilation
-                    .get_mut("source")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    source.remove("expected_revisions");
-                }
-                if let Some(reused_operations) = compilation
-                    .get_mut("compiled")
-                    .and_then(serde_json::Value::as_object_mut)
-                    .and_then(|plan| plan.remove("reused_operations"))
-                {
-                    compilation
-                        .entry("reused_operations")
-                        .or_insert(reused_operations);
-                }
+            // Older artifacts lack the target limits. Keep their original event in storage
+            // and allow the run, submission and recordings to be read independently.
+            if payload
+                .get("schema_version")
+                .and_then(serde_json::Value::as_u64)
+                != Some(u64::from(super::compiled_jobs::COMPILATION_SCHEMA_VERSION))
+            {
+                return Ok(None);
             }
         }
         _ => {}
     }
-    serde_json::from_value(payload)
+    serde_json::from_value(payload).map(Some)
 }
 
 fn latest_event<Value: serde::de::DeserializeOwned>(
@@ -528,9 +520,10 @@ fn latest_event<Value: serde::de::DeserializeOwned>(
         [id, kind],
         |row| row.get(0),
     ).optional()?;
-    payload
-        .map(|payload| Ok(decode_saved_event(kind, serde_json::from_str(&payload)?)?))
-        .transpose()
+    let Some(payload) = payload else {
+        return Ok(None);
+    };
+    Ok(decode_saved_event(kind, serde_json::from_str(&payload)?)?)
 }
 
 fn resolve_interrupted_run(
@@ -684,7 +677,7 @@ mod tests {
                 }
             }
         });
-        let saved: JobSubmissionRecord = super::decode_saved_event("submitted", archived)?;
+        let saved: JobSubmissionRecord = super::decode_saved_event("submitted", archived)?.unwrap();
         let RecordedJobRequest::Source {
             job,
             expected_revisions,

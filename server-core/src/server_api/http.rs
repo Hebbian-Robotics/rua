@@ -363,8 +363,10 @@ async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Res
                 RobotArmCapabilities {
                     joint_names: links[arm].config().server_joint_names().to_vec(),
                     joint_count: target.joint_count,
-                    supports_joint_moves: target.supports_joints,
-                    supports_pose_moves: target.supports_pose,
+                    supports_joint_moves: target.control_mode
+                        == hebbian_contracts::ArmControlMode::PlannedIk,
+                    supports_pose_moves: target.control_mode
+                        != hebbian_contracts::ArmControlMode::ObservationOnly,
                     has_gripper: target.has_gripper,
                 },
             )

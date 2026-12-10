@@ -252,9 +252,10 @@ impl PostgresHistory {
         .bind(kind)
         .fetch_optional(connection)
         .await?;
-        Ok(payload
-            .map(|payload| decode_saved_event(kind, payload))
-            .transpose()?)
+        let Some(payload) = payload else {
+            return Ok(None);
+        };
+        Ok(decode_saved_event(kind, payload)?)
     }
 
     pub(super) async fn inspect_run(

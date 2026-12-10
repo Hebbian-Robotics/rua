@@ -492,14 +492,17 @@ async fn verify_grouped_server_job(
         .arms
         .insert("left".into(), right_action);
     let diagnostics = compile_job_diagnostics(http, address, &invalid_job).await?;
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].step, Some(1));
-    assert_eq!(diagnostics[0].arm.as_deref(), Some("right"));
-    assert!(
-        diagnostics[0]
-            .detail
-            .contains("must use arms on one controller")
-    );
+    let cross_controller = diagnostics
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.code == hebbian_contracts::CompilationDiagnosticCode::CrossControllerStep
+        })
+        .ok_or("expected a cross-controller diagnostic")?;
+    assert_eq!(cross_controller.step, Some(1));
+    assert_eq!(cross_controller.arm.as_deref(), Some("right"));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == hebbian_contracts::CompilationDiagnosticCode::GroupedStepUnsupported
+    }));
 
     let request_id = uuid::Uuid::new_v4();
     let error = client

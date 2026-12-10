@@ -152,7 +152,7 @@ fn job_steps_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Sche
 
 pub type CompiledStep = BTreeMap<String, CompiledOperation>;
 
-/// A source identity remains stable while this step, arm and requested action are unchanged.
+/// A source identity remains stable while the arm and requested action are unchanged.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CompiledOperation {
     pub source_operation_id: String,
@@ -264,20 +264,54 @@ pub struct CompiledJobPlan {
     pub arms: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CompilationTarget {
     pub controller_group: Option<String>,
     pub configuration_identity: String,
     pub joint_count: usize,
     pub jaw_closing_axis: crate::JawClosingAxis,
-    pub supports_joints: bool,
-    pub supports_pose: bool,
+    pub control_mode: ArmControlMode,
+    pub joint_limits: Vec<[f64; 2]>,
+    pub max_joint_speed: f64,
+    pub trajectory_limits: crate::TrajectoryLimits,
+    pub supports_grouped_clearance: bool,
     pub has_gripper: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArmControlMode {
+    PlannedIk,
+    LearnedPolicy,
+    ObservationOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompilationDiagnosticCode {
+    EmptyJob,
+    StepLimitExceeded,
+    EmptyStep,
+    UnknownArm,
+    CrossControllerStep,
+    UnsupportedControlMode,
+    MissingGripper,
+    InvalidJointCount,
+    NonFiniteValue,
+    JointOutOfBounds,
+    InvalidOrientation,
+    InvalidMotionLimit,
+    MotionLimitExceedsProfile,
+    InvalidGripperOpening,
+    InvalidTimingSchedule,
+    GroupedStepUnsupported,
+    GroupedClearanceUnavailable,
 }
 
 /// A structural diagnostic located in the submitted source.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CompilationDiagnostic {
+    pub code: CompilationDiagnosticCode,
     pub step: Option<usize>,
     pub arm: Option<String>,
     pub detail: String,
@@ -302,7 +336,6 @@ pub struct CompiledJob {
     pub schema_version: u32,
     pub compiler_version: String,
     pub structural_compilation_seconds: f64,
-    pub reused_operations: usize,
     pub compilation_id: String,
     pub server_instance_id: String,
     pub targets: BTreeMap<String, CompilationTarget>,

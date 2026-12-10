@@ -338,6 +338,14 @@ export const armCommandSchema = z
 
 export type ArmCommandSchemaType = z.infer<typeof armCommandSchema>;
 
+export const armControlModeSchema = z.enum([
+  "planned_ik",
+  "learned_policy",
+  "observation_only",
+]);
+
+export type ArmControlModeSchemaType = z.infer<typeof armControlModeSchema>;
+
 /**
  * A configured arm and the controller that owns it.
  */
@@ -1450,12 +1458,37 @@ export type CommandSubmissionRequestSchemaType = z.infer<
   typeof commandSubmissionRequestSchema
 >;
 
+export const compilationDiagnosticCodeSchema = z.enum([
+  "empty_job",
+  "step_limit_exceeded",
+  "empty_step",
+  "unknown_arm",
+  "cross_controller_step",
+  "unsupported_control_mode",
+  "missing_gripper",
+  "invalid_joint_count",
+  "non_finite_value",
+  "joint_out_of_bounds",
+  "invalid_orientation",
+  "invalid_motion_limit",
+  "motion_limit_exceeds_profile",
+  "invalid_gripper_opening",
+  "invalid_timing_schedule",
+  "grouped_step_unsupported",
+  "grouped_clearance_unavailable",
+]);
+
+export type CompilationDiagnosticCodeSchemaType = z.infer<
+  typeof compilationDiagnosticCodeSchema
+>;
+
 /**
  * A structural diagnostic located in the submitted source.
  */
 export const compilationDiagnosticSchema = z
   .object({
     arm: z.string().nullish(),
+    code: compilationDiagnosticCodeSchema,
     detail: z.string(),
     step: z.int().min(0).nullish(),
   })
@@ -1528,7 +1561,7 @@ export type CompiledArmCommandSchemaType = z.infer<
 >;
 
 /**
- * A source identity remains stable while this step, arm and requested action are unchanged.
+ * A source identity remains stable while the arm and requested action are unchanged.
  */
 export const compiledOperationSchema = z
   .object({
@@ -1536,7 +1569,7 @@ export const compiledOperationSchema = z
     source_operation_id: z.string(),
   })
   .describe(
-    "A source identity remains stable while this step, arm and requested action are unchanged.",
+    "A source identity remains stable while the arm and requested action are unchanged.",
   );
 
 export type CompiledOperationSchemaType = z.infer<
@@ -1559,16 +1592,26 @@ export const jawClosingAxisSchema = z
 
 export type JawClosingAxisSchemaType = z.infer<typeof jawClosingAxisSchema>;
 
+export const trajectoryLimitsSchema = z.strictObject({
+  acceleration_limit: z.number(),
+  jerk_limit: z.number(),
+});
+
+export type TrajectoryLimitsSchemaType = z.infer<typeof trajectoryLimitsSchema>;
+
 export const compilationTargetSchema = z.object({
   configuration_identity: z.string(),
+  control_mode: armControlModeSchema,
   controller_group: z.string().nullish(),
   has_gripper: z.boolean(),
   jaw_closing_axis: jawClosingAxisSchema.describe(
     "The tool-frame axis the gripper's jaws close along.",
   ),
   joint_count: z.int().min(0),
-  supports_joints: z.boolean(),
-  supports_pose: z.boolean(),
+  joint_limits: z.array(z.array(z.number()).min(2).max(2)),
+  max_joint_speed: z.number(),
+  supports_grouped_clearance: z.boolean(),
+  trajectory_limits: trajectoryLimitsSchema,
 });
 
 export type CompilationTargetSchemaType = z.infer<
@@ -1584,7 +1627,6 @@ export const compiledJobSchema = z
     compiled: compiledJobPlanSchema,
     compiler_version: z.string(),
     diagnostics: z.array(compilationDiagnosticSchema),
-    reused_operations: z.int().min(0),
     schema_version: z.uint32().min(0),
     server_instance_id: z.string(),
     source: jobSchema.describe(

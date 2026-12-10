@@ -57,9 +57,14 @@ impl From<JobSubmissionError> for HttpFailure {
             JobSubmissionError::ExecutionRefused(refusal) => {
                 (StatusCode::CONFLICT, refusal.to_string())
             }
-            JobSubmissionError::CompilationRejected(diagnostic) => {
-                (StatusCode::UNPROCESSABLE_ENTITY, diagnostic.to_string())
-            }
+            JobSubmissionError::CompilationRejected(diagnostics) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                diagnostics
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
             JobSubmissionError::Internal(detail) => internal_failure(detail),
         }
     }
@@ -91,11 +96,8 @@ pub(crate) async fn compile_job(
                 artifact: &artifact.compilation,
             })
             .into_response(),
-            JobCompilation::Rejected(diagnostic) => {
-                Json(CompilationOutcome::<&CompiledJob>::Rejected {
-                    diagnostics: vec![diagnostic],
-                })
-                .into_response()
+            JobCompilation::Rejected(diagnostics) => {
+                Json(CompilationOutcome::<&CompiledJob>::Rejected { diagnostics }).into_response()
             }
         })
     })
@@ -476,8 +478,8 @@ async fn prepare_submission(
                 prior_job_run_id,
                 capture_cameras,
             }),
-            JobCompilation::Rejected(diagnostic) => {
-                Err(JobSubmissionError::CompilationRejected(diagnostic))
+            JobCompilation::Rejected(diagnostics) => {
+                Err(JobSubmissionError::CompilationRejected(diagnostics))
             }
         }
     })

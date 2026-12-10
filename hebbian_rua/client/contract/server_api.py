@@ -73,6 +73,12 @@ class JobGripper(BaseModel):
     ] = None
 
 
+class ArmControlMode(StrEnum):
+    planned_ik = "planned_ik"
+    learned_policy = "learned_policy"
+    observation_only = "observation_only"
+
+
 class ArmDescriptor(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -314,23 +320,31 @@ class CommandPose(BaseModel):
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
 
 
-class CompilationDiagnostic(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm: str | None = None
-    detail: str
-    step: Annotated[int | None, Field(ge=0)] = None
+class CompilationDiagnosticCode(StrEnum):
+    empty_job = "empty_job"
+    step_limit_exceeded = "step_limit_exceeded"
+    empty_step = "empty_step"
+    unknown_arm = "unknown_arm"
+    cross_controller_step = "cross_controller_step"
+    unsupported_control_mode = "unsupported_control_mode"
+    missing_gripper = "missing_gripper"
+    invalid_joint_count = "invalid_joint_count"
+    non_finite_value = "non_finite_value"
+    joint_out_of_bounds = "joint_out_of_bounds"
+    invalid_orientation = "invalid_orientation"
+    invalid_motion_limit = "invalid_motion_limit"
+    motion_limit_exceeds_profile = "motion_limit_exceeds_profile"
+    invalid_gripper_opening = "invalid_gripper_opening"
+    invalid_timing_schedule = "invalid_timing_schedule"
+    grouped_step_unsupported = "grouped_step_unsupported"
+    grouped_clearance_unavailable = "grouped_clearance_unavailable"
 
 
-class JobCompilationRejected(BaseModel):
+class JointLimit(RootModel[list[StrictFloat]]):
     model_config = ConfigDict(
-        extra="forbid",
         frozen=True,
     )
-    diagnostics: list[CompilationDiagnostic]
-    kind: Literal["rejected"] = "rejected"
+    root: Annotated[list[StrictFloat], Field(max_length=2, min_length=2)]
 
 
 class CompiledArmCommand1(BaseModel):
@@ -1591,6 +1605,15 @@ class TraceFile(BaseModel):
     sizeBytes: Annotated[int, Field(ge=0)]
 
 
+class TrajectoryLimits(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    acceleration_limit: StrictFloat
+    jerk_limit: StrictFloat
+
+
 class UnixNanos(RootModel[str]):
     model_config = ConfigDict(
         frozen=True,
@@ -1689,18 +1712,41 @@ class CommandOutcomeUnknown(BaseModel):
     kind: Literal["outcome_unknown"] = "outcome_unknown"
 
 
+class CompilationDiagnostic(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arm: str | None = None
+    code: CompilationDiagnosticCode
+    detail: str
+    step: Annotated[int | None, Field(ge=0)] = None
+
+
+class JobCompilationRejected(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    diagnostics: list[CompilationDiagnostic]
+    kind: Literal["rejected"] = "rejected"
+
+
 class CompilationTarget(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
     configuration_identity: str
+    control_mode: ArmControlMode
     controller_group: str | None = None
     has_gripper: bool
     jaw_closing_axis: JawClosingAxis
     joint_count: Annotated[int, Field(ge=0)]
-    supports_joints: bool
-    supports_pose: bool
+    joint_limits: list[JointLimit]
+    max_joint_speed: StrictFloat
+    supports_grouped_clearance: bool
+    trajectory_limits: TrajectoryLimits
 
 
 class State(Sample):
@@ -3249,7 +3295,6 @@ class CompiledJob(BaseModel):
     compiled: CompiledJobPlan
     compiler_version: str
     diagnostics: list[CompilationDiagnostic]
-    reused_operations: Annotated[int, Field(ge=0)]
     schema_version: Annotated[int, Field(ge=0)]
     server_instance_id: str
     source: Job

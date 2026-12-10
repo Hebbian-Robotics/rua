@@ -411,6 +411,14 @@
         ],
         "description": "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context."
       },
+      "ArmControlMode": {
+        "enum": [
+          "planned_ik",
+          "learned_policy",
+          "observation_only"
+        ],
+        "type": "string"
+      },
       "ArmDescriptor": {
         "description": "A configured arm and the controller that owns it.",
         "properties": {
@@ -1560,6 +1568,9 @@
               "null"
             ]
           },
+          "code": {
+            "$ref": "#/components/schemas/CompilationDiagnosticCode"
+          },
           "detail": {
             "type": "string"
           },
@@ -1573,9 +1584,32 @@
           }
         },
         "required": [
+          "code",
           "detail"
         ],
         "type": "object"
+      },
+      "CompilationDiagnosticCode": {
+        "enum": [
+          "empty_job",
+          "step_limit_exceeded",
+          "empty_step",
+          "unknown_arm",
+          "cross_controller_step",
+          "unsupported_control_mode",
+          "missing_gripper",
+          "invalid_joint_count",
+          "non_finite_value",
+          "joint_out_of_bounds",
+          "invalid_orientation",
+          "invalid_motion_limit",
+          "motion_limit_exceeds_profile",
+          "invalid_gripper_opening",
+          "invalid_timing_schedule",
+          "grouped_step_unsupported",
+          "grouped_clearance_unavailable"
+        ],
+        "type": "string"
       },
       "CompilationOutcome": {
         "description": "Compilation only analyzes the requested job.",
@@ -1624,6 +1658,9 @@
           "configuration_identity": {
             "type": "string"
           },
+          "control_mode": {
+            "$ref": "#/components/schemas/ArmControlMode"
+          },
           "controller_group": {
             "type": [
               "string",
@@ -1641,19 +1678,38 @@
             "minimum": 0,
             "type": "integer"
           },
-          "supports_joints": {
+          "joint_limits": {
+            "items": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "max_joint_speed": {
+            "format": "double",
+            "type": "number"
+          },
+          "supports_grouped_clearance": {
             "type": "boolean"
           },
-          "supports_pose": {
-            "type": "boolean"
+          "trajectory_limits": {
+            "$ref": "#/components/schemas/TrajectoryLimits"
           }
         },
         "required": [
           "configuration_identity",
           "joint_count",
           "jaw_closing_axis",
-          "supports_joints",
-          "supports_pose",
+          "control_mode",
+          "joint_limits",
+          "max_joint_speed",
+          "trajectory_limits",
+          "supports_grouped_clearance",
           "has_gripper"
         ],
         "type": "object"
@@ -1844,11 +1900,6 @@
             },
             "type": "array"
           },
-          "reused_operations": {
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          },
           "schema_version": {
             "format": "uint32",
             "minimum": 0,
@@ -1875,7 +1926,6 @@
           "schema_version",
           "compiler_version",
           "structural_compilation_seconds",
-          "reused_operations",
           "compilation_id",
           "server_instance_id",
           "targets",
@@ -1910,7 +1960,7 @@
         "type": "object"
       },
       "CompiledOperation": {
-        "description": "A source identity remains stable while this step, arm and requested action are unchanged.",
+        "description": "A source identity remains stable while the arm and requested action are unchanged.",
         "properties": {
           "action": {
             "$ref": "#/components/schemas/CompiledArmCommand"
@@ -6670,6 +6720,24 @@
           "name",
           "start_time_unix_nano",
           "end_time_unix_nano"
+        ],
+        "type": "object"
+      },
+      "TrajectoryLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "acceleration_limit": {
+            "format": "double",
+            "type": "number"
+          },
+          "jerk_limit": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "acceleration_limit",
+          "jerk_limit"
         ],
         "type": "object"
       },

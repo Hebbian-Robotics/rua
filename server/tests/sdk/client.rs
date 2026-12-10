@@ -606,7 +606,7 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     else {
         return Err("valid exported source failed import".into());
     };
-    assert_ne!(imported.compilation_id, exported.compilation_id);
+    assert_eq!(imported.compilation_id, exported.compilation_id);
     assert_eq!(imported.source, source);
     assert_eq!(imported.compiled.steps.len(), 1);
     assert_eq!(
@@ -616,7 +616,7 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
             max_joint_speed: None,
         }
     );
-    assert_eq!(exported.schema_version, 4);
+    assert_eq!(exported.schema_version, 5);
     Ok(())
 }
 

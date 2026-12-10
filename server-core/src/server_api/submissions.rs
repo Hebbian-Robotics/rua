@@ -132,7 +132,7 @@ pub(crate) enum JobSubmissionError {
     MissingCompilation,
     IncompatibleCompilation,
     ExecutionRefused(super::executions::ExecutionRefusal),
-    CompilationRejected(hebbian_contracts::CompilationDiagnostic),
+    CompilationRejected(Vec<hebbian_contracts::CompilationDiagnostic>),
     Internal(String),
 }
 
