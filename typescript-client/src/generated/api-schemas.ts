@@ -1923,6 +1923,11 @@ export const executionFailureSchema = z
     }),
     z.object({
       detail: z.string(),
+      stage: z.enum(["dispatch_not_started"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      detail: z.string(),
       stage: z.enum(["admission_unknown"]),
       step: z.int().min(0),
     }),
@@ -1989,10 +1994,15 @@ export type JobContinuationSchemaType = z.infer<typeof jobContinuationSchema>;
 export const jobRunPhaseSchema = z
   .discriminatedUnion("state", [
     z.object({
+      state: z.enum(["preparing"]),
+      step: z.int().min(0),
+    }),
+    z.object({
       state: z.enum(["running"]),
       step: z.int().min(0),
     }),
     z.object({
+      dispatch_started: z.boolean().default(true),
       state: z.enum(["canceling"]),
       step: z.int().min(0),
     }),
@@ -3002,13 +3012,6 @@ export type ServerMessageSchemaType = z.infer<typeof serverMessageSchema>;
  */
 export const startJobRequestSchema = z
   .strictObject({
-    await_first_admission: z
-      .boolean()
-      .optional()
-      .default(false)
-      .describe(
-        "Wait for the first controller admission or a terminal run failure.",
-      ),
     capture_cameras: z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
       .optional()

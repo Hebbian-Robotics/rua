@@ -217,8 +217,10 @@ ID to recover the accepted job ID. Reusing the ID with a different payload
 returns HTTP 409. Older records without a request fingerprint remain readable
 by ID and reject resubmission.
 
-After restart, an interrupted step is reported as `admission_unknown` when
-the durable records cannot establish its terminal outcome. Use current
+Every job starts in `preparing`. The server commits a `running` checkpoint
+before handing the step to the controller. After restart, `dispatch_not_started`
+identifies a step that remained in preparation. A step that crossed the
+checkpoint without a recorded terminal outcome reports `admission_unknown`. Use current
 feedback when planning recovery or continuing the unattempted steps.
 Cancellation progresses through `canceling` to `canceled` when the controller
 confirms the stop. An unconfirmed stop retains the arm receipts and reports an

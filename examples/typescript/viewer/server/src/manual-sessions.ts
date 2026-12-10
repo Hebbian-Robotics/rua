@@ -224,19 +224,10 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
             {
               operationId: request.operationId,
               signal,
-              awaitFirstAdmission: !request.waitForOutcome,
               demonstrationLabel: request.demonstrationLabel,
               operator: { holder: "manual", label: "Viewer" },
             },
           );
-          if (!request.waitForOutcome) {
-            const operation = await connection.getOperation(execution.id);
-            if (operation.state === "active")
-              return context.json({
-                status: "accepted",
-                records: operation.records,
-              });
-          }
           const answer = finishedJobAnswer(await execution.wait({ signal }));
           return answer.status === "stopped"
             ? context.json({ detail: answer.detail }, 409)

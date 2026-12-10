@@ -46,7 +46,9 @@ function LiveJobRun() {
               ? "Canceling"
               : jobRun.phase.state === "canceled"
                 ? "Canceled"
-                : "Running"}
+                : jobRun.phase.state === "preparing"
+                  ? "Preparing"
+                  : "Running"}
       </p>
       <ol>
         {jobRun.requested_steps.map((step, index) => {

@@ -25,7 +25,6 @@ export const manualRequest = z.discriminatedUnion("kind", [
     operationId,
     command: robotCommandSchema,
     expectedRevision: z.int().nonnegative().optional(),
-    waitForOutcome: z.boolean().optional(),
     gripperOpening: z.number().min(0).max(1).optional(),
     demonstrationLabel,
   }),

@@ -477,48 +477,26 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn source_job_can_acknowledge_controller_admission_before_motion_finishes() -> TestResult {
+async fn source_job_acknowledgment_is_independent_of_controller_admission() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
-    let transport = reqwest::Client::new();
-    let target = vec![0.8, -0.5, 0.5, 0.0, 0.0];
-    let id = uuid::Uuid::new_v4();
-    transport
-        .post(format!("{}/jobs", server.url))
-        .json(&hebbian_rua::contracts::StartJobRequest {
-            required_cameras: Vec::new(),
-            purpose: "Verify robot execution".into(),
-            trace_context: None,
-            request_id: id.to_string(),
-            job: Job {
-                steps: vec![joint_sequence_step(target.clone(), Some(2.0))],
-                expected_revisions: BTreeMap::new(),
-            },
-            capture_cameras: Vec::new(),
-            await_first_admission: true,
-            demonstration_label: None,
-            operator: None,
-        })
-        .send()
-        .await?
-        .error_for_status()?;
-    let active: hebbian_rua::contracts::OperationStatus = transport
-        .get(format!("{}/operations/{id}", server.url))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let hebbian_rua::contracts::OperationStatus::Active { records } = active else {
-        return Err("job response preceded controller admission".into());
+    let job = Job {
+        steps: vec![joint_sequence_step(vec![0.8, -0.5, 0.5, 0.0, 0.0], None)],
+        expected_revisions: BTreeMap::new(),
     };
-    assert_eq!(
-        records[0].record.destination_joints(),
-        Some(target.as_slice())
+    let execution =
+        within(client.start_job_execution(job, Vec::new(), "Verify job acceptance".into()))
+            .await??;
+    let stopped = within(execution.wait()).await??;
+    assert_eq!(stopped.id, execution.id());
+    assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
+    assert!(
+        stopped
+            .steps
+            .iter()
+            .flatten()
+            .all(|arm| arm.record.outcome() != Some(CommandOutcome::Completed))
     );
-    client.cancel_job_run(&id.to_string()).await?;
-    within(client.wait_for_job_run(&id.to_string())).await??;
     Ok(())
 }
 

@@ -254,7 +254,6 @@ impl RuaClient {
             job,
             capture_cameras: options.capture_cameras,
             required_cameras: options.required_cameras,
-            await_first_admission: false,
             demonstration_label: options.demonstration_label,
             operator: options.operator,
         };

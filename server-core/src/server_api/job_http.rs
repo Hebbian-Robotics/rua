@@ -342,9 +342,6 @@ async fn execute_submission(
 ) -> Result<String, JobSubmissionError> {
     server_state.jobs.check_accepting_jobs()?;
     let links = server_links(&server_state)?.clone();
-    let await_first_admission = matches!(&request,
-        JobSubmissionRequest::Source(source) if source.await_first_admission
-    );
     let required_cameras = match &request {
         JobSubmissionRequest::Source(request) => request.required_cameras.clone(),
         JobSubmissionRequest::Continue(request) => request.required_cameras.clone(),
@@ -385,7 +382,6 @@ async fn execute_submission(
                 expected_revisions: prepared.expected_revisions,
                 continuation: prepared.continuation,
                 prior_run,
-                await_first_admission,
                 history,
                 trace_context,
             },

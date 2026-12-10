@@ -1,6 +1,7 @@
 import asyncio
 import json
 import socket
+import sqlite3
 import subprocess
 from contextlib import closing
 from http.client import HTTPConnection
@@ -332,6 +333,70 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
 
 
 @pytest.mark.server
+def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
+    server_binary: Path, tmp_path: Path
+) -> None:
+    recordings = tmp_path / "recordings"
+    job = Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=0.4)})])
+    request_id = uuid4()
+
+    async def check() -> None:
+        with server_process(server_binary, recordings_directory=recordings) as server:
+            url = server.http_server()
+            await asyncio.to_thread(wait_until_server_live, url)
+            with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+                journal.execute("""
+                    CREATE TRIGGER fail_dispatch_checkpoint BEFORE INSERT ON job_events
+                    WHEN NEW.kind = 'run_state'
+                      AND json_extract(NEW.payload, '$.phase.state') <> 'preparing'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'simulated checkpoint write failure');
+                    END
+                """)
+                journal.commit()
+            async with RuaClient(url) as client:
+                assert (await client.arm(ARM).enable()).completed
+                initial = await client.arm(ARM).state()
+                execution = await client.start_job_execution(
+                    job, operation_id=request_id, purpose="Verify dispatch gate"
+                )
+                assert execution.id == str(request_id)
+                result = await execution.wait()
+                assert result.phase.state == "stopped"
+                assert result.phase.failure.stage == "dispatch_not_started"
+                assert result.steps == []
+                assert (
+                    await client.arm(ARM).state()
+                ).gripper_opening == initial.gripper_opening
+            server.process.kill()
+            server.process.wait(timeout=5)
+
+        with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+            journal.execute("DROP TRIGGER fail_dispatch_checkpoint")
+            journal.commit()
+        with server_process(
+            server_binary, recordings_directory=recordings
+        ) as replacement:
+            url = replacement.http_server()
+            await asyncio.to_thread(wait_until_server_live, url)
+            async with RuaClient(url) as client:
+                stopped = await client.wait_for_job_run(str(request_id))
+                assert stopped.phase.state == "stopped"
+                assert stopped.phase.failure.stage == "dispatch_not_started"
+                assert (await client.arm(ARM).enable()).completed
+                continuation = await client.continue_job_execution(
+                    str(request_id), job, purpose="Run the step that was not sent"
+                )
+                result = await continuation.wait()
+                assert result.phase.state == "completed"
+                assert result.continuation is not None
+                assert result.continuation.next_step == 0
+                assert [arm.arm for arm in result.steps[0]] == [ARM]
+
+    asyncio.run(asyncio.wait_for(check(), timeout=35))
+
+
+@pytest.mark.server
 def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
     server_binary: Path, tmp_path: Path
 ) -> None:
@@ -342,7 +407,6 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
     submission = {
         "request_id": request_id,
         "purpose": "Verify interrupted coordinated motion is never replayed",
-        "await_first_admission": True,
         "job": {
             "steps": [
                 {
@@ -389,6 +453,17 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
             async with RuaClient(url) as client:
                 await enable_arms(client)
                 await asyncio.to_thread(submit, url, discard_response=True)
+                async with asyncio.timeout(5):
+                    while True:
+                        checkpoint = await client.inspect_execution_trace(request_id)
+                        if (
+                            checkpoint.run is not None
+                            and checkpoint.run.phase.state == "running"
+                            and checkpoint.run.steps
+                        ):
+                            break
+                        await asyncio.sleep(0.025)
+
                 original.process.kill()
                 original.process.wait(timeout=5)
 

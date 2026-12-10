@@ -141,9 +141,6 @@ pub struct StartJobRequest {
     /// Explicit label for a human demonstration submitted by an operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demonstration_label: Option<String>,
-    /// Wait for the first controller admission or a terminal run failure.
-    #[serde(default)]
-    pub await_first_admission: bool,
     /// Best-effort image capture for this execution. Empty disables capture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,

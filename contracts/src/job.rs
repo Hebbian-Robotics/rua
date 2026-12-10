@@ -356,6 +356,8 @@ pub enum ExecutionFailure {
         reason: crate::RejectionReason,
         detail: String,
     },
+    #[schemars(title = "DispatchNotStarted")]
+    DispatchNotStarted { step: usize, detail: String },
     #[schemars(title = "UncertainAdmission")]
     AdmissionUnknown { step: usize, detail: String },
     #[schemars(title = "MotionFailure")]
@@ -374,6 +376,7 @@ impl ExecutionFailure {
         match self {
             Self::Preparation { detail, .. }
             | Self::Admission { detail, .. }
+            | Self::DispatchNotStarted { detail, .. }
             | Self::AdmissionUnknown { detail, .. }
             | Self::Execution { detail, .. }
             | Self::Cancellation { detail, .. }
@@ -387,10 +390,16 @@ impl ExecutionFailure {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum JobRunPhase {
+    #[schemars(title = "JobRunPreparing")]
+    Preparing { step: usize },
     #[schemars(title = "JobRunRunning")]
     Running { step: usize },
     #[schemars(title = "JobRunCanceling")]
-    Canceling { step: usize },
+    Canceling {
+        step: usize,
+        #[serde(default = "dispatch_started_by_default")]
+        dispatch_started: bool,
+    },
     #[schemars(title = "JobRunCanceled")]
     Canceled { step: usize },
     #[schemars(title = "JobRunCompleted")]
@@ -399,10 +408,17 @@ pub enum JobRunPhase {
     Stopped { failure: ExecutionFailure },
 }
 
+const fn dispatch_started_by_default() -> bool {
+    true
+}
+
 impl JobRunPhase {
     #[must_use]
     pub fn is_active(&self) -> bool {
-        matches!(self, Self::Running { .. } | Self::Canceling { .. })
+        matches!(
+            self,
+            Self::Preparing { .. } | Self::Running { .. } | Self::Canceling { .. }
+        )
     }
 }
 

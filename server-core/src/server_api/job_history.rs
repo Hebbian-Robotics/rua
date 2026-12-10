@@ -549,17 +549,27 @@ fn resolve_interrupted_phase(
     recorded_instance: &str,
     current_instance: &str,
 ) -> JobRunPhase {
-    if recorded_instance != current_instance
-        && let JobRunPhase::Running { step } | JobRunPhase::Canceling { step } = phase
-    {
-        JobRunPhase::Stopped {
-            failure: ExecutionFailure::AdmissionUnknown {
-                step,
-                detail: "The server restarted before recording the final outcome; the step may have acted".into(),
-            },
+    if recorded_instance == current_instance {
+        return phase;
+    }
+    match phase {
+        JobRunPhase::Preparing { step } | JobRunPhase::Canceling { step, dispatch_started: false } => {
+            JobRunPhase::Stopped {
+                failure: ExecutionFailure::DispatchNotStarted {
+                    step,
+                    detail: "The server restarted before dispatching the step".into(),
+                },
+            }
         }
-    } else {
-        phase
+        JobRunPhase::Running { step } | JobRunPhase::Canceling { step, dispatch_started: true } => {
+            JobRunPhase::Stopped {
+                failure: ExecutionFailure::AdmissionUnknown {
+                    step,
+                    detail: "The server restarted before recording the final outcome; the step may have acted".into(),
+                },
+            }
+        }
+        terminal @ (JobRunPhase::Completed | JobRunPhase::Canceled { .. } | JobRunPhase::Stopped { .. }) => terminal,
     }
 }
 

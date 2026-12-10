@@ -133,7 +133,6 @@ interface JobRequests {
       /** Receive a cancellation function for this job ID before submission. */
       onSubmission?: (cancel: () => Promise<void>) => void;
       signal?: AbortSignal;
-      awaitFirstAdmission?: boolean;
       demonstrationLabel?: string;
       operator?: JobOperatorSchemaType;
       requiredCameras?: readonly string[];
@@ -1037,7 +1036,6 @@ export function createRuaClient(
     return submitJob(
       {
         job,
-        await_first_admission: options?.awaitFirstAdmission,
         demonstration_label: options?.demonstrationLabel,
         operator: options?.operator,
         required_cameras: options?.requiredCameras

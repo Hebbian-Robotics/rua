@@ -242,7 +242,8 @@ execution beginning at its first step. Inspecting an artifact never moves
 hardware.
 
 A stopped result carries `phase.failure` with a source step and a typed `stage`:
-`preparation`, `admission`, `admission_unknown`, `execution`, `cancellation`,
+`preparation`, `dispatch_not_started`, `admission`, `admission_unknown`,
+`execution`, `cancellation`,
 `authority` or `runtime`. Preparation failures also identify the arm; preparation
 and known admission refusals preserve the server rejection reason.
 `admission_unknown` means the controller may have acted without returning its

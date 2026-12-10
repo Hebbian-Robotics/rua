@@ -243,10 +243,7 @@ impl RetainedJobArtifact {
         tokio::spawn(async move {
             loop {
                 let execution = updates.borrow_and_update().clone();
-                let finished = !matches!(
-                    execution.phase,
-                    hebbian_contracts::JobRunPhase::Running { .. }
-                );
+                let finished = !execution.phase.is_active();
                 let artifact = Arc::clone(&artifact);
                 match tokio::task::spawn_blocking(move || artifact.save_execution(&execution)).await
                 {

@@ -568,6 +568,16 @@ class StopRequiredWaypointIndice(RootModel[int]):
     root: Annotated[int, Field(ge=0)]
 
 
+class DispatchNotStarted(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    detail: str
+    stage: Literal["dispatch_not_started"] = "dispatch_not_started"
+    step: Annotated[int, Field(ge=0)]
+
+
 class UncertainAdmission(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -724,6 +734,15 @@ class JobJointsGoal(BaseModel):
     max_joint_speed: StrictFloat | None = None
 
 
+class JobRunPreparing(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["preparing"] = "preparing"
+    step: Annotated[int, Field(ge=0)]
+
+
 class JobRunRunning(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -738,6 +757,7 @@ class JobRunCanceling(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    dispatch_started: bool
     state: Literal["canceling"] = "canceling"
     step: Annotated[int, Field(ge=0)]
 
@@ -1783,6 +1803,7 @@ class JobRunStopped(BaseModel):
     failure: Annotated[
         PreparationFailure
         | AdmissionFailure
+        | DispatchNotStarted
         | UncertainAdmission
         | MotionFailure
         | ExecutionCanceled
@@ -2386,7 +2407,8 @@ class HistoryJobMatch(BaseModel):
     demonstration_label: str | None = None
     operator: JobOperator | None = None
     phase: (
-        JobRunRunning
+        JobRunPreparing
+        | JobRunRunning
         | JobRunCanceling
         | JobRunCanceled
         | JobRunCompleted
@@ -3034,7 +3056,8 @@ class JobRun(BaseModel):
     continuation: JobContinuation | None
     id: str
     phase: Annotated[
-        JobRunRunning
+        JobRunPreparing
+        | JobRunRunning
         | JobRunCanceling
         | JobRunCanceled
         | JobRunCompleted
@@ -3133,12 +3156,6 @@ class StartJobRequest(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: Annotated[
-        bool,
-        Field(
-            description="Wait for the first controller admission or a terminal run failure."
-        ),
-    ] = False
     capture_cameras: Annotated[
         list[CaptureCamera] | None,
         Field(

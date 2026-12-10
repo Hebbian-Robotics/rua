@@ -504,9 +504,10 @@ fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
             detail: "Job canceled".into(),
             record: json!(record),
         }),
-        JobRunPhase::Running { .. } | JobRunPhase::Canceling { .. } | JobRunPhase::Completed => {
-            Ok(())
-        }
+        JobRunPhase::Preparing { .. }
+        | JobRunPhase::Running { .. }
+        | JobRunPhase::Canceling { .. }
+        | JobRunPhase::Completed => Ok(()),
     }
 }
 

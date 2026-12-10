@@ -2517,6 +2517,29 @@
                 "type": "string"
               },
               "stage": {
+                "const": "dispatch_not_started",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stage",
+              "step",
+              "detail"
+            ],
+            "title": "DispatchNotStarted",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "stage": {
                 "const": "admission_unknown",
                 "type": "string"
               },
@@ -3363,6 +3386,25 @@
           {
             "properties": {
               "state": {
+                "const": "preparing",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "step"
+            ],
+            "title": "JobRunPreparing",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
                 "const": "running",
                 "type": "string"
               },
@@ -3381,6 +3423,10 @@
           },
           {
             "properties": {
+              "dispatch_started": {
+                "default": true,
+                "type": "boolean"
+              },
               "state": {
                 "const": "canceling",
                 "type": "string"
@@ -3393,7 +3439,8 @@
             },
             "required": [
               "state",
-              "step"
+              "step",
+              "dispatch_started"
             ],
             "title": "JobRunCanceling",
             "type": "object"
@@ -6358,11 +6405,6 @@
         "additionalProperties": false,
         "description": "Start a job with a server-owned arm reservation.",
         "properties": {
-          "await_first_admission": {
-            "default": false,
-            "description": "Wait for the first controller admission or a terminal run failure.",
-            "type": "boolean"
-          },
           "capture_cameras": {
             "description": "Best-effort image capture for this execution. Empty disables capture.",
             "items": {

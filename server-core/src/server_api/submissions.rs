@@ -139,29 +139,6 @@ struct JobSubmission {
     outcome: watch::Sender<JobOutcome>,
     cancellation: watch::Sender<bool>,
     progress: Weak<watch::Sender<JobRun>>,
-    active_step: Option<Vec<ArmRecord>>,
-}
-
-impl JobSubmission {
-    fn operation_status(&self) -> Option<OperationStatus> {
-        let progress = self.progress.upgrade()?;
-        let run = progress.borrow();
-        let status = match &run.phase {
-            hebbian_contracts::JobRunPhase::Running { .. } => match &self.active_step {
-                Some(step) if !*self.cancellation.borrow() => OperationStatus::Active {
-                    records: step.clone(),
-                },
-                _ => OperationStatus::Pending,
-            },
-            hebbian_contracts::JobRunPhase::Canceling { .. } => OperationStatus::Pending,
-            hebbian_contracts::JobRunPhase::Completed
-            | hebbian_contracts::JobRunPhase::Canceled { .. }
-            | hebbian_contracts::JobRunPhase::Stopped { .. } => OperationStatus::Finished {
-                records: run.steps.iter().flatten().cloned().collect(),
-            },
-        };
-        Some(status)
-    }
 }
 
 pub(super) enum JobReservation {
@@ -447,7 +424,7 @@ impl Operations {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(match entries.retained.get(&id)? {
             Submission::JobCancelledBeforeArrival => OperationStatus::CancelledBeforeAdmission,
-            Submission::Job(job) => job.operation_status()?,
+            Submission::Job(_) => return None,
             Submission::Operation(operation) => match &operation.state {
                 OperationState::Pending => OperationStatus::Pending,
                 OperationState::Active(records) => OperationStatus::Active {
@@ -474,24 +451,6 @@ impl Operations {
         };
         let result = completion.wait_for(Option::is_some).await.ok()?;
         result.clone()
-    }
-
-    pub(super) fn track_job_admission(&self, id: OperationId, records: Vec<ArmRecord>) {
-        self.set_job_admission(id, Some(records));
-    }
-
-    pub(super) fn clear_job_admission(&self, id: OperationId) {
-        self.set_job_admission(id, None);
-    }
-
-    fn set_job_admission(&self, id: OperationId, active_step: Option<Vec<ArmRecord>>) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(Submission::Job(job)) = entries.retained.get_mut(&id) {
-            job.active_step = active_step;
-        }
     }
 
     pub(super) fn reserve(
@@ -569,7 +528,6 @@ impl Operations {
                 outcome: outcome.clone(),
                 cancellation: cancellation.clone(),
                 progress: Weak::new(),
-                active_step: None,
             })),
         );
         JobReservation::New {
@@ -611,15 +569,6 @@ impl Operations {
         match entries.retained.get(&id) {
             Some(Submission::Job(job)) => {
                 job.cancellation.send_replace(true);
-                if let Some(progress) = job.progress.upgrade() {
-                    progress.send_if_modified(|run| {
-                        let hebbian_contracts::JobRunPhase::Running { step } = run.phase else {
-                            return false;
-                        };
-                        run.phase = hebbian_contracts::JobRunPhase::Canceling { step };
-                        true
-                    });
-                }
                 true
             }
             Some(Submission::JobCancelledBeforeArrival) | None if entries.seen.contains(&id) => {
