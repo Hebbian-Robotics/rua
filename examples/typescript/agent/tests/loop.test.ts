@@ -1,6 +1,13 @@
 import { context, TraceFlags, trace } from "@opentelemetry/api";
-import { createRuaClient } from "hebbian-rua";
+import {
+  createRuaClient,
+  type ExecutionFailureSchemaType,
+  type JobRun,
+  jobOutcome,
+  jobRunSchema,
+} from "hebbian-rua";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { commandRecord } from "../../../../typescript-client/tests/server-fakes.js";
 import { drive, type LoopConfig } from "../src/loop.js";
 import { OpenAIResponseError } from "../src/providers/errors.js";
 import {
@@ -422,6 +429,79 @@ test("a run can finish after more than 20 model turns by default", async () => {
   expect(result).toBe("finished after 20 turns");
   expect(incomplete).toBe(false);
 });
+
+test.each([
+  { stage: "admission_unknown", recordOutcome: "completed", uncertain: true },
+  { stage: "runtime", recordOutcome: "completed", uncertain: true },
+  { stage: "authority", recordOutcome: "completed", uncertain: true },
+  { stage: "execution", recordOutcome: "interrupted", uncertain: true },
+  { stage: "admission", recordOutcome: "completed", uncertain: false },
+] as const)(
+  "handles $stage after prior arm activity and preserves all arm records",
+  async ({ stage, recordOutcome, uncertain }) => {
+    const detail = "The third step stopped";
+    const failure: ExecutionFailureSchemaType =
+      stage === "admission"
+        ? { stage, step: 2, detail, reason: "interlocked" }
+        : { stage, step: 2, detail };
+    const records: JobRun["steps"] = [
+      [{ arm: "follower", record: commandRecord("follower-first", 2) }],
+      [{ arm: "follower", record: commandRecord("follower-second", 3) }],
+    ];
+    if (recordOutcome === "interrupted") {
+      records.push([
+        {
+          arm: "follower",
+          record: commandRecord("follower-third", 4, recordOutcome),
+        },
+      ]);
+    }
+    server.jobCompletion = {
+      phase: { state: "stopped", failure },
+      steps: records,
+    };
+
+    const outcome = await runLoop(
+      [
+        turn([
+          "run_job",
+          {
+            steps: [
+              { gripper_opening: 0.75 },
+              { gripper_opening: 0.25 },
+              { gripper_opening: 0.5 },
+            ],
+            purpose: "Move the gripper",
+          },
+        ]),
+        turn(["finish", { outcome: "succeeded", reason: "Model resumed" }]),
+      ],
+      { cameras: [] },
+    );
+
+    const savedResult = server.historyEvents
+      .map(
+        (entry) =>
+          entry["event"] as { kind: string; result?: { data?: unknown } },
+      )
+      .find((event) => event.kind === "tool_result")?.result;
+    expect(typeof savedResult?.data, String(savedResult?.data)).toBe("object");
+    const run = jobRunSchema.parse(savedResult?.data);
+    expect(run.steps).toEqual(records);
+    expect(jobOutcome(run)).toEqual({
+      kind: uncertain ? "uncertain" : "stopped",
+      failure,
+      records: records.flat(),
+    });
+    expect(outcome.incomplete).toBe(uncertain);
+    expect(outcome.result).toBe(
+      uncertain
+        ? `Job motion outcome uncertain; loop stopped: ${detail}`
+        : "Model resumed",
+    );
+    expect(outcome.usage.turns).toBe(uncertain ? 1 : 2);
+  },
+);
 
 test("jobs from one model turn carry its recorded task and turn IDs", async () => {
   await runLoop(
