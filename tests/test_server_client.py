@@ -225,7 +225,7 @@ def test_another_client_can_cancel_an_accepted_job(server_binary: Path) -> None:
 def test_unresponsive_optional_camera_does_not_stall_observation(
     server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The fixture serves media itself, including when a real media binary is installed.
+    # WHY: The fixture serves media itself, including when a real media binary is installed.
     monkeypatch.setenv("HEBBIAN_MEDIA", str(tmp_path / "external-camera-fixture"))
 
     async def exercise() -> None:
