@@ -41,13 +41,15 @@ can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automatio
 
 The Python and TypeScript examples take an explicit bearer token. Install
 [`jq`](https://jqlang.org/download/) to read the token from the CLI JSON output.
-After CLI sign-in, run these commands in the shell where you will start the
-agent. Use the same controller ID you used for the state check:
+Run `jq --version` before continuing. After CLI sign-in, use the same
+controller ID you used for the state check. Run these commands in the shell
+where you will start the agent:
 
 ```sh
 export HEBBIAN_RUA_SERVER_URL="$RUA_API_URL/v1/controllers/CONTROLLER_ID"
-HEBBIAN_RUA_BEARER_TOKEN="$(rua auth token --api-url "$RUA_API_URL" | jq -er '.access_token')"
-export HEBBIAN_RUA_BEARER_TOKEN
+unset HEBBIAN_RUA_BEARER_TOKEN
+HEBBIAN_RUA_BEARER_TOKEN="$(rua auth token --api-url "$RUA_API_URL" | jq -er '.access_token')" &&
+  export HEBBIAN_RUA_BEARER_TOKEN
 ```
 
 If token retrieval fails, check that `jq --version` works and that you are
