@@ -257,6 +257,12 @@ Read each group's status at `GET /controllers/{group}`, or list them with
 `GET /controllers`. To reconnect a local controller after supporting its arms,
 post `{"supported": true}` to `/controllers/{group}/reconnect`.
 
+When an enrolled single-arm controller loses its cloud stream, it can stop
+motion and attempt one quick reconnect while the same process owns the bus.
+The replacement session waits for healthy hold or disabled feedback before
+it accepts commands. A failed attempt falls back to guard recovery and the
+normal torque-off startup check. Start a fresh run after reconnecting.
+
 ## Adding an arm backend
 
 Start with the [robot integration layout](../robots/README.md#adding-a-model).

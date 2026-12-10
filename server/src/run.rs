@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use axum::{
@@ -20,12 +20,12 @@ use hebbian_rua_core::control_link::{Link, LinkHandle};
 use hebbian_rua_core::control_loop::{
     ArmSetup, Report, TrajectoryTracking, run_arms, validate_group_frequency, validate_group_pacing,
 };
-use hebbian_rua_core::controller_service::ControllerConnection;
+use hebbian_rua_core::controller_service::{ControllerConnection, controller_connection_closed};
 use hebbian_rua_core::lease::{LEASE, Lease};
 use hebbian_rua_core::plant::{CommunicationFailure, NoPhysicsStandIn, Pacing, Plant};
 use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
 use hebbian_rua_core::sim_plant::SocketPlant;
-use hebbian_rua_server::controller_grpc::connect_controller;
+use hebbian_rua_server::controller_grpc::{connect_controller, wire};
 use hebbian_rua_server::controller_process::{
     ControllerLaunch, ENROLLED_CONTROLLER_RETRY, PlantSelection, supervise_enrolled_controller,
 };
@@ -814,6 +814,103 @@ fn retry_connection(result: anyhow::Result<()>, managed: bool) -> anyhow::Result
     result
 }
 
+type ControllerSocket =
+    hebbian_rua_controller_cloud::GrpcConnection<wire::ServerFrame, wire::ControllerFrame>;
+
+struct ConnectedController {
+    target: ControllerTarget,
+    arms: BTreeMap<String, LinkHandle>,
+    configuration_id: Uuid,
+    managed: bool,
+    runtime: tokio::runtime::Handle,
+    stop_socket: Arc<Mutex<ControllerSocket>>,
+    shutting_down: Arc<AtomicBool>,
+    shutdown_requested: Arc<AtomicBool>,
+}
+
+impl ConnectedController {
+    fn stopping(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+            || self.shutdown_requested.load(Ordering::Acquire)
+    }
+
+    fn serve(self, socket: ControllerSocket) {
+        let result = hebbian_rua_core::controller_service::serve_controller(
+            socket,
+            self.target.instance,
+            &self.arms,
+            &self.shutdown_requested,
+        );
+        if self.stopping() {
+            return;
+        }
+        tracing::error!(?result, "Server connection lost");
+        let result = match result {
+            Err(error) if self.managed && controller_connection_closed(&error) => {
+                self.reconnect_while_holding()
+            }
+            _ => self.exit_to_guard(),
+        };
+        if !self.stopping() {
+            tracing::warn!(?result, "Powered reconnect ended");
+            self.exit_to_guard();
+        }
+    }
+
+    fn reconnect_while_holding(&self) -> anyhow::Result<()> {
+        let mut arms = self.arms.values();
+        let arm = arms
+            .next()
+            .filter(|_| arms.next().is_none())
+            .context("Powered reconnect requires a single arm")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        ensure!(
+            arm.settle_for_controller_reconnect(deadline),
+            "Arm did not settle for reconnect"
+        );
+        let socket = self.runtime.block_on(async {
+            tokio::time::timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                connect_controller(
+                    self.target.endpoint.clone(),
+                    &self.target.credential,
+                    self.target.instance,
+                    self.arms.keys().cloned().collect(),
+                    self.configuration_id,
+                ),
+            )
+            .await?
+        })?;
+        {
+            let mut stop_socket = self
+                .stop_socket
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.stopping() {
+                socket.close()?;
+                return Ok(());
+            }
+            *stop_socket = socket.duplicate()?;
+        }
+        hebbian_rua_core::controller_service::serve_controller_reconnect(
+            socket,
+            self.target.instance,
+            &self.arms,
+            &self.shutdown_requested,
+        )?;
+        Ok(())
+    }
+
+    fn exit_to_guard(&self) -> ! {
+        // ROBOT-SAFETY: The guard takes over after the controller exits.
+        std::process::exit(if self.managed {
+            ENROLLED_CONTROLLER_RETRY
+        } else {
+            1
+        });
+    }
+}
+
 fn run_connected(
     setups: &mut [ControllerArm],
     links: &[Link],
@@ -839,30 +936,19 @@ fn run_connected(
         arms.keys().cloned().collect(),
         configuration_id,
     ))?;
-    let stop_socket = socket.duplicate()?;
+    let stop_socket = Arc::new(Mutex::new(socket.duplicate()?));
     let shutting_down = Arc::new(AtomicBool::new(false));
-    let service_shutting_down = Arc::clone(&shutting_down);
-    let service_shutdown_requested = Arc::clone(shutdown_requested);
-    let service = std::thread::spawn(move || {
-        let result = hebbian_rua_core::controller_service::serve_controller(
-            socket,
-            instance,
-            &arms,
-            &service_shutdown_requested,
-        );
-        if !service_shutting_down.load(Ordering::Acquire)
-            && !service_shutdown_requested.load(Ordering::Acquire)
-        {
-            tracing::error!(?result, "Server connection lost");
-            // INVARIANT: The guard, when present, takes over after the controller exits.
-            // Do not run the normal return-to-rest shutdown without the server.
-            std::process::exit(if managed {
-                ENROLLED_CONTROLLER_RETRY
-            } else {
-                1
-            });
-        }
-    });
+    let session = ConnectedController {
+        target: target.clone(),
+        arms,
+        configuration_id,
+        managed,
+        runtime: runtime.handle().clone(),
+        stop_socket: Arc::clone(&stop_socket),
+        shutting_down: Arc::clone(&shutting_down),
+        shutdown_requested: Arc::clone(shutdown_requested),
+    };
+    let service = std::thread::spawn(move || session.serve(socket));
     let mut trace_directories = Vec::new();
     let trace_shipping = if target.endpoint.uri().scheme_str() == Some("https") {
         let arm_count = setups.len();
@@ -891,7 +977,10 @@ fn run_connected(
     };
     let reports = run_arms(setups, None, shutdown_requested);
     shutting_down.store(true, Ordering::Release);
-    let _ = stop_socket.close();
+    let _ = stop_socket
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .close();
     let _ = service.join();
     if let Some(trace_shipping) = trace_shipping {
         trace_shipping.abort();
