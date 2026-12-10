@@ -15,6 +15,7 @@ use hebbian_rua_server::recording::SharedRecordingNotice;
 use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRoom, WebSettings};
 use serde::Deserialize;
 use server_access::new_room_name;
+use sha2::{Digest, Sha256};
 
 use crate::commands::ServeArguments;
 use crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS;
@@ -35,6 +36,7 @@ struct ServerConfiguration {
     arms: BTreeMap<String, ArmConfiguration>,
     controllers: BTreeMap<String, GroupConfiguration>,
     api_groups: Option<BTreeMap<String, GroupMediaConfiguration>>,
+    media_room_namespace: Option<uuid::Uuid>,
     #[serde(default)]
     shared_cameras: BTreeMap<CameraName, SharedCameraConfiguration>,
     #[serde(default)]
@@ -200,6 +202,7 @@ impl ServerConfiguration {
                 },
             )]),
             api_groups: None,
+            media_room_namespace: None,
             shared_cameras: BTreeMap::new(),
             cameras: profile.cameras.clone(),
             usb_cameras: profile.usb_cameras.clone(),
@@ -671,11 +674,36 @@ fn prepare_simulator(directory: &Path, groups: &[ControllerGroup]) -> anyhow::Re
     Ok(!simulator_arms.is_empty())
 }
 
+#[derive(Clone, Copy)]
+enum MediaRoomKind {
+    Controller,
+    SharedCamera,
+}
+
+fn grouped_media_room(
+    namespace: Option<uuid::Uuid>,
+    room_kind: MediaRoomKind,
+    name: &str,
+) -> String {
+    let Some(namespace) = namespace else {
+        return new_room_name();
+    };
+    let mut digest = Sha256::new();
+    digest.update(namespace.as_bytes());
+    digest.update([match room_kind {
+        MediaRoomKind::Controller => b'c',
+        MediaRoomKind::SharedCamera => b's',
+    }]);
+    digest.update(name);
+    format!("rua-{:x}", digest.finalize())
+}
+
 fn group_api_deployments(
     groups: Vec<ControllerGroup>,
     mut api_groups: BTreeMap<String, GroupMediaConfiguration>,
     shared_cameras: BTreeMap<CameraName, SharedCameraConfiguration>,
     web: &WebSettings,
+    media_room_namespace: Option<uuid::Uuid>,
 ) -> anyhow::Result<Vec<ApiDeployment>> {
     let recordings_root = web
         .recordings_directory
@@ -684,10 +712,15 @@ fn group_api_deployments(
     let camera_rooms: Vec<_> = shared_cameras
         .into_iter()
         .map(|(camera, configuration)| {
+            let room = grouped_media_room(
+                media_room_namespace,
+                MediaRoomKind::SharedCamera,
+                camera.as_str(),
+            );
             (
                 camera,
                 configuration,
-                new_room_name(),
+                room,
                 SharedRecordingNotice::default(),
             )
         })
@@ -699,7 +732,7 @@ fn group_api_deployments(
             let media_config = api_groups
                 .remove(&name)
                 .context("Missing validated API group")?;
-            let room = new_room_name();
+            let room = grouped_media_room(media_room_namespace, MediaRoomKind::Controller, &name);
             let shared_cameras: BTreeMap<_, _> = camera_rooms
                 .iter()
                 .filter_map(|(camera, configuration, room, recording_notice)| {
@@ -744,6 +777,20 @@ fn group_api_deployments(
         .collect()
 }
 
+fn validate_controller_arms(name: &str, arms: &[ConfiguredArm]) -> anyhow::Result<()> {
+    for arm in arms {
+        ensure!(
+            arms.len() == 1
+                || (arm.config.base_pose.is_some() && arm.config.self_collision.is_some()),
+            "Controller {name}, arm {}: a multi-arm controller needs a base pose and collision model for each arm",
+            arm.name.as_str()
+        );
+    }
+    validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))
+        .with_context(|| format!("Controller {name}"))?;
+    Ok(())
+}
+
 pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
     let capabilities = MediaCapabilities::resolve(&web)?;
     web.media_address = Some(arguments.media_address);
@@ -763,12 +810,11 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
     let directory = work_directory.path();
     clear_simulator_arms(directory)?;
     let default_trace_root = web.recordings_directory.join("api-groups").join("traces");
-    let isolated_trace_root = configuration.api_groups.as_ref().map(|_| {
-        arguments
-            .trace_directory
-            .as_deref()
-            .unwrap_or(&default_trace_root)
-    });
+    let trace_root = arguments
+        .trace_directory
+        .as_deref()
+        .unwrap_or(&default_trace_root);
+    let isolated_trace_root = configuration.api_groups.is_some().then_some(trace_root);
     let mut groups = Vec::new();
     for (name, group) in configuration.controllers {
         let isolated_trace_directory = isolated_trace_root
@@ -797,16 +843,7 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
                 .with_context(|| format!("Controller {name}, arm {arm_name}"))?,
             );
         }
-        for arm in &arms {
-            ensure!(
-                arm_count == 1
-                    || (arm.config.base_pose.is_some() && arm.config.self_collision.is_some()),
-                "Controller {name}, arm {}: a multi-arm controller needs a base pose and collision model for each arm",
-                arm.name.as_str()
-            );
-        }
-        validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))
-            .with_context(|| format!("Controller {name}"))?;
+        validate_controller_arms(&name, &arms)?;
         groups.push(ControllerGroup {
             name,
             arms,
@@ -815,8 +852,13 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
     }
     let has_simulator = prepare_simulator(directory, &groups)?;
     if let Some(api_groups) = configuration.api_groups {
-        let deployments =
-            group_api_deployments(groups, api_groups, configuration.shared_cameras, &web)?;
+        let deployments = group_api_deployments(
+            groups,
+            api_groups,
+            configuration.shared_cameras,
+            &web,
+            configuration.media_room_namespace,
+        )?;
         return run_supervised(deployments, &arguments.http_address, &capabilities);
     }
     let room = web.room.get_or_insert_with(new_room_name).clone();
@@ -847,6 +889,29 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_camera_rooms_survive_restart_and_keep_deployments_separate() {
+        let staging = Some(uuid::Uuid::new_v4());
+        let production = Some(uuid::Uuid::new_v4());
+        let controller_room = grouped_media_room(staging, MediaRoomKind::Controller, "arm");
+        assert_eq!(
+            controller_room,
+            grouped_media_room(staging, MediaRoomKind::Controller, "arm")
+        );
+        assert_ne!(
+            controller_room,
+            grouped_media_room(production, MediaRoomKind::Controller, "arm")
+        );
+        assert_ne!(
+            controller_room,
+            grouped_media_room(staging, MediaRoomKind::Controller, "other")
+        );
+        assert_ne!(
+            controller_room,
+            grouped_media_room(staging, MediaRoomKind::SharedCamera, "arm")
+        );
+    }
 
     #[test]
     fn an_arm_uses_its_configured_calibration_and_refuses_invalid_replacements()
