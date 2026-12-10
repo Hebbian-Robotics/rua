@@ -142,7 +142,8 @@ fn plan_server_movement(
     uses_policy: bool,
     sample: &Sample,
 ) -> Result<PreparedMovement, Rejection> {
-    let release_angle = if matches!(movement, ServerMovement::Rehome) {
+    let is_rehome = matches!(movement, ServerMovement::Rehome);
+    let release_angle = if is_rehome {
         config
             .gripper
             .as_ref()
@@ -219,14 +220,19 @@ fn plan_server_movement(
         holding.gripper_angle = Some(angle.radians());
     }
     let mut motion = plan_trajectory(planner, holding, &waypoints, max_joint_speed)?;
-    if let Some(first_segment) = motion.plan.segments.first_mut() {
-        first_segment.initial_gripper_angle = release_angle;
-    }
-    if motion.path_limited.is_none()
-        && motion.pose_limited.is_none()
-        && let Some(final_segment) = motion.plan.segments.last_mut()
-    {
-        final_segment.final_gripper_angle = final_gripper_angle;
+    if is_rehome {
+        if let Some(limited) = &motion.path_limited {
+            return Err(rejection(
+                RejectionReason::InvalidTarget,
+                format!("Cannot reach the saved home pose: {}", limited.reason),
+            ));
+        }
+        if let Some(first_segment) = motion.plan.segments.first_mut() {
+            first_segment.initial_gripper_angle = release_angle;
+        }
+        if let Some(final_segment) = motion.plan.segments.last_mut() {
+            final_segment.final_gripper_angle = final_gripper_angle;
+        }
     }
     prepare_trajectory(label, motion)
 }
