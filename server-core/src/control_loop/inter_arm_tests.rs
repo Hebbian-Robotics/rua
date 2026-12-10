@@ -549,6 +549,7 @@ fn group_move(arm: &mut Runner<'_, ScriptedPlant>, membership: &GroupMembership)
                 peak_speed: 0.8,
                 trajectory_limits: None,
                 segments: vec![Segment {
+                    initial_gripper_angle: None,
                     final_gripper_angle: None,
                     pass_through: None,
                     label: "target".to_owned(),

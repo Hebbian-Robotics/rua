@@ -49,6 +49,7 @@ pub(in crate::control_loop) struct ActiveMotion {
     pub(super) speed_fraction: f64,
     pub(super) supervisor: MotionSupervisor,
     pub(super) checkpoints_sent: usize,
+    initial_gripper_angle: Option<hebbian_contracts::JawAngle>,
     pub(super) waypoint_gripper_command: Option<hebbian_contracts::CommandId>,
 }
 
@@ -58,7 +59,34 @@ enum WaypointGripperStatus {
     HomeFailed(String),
 }
 
+fn gripper_reached(
+    record: &hebbian_contracts::CommandRecord,
+    target: hebbian_contracts::JawAngle,
+    limits: Option<&crate::config::GripperLimits>,
+) -> bool {
+    record.outcome() == Some(CommandOutcome::Completed)
+        && matches!(
+            &record.phase,
+            CommandPhase::Finished { completion, .. }
+                if matches!(completion.gripper, Some(GripperResult::Reached { measured_angle_radians })
+                    if limits.is_some_and(|limits|
+                        (measured_angle_radians - target.radians()).abs()
+                            <= limits.position_tolerance_radians))
+        )
+}
+
 impl ActiveMotion {
+    fn gripper_target(
+        &self,
+        core: &crate::arm::ArmCore,
+        angle: hebbian_contracts::JawAngle,
+    ) -> Result<crate::arm::GripperTarget, Trip> {
+        let speed = hebbian_contracts::JointSpeed::new(self.supervisor.requested_joint_speed())
+            .map_err(|error| Trip::Trajectory(error.to_string()))?;
+        core.check_gripper_target(angle, Some(speed))
+            .map_err(|failure| Trip::Gripper(failure.detail))
+    }
+
     fn waypoint_gripper_status(
         &mut self,
         core: &crate::arm::ArmCore,
@@ -74,15 +102,7 @@ impl ActiveMotion {
             return Ok(WaypointGripperStatus::Waiting);
         };
         if let Some(saved_angle) = self.supervisor.final_gripper_angle() {
-            let reached_saved_angle = matches!(
-                &record.phase,
-                CommandPhase::Finished { completion, .. }
-                    if matches!(completion.gripper, Some(GripperResult::Reached { measured_angle_radians })
-                        if gripper_limits.is_some_and(|limits|
-                            (measured_angle_radians - saved_angle.radians()).abs()
-                                <= limits.position_tolerance_radians))
-            );
-            if outcome != CommandOutcome::Completed || !reached_saved_angle {
+            if !gripper_reached(record, saved_angle, gripper_limits) {
                 let detail = record
                     .detail()
                     .unwrap_or("The jaw did not complete its move");
@@ -147,17 +167,22 @@ impl Loop<'_> {
         &mut self,
         plan: AdmittedPlan,
     ) -> anyhow::Result<()> {
+        let initial_gripper_angle = plan.segments[0].initial_gripper_angle;
         let supervisor = MotionSupervisor::from_validated(
             plan.into_validated(),
             &self.config.motion,
             self.config.tracking_following_lag_seconds,
             self.config.control_timing.maximum_step_seconds,
         )?;
+        if initial_gripper_angle.is_some() {
+            supervisor.copy_reference_to(&mut self.reference);
+        }
         self.hold_at = None;
         self.activity = Activity::Motion(Box::new(ActiveMotion {
             supervisor,
             speed_fraction: 1.0,
             checkpoints_sent: 0,
+            initial_gripper_angle,
             waypoint_gripper_command: None,
         }));
         Ok(())
@@ -190,7 +215,12 @@ impl Loop<'_> {
                 .supervisor
                 .new_checkpoints(active.checkpoints_sent)
                 .to_vec();
-            return Ok(self.prepare_stop_write(checkpoints, "Stopped".into()));
+            let detail = if active.initial_gripper_angle.is_some() {
+                "Stopped before the gripper confirmed opening; the object may still be held"
+            } else {
+                "Stopped"
+            };
+            return Ok(self.prepare_stop_write(checkpoints, detail.into()));
         }
         if self.core.take_supersede() {
             // INVARIANT: A new command replaced this one while it only settled; the arm holds
@@ -202,6 +232,12 @@ impl Loop<'_> {
             self.reference.set_at_rest(&feedback.positions, None);
             return Ok(MotionEffects::default());
         }
+        if let Some(effects) = self.initial_gripper_reference(feedback)? {
+            return Ok(effects);
+        }
+        let Activity::Motion(active) = &mut self.activity else {
+            return Err(Trip::Trajectory("No motion is running".into()));
+        };
         let speed_fraction = if self.trajectory_tracking == TrajectoryTracking::SlowOnLag {
             tracking_speed_fraction(
                 feedback,
@@ -248,14 +284,7 @@ impl Loop<'_> {
             MotionStatus::StoppedShort | MotionStatus::TrajectoryTimedOut => None,
         };
         let waypoint_gripper = gripper_angle
-            .map(|angle| {
-                let speed =
-                    hebbian_contracts::JointSpeed::new(active.supervisor.requested_joint_speed())
-                        .map_err(|error| Trip::Trajectory(error.to_string()))?;
-                self.core
-                    .check_gripper_target(angle, Some(speed))
-                    .map_err(|failure| Trip::Gripper(failure.detail))
-            })
+            .map(|angle| active.gripper_target(&self.core, angle))
             .transpose()?;
         if status == MotionStatus::Reached && waypoint_gripper.is_some() {
             status = MotionStatus::Running;
@@ -277,6 +306,50 @@ impl Loop<'_> {
         let mut effects = self.prepare_motion_effects(feedback, progress);
         effects.waypoint_gripper = waypoint_gripper;
         Ok(effects)
+    }
+
+    fn initial_gripper_reference(
+        &mut self,
+        feedback: &Feedback,
+    ) -> Result<Option<MotionEffects>, Trip> {
+        let Activity::Motion(active) = &mut self.activity else {
+            return Err(Trip::Trajectory("No motion is running".into()));
+        };
+        // Keep the initial joint reference and leave the trajectory clock stopped
+        // until the jaw reaches the release target.
+        if let Some(angle) = active.initial_gripper_angle {
+            let Some(command_id) = &active.waypoint_gripper_command else {
+                let target = active.gripper_target(&self.core, angle)?;
+                self.core.set_segment(Some("release_gripper"));
+                return Ok(Some(MotionEffects {
+                    waypoint_gripper: Some(target),
+                    ..MotionEffects::default()
+                }));
+            };
+            let record = self.core.record(command_id).ok_or_else(|| {
+                Trip::Gripper(
+                    "Lost the release jaw command record; the object may still be held".into(),
+                )
+            })?;
+            if record.outcome().is_none() {
+                return Ok(Some(MotionEffects::default()));
+            }
+            if !gripper_reached(record, angle, self.config.gripper.as_ref()) {
+                let detail = record
+                    .detail()
+                    .unwrap_or("The jaw did not reach the open position");
+                return Ok(Some(self.prepare_measured_hold(
+                    CommandOutcome::Failed,
+                    Some(format!(
+                        "Gripper did not open before rehome; the object may still be held. {detail}"
+                    )),
+                    feedback,
+                )));
+            }
+            active.initial_gripper_angle = None;
+            active.waypoint_gripper_command = None;
+        }
+        Ok(None)
     }
 
     fn prepare_motion_effects(
@@ -403,6 +476,7 @@ mod tests {
                     peak_speed: 2.0,
                     trajectory_limits: None,
                     segments: vec![Segment {
+                        initial_gripper_angle: None,
                         final_gripper_angle: None,
                         pass_through: None,
                         label: "sweep".into(),

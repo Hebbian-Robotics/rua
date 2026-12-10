@@ -495,6 +495,7 @@ fn segment(
     destination_quaternion: Option<[f64; 4]>,
 ) -> Segment {
     Segment {
+        initial_gripper_angle: None,
         final_gripper_angle: None,
         pass_through: None,
         label,

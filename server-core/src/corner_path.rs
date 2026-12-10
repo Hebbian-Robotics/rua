@@ -58,6 +58,12 @@ pub fn validate_plan(plan: &CornerPlan, joint_count: usize) -> anyhow::Result<()
             .all(|segment| segment.final_gripper_angle.is_none()),
         "A final gripper target belongs on the last segment"
     );
+    ensure!(
+        plan.segments[1..]
+            .iter()
+            .all(|segment| segment.initial_gripper_angle.is_none()),
+        "An initial gripper target belongs on the first segment"
+    );
     let mut previous = plan_initial_corner(plan)?;
     for segment in &plan.segments {
         ensure!(
@@ -800,6 +806,7 @@ mod tests {
                     gripper_angle: None,
                 }),
                 minimum_duration_seconds: None,
+                initial_gripper_angle: None,
                 final_gripper_angle: None,
                 destination_position: None,
                 destination_quaternion: None,
@@ -1000,6 +1007,7 @@ mod tests {
                     gripper_angle: None,
                 }),
                 minimum_duration_seconds: None,
+                initial_gripper_angle: None,
                 final_gripper_angle: None,
                 destination_position: None,
                 destination_quaternion: None,

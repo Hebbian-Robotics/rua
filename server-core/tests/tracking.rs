@@ -28,6 +28,7 @@ fn config() -> ControllerConfig {
 fn plan() -> CornerPlan {
     CornerPlan {
         segments: vec![Segment {
+            initial_gripper_angle: None,
             final_gripper_angle: None,
             pass_through: None,
             label: "target".into(),

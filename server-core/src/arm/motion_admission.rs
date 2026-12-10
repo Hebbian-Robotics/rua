@@ -128,11 +128,17 @@ impl MoveDecision {
                 "A grouped move needs one straight section",
             ));
         }
-        if let Some(angle) = plan.final_segment().final_gripper_angle {
+        for angle in [
+            plan.segments[0].initial_gripper_angle,
+            plan.final_segment().final_gripper_angle,
+        ]
+        .into_iter()
+        .flatten()
+        {
             if matches!(scope, MotionScope::Grouped) || plan.is_continuous() {
                 return Err(rejection(
                     RejectionReason::InvalidTarget,
-                    "A final gripper target needs an individual move with stops",
+                    "An initial or final gripper target needs an individual move with stops",
                 ));
             }
             gripper_target(limits, angle, Some(speed), true)?;

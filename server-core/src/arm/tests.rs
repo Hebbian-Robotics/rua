@@ -58,6 +58,7 @@ fn at(seconds: f64) -> Now {
 fn plan(from: [f64; 2], to: [f64; 2]) -> CornerPlan {
     CornerPlan {
         segments: vec![Segment {
+            initial_gripper_angle: None,
             final_gripper_angle: None,
             pass_through: None,
             label: "go".into(),

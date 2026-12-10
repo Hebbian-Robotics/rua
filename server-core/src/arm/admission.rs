@@ -571,6 +571,7 @@ impl ArmCore {
         let poses = self.poses().ok_or_else(|| anyhow::anyhow!("Not holding"))?;
         let plan = CornerPlan {
             segments: vec![Segment {
+                initial_gripper_angle: None,
                 final_gripper_angle: None,
                 pass_through: None,
                 label: "return_to_rest".into(),

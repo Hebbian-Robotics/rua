@@ -142,6 +142,16 @@ fn plan_server_movement(
     uses_policy: bool,
     sample: &Sample,
 ) -> Result<PreparedMovement, Rejection> {
+    let release_angle = if matches!(movement, ServerMovement::Rehome) {
+        config
+            .gripper
+            .as_ref()
+            .map(|gripper| hebbian_contracts::JawAngle::try_from(gripper.open_radians))
+            .transpose()
+            .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))?
+    } else {
+        None
+    };
     let (label, waypoints, max_joint_speed, final_gripper_angle) = match movement {
         ServerMovement::Pose {
             position,
@@ -203,8 +213,15 @@ fn plan_server_movement(
         }
     };
     let planner = planner_or_refuse(planner)?;
-    let holding = HoldingFeedback::try_from(sample)?;
+    let mut holding = HoldingFeedback::try_from(sample)?;
+    // The arm travels with the jaw open until the saved opening is restored.
+    if let Some(angle) = release_angle {
+        holding.gripper_angle = Some(angle.radians());
+    }
     let mut motion = plan_trajectory(planner, holding, &waypoints, max_joint_speed)?;
+    if let Some(first_segment) = motion.plan.segments.first_mut() {
+        first_segment.initial_gripper_angle = release_angle;
+    }
     if motion.path_limited.is_none()
         && motion.pose_limited.is_none()
         && let Some(final_segment) = motion.plan.segments.last_mut()

@@ -680,7 +680,7 @@ impl RobotToolCapability {
                 gripper_arguments_schema()?,
             ),
             Self::Rehome => (
-                "Return this arm to the joint pose and gripper opening recorded when it was enabled.".into(),
+                "Open the gripper at its current position, then return this arm to the joint pose and gripper opening recorded when it was enabled.".into(),
                 model_arguments::<StopArguments>(),
             ),
             Self::Stop => (

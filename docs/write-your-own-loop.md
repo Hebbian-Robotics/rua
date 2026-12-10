@@ -65,7 +65,7 @@ radians per second squared.
 | `server.arm(name).move_to_pose(position, orientation=None, *, max_joint_speed=None)` | Tool position in metres, world frame. A `GraspOrientation(approach, jaw_yaw_radians)` is an approach (`"down"`, `"forward"` or a vector) plus jaw yaw in radians. Without one, the tool keeps its current orientation. |
 | `server.arm(name).preview_pose(position, orientation=None)` | Moves nothing. Returns a `PoseProjection` whose outcome is `projected` with a pose, `within_tolerance`, pose errors and any constraint reason, or `unavailable` with a reason and no pose. It also includes the available jaw yaws. A request refusal returns `PreviewRefused`. Without an orientation the solver chooses one. |
 | `server.arm(name).move_to_joints(joints, *, max_joint_speed=None)` | Joint targets in radians. |
-| `server.arm(name).rehome()` | Return to the joint pose and gripper opening saved at enable time. |
+| `server.arm(name).rehome()` | Open the gripper at the current position, then return to the joint pose and gripper opening saved at enable time. |
 | `server.arm(name).set_gripper(opening)` | 0 closed, 1 open. Stopping short can indicate contact or a blockage; it does not prove a grasp. |
 | `server.arm(name).stop()` | Stop arm and gripper motion and hold with torque enabled. The agent loop stays active. |
 

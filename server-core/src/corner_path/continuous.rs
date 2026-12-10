@@ -385,6 +385,7 @@ mod tests {
                     gripper_angle: None,
                 }),
                 minimum_duration_seconds: None,
+                initial_gripper_angle: None,
                 final_gripper_angle: None,
                 destination_position: None,
                 destination_quaternion: None,
