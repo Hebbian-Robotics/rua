@@ -127,7 +127,7 @@ fn run_guard(directory: &Path) {
     assert!(result.is_ok(), "guard failed: {result:?}");
 }
 
-fn run_controller(directory: &Path) {
+fn run_controller(directory: &Path, close_heartbeat: bool) {
     let _bus = LockedBus::open(directory).unwrap();
     std::fs::write(directory.join("torque"), "on").unwrap();
     let mut guard_process = spawn_role("guard", directory)
@@ -154,6 +154,14 @@ fn run_controller(directory: &Path) {
     std::io::stdout().flush().unwrap();
     let mut heartbeats = guard_process.stdin.take().unwrap();
     loop {
+        if close_heartbeat && directory.join("close-heartbeat").exists() {
+            drop(heartbeats);
+            std::fs::write(directory.join("heartbeat-closed"), "").unwrap();
+            // ROBOT-SAFETY: Model EOF before the controller exits or releases the bus.
+            loop {
+                thread::park();
+            }
+        }
         if heartbeats.write_all(b".").is_err() {
             break;
         }
@@ -190,12 +198,22 @@ fn simulated_guard_takes_over_after_controller_stalls() {
     if let Ok(role) = std::env::var(ROLE_VARIABLE) {
         let directory = PathBuf::from(std::env::var(DIRECTORY_VARIABLE).unwrap());
         match role.as_str() {
-            "controller" => run_controller(&directory),
+            "controller" => run_controller(&directory, false),
+            "controller-eof" => run_controller(&directory, true),
             "guard" => run_guard(&directory),
             _ => panic!("unknown role"),
         }
         return;
     }
+    exercise_guard_takeover(false);
+}
+
+#[test]
+fn guard_takes_over_on_unexpected_eof_before_the_controller_exits() {
+    exercise_guard_takeover(true);
+}
+
+fn exercise_guard_takeover(close_heartbeat: bool) {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -203,11 +221,18 @@ fn simulated_guard_takes_over_after_controller_stalls() {
     let directory =
         std::env::temp_dir().join(format!("hebbian-guard-{}-{unique}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();
-    let child = spawn_role("controller", &directory)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let child = spawn_role(
+        if close_heartbeat {
+            "controller-eof"
+        } else {
+            "controller"
+        },
+        &directory,
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
     let mut controller = CleanupChild(child);
     let stdout = controller.0.stdout.take().unwrap();
     let stderr = controller.0.stderr.take().unwrap();
@@ -233,13 +258,23 @@ fn simulated_guard_takes_over_after_controller_stalls() {
         LockedBus::open(&directory).is_err(),
         "controller owns the bus"
     );
-    let controller_pid = i32::try_from(controller.0.id()).unwrap();
-    // SAFETY: this pid is the simulated controller spawned by this test.
-    assert_eq!(unsafe { libc::kill(controller_pid, libc::SIGSTOP) }, 0);
+    if close_heartbeat {
+        std::fs::write(directory.join("close-heartbeat"), "").unwrap();
+    } else {
+        let controller_pid = i32::try_from(controller.0.id()).unwrap();
+        // SAFETY: this pid is the simulated controller spawned by this test.
+        assert_eq!(unsafe { libc::kill(controller_pid, libc::SIGSTOP) }, 0);
+    }
     wait_until(
         || guard_acquired_bus(&directory),
         "guard did not take over the bus",
     );
+    if close_heartbeat {
+        assert!(
+            directory.join("heartbeat-closed").exists(),
+            "the controller closed the pipe before the guard took over"
+        );
+    }
     let status = controller
         .0
         .try_wait()
