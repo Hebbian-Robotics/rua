@@ -60,12 +60,35 @@ async fn main() -> ExitCode {
         return camera_publish::run(arguments).await;
     }
     let command = Cli::command();
-    let command = if executable.is_some_and(|name| name == "rua client") {
-        command.bin_name("rua client")
+    let mut matches = if executable
+        .as_deref()
+        .and_then(|name| Path::new(name).file_name())
+        .is_some_and(|name| name.eq_ignore_ascii_case("rua.exe"))
+    {
+        let mut launcher_matches = clap::Command::new("rua")
+            .bin_name("rua")
+            .version(env!("CARGO_PKG_VERSION"))
+            .about("Command-line client for a running RUA server")
+            .after_help(
+                "To run the RUA server on this PC, see the RUA Windows with WSL2 setup guide.",
+            )
+            .subcommand_required(true)
+            .arg_required_else_help(true)
+            .subcommand(command.name("client"))
+            .no_binary_name(true)
+            .get_matches_from(arguments);
+        let Some((_, client_matches)) = launcher_matches.remove_subcommand() else {
+            return ExitCode::from(2);
+        };
+        client_matches
     } else {
-        command
+        let command = if executable.is_some_and(|name| name == "rua client") {
+            command.bin_name("rua client")
+        } else {
+            command
+        };
+        command.no_binary_name(true).get_matches_from(arguments)
     };
-    let mut matches = command.no_binary_name(true).get_matches_from(arguments);
     let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
     if let Some(arm) = duplicate_expected_revision(&cli.expected_revision) {
         eprintln!("error: duplicate --expected-revision for arm {arm:?}");

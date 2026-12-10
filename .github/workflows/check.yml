@@ -104,6 +104,15 @@ jobs:
       - name: Check documented Python agent entry point
         run: uv run --no-sync python examples/python/agent_quickstart.py --help
 
+  windows-client:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo clippy --all-targets --all-features --locked -p hebbian-rua -- -D warnings
+      - run: cargo test --locked -p hebbian-rua
+
   rust:
     name: rust (${{ matrix.os }})
     needs: changes

@@ -134,6 +134,8 @@ See [architecture](docs/architecture.md) for component boundaries.
 
 ## Install the RUA CLI
 
+For a native Windows x64 client, see the [PowerShell install instructions](cli/README.md#install-and-run-the-cli).
+
 The standalone release includes the server, controller, camera companion,
 SO-101 setup tools, and robot models. It runs without Python, Node.js, or Rust
 on Ubuntu 24.04 or compatible Linux (amd64 and ARM64) and macOS on Apple Silicon.

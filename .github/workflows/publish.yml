@@ -161,6 +161,39 @@ jobs:
           path: dist/repaired/*.whl
           if-no-files-found: error
 
+  windows-client:
+    if: github.repository == 'Hebbian-Robotics/rua'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and package the x64 Windows client
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p hebbian-rua --bin hebbian-rua --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $client = 'target/x86_64-pc-windows-msvc/release/rua.exe'
+          Copy-Item 'target/x86_64-pc-windows-msvc/release/hebbian-rua.exe' $client
+          & $client --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $client client state --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stateErrorPath = Join-Path $env:RUNNER_TEMP 'rua-client-state-error.json'
+          $stateProcess = Start-Process -FilePath $client -ArgumentList 'client', '--server', 'invalid', 'state' `
+            -RedirectStandardError $stateErrorPath -NoNewWindow -Wait -PassThru
+          $stateError = Get-Content -Raw -LiteralPath $stateErrorPath
+          if ($stateProcess.ExitCode -ne 3 -or ($stateError | ConvertFrom-Json).error.kind -ne 'connection') {
+            throw "Windows client did not report the expected connection error: $stateError"
+          }
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Compress-Archive -LiteralPath $client, 'sdk/LICENSE' -DestinationPath dist/rua-client-windows-amd64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rua-client-windows-amd64
+          path: dist/rua-client-windows-amd64.zip
+          if-no-files-found: error
+
   server-image:
     if: github.repository == 'Hebbian-Robotics/rua' && github.event_name == 'release'
     needs: build
@@ -374,7 +407,7 @@ jobs:
 
   publish:
     if: github.repository == 'Hebbian-Robotics/rua' && github.event_name == 'release'
-    needs: publish-sdks
+    needs: [publish-sdks, windows-client]
     # PyPA recommends a GitHub-hosted runner for the publishing action.
     runs-on: ubuntu-24.04
     environment:
@@ -399,6 +432,10 @@ jobs:
           pattern: rua-standalone-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rua-client-windows-amd64
+          path: dist
       - name: Attach release packages and checksums
         env:
           GH_TOKEN: ${{ github.token }}
@@ -406,8 +443,8 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           cd dist
-          sha256sum ./*.whl ./*.crate ./*.tgz ./rua-*.tar.gz > SHA256SUMS
-          gh release upload "${RELEASE_TAG}" ./*.whl ./*.crate ./*.tgz ./rua-*.tar.gz ./rua-*.tar.gz.sha256 SHA256SUMS --clobber
+          sha256sum ./*.whl ./*.crate ./*.tgz ./rua-*.tar.gz ./rua-client-windows-amd64.zip > SHA256SUMS
+          gh release upload "${RELEASE_TAG}" ./*.whl ./*.crate ./*.tgz ./rua-*.tar.gz ./rua-*.tar.gz.sha256 ./rua-client-windows-amd64.zip SHA256SUMS --clobber
     permissions:
       contents: write
       id-token: write

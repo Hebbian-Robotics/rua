@@ -25,6 +25,20 @@ check the installed CLI's `--help` if your server uses an older release.
 
 ## Install and run the CLI
 
+On native Windows x64, download `rua-client-windows-amd64.zip` from the
+[GitHub release](https://github.com/Hebbian-Robotics/rua/releases) matching
+your RUA server version. In PowerShell, run:
+
+```powershell
+Expand-Archive -Path .\rua-client-windows-amd64.zip -DestinationPath .\rua-client
+.\rua-client\rua.exe client --server http://192.168.1.10:8792 state
+```
+
+Replace the example address with your server URL. Add the extracted folder
+to your Windows PATH to run `rua client` from any directory. The ZIP contains
+the `rua client` commands. See
+[Windows with WSL2](../docs/windows-wsl.md) for running the server.
+
 The [standalone RUA install](../README.md#install-the-rua-cli) provides
 `rua client`. Use the CLI from the same release as the server.
 
