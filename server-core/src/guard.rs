@@ -20,11 +20,14 @@ use crate::limits::{check_effort, max_joint_deviation};
 use crate::plant::{Feedback, Plant, PlantWritePermit, Reconnection};
 
 const CONTROLLER_EXIT: Duration = Duration::from_secs(2);
+const CONTROLLER_EXIT_GRACE: Duration = Duration::from_millis(100);
 const BUS_TAKEOVER_GRACE: Duration = Duration::from_millis(100);
 const BUS_TAKEOVER_RETRY: Duration = Duration::from_millis(10);
 const SUPERVISOR_START: Duration = Duration::from_secs(10);
 const DETACH_WAIT: Duration = Duration::from_secs(3);
 const HEARTBEAT_READ_BUFFER_BYTES: usize = 4096;
+const HEARTBEAT: u8 = b'.';
+const RELEASE_CONFIRMED: u8 = b'!';
 
 pub(crate) struct HoldSupervisor<'a> {
     config: &'a ControllerConfig,
@@ -176,6 +179,35 @@ pub fn serial_bus_may_be_busy(error: &anyhow::Error) -> bool {
             })
 }
 
+fn take_over_after_controller_loss<A>(
+    controller_pid: u32,
+    pipe_closed: bool,
+    open_arm: &mut impl FnMut() -> anyhow::Result<A>,
+) -> anyhow::Result<A> {
+    if pipe_closed {
+        // ROBOT-SAFETY: Process exit can close the pipe before the guard is
+        // reparented. Give exit time to finish before treating the controller as stalled.
+        let exit_grace = Instant::now() + CONTROLLER_EXIT_GRACE;
+        while controller_alive(controller_pid) && Instant::now() < exit_grace {
+            std::thread::sleep(BUS_TAKEOVER_RETRY);
+        }
+    }
+    if controller_alive(controller_pid) {
+        report(&format!(
+            "Controller (pid {controller_pid}) stalled; stopping it to take over the bus"
+        ));
+        kill_controller(controller_pid)
+            .context("Could not stop the stalled controller; the arm is unsupervised")?;
+    } else {
+        report(&format!(
+            "Controller (pid {controller_pid}) is gone; taking over the bus"
+        ));
+    }
+    take_over_bus(open_arm).context(
+        "Could not open the bus to take over; the arm may still be powered and is unsupervised",
+    )
+}
+
 fn take_over_bus<A>(open_arm: &mut impl FnMut() -> anyhow::Result<A>) -> anyhow::Result<A> {
     // CONSTRAINT: Reparenting confirms process exit, but the OS can still be closing the
     // exclusive descriptor. Keep taking the exclusive path and retry only briefly.
@@ -217,29 +249,40 @@ impl std::fmt::Display for GuardOutcome {
 }
 
 // WHY: Read the heartbeat pipe on its own thread, so the guard can time its silence.
-fn listen_for_heartbeats(mut heartbeats: impl Read + Send + 'static) -> Receiver<Beat> {
+fn listen_for_heartbeats(mut heartbeats: impl Read + Send + 'static) -> Receiver<GuardMessage> {
     let (beats, listener) = channel();
     std::thread::spawn(move || {
         let mut buffer = [0_u8; HEARTBEAT_READ_BUFFER_BYTES];
         loop {
-            match heartbeats.read(&mut buffer) {
-                Ok(0) | Err(_) => {
-                    let _ = beats.send(Beat::Closed);
-                    return;
-                }
-                Ok(_) => {
-                    if beats.send(Beat::Heartbeat).is_err() {
-                        return;
+            let message = match heartbeats.read(&mut buffer) {
+                Ok(count) => match buffer[..count].split_last() {
+                    Some((&RELEASE_CONFIRMED, preceding))
+                        if preceding.iter().all(|byte| *byte == HEARTBEAT) =>
+                    {
+                        GuardMessage::ReleaseConfirmed
                     }
-                }
+                    Some((&HEARTBEAT, preceding))
+                        if preceding.iter().all(|byte| *byte == HEARTBEAT) =>
+                    {
+                        GuardMessage::Heartbeat
+                    }
+                    _ => GuardMessage::Closed,
+                },
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => GuardMessage::Closed,
+            };
+            let terminal = !matches!(message, GuardMessage::Heartbeat);
+            if beats.send(message).is_err() || terminal {
+                return;
             }
         }
     });
     listener
 }
 
-enum Beat {
+enum GuardMessage {
     Heartbeat,
+    ReleaseConfirmed,
     Closed,
 }
 
@@ -274,38 +317,25 @@ pub fn guard<A: GuardedArm>(
                 Err(RecvTimeoutError::Timeout)
             };
             match heard {
-                Ok(Beat::Heartbeat) => {
+                Ok(GuardMessage::Heartbeat) => {
                     if hold.is_some() {
                         report("Controller heartbeat resumed");
                     }
                     hold = None;
                     continue;
                 }
-                Ok(Beat::Closed) | Err(RecvTimeoutError::Disconnected) => {
-                    controller_attached = false;
-                    if arm.is_none() && controller_alive(controller_pid) {
-                        // INVARIANT: A live controller closes the pipe only after releasing
-                        // the motors, and it still holds the bus.
-                        return Ok(GuardOutcome::ControllerDetached);
-                    }
+                Ok(GuardMessage::ReleaseConfirmed) if arm.is_none() => {
+                    return Ok(GuardOutcome::ControllerDetached);
                 }
+                Ok(GuardMessage::Closed | GuardMessage::ReleaseConfirmed)
+                | Err(RecvTimeoutError::Disconnected) => controller_attached = false,
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if arm.is_none() {
-                if controller_alive(controller_pid) {
-                    report(&format!(
-                        "Controller (pid {controller_pid}) stalled; stopping it to take over the bus"
-                    ));
-                    kill_controller(controller_pid).context(
-                        "Could not stop the stalled controller; the arm is unsupervised",
-                    )?;
-                } else {
-                    report(&format!(
-                        "Controller (pid {controller_pid}) is gone; taking over the bus"
-                    ));
-                }
-                arm = Some(take_over_bus(&mut open_arm).context(
-                    "Could not open the bus to take over; the arm may still be powered and is unsupervised",
+                arm = Some(take_over_after_controller_loss(
+                    controller_pid,
+                    !controller_attached,
+                    &mut open_arm,
                 )?);
             }
             let GuardReading { feedback, torque } = GuardReading::read(
@@ -364,7 +394,7 @@ fn make_heartbeat_nonblocking(pipe: &impl AsFd) -> std::io::Result<()> {
 fn write_heartbeat(pipe: &mut impl Write) -> anyhow::Result<()> {
     // INVARIANT: A full pipe means the guard stopped consuming heartbeats. Report that
     // failure immediately rather than blocking the motor loop behind it.
-    pipe.write_all(b".")
+    pipe.write_all(&[HEARTBEAT])
         .context("The safety guard heartbeat could not be delivered")
 }
 
@@ -468,8 +498,19 @@ impl GuardProcess {
     #[must_use]
     fn detach(&mut self) -> (bool, Vec<String>) {
         let mut cleanup_errors = Vec::new();
-        self.attachment = GuardAttachment::Detached;
-        drop(self.child.stdin.take());
+        let previous = std::mem::replace(&mut self.attachment, GuardAttachment::Detached);
+        let pipe = match previous {
+            GuardAttachment::Attached(pipe) => Some(pipe),
+            GuardAttachment::Starting => self.child.stdin.take(),
+            GuardAttachment::Detached => None,
+        };
+        if let Some(mut pipe) = pipe
+            && let Err(error) = pipe.write_all(&[RELEASE_CONFIRMED])
+        {
+            cleanup_errors.push(format!(
+                "Could not deliver the guard release confirmation: {error}"
+            ));
+        }
         let mut deadline = Instant::now() + DETACH_WAIT;
         let mut killed = false;
         let reaped = loop {
@@ -906,6 +947,17 @@ mod tests {
         let mut working = plant_with_a_stand_in_guard(true);
         release_stand_in(&mut working).unwrap();
         assert!(working.guard.is_none());
+    }
+
+    #[test]
+    fn an_explicit_release_confirmation_lets_the_guard_stand_down() {
+        let outcome = guard::<ScriptedArm>(&config(), u32::MAX, &b".!"[..], || {
+            Err(anyhow::anyhow!(
+                "the guard should not take over after a confirmed release"
+            ))
+        })
+        .unwrap();
+        assert_eq!(outcome, GuardOutcome::ControllerDetached);
     }
 
     #[test]
