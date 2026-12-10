@@ -219,8 +219,9 @@ You can also use the HTTP request below and open the response’s `url`. On the
 camera page, allow camera access and select **Start streaming**. Check the feed
 under **Workspace** in the laptop viewer to confirm its orientation and framing.
 
-The server accepts invite requests over loopback. Run the viewer backend on the
-server host and connect it to the server over loopback. In **Workspace**, open
+For a local server, run the viewer backend on the server host and connect it
+over loopback. For RUA Cloud, connect the viewer with an account session or
+control API key for the assigned controller. In **Workspace**, open
 **Camera setup**.
 Under **Remote camera**, enter a camera location and select
 **Create invite**. On your phone, open the invite link or scan its QR code.
