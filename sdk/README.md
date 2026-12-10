@@ -44,8 +44,9 @@ println!("{:?}", state.arms[0].measured_joints);
 For explicit compilation, call `client.compile_job(&source).await?`.
 Match `contracts::CompilationOutcome::Compiled { artifact }` or
 `Rejected { diagnostics }`. `client.inspect_compiled_job(&artifact.compilation_id)`
-retrieves the retained artifact; `client.run_compiled_job(id, revisions, purpose)`
-runs it and waits for the outcome. `start_compiled_job_execution` returns a
+retrieves the retained artifact. Call
+`client.run_compiled_job(id, revisions, required_cameras, purpose)` to run it and
+wait for the outcome. `start_compiled_job_execution` returns a
 `JobRunHandle` bound to the admitting server with a `wait` method. Python and
 TypeScript also expose this handle. Pass an explicit `JobContinuation` to
 continue a finished execution. `RuaClient::import_compiled_job`

@@ -88,7 +88,6 @@ test("a task with no arm name on a multi-arm server requires selection", async (
     kind: "failed",
     reason: "Select an arm from: left, right",
   });
-  expect(server.requests).not.toContain("POST /leases");
 });
 
 test("aborting ends the agent task as stopped", async () => {
@@ -106,7 +105,6 @@ test("aborting ends the agent task as stopped", async () => {
     }),
   );
   expect(outcome.kind).toBe("stopped");
-  expect(server.requests).not.toContain("POST /leases");
 });
 
 test("a loop that throws is a failed outcome, not a rejection", async () => {

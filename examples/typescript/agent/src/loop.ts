@@ -599,9 +599,15 @@ async function runTurns(
         )
       )
         throw error;
-      return incompleteEnding(
-        `Server communication error; loop stopped: ${error.message}`,
-      );
+      const detail = `Server communication error; loop stopped: ${error.message}`;
+      try {
+        await environment.robot.cancelActiveJobs();
+      } catch (cancellationError) {
+        return incompleteEnding(
+          `${detail}. Could not confirm job cancellation: ${String(cancellationError)}`,
+        );
+      }
+      return incompleteEnding(detail);
     }
     for (const result of outcome.results)
       if (result.halt)

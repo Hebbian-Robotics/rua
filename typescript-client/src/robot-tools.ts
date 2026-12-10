@@ -19,7 +19,11 @@ import type {
   RobotToolResult,
   ToolCallWrapper,
 } from "./robot-tool-types.js";
-import { newOperationId, type RuaClient } from "./rua-client.js";
+import {
+  type JobTraceContext,
+  newOperationId,
+  type RuaClient,
+} from "./rua-client.js";
 import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import {
   ArmRecoveryEndedError,
@@ -472,11 +476,13 @@ function createRobotToolsCore(
     expectedRevisions: Readonly<Record<string, number>> | undefined,
     purpose: string,
     signal: AbortSignal,
+    traceContext: JobTraceContext,
   ): Promise<CommandAnswer> {
     const execution = await beginJob(
       { steps: [step], expected_revisions: expectedRevisions ?? {} },
       purpose,
       signal,
+      { traceContext },
     );
     const run = await execution.wait({ signal });
     tracking.pendingJobs.delete(execution.id);
@@ -498,6 +504,17 @@ function createRobotToolsCore(
     traceContext: Parameters<Parameters<ToolCallWrapper>[1]>[0],
     historyContext: Parameters<Parameters<ToolCallWrapper>[1]>[1],
   ) {
+    const jobTrace = {
+      task_id: historyContext?.task_id ?? null,
+      turn_id: historyContext?.turn_id ?? null,
+      tool_call_id: item.call.id,
+      trace: traceContext
+        ? {
+            traceparent: traceContext.traceparent,
+            tracestate: traceContext.tracestate ?? null,
+          }
+        : undefined,
+    };
     return match(item)
       .with({ kind: "invalid" }, ({ call, error }) =>
         Effect.sync(() => result(call, error, "incomplete")),
@@ -585,6 +602,7 @@ function createRobotToolsCore(
             revisions,
             "Return the arm to its saved home pose.",
             signal,
+            jobTrace,
           ),
         ).pipe(Effect.map((answer) => toolCommandResult(item.call, answer))),
       )
@@ -612,6 +630,7 @@ function createRobotToolsCore(
               message.expected_revisions,
               "Move the selected arms together.",
               signal,
+              jobTrace,
             ),
           ).pipe(Effect.map((answer) => toolCommandResult(call, answer))),
       )
@@ -638,6 +657,7 @@ function createRobotToolsCore(
               revisions,
               "Set the gripper opening.",
               signal,
+              jobTrace,
             );
           }).pipe(Effect.map((answer) => toolCommandResult(call, answer))),
       )
@@ -656,17 +676,7 @@ function createRobotToolsCore(
                 signal,
                 {
                   operator: { holder: "agent", label: "Agent" },
-                  traceContext: {
-                    task_id: historyContext?.task_id ?? null,
-                    turn_id: historyContext?.turn_id ?? null,
-                    tool_call_id: call.id,
-                    trace: traceContext
-                      ? {
-                          traceparent: traceContext.traceparent,
-                          tracestate: traceContext.tracestate ?? null,
-                        }
-                      : undefined,
-                  },
+                  traceContext: jobTrace,
                 },
                 captureCameras,
               ),

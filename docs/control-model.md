@@ -280,7 +280,8 @@ TypeScript. Pass a job request with the replacement steps and
 any fresh revision fences. The server supplies the earlier steps from the
 retained execution and validates and prepares the new steps through the
 normal execution path. In Rust, `continue_job_execution` also takes a
-list of cameras to capture. The HTTP route is `POST /jobs/continue`.
+list of cameras to capture. Pass required cameras when starting a compiled job
+or continuing a run that depends on those cameras. The HTTP route is `POST /jobs/continue`.
 
 The server starts at the first unattempted step. A step with recorded
 command outcomes or uncertain admission counts as attempted. Inspect the

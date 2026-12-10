@@ -12,6 +12,12 @@ use tokio::sync::{Mutex, broadcast, watch};
 
 use crate::error::server_error;
 
+#[derive(serde::Deserialize)]
+struct RetainedJobOptions {
+    required_cameras: Vec<hebbian_rua::contracts::SnapshotName>,
+    trace_context: Option<hebbian_rua::contracts::JobTraceContext>,
+}
+
 #[pyclass(module = "hebbian_rua.bindings._native")]
 pub struct NativeRuaClient {
     server: Option<RuaClient>,
@@ -262,24 +268,24 @@ impl NativeRuaClient {
             ))
         })
     }
-    #[pyo3(signature = (prior_job_run_id, remaining, purpose, trace_context=None))]
     fn continue_job_execution<'py>(
         &self,
         py: Python<'py>,
         prior_job_run_id: String,
         remaining: &Bound<'_, PyAny>,
         purpose: String,
-        trace_context: Option<&Bound<'_, PyAny>>,
+        options: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let remaining = depythonize(remaining)?;
-        let trace_context = trace_context.map(depythonize).transpose()?;
+        let options: RetainedJobOptions = depythonize(options)?;
         self.operation(py, move |server| async move {
             let execution = server
                 .continue_job_execution_with_trace(
                     &prior_job_run_id,
                     remaining,
                     Vec::new(),
-                    trace_context,
+                    options.trace_context,
+                    options.required_cameras,
                     purpose,
                 )
                 .await?;
@@ -289,7 +295,6 @@ impl NativeRuaClient {
             ))
         })
     }
-    #[pyo3(signature = (identifier, revisions, continuation, purpose, trace_context=None))]
     fn start_compiled_job_execution<'py>(
         &self,
         py: Python<'py>,
@@ -297,18 +302,19 @@ impl NativeRuaClient {
         revisions: &Bound<'_, PyAny>,
         continuation: &Bound<'_, PyAny>,
         purpose: String,
-        trace_context: Option<&Bound<'_, PyAny>>,
+        options: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let revisions = depythonize(revisions)?;
         let continuation = depythonize(continuation)?;
-        let trace_context = trace_context.map(depythonize).transpose()?;
+        let options: RetainedJobOptions = depythonize(options)?;
         self.operation(py, move |server| async move {
             let execution = server
                 .start_compiled_job_execution_with_trace(
                     &identifier,
                     revisions,
                     continuation,
-                    trace_context,
+                    options.trace_context,
+                    options.required_cameras,
                     purpose,
                 )
                 .await?;

@@ -145,6 +145,7 @@ interface JobRequests {
     purpose: string,
     captureCameras?: readonly string[],
     traceContext?: JobTraceContext,
+    requiredCameras?: readonly string[],
   ): Promise<JobRunHandle>;
   /** Submit a retained compilation with fresh admission checks. */
   startCompiledJobExecution(
@@ -153,6 +154,7 @@ interface JobRequests {
     expectedRevisions?: Record<string, number>,
     continuation?: JobContinuationSchemaType,
     traceContext?: JobTraceContext,
+    requiredCameras?: readonly string[],
   ): Promise<JobRunHandle>;
 }
 
@@ -1074,12 +1076,16 @@ export function createRuaClient(
       expectedRevisions = {},
       continuation,
       traceContext,
+      requiredCameras,
     ) {
       return runServerEffect(
         submitJob(
           {
             compilation_id: compilationId,
             continuation: continuation ?? null,
+            required_cameras: requiredCameras
+              ? [...requiredCameras]
+              : undefined,
             trace_context: jobTraceContext(traceContext),
             purpose,
             expected_revisions: expectedRevisions,
@@ -1104,12 +1110,16 @@ export function createRuaClient(
       purpose,
       captureCameras,
       traceContext,
+      requiredCameras,
     ) {
       return runServerEffect(
         submitJob(
           {
             prior_job_run_id: priorJobRunId,
             remaining,
+            required_cameras: requiredCameras
+              ? [...requiredCameras]
+              : undefined,
             trace_context: jobTraceContext(traceContext),
             purpose,
             capture_cameras: captureCameras ? [...captureCameras] : undefined,

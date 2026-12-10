@@ -5,7 +5,7 @@ mod http;
 
 pub use http::CameraJpeg;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use hebbian_contracts::{
     RejectionReason, RobotCommand, RobotState, RunCompiledJobRequest, RunEvent, ServerInstance,
     StartJobRequest, TraceContext, TraceSpan, Waypoint,
 };
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Mutex, broadcast, watch};
 
 use crate::authentication::ServerAuthentication;
 use crate::connection::{
@@ -92,6 +92,7 @@ pub struct RuaClient {
     reader: Arc<EventReader>,
     http: reqwest::Client,
     server: String,
+    tracked_jobs: Option<Arc<Mutex<BTreeSet<String>>>>,
 }
 
 /// Optional metadata for a source job submission.
@@ -142,6 +143,9 @@ impl JobRunHandle {
             })
             .await?
             {
+                if let Some(tracked) = &self.server.tracked_jobs {
+                    tracked.lock().await.remove(&self.job_run_id);
+                }
                 return Ok(record);
             }
         }
@@ -157,6 +161,28 @@ impl JobRunHandle {
 }
 
 impl RuaClient {
+    pub(crate) fn with_job_tracking(mut self) -> Self {
+        self.tracked_jobs = Some(Arc::default());
+        self
+    }
+
+    pub(crate) async fn cancel_tracked_jobs(&self) -> Result<()> {
+        let Some(tracked) = &self.tracked_jobs else {
+            return Ok(());
+        };
+        let operations = tracked.lock().await.clone();
+        let mut result = Ok(());
+        for id in operations {
+            match self.cancel_job_run(&id).await {
+                Ok(()) => {
+                    tracked.lock().await.remove(&id);
+                }
+                Err(error) => result = Err(error),
+            }
+        }
+        result
+    }
+
     /// Start a job and wait until it ends; inspect `phase` for how.
     ///
     /// # Errors
@@ -236,10 +262,29 @@ impl RuaClient {
             demonstration_label: options.demonstration_label,
             operator: options.operator,
         };
-        let job_run_id = retry_operation_request(|| self.start_job_http(&submission)).await?;
+        let instance_id = submission.server_instance_id.clone();
+        let job_run_id = if let Some(tracked) = &self.tracked_jobs {
+            let mut pending = Arc::clone(tracked).lock_owned().await;
+            pending.insert(submission.request_id.clone());
+            let server = self.clone();
+            // WHY: Finish admission even when the caller cancels its wait, so
+            // cleanup cannot race ahead of the server's job reservation.
+            tokio::spawn(async move {
+                let result = retry_operation_request(|| server.start_job_http(&submission)).await;
+                if let Ok(job_run_id) = &result {
+                    pending.remove(&submission.request_id);
+                    pending.insert(job_run_id.clone());
+                }
+                result
+            })
+            .await
+            .map_err(|error| Error::Connection(format!("Job submission task failed: {error}")))??
+        } else {
+            retry_operation_request(|| self.start_job_http(&submission)).await?
+        };
         Ok(JobRunHandle {
             server: self.clone(),
-            instance_id: submission.server_instance_id,
+            instance_id,
             job_run_id,
         })
     }
@@ -254,6 +299,7 @@ impl RuaClient {
         prior_job_run_id: &str,
         remaining: Job,
         capture_cameras: Vec<hebbian_contracts::SnapshotName>,
+        required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<JobRunHandle> {
         self.continue_job_execution_with_trace(
@@ -261,6 +307,7 @@ impl RuaClient {
             remaining,
             capture_cameras,
             None,
+            required_cameras,
             purpose,
         )
         .await
@@ -276,11 +323,12 @@ impl RuaClient {
         remaining: Job,
         capture_cameras: Vec<hebbian_contracts::SnapshotName>,
         trace_context: Option<hebbian_contracts::JobTraceContext>,
+        required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<JobRunHandle> {
         let submission = ContinueJobRequest {
             purpose,
-            required_cameras: Vec::new(),
+            required_cameras,
             trace_context,
             request_id: uuid::Uuid::new_v4().to_string(),
             server_instance_id: self.get_server_instance().await?.id,
@@ -304,10 +352,17 @@ impl RuaClient {
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
+        required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<String> {
-        self.submit_compiled_job(compilation_id, expected_revisions, None, purpose)
-            .await
+        self.submit_compiled_job(
+            compilation_id,
+            expected_revisions,
+            None,
+            required_cameras,
+            purpose,
+        )
+        .await
     }
 
     /// Continue from an explicitly selected unattempted suffix of a finished execution.
@@ -319,12 +374,14 @@ impl RuaClient {
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
         continuation: hebbian_contracts::JobContinuation,
+        required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<String> {
         self.submit_compiled_job(
             compilation_id,
             expected_revisions,
             Some(continuation),
+            required_cameras,
             purpose,
         )
         .await
@@ -338,10 +395,17 @@ impl RuaClient {
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
         continuation: Option<hebbian_contracts::JobContinuation>,
+        required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<String> {
         Ok(self
-            .start_compiled_job_execution(compilation_id, expected_revisions, continuation, purpose)
+            .start_compiled_job_execution(
+                compilation_id,
+                expected_revisions,
+                continuation,
+                required_cameras,
+                purpose,
+            )
             .await?
             .job_run_id)
     }
@@ -354,6 +418,7 @@ impl RuaClient {
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
         continuation: Option<hebbian_contracts::JobContinuation>,
+        required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<JobRunHandle> {
         self.start_compiled_job_execution_with_trace(
@@ -361,6 +426,7 @@ impl RuaClient {
             expected_revisions,
             continuation,
             None,
+            required_cameras,
             purpose,
         )
         .await
@@ -376,11 +442,12 @@ impl RuaClient {
         expected_revisions: BTreeMap<String, u64>,
         continuation: Option<hebbian_contracts::JobContinuation>,
         trace_context: Option<hebbian_contracts::JobTraceContext>,
+        required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<JobRunHandle> {
         let submission = RunCompiledJobRequest {
             purpose,
-            required_cameras: Vec::new(),
+            required_cameras,
             trace_context,
             request_id: uuid::Uuid::new_v4().to_string(),
             server_instance_id: self.get_server_instance().await?.id,
@@ -405,12 +472,19 @@ impl RuaClient {
         &self,
         compilation_id: &str,
         expected_revisions: BTreeMap<String, u64>,
+        required_cameras: Vec<hebbian_contracts::SnapshotName>,
         purpose: String,
     ) -> Result<JobRun> {
-        self.start_compiled_job_execution(compilation_id, expected_revisions, None, purpose)
-            .await?
-            .wait()
-            .await
+        self.start_compiled_job_execution(
+            compilation_id,
+            expected_revisions,
+            None,
+            required_cameras,
+            purpose,
+        )
+        .await?
+        .wait()
+        .await
     }
 
     /// Save an agent history event. Retries reuse its original event ID and payload.
@@ -552,6 +626,7 @@ impl RuaClient {
             reader: Arc::new(EventReader { task: reader }),
             http,
             server,
+            tracked_jobs: None,
         };
         Ok((server, run_updates))
     }

@@ -19,16 +19,21 @@ interface ManualSession {
   lastHeartbeat: number;
 }
 
-function finishedJobAnswer(run: JobRun): CommandAnswer {
-  if (run.phase.state === "stopped") {
+function finishedJobAnswer(
+  run: JobRun,
+): CommandAnswer | { status: "stopped"; detail: string } {
+  const records = run.steps.flat();
+  if (run.phase.state === "stopped" && records.length === 0) {
     const failure = run.phase.failure;
+    if (!("reason" in failure))
+      return { status: "stopped", detail: failure.detail };
     return {
       status: "refused",
-      reason: "reason" in failure ? failure.reason : "arm_busy",
+      reason: failure.reason,
       detail: failure.detail,
     };
   }
-  return { status: "accepted", records: run.steps.flat() };
+  return { status: "accepted", records };
 }
 
 function manualJobCommand(
@@ -224,9 +229,10 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
                 records: operation.records,
               });
           }
-          return context.json(
-            finishedJobAnswer(await execution.wait({ signal })),
-          );
+          const answer = finishedJobAnswer(await execution.wait({ signal }));
+          return answer.status === "stopped"
+            ? context.json({ detail: answer.detail }, 409)
+            : context.json(answer);
         }
         return context.json(
           { detail: "Use the arm power route for this action" },

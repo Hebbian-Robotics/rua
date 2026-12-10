@@ -114,6 +114,10 @@ class RobotTools:
             server._native, arm, self.cameras, self.optional_cameras
         ).configured(native_configuration(self.configuration))
 
+    async def cancel_active_jobs(self) -> None:
+        """Explicitly cancel jobs submitted by these tools."""
+        await self._native.cancel_active_jobs()
+
     def map_tools(self, transform: ToolTransformation) -> Self:
         """Return a capability view sharing this connection and output formatter."""
         capabilities = tuple(

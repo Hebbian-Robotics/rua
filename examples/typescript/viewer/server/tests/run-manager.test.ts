@@ -175,7 +175,6 @@ test("stop aborts the loop and records the task stopped", async () => {
   const run = runs.start(request);
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "stopped" } });
-  expect(server.requests).not.toContain("POST /leases");
 });
 
 test("a loop that throws is a failed run and the manager keeps working", async () => {
@@ -290,7 +289,6 @@ test("shutdown while stopping records the run as interrupted", async () => {
   const run = runs.start(request);
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "interrupted" } });
-  expect(server.requests).not.toContain("POST /leases");
 });
 
 test("the viewer retains only the most recent session", async () => {

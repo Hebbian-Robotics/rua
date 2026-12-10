@@ -504,6 +504,7 @@ class RuaClient:
         prior_job_run_id: str,
         remaining: Job,
         *,
+        required_cameras: tuple[str, ...] = (),
         trace_context: JobTraceContext | None = None,
         purpose: str,
     ) -> JobRunHandle:
@@ -512,7 +513,10 @@ class RuaClient:
             prior_job_run_id,
             remaining.model_dump(mode="json"),
             purpose,
-            _job_trace_payload(trace_context),
+            {
+                "required_cameras": list(required_cameras),
+                "trace_context": _job_trace_payload(trace_context),
+            },
         )
         return JobRunHandle(self, *identity)
 
@@ -522,6 +526,7 @@ class RuaClient:
         *,
         expected_revisions: dict[str, int] | None = None,
         continuation: JobContinuation | None = None,
+        required_cameras: tuple[str, ...] = (),
         trace_context: JobTraceContext | None = None,
         purpose: str,
     ) -> JobRunHandle:
@@ -531,7 +536,10 @@ class RuaClient:
             expected_revisions or {},
             continuation.model_dump(mode="json") if continuation else None,
             purpose,
-            _job_trace_payload(trace_context),
+            {
+                "required_cameras": list(required_cameras),
+                "trace_context": _job_trace_payload(trace_context),
+            },
         )
         return JobRunHandle(self, *identity)
 

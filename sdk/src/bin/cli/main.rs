@@ -373,6 +373,7 @@ async fn compilation(
                     session.options.expected_revisions.clone(),
                     continuation,
                     None,
+                    Vec::new(),
                     purpose,
                 )
                 .await?

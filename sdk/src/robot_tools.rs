@@ -115,7 +115,7 @@ impl RobotTools {
     #[must_use]
     pub fn new(server: RuaClient, arm: impl Into<String>) -> Self {
         Self {
-            server,
+            server: server.with_job_tracking(),
             arm: arm.into(),
             descriptions: BTreeMap::new(),
             cameras: Vec::new(),
@@ -504,6 +504,14 @@ impl RobotTools {
             cameras,
             outcome: RobotToolOutcome::Returned(data),
         }
+    }
+
+    /// Cancel jobs submitted by this tool instance, including an in-flight submission.
+    ///
+    /// # Errors
+    /// A cancellation could not reach the server.
+    pub async fn cancel_active_jobs(&self) -> crate::Result<()> {
+        self.server.cancel_tracked_jobs().await
     }
 
     async fn run_job(

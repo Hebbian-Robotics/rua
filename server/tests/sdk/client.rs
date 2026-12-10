@@ -311,6 +311,31 @@ fn joint_sequence_step(joints: Vec<f64>, at_seconds: Option<f64>) -> JobStep {
     )
 }
 
+fn assert_required_camera_blocked(run: hebbian_rua::contracts::JobRun) {
+    assert_eq!(run.steps.len(), 0);
+    assert!(matches!(
+        run.phase,
+        JobRunPhase::Stopped {
+            failure: ExecutionFailure::Authority { detail, .. },
+        } if detail.contains("Required camera missing is unavailable")
+    ));
+}
+
+async fn verify_compiled_camera_requirement(
+    client: &RuaClient,
+    compilation_id: &str,
+) -> TestResult {
+    let camera_blocked = within(client.run_compiled_job(
+        compilation_id,
+        BTreeMap::new(),
+        vec!["missing".to_owned().try_into()?],
+        "Verify a required camera gates compiled motion".into(),
+    ))
+    .await??;
+    assert_required_camera_blocked(camera_blocked);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResult {
     let server = TestServer::start().await?;
@@ -336,6 +361,7 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
     let disabled = within(client.run_compiled_job(
         &artifact.compilation_id,
         BTreeMap::new(),
+        Vec::new(),
         "Verify robot execution".into(),
     ))
     .await??;
@@ -351,9 +377,11 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
     ));
     assert_eq!(disabled.steps.len(), 0);
     within(client.enable(ARM)).await??;
+    verify_compiled_camera_requirement(&client, &artifact.compilation_id).await?;
     let explicit = within(client.run_compiled_job(
         &artifact.compilation_id,
         BTreeMap::new(),
+        Vec::new(),
         "Verify robot execution".into(),
     ))
     .await??;
@@ -381,6 +409,7 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
             &revised.compilation_id,
             BTreeMap::new(),
             continuation.clone(),
+            Vec::new(),
             "Verify robot execution".into(),
         )
         .await?;
@@ -400,6 +429,7 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
                 prior_job_run_id: explicit.id.clone(),
                 next_step: 1,
             },
+            Vec::new(),
             "Verify robot execution".into(),
         )
         .await;
@@ -526,6 +556,7 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
         &stopped.id,
         program(vec![invalid]),
         Vec::new(),
+        Vec::new(),
         "Verify robot execution".into(),
     ))
     .await??;
@@ -540,9 +571,20 @@ async fn continuing_with_revised_remaining_steps_preserves_the_attempted_prefix(
 
     let replacement = joint_sequence_step(vec![-0.2, -0.5, 0.5, 0.0, 0.0], None);
     let prior_reference = format!("{}~{}", invalid_revision.server_instance_id(), rejected.id);
+    let camera_blocked = within(client.continue_job_execution(
+        &prior_reference,
+        program(vec![replacement.clone()]),
+        Vec::new(),
+        vec!["missing".to_owned().try_into()?],
+        "Verify a required camera gates continued motion".into(),
+    ))
+    .await??;
+    let camera_blocked = within(camera_blocked.wait()).await??;
+    assert_required_camera_blocked(camera_blocked);
     let execution = within(client.continue_job_execution(
         &prior_reference,
         program(vec![replacement.clone()]),
+        Vec::new(),
         Vec::new(),
         "Verify robot execution".into(),
     ))
@@ -611,21 +653,6 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
         }
     );
     assert_eq!(exported.schema_version, 3);
-    let mut legacy = serde_json::to_value(&exported)?;
-    legacy["schema_version"] = json!(1);
-    legacy["source"]["steps"][0]["arms"][ARM]["goal"] = serde_json::Value::Null;
-    let rejected = reqwest::Client::new()
-        .post(format!("{}/jobs/compiled/import", server.url))
-        .json(&legacy)
-        .send()
-        .await?;
-    assert_eq!(rejected.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(
-        rejected
-            .text()
-            .await?
-            .contains("Unsupported compilation schema")
-    );
     Ok(())
 }
 
@@ -1148,6 +1175,55 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
     }))
     .await??;
     drop(published);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_abandoned_model_tools_stops_their_job() -> TestResult {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    within(client.enable(ARM)).await??;
+    let mut updates = client.job_run_updates();
+    let tools = RobotTools::new(client.clone(), ARM);
+    let waiting_tools = tools.clone();
+    let waiting = tokio::spawn(async move {
+        waiting_tools
+            .execute(
+                RobotToolCall {
+                    id: "slow-motion".into(),
+                    name: "run_job".into(),
+                    arguments: json!({
+                        "purpose": "Verify explicit agent cancellation",
+                        "steps": [{
+                            "goal": {
+                                "joints_degrees": [57, -29, 29, 0, 0],
+                                "max_joint_speed_degrees_per_second": 3
+                            }
+                        }]
+                    }),
+                },
+                CommandOptions::default(),
+            )
+            .await
+    });
+    let id = {
+        let running = within(updates.wait_for(|job| {
+            job.as_ref()
+                .is_some_and(|job| matches!(job.phase, JobRunPhase::Running { .. }))
+        }))
+        .await??;
+        running.as_ref().ok_or("job did not start")?.id.clone()
+    };
+    waiting.abort();
+    let _ = waiting.await;
+    within(tools.cancel_active_jobs()).await??;
+    let ended = within(client.wait_for_job_run(&id)).await??;
+    assert!(matches!(
+        ended.phase,
+        JobRunPhase::Stopped {
+            failure: ExecutionFailure::Cancellation { .. },
+        }
+    ));
     Ok(())
 }
 

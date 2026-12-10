@@ -107,6 +107,13 @@ impl NativeTools {
         Ok(pythonize(py, &self.tools.job_images())?)
     }
 
+    fn cancel_active_jobs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let tools = self.tools.clone();
+        future_into_py(py, async move {
+            tools.cancel_active_jobs().await.map_err(server_error)
+        })
+    }
+
     fn context<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let tools = self.tools.clone();
         future_into_py(py, async move {

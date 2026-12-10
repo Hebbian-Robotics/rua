@@ -697,12 +697,12 @@ async def run_task(
     await save_agent_history(
         server, task_id, {"kind": "task_started", "description": task}
     )
+    robot = AgentRobotTools(
+        server, arm_name, cameras, optional_cameras=optional_cameras
+    ).map_tools(filter_job_actions(lambda action: action != "joints"))
+    robot.tracer_provider = tracer_provider
+    robot.task_id = task_id
     try:
-        robot = AgentRobotTools(
-            server, arm_name, cameras, optional_cameras=optional_cameras
-        ).map_tools(filter_job_actions(lambda action: action != "joints"))
-        robot.tracer_provider = tracer_provider
-        robot.task_id = task_id
         instructions = (
             "Use the robot tools to carry out the task. You are operating in a "
             "supervised development workspace. Operate the configured SO-101 using "
@@ -737,6 +737,10 @@ async def run_task(
             case "gemini":
                 await run_gemini(robot, task, model, instructions)
     except asyncio.CancelledError:
+        try:
+            await robot.cancel_active_jobs()
+        except Exception as error:
+            print(f"Could not cancel agent jobs: {error}", file=sys.stderr)
         await save_agent_history(
             server, task_id, {"kind": "task_finished", "outcome": "abandoned"}
         )
