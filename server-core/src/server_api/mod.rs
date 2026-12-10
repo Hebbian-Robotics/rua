@@ -12,6 +12,7 @@ mod interlocks;
 mod job_history;
 mod job_http;
 mod job_images;
+mod job_service;
 mod model_assets;
 mod runtime;
 mod state;
@@ -24,6 +25,8 @@ pub use http::{
 pub use job_images::JobCameraSource;
 pub use state::{arm_state, server_state};
 pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};
+
+const SHUTTING_DOWN: &str = "Server is shutting down";
 
 fn parse_operation_id(
     value: &str,

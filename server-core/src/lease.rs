@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use portable_atomic::AtomicU64;
 
 use crate::arm::Rejection;
-use crate::handoff::ArmHandle;
+use crate::arm_requests::ArmHandle;
 use crate::sync::LockUnpoisoned;
 use hebbian_contracts::{
     Command, Interlock, LeaseGrant, LeaseHolder, LeaseStatus, OnInterruption, RejectionReason,
@@ -139,7 +139,7 @@ impl PendingArmStop {
             }
             Ok(Err(rejection)) => Err(rejection),
             Err(TryRecvError::Empty) => Ok(false),
-            Err(TryRecvError::Disconnected) => Err(crate::handoff::loop_not_running()),
+            Err(TryRecvError::Disconnected) => Err(crate::arm_requests::loop_not_running()),
         }
     }
 }
@@ -587,7 +587,7 @@ impl Lease {
             return Ok(());
         }
         if !self.stop_all_arms() {
-            return Err(crate::handoff::loop_not_running());
+            return Err(crate::arm_requests::loop_not_running());
         }
         for ticket in generations {
             ticket.refresh_after_stop();
@@ -774,13 +774,13 @@ impl Lease {
             let answer = acknowledgement?;
             answer
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| crate::handoff::loop_not_running())??;
+                .map_err(|_| crate::arm_requests::loop_not_running())??;
         }
         loop {
             let readiness = {
                 let authority = self.authority.lock_unpoisoned();
                 if authority.controller.ready_epoch() != Some(reservation.controller_epoch) {
-                    return Err(crate::handoff::loop_not_running());
+                    return Err(crate::arm_requests::loop_not_running());
                 }
                 plan.arms
                     .iter()
@@ -791,7 +791,7 @@ impl Lease {
             for answer in readiness {
                 all_ready &= answer
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .map_err(|_| crate::handoff::loop_not_running())??;
+                    .map_err(|_| crate::arm_requests::loop_not_running())??;
             }
             match transition::takeover_poll(all_ready, Instant::now(), deadline) {
                 TakeoverPoll::Complete => return Ok(()),
@@ -1214,7 +1214,7 @@ impl Lease {
         generations: &[GenerationTicket],
     ) -> Result<(), Rejection> {
         if controller.ready_epoch().is_none() {
-            return Err(crate::handoff::loop_not_running());
+            return Err(crate::arm_requests::loop_not_running());
         }
         if generations.iter().any(|ticket| ticket.check().is_err()) {
             return Err(Rejection {
@@ -1247,7 +1247,7 @@ impl Lease {
     ) -> Result<T, Rejection> {
         let authority = self.authority.lock_unpoisoned();
         if authority.controller.ready_epoch().is_none() {
-            return Err(crate::handoff::loop_not_running());
+            return Err(crate::arm_requests::loop_not_running());
         }
         let held = &authority.held;
         for gate in gates {
@@ -1448,7 +1448,7 @@ mod tests {
     fn a_manual_holder_moves_through_a_camera_interlock_but_not_an_arm_interlock() {
         let (lease, now) = lease();
         let arm = SharedInterlocks::default();
-        let (handle, _inbox) = crate::handoff::arm_channel();
+        let (handle, _inbox) = crate::arm_requests::arm_channel();
         lease.register_arm(handle, Arc::new(AtomicU64::new(0)), arm.clone());
         let agent = acquire_agent(&lease, now);
         lease.report_camera(&agent, "front", false).unwrap();
@@ -1521,7 +1521,7 @@ mod tests {
         let status = lease.status(second).unwrap();
         assert!(status.expires_in_seconds > 0.0 && status.expires_in_seconds <= 1.0);
         let lapsed = second + Duration::from_secs(2);
-        let (arm, inbox) = crate::handoff::arm_channel();
+        let (arm, inbox) = crate::arm_requests::arm_channel();
         lease.register_arm(
             arm,
             Arc::new(AtomicU64::new(0)),
@@ -1535,8 +1535,8 @@ mod tests {
         lease.tick(lapsed);
         assert!(matches!(
             inbox.next(),
-            Some(crate::handoff::ArmRequest::Single(
-                crate::handoff::SingleArmRequest::Submit {
+            Some(crate::arm_requests::ArmRequest::Single(
+                crate::arm_requests::SingleArmRequest::Submit {
                     command,
                     ..
                 }
@@ -1564,7 +1564,7 @@ mod tests {
         for disconnect_before_expiry in [false, true] {
             let (lease, now) = lease();
             let token = token_of(lease.acquire(request(LeaseHolder::Manual, "viewer"), now));
-            let (handle, inbox) = crate::handoff::arm_channel();
+            let (handle, inbox) = crate::arm_requests::arm_channel();
             lease.register_arm(
                 handle,
                 Arc::new(AtomicU64::new(0)),
@@ -1682,7 +1682,7 @@ mod tests {
     #[test]
     fn controller_reconnect_rejects_old_shutdown_and_recovery_approvals() {
         let (lease, _) = lease();
-        let (arm, _inbox) = crate::handoff::arm_channel();
+        let (arm, _inbox) = crate::arm_requests::arm_channel();
         let generation = Arc::new(AtomicU64::new(0));
         lease.register_arm(arm, Arc::clone(&generation), SharedInterlocks::default());
         let captured = vec![GenerationTicket::capture(&generation)];
@@ -1707,7 +1707,7 @@ mod tests {
     fn sequence_stop_refreshes_only_the_request_that_started_it() {
         let (lease, now) = lease();
         let token = acquire_agent(&lease, now);
-        let (arm, _inbox) = crate::handoff::arm_channel();
+        let (arm, _inbox) = crate::arm_requests::arm_channel();
         let generation = Arc::new(AtomicU64::new(0));
         lease.register_arm(arm, Arc::clone(&generation), SharedInterlocks::default());
         let mut pending = vec![GenerationTicket::capture(&generation)];
@@ -1815,7 +1815,7 @@ mod tests {
     fn a_missing_control_loop_refuses_takeover_and_keeps_commands_blocked() {
         let (lease, now) = lease();
         let old_token = acquire_agent(&lease, now);
-        let (arm, inbox) = crate::handoff::arm_channel();
+        let (arm, inbox) = crate::arm_requests::arm_channel();
         drop(inbox);
         lease.register_arm(
             arm,

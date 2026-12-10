@@ -610,9 +610,9 @@ pub(super) async fn finish_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arm_requests::{ArmRequest, SingleArmRequest};
     use crate::control_link::Link;
     use crate::controller_endpoint::ControllerEndpoint;
-    use crate::handoff::{ArmRequest, SingleArmRequest};
     use crate::lease::{AcquireMode, Lease};
     use hebbian_contracts::{
         CommandAnswer, CommandRecord, CommandSubmissionRequest, ControlAction, LeaseHolder,

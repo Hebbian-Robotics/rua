@@ -433,8 +433,8 @@ mod tests {
     use crate::arm::ArmCore;
     use crate::config::{ControllerConfig, TEST_CONFIG};
     use crate::control_link::Link;
+    use crate::control_loop::apply_single_request;
     use crate::controller_transport::{ControllerAnswer, ControllerRequest, ControllerRequestId};
-    use crate::handoff::apply_single_request;
     use crate::lease::{LEASE, Lease};
     use hebbian_contracts::Command;
     use std::time::Instant;

@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use portable_atomic::AtomicU64;
 
 use crate::arm::{PoseGoalSettings, ReachGoal};
+use crate::arm_requests::{ArmHandle, arm_channel};
 use crate::config::ControllerConfig;
 use crate::controller_endpoint::ControllerEndpoint;
-use crate::handoff::{ArmHandle, arm_channel};
 use crate::lease::{
     AcquireError, AcquireMode, ArmGate, CommandAuthority, GenerationTicket, Lease, LeaseAdmission,
     LeaseRequest, MotionClaim, SharedInterlocks,
