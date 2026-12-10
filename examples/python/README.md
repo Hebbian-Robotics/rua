@@ -1,8 +1,9 @@
 # Python examples
 
-Start a server with [a real arm connected](../../docs/getting-started.md)
-whenever available. Reserve [simulation](../../docs/simulation.md) for testing
-without hardware. The examples connect to the server at `HEBBIAN_RUA_SERVER_URL`
+For an assigned arm, follow the [RUA Cloud Quickstart](../../docs/cloud-quickstart.md)
+and use the [authenticated server settings](#run-an-agent) below. For your own
+arm, [start a local server](../../docs/getting-started.md). Use
+[simulation](../../docs/simulation.md) for testing without hardware. The examples connect to the server at `HEBBIAN_RUA_SERVER_URL`
 or the local default.
 The example environment installs the published Python SDK pinned in
 `pyproject.toml`. Run a server of the same version. From the repository root:

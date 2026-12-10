@@ -15,7 +15,9 @@ outside the example's scope.
 
 ## Run the agent
 
-Start a [server from this checkout](../../../docs/install-from-source.md#start-the-server)
+For an assigned arm, follow the [RUA Cloud Quickstart](../../../docs/cloud-quickstart.md)
+and use the authenticated server settings below. For local development, start
+a [server from this checkout](../../../docs/install-from-source.md#start-the-server)
 with a real arm whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware. Use the Node.js version in the repository's `.nvmrc`
 and the pnpm version in `package.json`.

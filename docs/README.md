@@ -1,12 +1,13 @@
 # Hebbian Robot-Use Agents (RUA) documentation
 
 RUA lets an LLM observe and control SO-101 robot arms through a server and
-client SDKs. Start with a physical arm or run the MuJoCo simulator, then use an
-example or SDK to build your own agent loop.
+client SDKs. Connect to an assigned arm, set up your own arm locally, or run
+the MuJoCo simulator. Then use an example or SDK to build your own agent loop.
 
 ## Get started
 
-- [Get started with a physical arm](getting-started.md) and run your first agent
+- [Connect to an assigned arm with RUA Cloud](cloud-quickstart.md).
+- [Set up a physical arm locally](getting-started.md) and run your first agent
   in the browser viewer.
 - [Simulate an SO-101 with MuJoCo](simulation.md) and run the Python example
   without a physical robot.

@@ -50,12 +50,13 @@ for setup, SDK guides and the server reference.
 
 | I want to | Start here |
 | --- | --- |
-| Set up and control a physical SO-101 | [SO-101 quickstart](docs/getting-started.md) for calibration, manual control and running your first agent in the browser viewer |
+| Connect to an arm already assigned to you | [RUA Cloud Quickstart](docs/cloud-quickstart.md) for CLI sign-in, live feedback, and the viewer |
+| Set up and control your own SO-101 locally | [SO-101 quickstart](docs/getting-started.md) for calibration, manual control and running your first agent in the browser viewer |
 | Try RUA without a robot | [SO-101 MuJoCo quickstart](docs/simulation.md) for running RUA with one or two simulated arms |
 | Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |
 
-Use the [example checkout that matches your installed server](docs/getting-started.md#check-out-the-examples).
+For a local server, use the [example checkout that matches your installed server](docs/getting-started.md#check-out-the-examples).
 For development on the current checkout,
 see [Install from source](docs/install-from-source.md).
 
