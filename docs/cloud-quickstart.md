@@ -7,19 +7,19 @@ organizer.
 ## Connect with the CLI
 
 1. Install the [standalone RUA CLI](../README.md#install-the-rua-cli).
-2. Get the API URL, auth URL, and OAuth client ID from your organizer. If they
-   gave you a dashboard URL, you can also sign in there and download
-   **Viewer setup** under **My Arms**. The file lists these values as
-   `apiUrl`, `authUrl`, and `clientId`.
-3. Substitute those values and start sign-in:
+2. If you are new to RUA Cloud, open the dashboard from your organizer, accept
+   the Beta Terms when prompted, and verify your email. The CLI sign-in page
+   requires an existing account. Accept your workspace invite with the same
+   account if your organizer sent one.
+3. Get the API URL, auth URL, and OAuth client ID from your organizer or from
+   **Viewer setup** under **My Arms**. Substitute those values and start sign-in:
 
    ```sh
    export RUA_API_URL='API_URL'
    rua auth login --api-url "$RUA_API_URL" --auth-url 'AUTH_URL' --client-id 'CLIENT_ID'
    ```
 
-   Approve CLI access in the browser. If your organizer sent a workspace
-   invite, open it in the browser with the same account before listing arms.
+   Approve CLI access in the browser.
 4. Back in the terminal, find your arm and controller:
 
    ```sh
