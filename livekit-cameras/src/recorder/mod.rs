@@ -1,5 +1,6 @@
 mod archive;
 mod error;
+pub mod salvage;
 mod server_telemetry;
 #[cfg(test)]
 mod tests;
