@@ -46,11 +46,41 @@
     "license_text_source": "https://github.com/spdx/license-list-data/blob/main/text/MIT.txt"
   },
   {
+    "name": "camera-capture-protocol",
+    "version": "0.1.0",
+    "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
+    "commit": "656d8ae8f31db599187c1b7fcd8792f0cefa22b5",
+    "directory": "sources/livekit-cameras-656d8ae8f31d",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
+    "name": "camera-frame-store",
+    "version": "0.1.0",
+    "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
+    "commit": "656d8ae8f31db599187c1b7fcd8792f0cefa22b5",
+    "directory": "sources/livekit-cameras-656d8ae8f31d",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
     "name": "camera-media",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "de08446090cddf84bf53ebafdf930aa0be90bcff",
-    "directory": "sources/livekit-cameras-de08446090cd",
+    "commit": "656d8ae8f31db599187c1b7fcd8792f0cefa22b5",
+    "directory": "sources/livekit-cameras-656d8ae8f31d",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
+    "name": "camera-recording",
+    "version": "0.1.0",
+    "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
+    "commit": "656d8ae8f31db599187c1b7fcd8792f0cefa22b5",
+    "directory": "sources/livekit-cameras-656d8ae8f31d",
     "files": [
       "LICENSE"
     ]
@@ -59,8 +89,8 @@
     "name": "cameras",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "de08446090cddf84bf53ebafdf930aa0be90bcff",
-    "directory": "sources/livekit-cameras-de08446090cd",
+    "commit": "656d8ae8f31db599187c1b7fcd8792f0cefa22b5",
+    "directory": "sources/livekit-cameras-656d8ae8f31d",
     "files": [
       "LICENSE"
     ]
@@ -150,8 +180,8 @@
     "name": "livekit-camera-frames",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "de08446090cddf84bf53ebafdf930aa0be90bcff",
-    "directory": "sources/livekit-cameras-de08446090cd",
+    "commit": "656d8ae8f31db599187c1b7fcd8792f0cefa22b5",
+    "directory": "sources/livekit-cameras-656d8ae8f31d",
     "files": [
       "LICENSE"
     ]
@@ -160,8 +190,8 @@
     "name": "livekit-camera-invite",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "de08446090cddf84bf53ebafdf930aa0be90bcff",
-    "directory": "sources/livekit-cameras-de08446090cd",
+    "commit": "656d8ae8f31db599187c1b7fcd8792f0cefa22b5",
+    "directory": "sources/livekit-cameras-656d8ae8f31d",
     "files": [
       "LICENSE"
     ]
@@ -170,8 +200,8 @@
     "name": "livekit-camera-publisher",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "de08446090cddf84bf53ebafdf930aa0be90bcff",
-    "directory": "sources/livekit-cameras-de08446090cd",
+    "commit": "656d8ae8f31db599187c1b7fcd8792f0cefa22b5",
+    "directory": "sources/livekit-cameras-656d8ae8f31d",
     "files": [
       "LICENSE"
     ]
@@ -180,8 +210,8 @@
     "name": "livekit-camera-recorder",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "de08446090cddf84bf53ebafdf930aa0be90bcff",
-    "directory": "sources/livekit-cameras-de08446090cd",
+    "commit": "656d8ae8f31db599187c1b7fcd8792f0cefa22b5",
+    "directory": "sources/livekit-cameras-656d8ae8f31d",
     "files": [
       "LICENSE"
     ]
