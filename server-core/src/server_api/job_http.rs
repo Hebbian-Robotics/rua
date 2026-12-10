@@ -308,13 +308,13 @@ async fn execute_submission(
         JobSubmissionRequest::Continue(request) => request.required_cameras.clone(),
         JobSubmissionRequest::Compiled(request) => request.required_cameras.clone(),
     };
+    let trace_context = request.trace_context().and_then(|context| context.trace);
+    let prepared = prepare_submission(Arc::clone(&server_state), request).await?;
     let camera_checks = super::job_service::RunCameraChecks::new(
         required_cameras,
         server_state.camera_inventory.get().cloned(),
     )
     .await;
-    let trace_context = request.trace_context().and_then(|context| context.trace);
-    let prepared = prepare_submission(Arc::clone(&server_state), request).await?;
     let history = server_state.job_history.get().cloned();
     if let Some(history) = &history {
         history
@@ -357,8 +357,13 @@ async fn prepare_submission(
     server_state: Arc<ServerHttpState>,
     request: JobSubmissionRequest,
 ) -> Result<PreparedJob, JobSubmissionError> {
-    let (source, capture_cameras, continuation) = match request {
-        JobSubmissionRequest::Source(request) => (request.job, request.capture_cameras, None),
+    let (source, expected_revisions, capture_cameras, continuation) = match request {
+        JobSubmissionRequest::Source(request) => (
+            request.job,
+            request.expected_revisions,
+            request.capture_cameras,
+            None,
+        ),
         JobSubmissionRequest::Continue(request) => {
             let prior = server_state
                 .admission
@@ -371,7 +376,12 @@ async fn prepare_submission(
             let (source, continuation) =
                 super::runtime::revise_remaining_steps(prior, request.remaining)
                     .map_err(JobSubmissionError::ExecutionRefused)?;
-            (source, request.capture_cameras, Some(continuation))
+            (
+                source,
+                request.expected_revisions,
+                request.capture_cameras,
+                Some(continuation),
+            )
         }
         JobSubmissionRequest::Compiled(request) => {
             return tokio::task::spawn_blocking(move || {
@@ -388,7 +398,6 @@ async fn prepare_submission(
         }
     };
     tokio::task::spawn_blocking(move || {
-        let expected_revisions = source.expected_revisions.clone();
         match server_state
             .compile_job(source, CompilationRetention::InMemory)
             .map_err(|error| JobSubmissionError::Internal(format!("{error:#}")))?

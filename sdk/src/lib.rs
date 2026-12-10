@@ -35,8 +35,8 @@ pub use robot_tools::{
     normalize_robot_tool_arguments,
 };
 pub use server::{
-    CameraJpeg, CommandOptions, ConnectOptions, DEFAULT_MEDIA_SERVER, DEFAULT_SERVER, JobRunHandle,
-    JobSubmissionOptions, RuaClient,
+    CameraJpeg, CommandOptions, ConnectOptions, DEFAULT_MEDIA_SERVER, DEFAULT_SERVER,
+    JobContinuationOptions, JobRunHandle, JobSubmissionOptions, RuaClient,
 };
 
 pub use units::{AngleUnit, LengthUnit};

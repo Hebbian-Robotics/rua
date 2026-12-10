@@ -7,9 +7,11 @@ compiler, runtime and motor control that execute its actions on the robot.
 
 ## Job system, compiler and runtime
 
-A job describes an ordered sequence of steps. Each step contains actions for
-one or more arms. The server owns the job lifecycle. Agents, scripts, and other
-SDK clients submit jobs over the same HTTP API.
+A job describes a bounded sequence of steps. Each step contains one action per
+participating arm. A step is a barrier: all of its actions must reach an outcome
+that allows advancement before the next step can run. The server owns the job
+lifecycle. Agents, scripts, and other SDK clients submit jobs over the same
+HTTP API.
 
 ```mermaid
 flowchart TB
@@ -37,7 +39,9 @@ flowchart TB
    and compiles them automatically. Clients can also compile first and start
    an execution from a retained compilation ID. The compiler checks structure
    and configured capabilities, including whether the arms in a coordinated
-   step share a controller.
+   step share a controller. A server-owned verified plan supplies the runtime
+   steps and determines which arms to reserve. Revision fences and camera
+   requirements belong to the execution request.
 2. The [runtime](../server-core/src/server_api/runtime.rs) owns each execution.
    It reserves the job’s arms, prepares each step from live feedback, submits
    the step for coordinated admission, and waits for command outcomes before

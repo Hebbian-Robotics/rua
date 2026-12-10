@@ -253,6 +253,9 @@ class Checkpoint(BaseModel):
     measured_joints: list[StrictFloat]
 
 
+type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
+
+
 class CancelJobRun(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -280,9 +283,6 @@ class ClientHello(BaseModel):
             ge=0,
         ),
     ] = None
-
-
-type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
 
 
 class CommandOutcome(StrEnum):
@@ -1642,6 +1642,7 @@ class CompilationTarget(BaseModel):
         frozen=True,
     )
     configuration_identity: str
+    controller_group: str | None = None
     has_gripper: bool
     jaw_closing_axis: JawClosingAxis
     joint_count: Annotated[int, Field(ge=0)]
@@ -2980,7 +2981,6 @@ class CompiledJobPlan(BaseModel):
         frozen=True,
     )
     arms: list[str]
-    reused_operations: Annotated[int, Field(ge=0)]
     steps: list[dict[str, CompiledOperation]]
 
 
@@ -2989,12 +2989,6 @@ class Job(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    expected_revisions: Annotated[
-        dict[str, ExpectedRevisionsAdditionalProperty],
-        Field(
-            description="Revisions fence every participating arm throughout the job."
-        ),
-    ] = {}
     steps: Annotated[
         list[JobStep], Field(description="The compiler accepts at most 1024 steps.")
     ]
@@ -3077,6 +3071,7 @@ class RecordedJobRequest1(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
     job: Job
     kind: Literal["source"] = "source"
 
@@ -3086,6 +3081,7 @@ class RecordedJobRequest3(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
     kind: Literal["continuation"] = "continuation"
     prior_job_run_id: str
     remaining: Job
@@ -3123,6 +3119,7 @@ class StartJobRequest(BaseModel):
             description="Explicit label for a human demonstration submitted by an operator."
         ),
     ] = None
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
     job: Job
     operator: Annotated[
         JobOperator | None,
@@ -3146,6 +3143,7 @@ class StartJob(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
     job: Job
     kind: Literal["start_job"] = "start_job"
     request_id: str | None = None
@@ -3190,6 +3188,7 @@ class CompiledJob(BaseModel):
     compiled: CompiledJobPlan
     compiler_version: str
     diagnostics: list[CompilationDiagnostic]
+    reused_operations: Annotated[int, Field(ge=0)]
     schema_version: Annotated[int, Field(ge=0)]
     server_instance_id: str
     source: Job
@@ -3208,6 +3207,7 @@ class ContinueJobRequest(BaseModel):
             description="Best-effort image capture for this execution. Empty disables capture."
         ),
     ] = None
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
     prior_job_run_id: str
     purpose: Annotated[
         str,
@@ -3216,7 +3216,7 @@ class ContinueJobRequest(BaseModel):
     remaining: Annotated[
         Job,
         Field(
-            description="Replacement steps and fresh revision fences. The server supplies the attempted prefix."
+            description="Replacement steps. The server supplies the attempted prefix."
         ),
     ]
     request_id: str

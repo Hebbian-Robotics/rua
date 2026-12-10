@@ -210,15 +210,15 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
                   },
                 },
               ],
-              expected_revisions:
-                request.expectedRevision === undefined
-                  ? {}
-                  : { [request.arm]: request.expectedRevision },
             },
             armCommand.purpose,
             undefined,
             {
               operationId: request.operationId,
+              expectedRevisions:
+                request.expectedRevision === undefined
+                  ? {}
+                  : { [request.arm]: request.expectedRevision },
               signal,
               awaitFirstAdmission: !request.waitForOutcome,
               demonstrationLabel: request.demonstrationLabel,

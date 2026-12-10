@@ -7,16 +7,17 @@ use hebbian_contracts::{CompilationDiagnostic, CompiledJob, Job};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::compiler::{CompilationTarget, RobotUseCompiler};
+use crate::compiler::{CompilationTarget, RobotUseCompiler, VerifiedJobPlan};
 use crate::control_link::LinkHandle;
 
-pub(super) const COMPILATION_SCHEMA_VERSION: u32 = 3;
+pub(super) const COMPILATION_SCHEMA_VERSION: u32 = 4;
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
 
 pub(crate) struct RetainedJobArtifact {
     pub compilation: CompiledJob,
+    pub(super) plan: VerifiedJobPlan,
     files: Option<ArtifactFiles>,
 }
 
@@ -65,6 +66,7 @@ pub(crate) fn server_targets(
             Ok((
                 arm.clone(),
                 CompilationTarget {
+                    controller_group: link.controller_group().map(str::to_owned),
                     configuration_identity: format!("{:x}", Sha256::digest(configuration)),
                     joint_count: link.config().joint_count,
                     jaw_closing_axis: link.config().jaw_closing_axis,
@@ -120,7 +122,9 @@ impl CompiledJobStore {
         } else {
             None
         };
+        let inspection_view = job.plan.inspection_view();
         let artifact = Arc::new(RetainedJobArtifact {
+            plan: job.plan,
             compilation: CompiledJob {
                 schema_version: COMPILATION_SCHEMA_VERSION,
                 compiler_version: env!("CARGO_PKG_VERSION").into(),
@@ -129,7 +133,8 @@ impl CompiledJobStore {
                 server_instance_id: instance_id.to_owned(),
                 targets: targets.clone(),
                 source,
-                compiled: job,
+                compiled: inspection_view,
+                reused_operations: job.reused_operations,
                 diagnostics: Vec::new(),
             },
             files,
@@ -215,9 +220,8 @@ impl CompiledJobStore {
             return ArtifactLookup::Missing;
         };
         if artifact
-            .compilation
-            .compiled
-            .arms
+            .plan
+            .participating_arms(0)
             .iter()
             .any(|arm| targets.get(arm) != artifact.compilation.targets.get(arm))
         {
@@ -389,11 +393,11 @@ mod tests {
                         max_joint_speed: None,
                     },
                 )],
-                expected_revisions: BTreeMap::new(),
             },
             BTreeMap::from([(
                 "left".into(),
                 CompilationTarget {
+                    controller_group: None,
                     configuration_identity: "configuration-a".into(),
                     joint_count: 1,
                     jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
@@ -582,6 +586,12 @@ mod tests {
         incompatible.get_mut("left").unwrap().configuration_identity = "changed".into();
         assert!(matches!(
             store.lookup(&active.compilation.compilation_id, &incompatible),
+            ArtifactLookup::Incompatible
+        ));
+        let mut changed_topology = targets.clone();
+        changed_topology.get_mut("left").unwrap().controller_group = Some("new-controller".into());
+        assert!(matches!(
+            store.lookup(&active.compilation.compilation_id, &changed_topology),
             ArtifactLookup::Incompatible
         ));
         std::fs::remove_file(active.directory().unwrap().join("compilation.json")).unwrap();

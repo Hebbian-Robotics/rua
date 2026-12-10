@@ -136,6 +136,8 @@ pub struct StartJobRequest {
     pub request_id: String,
     pub server_instance_id: String,
     pub job: Job,
+    #[serde(default)]
+    pub expected_revisions: BTreeMap<String, u64>,
     /// Operator attribution recorded with the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<crate::JobOperator>,
@@ -164,8 +166,10 @@ pub struct ContinueJobRequest {
     pub request_id: String,
     pub server_instance_id: String,
     pub prior_job_run_id: String,
-    /// Replacement steps and fresh revision fences. The server supplies the attempted prefix.
+    /// Replacement steps. The server supplies the attempted prefix.
     pub remaining: Job,
+    #[serde(default)]
+    pub expected_revisions: BTreeMap<String, u64>,
     /// Best-effort image capture for this execution. Empty disables capture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,

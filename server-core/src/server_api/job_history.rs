@@ -464,6 +464,53 @@ fn event_payload(event: JobEvent) -> Result<(&'static str, serde_json::Value)> {
     })
 }
 
+fn decode_saved_event<Event: serde::de::DeserializeOwned>(
+    kind: &str,
+    mut payload: serde_json::Value,
+) -> serde_json::Result<Event> {
+    // WHY: Archived requests and inspection views predate the split between program
+    // data and execution inputs. Normalize them only at the storage boundary.
+    match kind {
+        "submitted" => {
+            if let Some(request) = payload
+                .get_mut("request")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                for program_field in ["job", "remaining"] {
+                    if let Some(revisions) = request
+                        .get_mut(program_field)
+                        .and_then(serde_json::Value::as_object_mut)
+                        .and_then(|program| program.remove("expected_revisions"))
+                    {
+                        request.entry("expected_revisions").or_insert(revisions);
+                    }
+                }
+            }
+        }
+        "compiled" => {
+            if let Some(compilation) = payload.as_object_mut() {
+                if let Some(source) = compilation
+                    .get_mut("source")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    source.remove("expected_revisions");
+                }
+                if let Some(reused_operations) = compilation
+                    .get_mut("compiled")
+                    .and_then(serde_json::Value::as_object_mut)
+                    .and_then(|plan| plan.remove("reused_operations"))
+                {
+                    compilation
+                        .entry("reused_operations")
+                        .or_insert(reused_operations);
+                }
+            }
+        }
+        _ => {}
+    }
+    serde_json::from_value(payload)
+}
+
 fn latest_event<Value: serde::de::DeserializeOwned>(
     connection: &Connection,
     id: &str,
@@ -475,7 +522,7 @@ fn latest_event<Value: serde::de::DeserializeOwned>(
         |row| row.get(0),
     ).optional()?;
     payload
-        .map(|payload| serde_json::from_str(&payload).map_err(Into::into))
+        .map(|payload| Ok(decode_saved_event(kind, serde_json::from_str(&payload)?)?))
         .transpose()
 }
 
@@ -594,6 +641,30 @@ mod tests {
         ExecutionFailure, HistoryQuery, JobRun, JobRunPhase, JobSubmissionRecord,
         RecordedJobRequest,
     };
+
+    #[test]
+    fn archived_source_jobs_keep_their_execution_revisions() -> anyhow::Result<()> {
+        let archived = serde_json::json!({
+            "request": {
+                "kind": "source",
+                "job": {
+                    "steps": [{"arms": {"arm": {"gripper_opening": 0.5}}}],
+                    "expected_revisions": {"arm": 12}
+                }
+            }
+        });
+        let saved: JobSubmissionRecord = super::decode_saved_event("submitted", archived)?;
+        let RecordedJobRequest::Source {
+            job,
+            expected_revisions,
+        } = saved.request
+        else {
+            anyhow::bail!("archive did not contain a source job");
+        };
+        assert_eq!(expected_revisions.get("arm"), Some(&12));
+        assert_eq!(job.steps.len(), 1);
+        Ok(())
+    }
 
     fn sample_submission() -> JobSubmissionRecord {
         JobSubmissionRecord {

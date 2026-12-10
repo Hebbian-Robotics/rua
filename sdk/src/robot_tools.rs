@@ -278,7 +278,7 @@ impl RobotTools {
     ) -> crate::Result<RobotToolResult> {
         let options = self.motion_options(options);
         let operation = match normalize_robot_tool_arguments(call.arguments.clone())
-            .and_then(|arguments| self.parse_operation(&call.name, arguments, &options))
+            .and_then(|arguments| self.parse_operation(&call.name, arguments))
         {
             Ok(operation) => operation,
             Err(detail) => {
@@ -548,6 +548,7 @@ impl RobotTools {
                 request,
                 purpose,
                 crate::JobSubmissionOptions {
+                    expected_revisions: options.expected_revisions,
                     capture_cameras: cameras,
                     required_cameras: self.required_cameras.clone(),
                     operator: Some(hebbian_contracts::JobOperator {
@@ -638,7 +639,6 @@ impl RobotTools {
         &self,
         name: &str,
         arguments: Value,
-        options: &CommandOptions,
     ) -> std::result::Result<ToolOperation, String> {
         fn parse<T: serde::de::DeserializeOwned>(value: Value) -> std::result::Result<T, String> {
             serde_json::from_value(value).map_err(|error| error.to_string())
@@ -693,7 +693,6 @@ impl RobotTools {
                     purpose: arguments.purpose,
                     job: Job {
                         steps: arguments.steps,
-                        expected_revisions: options.expected_revisions.clone(),
                     },
                 }
             }

@@ -138,9 +138,6 @@ pub const MAX_JOB_STEPS: usize = 1024;
 pub struct Job {
     #[schemars(schema_with = "job_steps_schema")]
     pub steps: Vec<JobStep>,
-    /// Revisions fence every participating arm throughout the job.
-    #[serde(default)]
-    pub expected_revisions: BTreeMap<String, u64>,
 }
 
 fn job_steps_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -265,11 +262,11 @@ pub enum CompiledArmCommand {
 pub struct CompiledJobPlan {
     pub steps: Vec<CompiledStep>,
     pub arms: Vec<String>,
-    pub reused_operations: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CompilationTarget {
+    pub controller_group: Option<String>,
     pub configuration_identity: String,
     pub joint_count: usize,
     pub jaw_closing_axis: crate::JawClosingAxis,
@@ -305,6 +302,7 @@ pub struct CompiledJob {
     pub schema_version: u32,
     pub compiler_version: String,
     pub structural_compilation_seconds: f64,
+    pub reused_operations: usize,
     pub compilation_id: String,
     pub server_instance_id: String,
     pub targets: BTreeMap<String, CompilationTarget>,
