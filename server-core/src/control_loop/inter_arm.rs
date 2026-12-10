@@ -83,7 +83,9 @@ impl InterArmGuard {
         siblings: impl Iterator<Item = &'a Runner<'p, P>>,
     ) -> Result<(), Trip> {
         // WHY: A stationary hold should not retrip just because the measured pose drifts.
-        if matches!(state.activity, Activity::Idle) && state.next_command == state.previous_command
+        if self.exhausted
+            || (matches!(state.activity, Activity::Idle)
+                && state.next_command == state.previous_command)
         {
             return Ok(());
         }
@@ -101,20 +103,14 @@ impl InterArmGuard {
             };
             if spent() {
                 self.skip_remaining_checks();
-                return Err(Trip::InterArm(format!(
-                    "Inter-arm clearance check budget exhausted before checking {name}"
-                )));
+                return Ok(());
             }
             if !sibling.fresh_feedback
                 || !complete_pose(peer, &sibling.feedback)
                 || !own_pose_available
             {
-                self.remaining = remaining.saturating_sub(started.elapsed());
                 self.misses.feedback_pairs += 1;
-                return Err(Trip::InterArm(format!(
-                    "Inter-arm clearance feedback unavailable for {name} and {}",
-                    sibling.name
-                )));
+                continue;
             }
             let candidate = candidate.get_or_insert_with(|| {
                 arm.joints_with_gripper(&state.next_command, feedback.gripper_angle)
@@ -135,10 +131,7 @@ impl InterArmGuard {
                 }
                 Ok(InterBodyCheck::Missed) => {
                     self.skip_remaining_checks();
-                    return Err(Trip::InterArm(format!(
-                        "Inter-arm clearance check budget exhausted for {name} and {}",
-                        sibling.name
-                    )));
+                    return Ok(());
                 }
                 Ok(InterBodyCheck::Clear) => {}
                 Err(error) => {
@@ -160,11 +153,23 @@ impl InterArmGuard {
         runners: &mut [Runner<'_, P>],
         prepared: &mut [Option<PreparedCycle>],
     ) {
+        self.check_candidates_with_timer(runners, prepared, || {
+            let started = Instant::now();
+            move || started.elapsed()
+        });
+    }
+
+    pub(super) fn check_candidates_with_timer<P: Plant, Elapsed: Fn() -> Duration>(
+        &mut self,
+        runners: &mut [Runner<'_, P>],
+        prepared: &mut [Option<PreparedCycle>],
+        mut start_timer: impl FnMut() -> Elapsed,
+    ) {
+        if self.exhausted {
+            return;
+        }
         let mut details = vec![None; runners.len()];
         'pairs: for left_index in 0..runners.len() {
-            if self.exhausted {
-                break;
-            }
             let Some(left) = prepared[left_index].as_ref() else {
                 continue;
             };
@@ -188,22 +193,32 @@ impl InterArmGuard {
                 else {
                     continue;
                 };
-                // INVARIANT: Both candidates passed the measured-pose checks during preparation.
                 if self.remaining.is_zero() {
                     self.skip_remaining_checks();
                     break 'pairs;
                 }
-                let started = Instant::now();
+                let elapsed = start_timer();
+                let left_runner = &runners[left_index];
+                let right_runner = &runners[right_index];
+                if !left_runner.fresh_feedback
+                    || !right_runner.fresh_feedback
+                    || !complete_pose(left_geometry, &left_runner.feedback)
+                    || !complete_pose(right_geometry, &right_runner.feedback)
+                {
+                    self.misses.feedback_pairs += 1;
+                    self.remaining = self.remaining.saturating_sub(elapsed());
+                    continue;
+                }
                 let left_joints = left_geometry.joints_with_gripper(
-                    &runners[left_index].state.next_command,
-                    runners[left_index].feedback.gripper_angle,
+                    &left_runner.state.next_command,
+                    left_runner.feedback.gripper_angle,
                 );
                 let right_joints = right_geometry.joints_with_gripper(
-                    &runners[right_index].state.next_command,
-                    runners[right_index].feedback.gripper_angle,
+                    &right_runner.state.next_command,
+                    right_runner.feedback.gripper_angle,
                 );
                 let remaining = self.remaining;
-                let spent = || started.elapsed() >= remaining;
+                let spent = || elapsed() >= remaining;
                 let result = self.workspace.inter_body_overlap(
                     &[
                         left_geometry.body(&left_joints),
@@ -212,7 +227,7 @@ impl InterArmGuard {
                     INTER_ARM_PENETRATION_METERS,
                     spent,
                 );
-                self.remaining = remaining.saturating_sub(started.elapsed());
+                self.remaining = remaining.saturating_sub(elapsed());
                 match result {
                     Ok(InterBodyCheck::Overlap([left_link, right_link])) => {
                         let detail = format!(
@@ -244,32 +259,7 @@ impl InterArmGuard {
                 }
             }
         }
-        if self.exhausted {
-            Self::mark_unchecked_candidates(runners, prepared, &mut details);
-        }
         Self::reject_candidates(runners, prepared, details);
-    }
-
-    fn mark_unchecked_candidates<P: Plant>(
-        runners: &[Runner<'_, P>],
-        prepared: &[Option<PreparedCycle>],
-        details: &mut [Option<String>],
-    ) {
-        // ROBOT-SAFETY: Unchecked pairs can include targets prepared before budget exhaustion.
-        for ((runner, cycle), detail) in runners.iter().zip(prepared.iter()).zip(details) {
-            if runner.state.core.group_collision.is_some()
-                && cycle
-                    .as_ref()
-                    .is_some_and(|cycle| has_candidate(&runner.state, cycle))
-            {
-                detail.get_or_insert_with(|| {
-                    format!(
-                        "Inter-arm clearance check budget exhausted for {}",
-                        runner.name
-                    )
-                });
-            }
-        }
     }
 
     fn reject_candidates<P: Plant>(

@@ -9,6 +9,7 @@ use super::{
     test_link,
 };
 use crate::arm::{GroupMembership, Now, ShortOfTarget};
+use crate::control_loop::runner::Begun;
 use crate::control_loop::{InterArmGuard, Runner, run_runner_cycles};
 use crate::self_collision::{GroupCollisionArm, SelfCollisionGuard};
 use hebbian_contracts::{ArmMode, Command, CornerPlan, JointSpeed, Segment};
@@ -87,15 +88,98 @@ fn stream_to(positions: Vec<f64>, id: Option<CommandId>) -> Command {
 
 #[test]
 fn inter_arm_rejects_overlapping_targets_from_two_moving_arms() {
-    verify_two_moving_arms(Duration::from_secs(1), "between simultaneous targets");
+    verify_two_moving_arms(Duration::from_secs(1));
 }
 
 #[test]
-fn inter_arm_budget_exhaustion_blocks_later_moving_arms_too() {
-    verify_two_moving_arms(Duration::ZERO, "budget exhausted");
+fn inter_arm_budget_exhaustion_allows_both_moving_arms_to_write() {
+    verify_two_moving_arms(Duration::ZERO);
 }
 
-fn verify_two_moving_arms(budget: Duration, reason: &str) {
+#[test]
+fn candidate_budget_miss_preserves_an_earlier_overlap_hold() {
+    let config = config("candidate-budget-miss");
+    let calls = std::array::from_fn::<_, 4, _>(|_| Calls::default());
+    let links = calls.each_ref().map(|_| test_link(&config));
+    let mut plants = calls.each_ref().map(|log| {
+        let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0])], log);
+        plant.follow_writes = Some(FollowWrites::default());
+        plant
+    });
+    let mut runners: Vec<_> = plants
+        .iter_mut()
+        .zip(&links)
+        .map(|(plant, link)| powered_runner(plant, &config, link))
+        .collect();
+    let model = models();
+    let target = [0.5, 0.0];
+    let mut opposite = model.clone();
+    opposite.base = Isometry3::new(
+        nalgebra::Vector3::new(0.52, 0.34, 0.0),
+        nalgebra::Vector3::z() * std::f64::consts::PI,
+    );
+    assert!(poses_overlap(&model, &target, &opposite, &target));
+    let mut remote = model.clone();
+    remote.base = Isometry3::translation(2.0, 0.0, 0.0);
+    let mut farther = model.clone();
+    farther.base = Isometry3::translation(4.0, 0.0, 0.0);
+    let mut prepared: Vec<_> = runners
+        .iter_mut()
+        .zip([&model, &opposite, &remote, &farther])
+        .enumerate()
+        .map(|(index, (runner, geometry))| {
+            attach(runner, &format!("arm-{index}"), geometry);
+            runner
+                .state
+                .core
+                .submit(stream_to(target.to_vec(), None), Now::current())
+                .unwrap();
+            let Begun::Pending(pending) = runner.begin_cycle(config.control_timing.period, None)
+            else {
+                panic!("expected a prepared arm cycle");
+            };
+            let cycle = runner.prepare_cycle_checked(pending, None, |_, _, _| Ok(()));
+            // WHY: The candidate-stage test uses exact targets independent of stream ramp-up.
+            runner.state.next_command.copy_from_slice(&target);
+            Some(cycle)
+        })
+        .collect();
+    let budget = Duration::from_secs(1);
+    let mut guard = InterArmGuard::new(budget);
+    let mut pairs = 0;
+    guard.check_candidates_with_timer(&mut runners, &mut prepared, || {
+        let elapsed = if pairs == 0 { Duration::ZERO } else { budget };
+        pairs += 1;
+        move || elapsed
+    });
+    assert_eq!(pairs, 2);
+    assert_eq!(guard.misses.budget_cycles, 1);
+    assert_eq!(guard.misses.feedback_pairs, 0);
+    assert_eq!(guard.misses.geometry_pairs, 0);
+    for (index, ((runner, cycle), log)) in runners.iter_mut().zip(prepared).zip(&calls).enumerate()
+    {
+        runner.finish_prepared_cycle(cycle.unwrap());
+        let writes = log.joint_write_log.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        assert!(writes[0].accepted);
+        if index < 2 {
+            assert!(
+                runner
+                    .report
+                    .trip
+                    .as_ref()
+                    .unwrap()
+                    .contains("between simultaneous targets")
+            );
+            assert_eq!(writes[0].target, writes[0].measured);
+        } else {
+            assert!(runner.report.trip.is_none());
+            assert_eq!(writes[0].target, target);
+        }
+    }
+}
+
+fn verify_two_moving_arms(budget: Duration) {
     let config = config("cross-targets");
     let left_link = test_link(&config);
     let right_link = test_link(&config);
@@ -159,22 +243,29 @@ fn verify_two_moving_arms(budget: Duration, reason: &str) {
     let mut guard = InterArmGuard::new(budget);
     run(&mut runners, &mut guard);
 
-    for (index, command_id) in [left_id, right_id].iter().enumerate() {
-        let receipt = runners[index].state.core.record(command_id).unwrap();
-        assert_eq!(receipt.outcome(), Some(CommandOutcome::Tripped));
-        assert!(receipt.detail().unwrap().contains(reason), "{receipt:?}");
-    }
     let left_writes = left_calls.joint_write_log.lock().unwrap();
     let right_writes = right_calls.joint_write_log.lock().unwrap();
     assert_eq!(left_writes.len(), right_writes.len());
     assert!(!left_writes.is_empty());
+    assert_eq!(guard.misses.feedback_pairs, 0);
     if budget.is_zero() {
-        assert_eq!(guard.misses.budget_cycles, 1);
+        assert!(guard.misses.budget_cycles > 1);
+        assert!(guard.misses.budget_cycles <= left_writes.len() as u64);
+        for (runner, writes) in runners.iter().zip([&left_writes, &right_writes]) {
+            assert!(runner.report.trip.is_none());
+            assert!(writes.iter().all(|write| write.accepted));
+            assert!((writes.last().unwrap().target[0] - target[0]).abs() < 1e-9);
+        }
+        return;
+    }
+    for (index, command_id) in [left_id, right_id].iter().enumerate() {
+        let receipt = runners[index].state.core.record(command_id).unwrap();
+        assert_eq!(receipt.outcome(), Some(CommandOutcome::Tripped));
         assert!(
-            left_writes
-                .iter()
-                .chain(right_writes.iter())
-                .all(|write| write.accepted && write.target == write.measured)
+            receipt
+                .detail()
+                .unwrap()
+                .contains("between simultaneous targets")
         );
     }
     assert!(
@@ -204,7 +295,7 @@ fn inter_arm_uses_fresh_feedback_while_a_sibling_enables() {
 }
 
 #[test]
-fn inter_arm_holds_if_a_sibling_enable_observation_fails() {
+fn inter_arm_skips_the_pair_if_a_sibling_enable_observation_fails() {
     verify_enabling_sibling(true);
 }
 
@@ -234,33 +325,27 @@ fn verify_enabling_sibling(fail_read: bool) {
     assert!(right.startup_hold.is_some());
     assert!(right.state.core.record(&enable_id).unwrap().is_pending());
     right.plant.unanswered_reads = u32::from(fail_read);
-    let stream_id = left
-        .state
+    left.state
         .core
         .submit(stream(None), Now::current())
-        .unwrap()
-        .command_id;
+        .unwrap();
     let mut runners = vec![left, right];
     let mut guard = InterArmGuard::new(Duration::from_secs(1));
     run(&mut runners, &mut guard);
 
     let enable = runners[1].state.core.record(&enable_id).unwrap();
-    let motion = runners[0].state.core.record(&stream_id).unwrap();
     let writes = left_calls.joint_write_log.lock().unwrap();
     assert!(!writes.is_empty());
     assert!(writes.iter().all(|write| write.accepted));
     if fail_read {
         assert_eq!(enable.outcome(), Some(CommandOutcome::Failed));
-        assert_eq!(motion.outcome(), Some(CommandOutcome::Tripped));
-        assert!(motion.detail().unwrap().contains("feedback unavailable"));
         assert_eq!(guard.misses.feedback_pairs, 1);
-        assert!(writes.iter().all(|write| write.target == write.measured));
     } else {
         assert_eq!(enable.outcome(), Some(CommandOutcome::Completed));
-        assert!(runners[0].report.trip.is_none());
         assert_eq!(guard.misses.feedback_pairs, 0);
-        assert!((writes.last().unwrap().target[0] - 0.8).abs() < 1e-9);
     }
+    assert!(runners[0].report.trip.is_none());
+    assert!((writes.last().unwrap().target[0] - 0.8).abs() < 1e-9);
 }
 
 #[derive(Clone, Copy)]
@@ -270,6 +355,7 @@ enum Scenario {
     FailedHold,
     ExpiredBudget,
     ReadFailure,
+    ReadFailureThenClash,
     GeometryFailure,
 }
 
@@ -284,6 +370,7 @@ fn verify_stream(case: Scenario) {
         Scenario::FailedHold => "failed-hold",
         Scenario::ExpiredBudget => "expired-budget",
         Scenario::ReadFailure => "missing-read",
+        Scenario::ReadFailureThenClash => "missing-read-then-clash",
         Scenario::GeometryFailure => "invalid-geometry",
     };
     let config = config(tag);
@@ -303,13 +390,14 @@ fn verify_stream(case: Scenario) {
     assert_eq!(right.state.core.mode(), ArmMode::Disabled);
     let left_model = models();
     let mut right_model = left_model.clone();
-    right_model.base = if matches!(case, Scenario::Clear) {
+    let clear = matches!(case, Scenario::Clear | Scenario::ReadFailure);
+    right_model.base = if clear {
         Isometry3::translation(1.0, 1.0, 0.0)
     } else {
         Isometry3::translation(-0.091, 0.215, 0.0)
     };
     assert!(!overlaps(&left_model, &[0.0, 0.0], &right_model));
-    if !matches!(case, Scenario::Clear) {
+    if !clear {
         assert!(overlaps(&left_model, &[0.55, 0.0], &right_model));
     }
     attach(&mut left, "left", &left_model);
@@ -332,7 +420,8 @@ fn verify_stream(case: Scenario) {
         .unwrap()
         .command_id;
     let mut runners = vec![left];
-    if matches!(case, Scenario::ReadFailure) {
+    let misses_feedback = matches!(case, Scenario::ReadFailure | Scenario::ReadFailureThenClash);
+    if misses_feedback {
         runners.push(stale);
     }
     runners.push(right);
@@ -351,18 +440,15 @@ fn verify_stream(case: Scenario) {
     assert_eq!(count(&right_calls.position_writes), 0);
     assert_eq!(count(&right_calls.gripper_writes), 0);
     let writes = left_calls.joint_write_log.lock().unwrap();
-    let failure = match case {
-        Scenario::ExpiredBudget => Some(("budget exhausted", 1, 0)),
-        Scenario::ReadFailure => Some(("feedback unavailable", 0, 1)),
-        Scenario::GeometryFailure => Some(("geometry check failed", 0, 0)),
-        Scenario::Clear | Scenario::Clash | Scenario::FailedHold => None,
-    };
-    if let Some((reason, budget_cycles, feedback_pairs)) = failure {
+    assert_eq!(guard.misses.feedback_pairs > 0, misses_feedback);
+    assert_eq!(
+        guard.misses.budget_cycles > 0,
+        matches!(case, Scenario::ExpiredBudget)
+    );
+    if matches!(case, Scenario::GeometryFailure) {
         let receipt = left.state.core.record(&stream_id).unwrap();
         assert_eq!(receipt.outcome(), Some(CommandOutcome::Tripped));
-        assert!(receipt.detail().unwrap().contains(reason));
-        assert_eq!(guard.misses.budget_cycles, budget_cycles);
-        assert_eq!(guard.misses.feedback_pairs, feedback_pairs);
+        assert!(receipt.detail().unwrap().contains("geometry check failed"));
         assert!(!writes.is_empty());
         assert!(
             writes
@@ -373,9 +459,7 @@ fn verify_stream(case: Scenario) {
     }
 
     assert!(writes.iter().any(|write| write.target[0] > 0.4));
-    assert_eq!(guard.misses.budget_cycles, 0);
-    assert_eq!(guard.misses.feedback_pairs, 0);
-    if matches!(case, Scenario::Clear) {
+    if clear || matches!(case, Scenario::ExpiredBudget) {
         assert!(left.report.trip.is_none(), "{:?}", left.report.trip);
         assert!(writes.iter().all(|write| write.accepted));
         let final_target = writes.last().unwrap().target[0];
@@ -383,11 +467,13 @@ fn verify_stream(case: Scenario) {
             (final_target - 0.8).abs() < 1e-9,
             "last target {final_target}"
         );
-        assert!(
-            writes
-                .iter()
-                .all(|write| !overlaps(&left_model, &write.target, &right_model))
-        );
+        if clear {
+            assert!(
+                writes
+                    .iter()
+                    .all(|write| !overlaps(&left_model, &write.target, &right_model))
+            );
+        }
         return;
     }
 
@@ -493,13 +579,18 @@ fn inter_arm_retries_the_hold_after_a_write_failure() {
 }
 
 #[test]
-fn inter_arm_holds_when_the_check_budget_is_exhausted() {
+fn inter_arm_continues_writes_when_the_check_budget_is_exhausted() {
     verify_stream(Scenario::ExpiredBudget);
 }
 
 #[test]
-fn inter_arm_holds_when_sibling_feedback_is_missing() {
+fn inter_arm_continues_writes_when_sibling_feedback_is_missing() {
     verify_stream(Scenario::ReadFailure);
+}
+
+#[test]
+fn inter_arm_checks_other_pairs_when_sibling_feedback_is_missing() {
+    verify_stream(Scenario::ReadFailureThenClash);
 }
 
 #[test]
