@@ -28,6 +28,7 @@ export async function runAgentTask<Result>(
   options: {
     description: string;
     id?: string;
+    record?: boolean;
     signal?: AbortSignal;
     reportError: (message: string) => void;
   },
@@ -87,7 +88,11 @@ export async function runAgentTask<Result>(
   signal?.addEventListener("abort", cancel, { once: true });
   let finished: TaskFinished = { kind: "task_finished", outcome: "unknown" };
   try {
-    await record({ kind: "task_started", description: options.description });
+    await record({
+      kind: "task_started",
+      description: options.description,
+      record: options.record ?? false,
+    });
     signal?.throwIfAborted();
     const completion = await run(task);
     finished = {

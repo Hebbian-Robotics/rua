@@ -111,6 +111,7 @@ export const agentHistoryPayloadSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     description: z.string(),
     kind: z.enum(["task_started"]),
+    record: z.boolean().optional().default(false),
   }),
   z.strictObject({
     input: z.unknown(),

@@ -84,11 +84,11 @@ wait for it to finish before retrying.
 Finish a recording with `await server.stop_recording()`.
 In the viewer, use **Record** and **Stop recording** for manual sessions. To
 start recording automatically when you run a task, turn on **Auto-record agent
-tasks** in Settings. The viewer backend stops the recording it started when the run ends, including after a failure, cancellation, or graceful viewer shutdown. A recording already active when the run starts continues under its original owner’s control.
-
-Recording can continue across jobs. The TypeScript reference agent can
-stop recording on normal completion. Cancelling its run leaves recording
-active. Server shutdown finalizes the active recording.
+tasks** in Settings. The agent sends this preference with its task start event.
+The server owns the resulting recording and finalizes it when that task finishes,
+fails, or is cancelled. If the agent disappears, the recording expires after ten
+minutes without a task event. An existing manual recording can span tasks and
+stays under manual control.
 
 During shutdown, the server refuses new recordings, finalizes the active one,
 and waits for the final LiveKit room-state announcement attempt. Announcement

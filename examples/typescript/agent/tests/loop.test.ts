@@ -731,14 +731,27 @@ test("an arm that faulted ends the run during recovery", async () => {
   expect(result).toBe("Arm follower is faulted");
 });
 
-test("a normal finish stops the recording the run started", async () => {
+test("a recorded task publishes its capture request and completion", async () => {
   await runLoop([turn(["finish", { outcome: "succeeded", reason: "ok" }])], {
     record: true,
   });
-  expect(server.requests).toContain("POST /recording/stop");
+  expect(server.historyEvents).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        event: expect.objectContaining({ kind: "task_started", record: true }),
+      }),
+      expect.objectContaining({
+        event: expect.objectContaining({
+          kind: "task_finished",
+          outcome: "succeeded",
+        }),
+      }),
+    ]),
+  );
+  expect(server.requests).not.toContain("POST /recording/stop");
 });
 
-test("cancelling before motion leaves the recording running", async () => {
+test("cancelling before motion publishes a terminal task event", async () => {
   const cancellation = new AbortController();
   const { result } = await runLoop(
     [
@@ -752,6 +765,14 @@ test("cancelling before motion leaves the recording running", async () => {
   );
   expect(result).toBe("Run cancelled.");
   expect(server.commands).toHaveLength(0);
+  expect(server.historyEvents).toContainEqual(
+    expect.objectContaining({
+      event: expect.objectContaining({
+        kind: "task_finished",
+        outcome: "abandoned",
+      }),
+    }),
+  );
   expect(server.requests).not.toContain("POST /recording/stop");
 });
 

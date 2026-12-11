@@ -243,7 +243,7 @@ impl ControllerSupervisor {
         }
     }
 
-    pub fn attach_recording(&self, recording: RecordingManager) {
+    pub fn attach_recording(&self, recording: &RecordingManager) {
         *self
             .recording
             .lock()

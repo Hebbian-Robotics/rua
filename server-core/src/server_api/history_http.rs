@@ -7,21 +7,32 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hebbian_contracts::{AgentHistoryEvent, HistoryQuery};
+use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, HistoryQuery};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::job_history::{AgentEventReceipt, JobHistory};
 
+#[derive(Clone, Copy)]
+pub enum AgentTaskActivity {
+    Started { record: bool },
+    Progress,
+    Finished,
+}
+
+pub(super) type AgentTaskObserver = Arc<dyn Fn(&str, AgentTaskActivity) + Send + Sync>;
+
 #[derive(Clone)]
 struct HistoryHttpState {
     job_history: Arc<OnceLock<JobHistory>>,
     instance_id: String,
+    task_observer: Arc<OnceLock<AgentTaskObserver>>,
 }
 
 pub(super) fn routes<OuterState>(
     job_history: Arc<OnceLock<JobHistory>>,
     instance_id: String,
+    task_observer: Arc<OnceLock<AgentTaskObserver>>,
 ) -> Router<OuterState>
 where
     OuterState: Clone + Send + Sync + 'static,
@@ -37,6 +48,7 @@ where
         .with_state(HistoryHttpState {
             job_history,
             instance_id,
+            task_observer,
         })
 }
 
@@ -122,10 +134,26 @@ async fn record_agent_event(
     let Some(history) = server.job_history.get() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let task_activity = server.task_observer.get().map(|observer| {
+        let activity = match &event.event {
+            AgentHistoryPayload::TaskStarted { record, .. } => {
+                AgentTaskActivity::Started { record: *record }
+            }
+            AgentHistoryPayload::TaskFinished { .. } => AgentTaskActivity::Finished,
+            AgentHistoryPayload::ModelTurn { .. } | AgentHistoryPayload::ToolResult { .. } => {
+                AgentTaskActivity::Progress
+            }
+        };
+        (observer, event.task_id.clone(), activity)
+    });
     match history.append_agent_event(event).await {
-        Ok(AgentEventReceipt::Recorded | AgentEventReceipt::AlreadyRecorded) => {
+        Ok(AgentEventReceipt::Recorded) => {
+            if let Some((observer, task_id, activity)) = task_activity {
+                observer(&task_id, activity);
+            }
             StatusCode::NO_CONTENT.into_response()
         }
+        Ok(AgentEventReceipt::AlreadyRecorded) => StatusCode::NO_CONTENT.into_response(),
         Ok(AgentEventReceipt::ConflictingId) => (
             StatusCode::CONFLICT,
             "History event identifier already belongs to a different event",

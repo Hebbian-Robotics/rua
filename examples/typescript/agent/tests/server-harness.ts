@@ -99,9 +99,6 @@ export class ScriptedServer {
     );
   }
 
-  activeRecording: string | null = null;
-  recordingStopping = false;
-
   private route(url: URL, init?: RequestInit): Response {
     const method = init?.method ?? "GET";
     this.requests.push(`${method} ${url.pathname}`);
@@ -244,30 +241,7 @@ export class ScriptedServer {
       this.spans.push(...(body["spans"] as WireSpan[]));
       return new Response(null, { status: 204 });
     }
-    if (path === "/recording/start") {
-      if (this.recordingStopping)
-        return Response.json(
-          { detail: "A recording is stopping" },
-          { status: 409 },
-        );
-      if (this.activeRecording)
-        return Response.json({ detail: "Already recording" }, { status: 409 });
-      this.activeRecording = "task-recording";
-      return Response.json(this.activeRecording);
-    }
-    if (path === "/recording/status")
-      return Response.json(
-        this.activeRecording
-          ? { state: "recording", name: this.activeRecording }
-          : { state: "idle" },
-      );
-    if (path === "/recording/ensure") return Response.json("recording-1");
-    if (path === "/recording/stop") {
-      const name = url.searchParams.get("name");
-      if (name === null || name === this.activeRecording)
-        this.activeRecording = null;
-      return new Response(null, { status: 204 });
-    }
+
     if (path.startsWith("/cameras/"))
       return new Response(new Uint8Array([1, 2, 3]));
     return new Response("not found", { status: 404 });

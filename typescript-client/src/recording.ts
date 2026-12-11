@@ -1,9 +1,7 @@
-import { z } from "zod";
 import { createServerEffectApi } from "./generated/http-routes.js";
 import {
   type BearerToken,
   createServerTransport,
-  serverParsedJsonEffect,
   serverRouteUrl,
   serverVoidEffect,
 } from "./server-request.js";
@@ -17,23 +15,8 @@ export function createRecordingClient(
     options.bearerToken,
   );
   const api = createServerEffectApi(serverUrl);
-  const startForRun = (operation: "start" | "ensure", runId: string) =>
-    runServerEffect(
-      serverParsedJsonEffect(
-        () =>
-          serverRouteUrl(
-            serverUrl,
-            `/recording/${operation}?run_id=${encodeURIComponent(runId)}`,
-          ),
-        "POST",
-        (payload) => z.string().parse(payload),
-      ),
-    );
   return {
-    start: (runId?: string) =>
-      runId === undefined
-        ? runServerEffect(api.startRecording())
-        : startForRun("start", runId),
+    start: () => runServerEffect(api.startRecording()),
     status: () => runServerEffect(api.recordingStatus()),
     stop: (name?: string) =>
       runServerEffect(
@@ -48,9 +31,6 @@ export function createRecordingClient(
               "POST",
             ),
       ),
-    ensure: (runId?: string) =>
-      runId === undefined
-        ? runServerEffect(api.ensureRecording())
-        : startForRun("ensure", runId),
+    ensure: () => runServerEffect(api.ensureRecording()),
   };
 }

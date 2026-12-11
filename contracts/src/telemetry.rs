@@ -204,6 +204,8 @@ pub struct AgentHistoryEvent {
 pub enum AgentHistoryPayload {
     TaskStarted {
         description: String,
+        #[serde(default)]
+        record: bool,
     },
     ModelTurn {
         turn_id: String,

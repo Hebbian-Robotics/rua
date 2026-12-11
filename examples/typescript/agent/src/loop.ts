@@ -3,7 +3,6 @@ import type { BearerToken } from "hebbian-rua";
 import {
   type AgentTask,
   ArmRecoveryEndedError,
-  createRecordingClient,
   filterJobActions,
   newOperationId,
   type RobotToolsOptions,
@@ -173,6 +172,7 @@ export async function drive(
     endpoints.connection,
     {
       id: requested.runId,
+      record: requested.record ?? false,
       description: requested.task,
       signal: options.signal,
       reportError: print,
@@ -227,15 +227,6 @@ async function driveTask(
     })
     .mapTools(filterJobActions((action) => action !== "joints"));
   try {
-    const { bearerToken, serverUrl } = endpoints;
-    const recording = config.record
-      ? createRecordingClient(
-          serverUrl,
-          bearerToken === undefined ? {} : { bearerToken },
-        )
-      : undefined;
-    if (recording) await recording.ensure(taskId);
-    let taskEnded = false;
     let cancelled = false;
     let incomplete = false;
     let taskOutcome: DriveResult["taskOutcome"] = "unknown";
@@ -264,7 +255,6 @@ async function driveTask(
         };
         const outcome = await runLoop(config, environment, usage, options).then(
           (ending) => {
-            taskEnded = true;
             incomplete = ending.incomplete;
             if (ending.incomplete) return ending.result;
             taskOutcome = ending.finish.outcome;
@@ -272,7 +262,6 @@ async function driveTask(
           },
           async (error: unknown) => {
             if (error instanceof ArmRecoveryEndedError) {
-              taskEnded = true;
               incomplete = true;
               return error.message;
             }
@@ -288,7 +277,6 @@ async function driveTask(
         return outcome;
       },
     );
-    if (taskEnded && recording) await recording.stop();
     return {
       result,
       cancelled,

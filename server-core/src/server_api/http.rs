@@ -68,6 +68,16 @@ impl HttpScope {
         router(Arc::clone(&self.server_state))
     }
 
+    pub fn attach_agent_task_observer(
+        &self,
+        observer: impl Fn(&str, super::AgentTaskActivity) + Send + Sync + 'static,
+    ) {
+        let _ = self
+            .server_state
+            .agent_task_observer
+            .set(Arc::new(observer));
+    }
+
     pub fn attach_trace_archive(&self, archive: recordings::TraceArchive) {
         let _ = self.server_state.trace_archive.set(archive);
     }
@@ -299,6 +309,7 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .merge(super::history_http::routes(
             Arc::clone(&server_state.job_history),
             server_state.instance_id.clone(),
+            Arc::clone(&server_state.agent_task_observer),
         ))
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
         .route(
