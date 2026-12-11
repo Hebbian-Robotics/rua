@@ -465,6 +465,13 @@ export function RecordingsApp() {
               </EmptyHeader>
             </Empty>
           ))}
+        <div role="status" aria-atomic="true">
+          {loaded?.timeline.outcome?.status === "incomplete" && (
+            <Alert role="presentation" className="my-4">
+              Incomplete recording. {loaded.timeline.outcome.reason}
+            </Alert>
+          )}
+        </div>
         {loaded && (
           <Playback
             recording={loaded}
