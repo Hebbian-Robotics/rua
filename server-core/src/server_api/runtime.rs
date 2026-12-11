@@ -399,7 +399,7 @@ async fn settle_stopped_job(
                 && !matches!(failure, ExecutionFailure::AdmissionUnknown { .. })
                 && interrupted_records.is_empty()
             {
-                // Keep proof that no motion was dispatched if the server restarts during the stop.
+                // WHY: Restart recovery needs proof that dispatch never started.
                 checkpoint.phase = previous_phase;
             }
             if !interrupted_records.is_empty() {
