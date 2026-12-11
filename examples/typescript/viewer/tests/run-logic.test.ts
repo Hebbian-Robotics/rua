@@ -69,7 +69,7 @@ test("a described task on a known arm may start, with a trimmed request", () => 
   });
 });
 
-test("multi-arm runs default to enabled arms and single-arm runs retain their arm", () => {
+test("runs default to enabled arms even with a single arm", () => {
   expect(
     defaultRunArms([
       { arm: "left", mode: "holding" },
@@ -78,7 +78,8 @@ test("multi-arm runs default to enabled arms and single-arm runs retain their ar
       { arm: "offline", mode: "reconnected" },
     ]),
   ).toEqual(["left", "right"]);
-  expect(defaultRunArms([{ arm: "left", mode: "disabled" }])).toEqual(["left"]);
+  expect(defaultRunArms([{ arm: "left", mode: "disabled" }])).toEqual([]);
+  expect(defaultRunArms([{ arm: "left", mode: "holding" }])).toEqual(["left"]);
 });
 
 test("a coordinated task includes only the selected arms in one run", () => {

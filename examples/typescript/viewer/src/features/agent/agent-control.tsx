@@ -34,6 +34,7 @@ import {
   defaultRunArms,
   inferenceModeOptions,
   isRunActive,
+  isRunArmEnabled,
   type RunFormValues,
   type RunRequest,
   runStatusLine,
@@ -59,6 +60,7 @@ export function AgentControl({
   onStartRun,
   runError,
   armName,
+  onRequestEnable,
   modelSelection,
   onModelSelectionChange,
   onStopRun,
@@ -75,6 +77,7 @@ export function AgentControl({
   onStartRun: (request: RunRequest) => Promise<boolean>;
   runError: string;
   armName: string;
+  onRequestEnable: (arm: string) => void;
   modelSelection: AgentModelSelection;
   onModelSelectionChange: (selection: AgentModelSelection) => void;
   onStopRun: () => Promise<void>;
@@ -130,11 +133,16 @@ export function AgentControl({
   const [selectedRunArms, setSelectedRunArms] = useState<string[] | null>(null);
   const controllerArms = serverState?.arms ?? [];
   const armNames = controllerArms.map(({ arm }) => arm);
-  const hasArmPicker = armNames.length > 1 || selectedRunArms !== null;
+  const hasArmPicker = armNames.length > 0;
   const runArms = selectedRunArms ?? defaultRunArms(controllerArms);
-  const unavailableArm = serverState?.arms.find(
-    (arm) => runArms.includes(arm.arm) && arm.mode !== "holding",
-  );
+  const unavailableArm =
+    controllerArms.find(
+      (arm) => runArms.includes(arm.arm) && arm.mode !== "holding",
+    ) ??
+    (runArms.length === 0 &&
+    controllerArms.every(({ mode }) => !isRunArmEnabled(mode))
+      ? (controllerArms.find((arm) => arm.arm === armName) ?? controllerArms[0])
+      : undefined);
   const form: RunFormValues = {
     task,
     arm: runArms[0] ?? "",
@@ -167,10 +175,19 @@ export function AgentControl({
   } else if (providers === null) {
     unavailable = "Checking model providers…";
   } else if (unavailableArm) {
-    const label = hasArmPicker ? unavailableArm.arm : "the arm";
-    unavailable = armNeedsEnable
-      ? `Enable ${label} to start a task.`
-      : `Wait for ${label} to hold before starting a task.`;
+    const label = armNames.length > 1 ? unavailableArm.arm : "the arm";
+    if (
+      unavailableArm.mode === "disconnected" ||
+      unavailableArm.sampled_unix_nano === null
+    ) {
+      unavailable = `No live feedback from ${label}. Check the controller connection.`;
+    } else if (unavailableArm.mode === "faulted") {
+      unavailable = `Clear the fault on ${label} before starting a task.`;
+    } else {
+      unavailable = armNeedsEnable
+        ? `Enable ${label} to start a task.`
+        : `Wait for ${label} to hold before starting a task.`;
+    }
   }
   const noProviders = providers !== null && usableProviders.length === 0;
   const startBlocker =
@@ -331,23 +348,48 @@ export function AgentControl({
                 disabled={settingsLocked}
               >
                 <legend className="mb-1 font-medium">Arms for this run</legend>
-                {serverState?.arms.map(({ arm }) => (
-                  <label key={arm} className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={runArms.includes(arm)}
-                      onChange={(event) => {
-                        const checked = event.currentTarget.checked;
-                        setSelectedRunArms(
-                          checked
-                            ? [...runArms, arm]
-                            : runArms.filter((name) => name !== arm),
-                        );
-                      }}
-                    />
-                    {arm}
-                  </label>
-                ))}
+                {controllerArms.map(({ arm, mode }) => {
+                  const checked = runArms.includes(arm);
+                  if (!checked && !isRunArmEnabled(mode)) {
+                    const canEnable =
+                      mode === "disabled" || mode === "reconnected";
+                    return (
+                      <button
+                        key={arm}
+                        type="button"
+                        aria-label={
+                          canEnable ? `Enable ${arm} before selecting it` : arm
+                        }
+                        disabled={!canEnable}
+                        data-reveal-enable-arm={canEnable ? "" : undefined}
+                        className="flex items-center gap-2 disabled:opacity-50"
+                        onClick={() => onRequestEnable(arm)}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="size-3.5 rounded-sm border border-input"
+                        />
+                        {arm}
+                      </button>
+                    );
+                  }
+                  return (
+                    <label key={arm} className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(event) => {
+                          setSelectedRunArms(
+                            event.currentTarget.checked
+                              ? [...runArms, arm]
+                              : runArms.filter((name) => name !== arm),
+                          );
+                        }}
+                      />
+                      {arm}
+                    </label>
+                  );
+                })}
               </fieldset>
             )}
             <label className="sr-only" htmlFor="agent-task">

@@ -71,8 +71,12 @@ const agent: ComponentProps<typeof AgentControl>["agent"] = {
 
 function AgentControlWithPreferences({
   onStartRun,
+  onRequestEnable,
   armDisabled = false,
-}: Pick<ComponentProps<typeof AgentControl>, "onStartRun"> & {
+}: Pick<
+  ComponentProps<typeof AgentControl>,
+  "onStartRun" | "onRequestEnable"
+> & {
   armDisabled?: boolean;
 }) {
   const { preferences, updatePreferences } = useViewerPreferences();
@@ -92,6 +96,7 @@ function AgentControlWithPreferences({
     onStartRun,
     runError: "",
     armName: "follower",
+    onRequestEnable,
     modelSelection: preferences.agentModelSelection,
     onModelSelectionChange: (agentModelSelection) =>
       updatePreferences({ ...preferences, agentModelSelection }),
@@ -125,13 +130,18 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mountAgentControl(requests: RunRequest[], armDisabled = false) {
+async function mountAgentControl(
+  requests: RunRequest[],
+  armDisabled = false,
+  onRequestEnable: (arm: string) => void = () => {},
+) {
   await act(async () => {
     root?.unmount();
     root = createRoot(view);
     root.render(
       createElement(AgentControlWithPreferences, {
         armDisabled,
+        onRequestEnable,
         onStartRun: async (request) => {
           requests.push(request);
           return true;
@@ -185,6 +195,24 @@ async function enterText(
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+test("clicking the single disabled arm reveals Enable and leaves it unchecked", async () => {
+  const requestedArms: string[] = [];
+  await mountAgentControl([], true, (arm) => requestedArms.push(arm));
+
+  const enable = requireControl<HTMLButtonElement>(
+    "fieldset button[data-reveal-enable-arm]",
+  );
+  expect(
+    view.querySelector('fieldset input[type="checkbox"]:checked'),
+  ).toBeNull();
+  await act(async () => enable.click());
+
+  expect(requestedArms).toEqual(["follower"]);
+  expect(
+    view.querySelector('fieldset input[type="checkbox"]:checked'),
+  ).toBeNull();
+});
 
 test("a disabled arm offers a direct link to Enable without submitting", async () => {
   const requests: RunRequest[] = [];

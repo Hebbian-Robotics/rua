@@ -24,7 +24,11 @@ import { PhoneCameraSetup } from "../features/cameras/phone-camera-setup.js";
 import { useMediaStatus } from "../features/cameras/use-media-status.js";
 import { ArmControl } from "../features/control/arm-control.js";
 import { controlModeLockReason } from "../features/control/control-mode.js";
-import { ControllerRecovery } from "../features/control/controller-recovery.js";
+import {
+  ControllerConnectionStatus,
+  ControllerRecovery,
+  useControllerGroups,
+} from "../features/control/controller-recovery.js";
 import { ManualControl } from "../features/control/manual-control.js";
 import { HistoryPanel } from "../features/history/history-panel.js";
 import {
@@ -139,6 +143,10 @@ export function WorkspaceApp({
   renderAdditionalControls,
   beforeAgentStart,
 }: WorkspaceAppProps) {
+  const controllerQuery = useControllerGroups();
+  const controllerGroups = controllerQuery.isError
+    ? undefined
+    : controllerQuery.data;
   const [route, setRoute] = useState(() => location.hash);
   const navigatedWithinViewer = useRef(false);
   const [routePage, settingsSection] = route.split("/");
@@ -261,6 +269,12 @@ export function WorkspaceApp({
     }
   }, [connected, setProjection]);
 
+  function selectArm(name: string): void {
+    setTarget(null);
+    setProjection(null);
+    setSelectedArm(name);
+  }
+
   function selectControlMode(value: unknown): void {
     if (value !== "agent" && value !== "manual") return;
     if (
@@ -337,25 +351,31 @@ export function WorkspaceApp({
         stopRehomeRef.current?.();
       }}
       navigationLinks={navigationLinks}
-      statusIndicator={statusIndicator}
+      statusIndicator={
+        <>
+          {connected && (
+            <ControllerConnectionStatus
+              groups={controllerGroups}
+              statusUnavailable={controllerQuery.isError}
+            />
+          )}
+          {statusIndicator}
+        </>
+      }
       armControls={(stopControl, stopFeedback) => (
         <ArmControl
           stopControl={stopControl}
           stopFeedback={stopFeedback}
           serverState={connected ? serverState : null}
           armName={armName}
-          onSelectArm={(name) => {
-            setTarget(null);
-            setProjection(null);
-            setSelectedArm(name);
-          }}
+          onSelectArm={selectArm}
           runActive={startingRun || runActive}
           onPowerTransition={setChangingArmPower}
           stopRehomeRef={stopRehomeRef}
         />
       )}
     >
-      <ControllerRecovery />
+      <ControllerRecovery groups={controllerGroups} />
       {connected && serverState && !viewerFeedback.receivingState() && (
         <Alert role="status" variant="destructive">
           The viewer stopped receiving arm updates. Check your network and the
@@ -565,6 +585,7 @@ export function WorkspaceApp({
                 onStartRun={startRun}
                 runError={runError}
                 armName={armName}
+                onRequestEnable={selectArm}
                 modelSelection={preferences.agentModelSelection}
                 onModelSelectionChange={(agentModelSelection) =>
                   updatePreferences({ ...preferences, agentModelSelection })

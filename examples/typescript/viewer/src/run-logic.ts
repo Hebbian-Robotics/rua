@@ -31,15 +31,14 @@ function runState(run: Run): RunState {
     .exhaustive();
 }
 
+export function isRunArmEnabled(mode: ArmState["mode"]): boolean {
+  return mode === "holding" || mode === "moving";
+}
+
 export function defaultRunArms(
   arms: readonly Pick<ArmState, "arm" | "mode">[],
 ): string[] {
-  return arms
-    .filter(
-      ({ mode }) =>
-        arms.length === 1 || mode === "holding" || mode === "moving",
-    )
-    .map(({ arm }) => arm);
+  return arms.filter(({ mode }) => isRunArmEnabled(mode)).map(({ arm }) => arm);
 }
 
 export interface RunFormValues {

@@ -119,8 +119,10 @@ function ViewerNavigation({
     let highlightedButton: HTMLElement | null = null;
     function revealArmControls(event: MouseEvent) {
       if (!(event.target instanceof Element)) return;
-      const link = event.target.closest('a[href="#enable-arm"]');
-      if (!link) return;
+      const trigger = event.target.closest(
+        'a[href="#enable-arm"], [data-reveal-enable-arm]',
+      );
+      if (!trigger) return;
       event.preventDefault();
       setSidebarExpanded(true);
       requestAnimationFrame(() => {
@@ -284,9 +286,8 @@ function ViewerNavigation({
                 connected ? "fill-positive text-positive" : "fill-current"
               }
             />
-            <span className="sr-only">RUA server </span>
             <span className="viewer-nav-label">
-              {connected ? "Connected" : "Offline"}
+              {connected ? "Server connected" : "Server offline"}
             </span>
           </Badge>
         </div>
