@@ -1618,7 +1618,7 @@ async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> Test
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rehome_returns_to_the_saved_joints_after_a_partial_gripper_release() -> TestResult {
+async fn rehome_returns_to_the_saved_joints_even_if_the_jaw_does_not_open() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
@@ -1628,7 +1628,7 @@ async fn rehome_returns_to_the_saved_joints_after_a_partial_gripper_release() ->
         .remove(0)
         .measured_joints;
     within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
-    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(1.4));
+    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(0.0));
 
     let record = within(client.rehome(ARM)).await??;
     assert!(
@@ -1644,35 +1644,6 @@ async fn rehome_returns_to_the_saved_joints_after_a_partial_gripper_release() ->
             .iter()
             .zip(&home_joints)
             .all(|(measured, home)| (measured - home).abs() < 0.02)
-    );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn rehome_holds_the_arm_when_the_gripper_barely_opens() -> TestResult {
-    let server = TestServer::start().await?;
-    let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
-    within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
-    let release_pose = within(client.state())
-        .await??
-        .arms
-        .remove(0)
-        .measured_joints;
-    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(0.3));
-
-    let error = within(client.rehome(ARM))
-        .await?
-        .expect_err("the release is insufficient");
-    assert!(matches!(error, Error::Incomplete {
-        outcome: CommandOutcome::Failed, detail: Some(detail), ..
-    } if detail.contains("The object may still be held")));
-    let arm = within(client.state()).await??.arms.remove(0);
-    assert!(
-        arm.measured_joints
-            .iter()
-            .zip(&release_pose)
-            .all(|(measured, initial)| (measured - initial).abs() < 0.02)
     );
     Ok(())
 }

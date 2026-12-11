@@ -156,14 +156,15 @@ The server checks [interlocks and command requirements](control-model.md).
 
 - **Enable arm** saves and holds the measured starting pose. **Stop arms**
   stops motion regardless of which client submitted the job.
-- **Disable arm** with **Rehome first** selected opens the gripper at its current
+- **Disable arm** with **Rehome first** selected attempts to open the gripper at its current
   position, then returns the arm to its saved joint pose and gripper opening
   before releasing torque. Use this when the gripper has a safe release
   location, the path is clear, and the saved pose supports the arm. If the
-  gripper reaches at least 90% of its calibrated opening, rehome can complete
-  the joint move. A smaller opening or a failed release stops rehome before
-  joint travel. The command result reports any jaw shortfall. If the jaw
-  cannot reach its saved opening at home, the arm stays powered and holding.
+  gripper stops short, rehome can still complete the joint move. Clear the
+  path for anything the gripper may still hold. A failed or refused release
+  command stops rehome before joint travel. The command result reports any
+  jaw shortfall. If the jaw cannot reach its saved opening at home, the arm
+  stays powered and holding.
   A saved joint angle just beyond its limit is clamped within the configured
   recovery tolerance. A larger deviation is refused.
   To disable at the current pose, clear **Rehome first**, physically support

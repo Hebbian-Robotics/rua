@@ -76,34 +76,6 @@ fn gripper_reached(
         )
 }
 
-// Allow some mechanical shortfall, but require a jaw position near the calibrated
-// open endpoint before treating a completed opening attempt as a release.
-const MINIMUM_REHOME_RELEASE_OPENING: f64 = 0.90;
-
-fn release_open_enough(
-    record: &hebbian_contracts::CommandRecord,
-    limits: Option<&crate::config::GripperLimits>,
-) -> bool {
-    let CommandPhase::Finished { completion, .. } = &record.phase else {
-        return false;
-    };
-    let Some(
-        GripperResult::Reached {
-            measured_angle_radians,
-        }
-        | GripperResult::StoppedShort {
-            measured_angle_radians,
-            ..
-        },
-    ) = completion.gripper
-    else {
-        return false;
-    };
-    limits.is_some_and(|limits| {
-        limits.opening(measured_angle_radians) >= MINIMUM_REHOME_RELEASE_OPENING
-    })
-}
-
 impl ActiveMotion {
     fn gripper_target(
         &self,
@@ -346,7 +318,7 @@ impl Loop<'_> {
             return Err(Trip::Trajectory("No motion is running".into()));
         };
         // ROBOT-SAFETY: Hold the initial joint pose until the bounded release attempt finishes.
-        // Require fresh measured feedback near the calibrated open position before joint travel.
+        // A completed attempt may stop short. Refused or failed commands still block travel.
         if let Some(angle) = active.initial_gripper_angle {
             let Some(command_id) = &active.waypoint_gripper_command else {
                 let target = active.gripper_target(&self.core, angle)?;
@@ -364,17 +336,14 @@ impl Loop<'_> {
             let Some(outcome) = record.outcome() else {
                 return Ok(Some(MotionEffects::default()));
             };
-            if outcome != CommandOutcome::Completed
-                || !release_open_enough(record, self.config.gripper.as_ref())
-            {
+            if outcome != CommandOutcome::Completed {
                 let detail = record
                     .detail()
                     .unwrap_or("The jaw did not reach the open position");
                 return Ok(Some(self.prepare_measured_hold(
                     CommandOutcome::Failed,
                     Some(format!(
-                        "Gripper did not reach {:.0}% open before rehome. The object may still be held. {detail}",
-                        MINIMUM_REHOME_RELEASE_OPENING * 100.0
+                        "Gripper release failed before rehome. The object may still be held. {detail}"
                     )),
                     feedback,
                 )));
