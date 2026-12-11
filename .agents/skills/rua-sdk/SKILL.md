@@ -20,9 +20,15 @@ then select the matching release of the guide and examples.
 - [Rust](https://github.com/Hebbian-Robotics/rua/blob/main/sdk/README.md)
 
 Start with a read-only state call and validate changes in
-[simulation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/simulation.md). Before dependent
-motion, check the outcome and verify physical clearance. Follow the
-[control model](https://github.com/Hebbian-Robotics/rua/blob/main/docs/control-model.md) for job ownership
+[simulation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/simulation.md).
+
+Rely on server-side joint limits, interlocks, revision checks, and
+[modeled geometry guards](https://github.com/Hebbian-Robotics/rua/blob/main/docs/control-invariants.md#geometry-guards)
+in place of duplicate client checks. Pass the observed revision for dependent
+motion and handle server refusals and outcomes. Keep task-specific constraints
+in the application and verify physical clearance for hazards outside the model.
+
+Follow the [control model](https://github.com/Hebbian-Robotics/rua/blob/main/docs/control-model.md) for job ownership
 and the [SDK recovery reference](https://github.com/Hebbian-Robotics/rua/blob/main/docs/reference.md#sdk-recovery-behavior)
 for cancellation and reconnects.
 
