@@ -28,12 +28,14 @@ See [Windows with WSL2](windows-wsl.md) for Windows setup considerations.
 ### Check out the examples
 
 Choose a tag from the [RUA releases](https://github.com/Hebbian-Robotics/rua/releases)
-with a Python wheel for your platform. For example:
+with a Python wheel for your platform. Enter that tag when prompted.
 
 ```sh
 git clone https://github.com/Hebbian-Robotics/rua.git
 cd rua
-git switch --detach v0.1.12
+printf 'RUA release tag: '
+read -r rua_release
+git switch --detach "$rua_release"
 ```
 
 Use the Node.js and pnpm versions specified by that checkout to build the

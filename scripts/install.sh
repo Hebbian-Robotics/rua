@@ -13,7 +13,7 @@ release_path=latest/download
 if [ -n "${RUA_VERSION:-}" ]; then
     case "$RUA_VERSION" in
         v[0-9]*) ;;
-        *) printf '%s\n' 'Set RUA_VERSION to a release tag such as v0.1.11.' >&2; exit 1 ;;
+        *) printf '%s\n' 'Set RUA_VERSION to a published release tag in the form vMAJOR.MINOR.PATCH.' >&2; exit 1 ;;
     esac
     case "$RUA_VERSION" in
         *[!a-zA-Z0-9.-]*) printf '%s\n' 'Invalid RUA_VERSION.' >&2; exit 1 ;;

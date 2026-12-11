@@ -1910,7 +1910,7 @@ wheels = [
 
 [[package]]
 name = "rua-dev"
-version = "0.1.12"
+version = "0.0.0"
 source = { editable = "tooling" }
 dependencies = [
     { name = "cyclopts" },
