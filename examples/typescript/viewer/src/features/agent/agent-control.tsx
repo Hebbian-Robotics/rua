@@ -224,6 +224,11 @@ export function AgentControl({
     isRunning: active,
     isSendDisabled: !!sendBlocker,
     onCancel: onStopRun,
+    // Task submission belongs to the form. If Assistant UI attempts a chat send,
+    // reject it so the library keeps the draft.
+    onNew: async () => {
+      throw new MessageNotSentError();
+    },
     adapters: {
       attachments: {
         accept: PROMPT_IMAGE_TYPES,
@@ -263,73 +268,38 @@ export function AgentControl({
         }),
       },
     },
-    onNew: async (message) => {
-      if (startBlocker) throw new MessageNotSentError();
-      const messageText = message.content
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("\n");
-      const submission = decideStart(
-        { ...form, task: messageText },
-        run,
-        armNames,
-        startingRun,
-      );
-      if (submission.kind === "blocked") throw new MessageNotSentError();
-      const submittedImages = (message.attachments ?? []).flatMap(
-        (attachment) => {
-          const image = attachment.content.find(
-            (part) => part.type === "image",
-          );
-          return image?.image.startsWith(JPEG_DATA_URL_PREFIX)
-            ? [
-                {
-                  attachment,
-                  promptImage: {
-                    filename: attachment.name,
-                    jpegBase64: image.image.slice(JPEG_DATA_URL_PREFIX.length),
-                  },
-                },
-              ]
-            : [];
-        },
-      );
-      const request = submittedImages.length
-        ? {
-            ...submission.request,
-            promptImages: submittedImages.map(({ promptImage }) => promptImage),
-          }
-        : submission.request;
-      const requestSize = new TextEncoder().encode(
-        JSON.stringify(request),
-      ).byteLength;
-      if (requestSize > MAX_RUN_REQUEST_BYTES - 64 * 1024) {
-        setPromptImageError(
-          "The task and images are too large. Remove some images and try again.",
-        );
-        throw new MessageNotSentError();
-      }
-      const started = await onStartRun(request);
-      if (!started) throw new MessageNotSentError();
-      const composer = runtime.thread.composer;
-      if (!composer.getState().text) composer.setText(messageText);
-      // Successful sends clear the draft. Reuse the prepared JPEGs without reading
-      // or encoding the original files again.
-      for (const { attachment } of submittedImages) {
-        if (
-          composer.getState().attachments.some(({ id }) => id === attachment.id)
-        )
-          continue;
-        await composer.addAttachment({
-          id: attachment.id,
-          name: attachment.name,
-          type: "image",
-          contentType: "image/jpeg",
-          content: attachment.content,
-        });
-      }
-    },
   });
+
+  async function submitTask(): Promise<void> {
+    if (sendBlocker || decision.kind === "blocked") return;
+    const promptImages = runtime.thread.composer
+      .getState()
+      .attachments.flatMap((attachment) => {
+        const image = attachment.content?.find((part) => part.type === "image");
+        return image?.image.startsWith(JPEG_DATA_URL_PREFIX)
+          ? [
+              {
+                filename: attachment.name,
+                jpegBase64: image.image.slice(JPEG_DATA_URL_PREFIX.length),
+              },
+            ]
+          : [];
+      });
+    const request = promptImages.length
+      ? { ...decision.request, promptImages }
+      : decision.request;
+    const requestSize = new TextEncoder().encode(
+      JSON.stringify(request),
+    ).byteLength;
+    if (requestSize > MAX_RUN_REQUEST_BYTES - 64 * 1024) {
+      setPromptImageError(
+        "The task and images are too large. Remove some images and try again.",
+      );
+      return;
+    }
+    await onStartRun(request);
+  }
+
   useEffect(() => {
     runtime.thread.composer.setText(task);
   }, [runtime, task]);
@@ -364,6 +334,11 @@ export function AgentControl({
           <ComposerPrimitive.Root
             aria-label="Run a task"
             className="grid gap-3"
+            onSubmit={(event) => {
+              // A task draft stays reusable after starting a run.
+              event.preventDefault();
+              void submitTask();
+            }}
           >
             {hasArmPicker && (
               <fieldset
@@ -532,7 +507,7 @@ export function AgentControl({
                     Send
                   </Button>
                 ) : (
-                  <ComposerPrimitive.Send
+                  <button
                     className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground disabled:bg-disabled disabled:text-disabled-foreground"
                     type="submit"
                     aria-describedby={
@@ -542,7 +517,7 @@ export function AgentControl({
                   >
                     <ArrowUp aria-hidden="true" className="size-4" />
                     {startingRun ? "Sending…" : "Send"}
-                  </ComposerPrimitive.Send>
+                  </button>
                 )}
               </div>
             </div>
