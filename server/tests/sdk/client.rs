@@ -1628,9 +1628,14 @@ async fn rehome_returns_to_the_saved_joints_after_a_partial_gripper_release() ->
         .remove(0)
         .measured_joints;
     within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
-    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(0.3));
+    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(1.4));
 
-    within(client.rehome(ARM)).await??;
+    let record = within(client.rehome(ARM)).await??;
+    assert!(
+        record
+            .detail()
+            .is_some_and(|detail| detail.contains("release stopped short"))
+    );
 
     let arm = within(client.state()).await??.arms.remove(0);
     assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
@@ -1644,14 +1649,51 @@ async fn rehome_returns_to_the_saved_joints_after_a_partial_gripper_release() ->
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rehome_completes_when_the_saved_gripper_opening_is_blocked() -> TestResult {
+async fn rehome_holds_the_arm_when_the_gripper_barely_opens() -> TestResult {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    within(client.enable(ARM)).await??;
+    within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
+    let release_pose = within(client.state())
+        .await??
+        .arms
+        .remove(0)
+        .measured_joints;
+    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(0.3));
+
+    let error = within(client.rehome(ARM))
+        .await?
+        .expect_err("the release is insufficient");
+    assert!(matches!(error, Error::Incomplete {
+        outcome: CommandOutcome::Failed, detail: Some(detail), ..
+    } if detail.contains("The object may still be held")));
+    let arm = within(client.state()).await??.arms.remove(0);
+    assert!(
+        arm.measured_joints
+            .iter()
+            .zip(&release_pose)
+            .all(|(measured, initial)| (measured - initial).abs() < 0.02)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     within(client.set_gripper(ARM, 0.5.try_into()?, None)).await??;
     *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::ClosingAt(0.3));
 
-    within(client.rehome(ARM)).await??;
+    let error = within(client.rehome(ARM))
+        .await?
+        .expect_err("the saved jaw opening is blocked");
+    assert!(matches!(
+        error,
+        Error::Incomplete { outcome: CommandOutcome::Failed, detail: Some(detail), record }
+            if detail.contains("Saved gripper opening was not reached")
+                && matches!(record.phase, hebbian_contracts::CommandPhase::Finished { .. })
+    ));
 
     let arm = within(client.state()).await??.arms.remove(0);
     assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
@@ -1660,14 +1702,20 @@ async fn rehome_completes_when_the_saved_gripper_opening_is_blocked() -> TestRes
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rehome_completes_when_the_saved_gripper_opening_is_clamped() -> TestResult {
+async fn rehome_reports_failure_when_the_saved_gripper_opening_is_clamped() -> TestResult {
     let server = TestServer::start_with_media(&[ARM], -0.1, None, None).await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     within(client.set_gripper(ARM, 0.5.try_into()?, None)).await??;
 
-    within(client.rehome(ARM)).await??;
-
+    let error = within(client.rehome(ARM))
+        .await?
+        .expect_err("the saved opening is outside the calibrated range");
+    assert!(matches!(
+        error,
+        Error::Incomplete { outcome: CommandOutcome::Failed, detail: Some(detail), .. }
+            if detail.contains("Saved gripper opening was not reached")
+    ));
     let arm = within(client.state()).await??.arms.remove(0);
     assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
     assert!(
