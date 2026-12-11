@@ -366,7 +366,7 @@ independently of it.
 Direct moves follow straight joint-space sections. The scalar trajectory
 targets the actual section endpoint and retains commanded velocity and
 acceleration between updates. Sending those setpoints through the destination
-filter again would change the checked path. [Tracking regressions](../server-core/tests/tracking.rs)
+filter again would change the checked path. [Tracking regressions](../server-core/tests/integration/tracking.rs)
 exercise bounds, path geometry and stuck-arm behavior.
 
 A continuous move uses Ruckig to compute section durations and share velocity

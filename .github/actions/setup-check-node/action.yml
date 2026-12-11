@@ -1,5 +1,9 @@
 name: Set up Node for checks
 description: Install the pinned Node and pnpm dependencies
+inputs:
+  namespace-cache:
+    description: Use a Namespace cache volume for pnpm
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -8,7 +12,9 @@ runs:
       with:
         node-version-file: .nvmrc
         package-manager-cache: false
+        cache: ${{ inputs.namespace-cache == 'false' && 'pnpm' || '' }}
     - name: Attach the pnpm cache volume
+      if: inputs.namespace-cache == 'true'
       uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
       with:
         cache: pnpm

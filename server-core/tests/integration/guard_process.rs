@@ -1,4 +1,3 @@
-#![cfg(feature = "host")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -6,7 +5,6 @@
     clippy::unreachable,
     reason = "This integration-test target may abort on failed setup or unexpected outcomes."
 )]
-#![cfg(unix)]
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -24,7 +22,7 @@ use hebbian_rua_core::plant::Feedback;
 const ROLE_VARIABLE: &str = "HEBBIAN_GUARD_PROCESS_TEST_ROLE";
 const DIRECTORY_VARIABLE: &str = "HEBBIAN_GUARD_PROCESS_TEST_DIRECTORY";
 const CONTROLLER_PID_VARIABLE: &str = "HEBBIAN_GUARD_PROCESS_TEST_CONTROLLER";
-const TEST_NAME: &str = "simulated_guard_takes_over_after_controller_stalls";
+const TEST_NAME: &str = "guard_process::simulated_guard_takes_over_after_controller_stalls";
 
 struct LockedBus {
     _lock: File,

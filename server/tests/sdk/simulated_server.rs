@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
@@ -61,6 +61,7 @@ pub struct SimulatedServer {
     shutdown: Arc<AtomicBool>,
     loop_thread: Option<JoinHandle<()>>,
     pub url: String,
+    pub trace_directory: PathBuf,
 }
 
 impl SimulatedServer {
@@ -163,6 +164,7 @@ impl SimulatedServer {
             shutdown,
             loop_thread: Some(loop_thread),
             url,
+            trace_directory,
         };
         server.wait_until_ready().await?;
         Ok(server)

@@ -84,6 +84,7 @@ def test_unavailable_push_base_preserves_all_validation(checkout: Path) -> None:
             "typescript",
             "rust",
             "rust_sdk",
+            "windows_client",
             "server",
             "viewer",
             "contracts",
@@ -101,6 +102,7 @@ def test_sdk_source_changes_use_the_narrow_rust_check(checkout: Path) -> None:
 
     assert checks["rust_sdk"] == checks["server"] == checks["wheel"] == "true"
     assert checks["rust"] == checks["contracts"] == "false"
+    assert checks["windows_client"] == "true"
 
 
 def test_release_workflow_changes_keep_wheel_checks_without_unrelated_suites(
@@ -113,3 +115,29 @@ def test_release_workflow_changes_keep_wheel_checks_without_unrelated_suites(
 
     assert checks["release_workflow"] == checks["wheel"] == "true"
     assert checks["rust"] == checks["server"] == checks["typescript"] == "false"
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("server/src/web.rs", "false"),
+        ("server-core/src/lib.rs", "false"),
+        ("livekit-cameras/src/main.rs", "false"),
+        ("recordings/src/archive.rs", "false"),
+        ("contracts/src/job.rs", "true"),
+        ("sdk/tests/config.rs", "true"),
+        ("Cargo.toml", "true"),
+        ("Cargo.lock", "true"),
+        ("clippy.toml", "true"),
+        ("rust-toolchain.toml", "true"),
+        (".cargo/config.toml", "true"),
+        ("tests/fixtures/response.json", "true"),
+    ],
+)
+def test_windows_client_tracks_rust_sdk_inputs(
+    checkout: Path, filename: str, expected: str
+) -> None:
+    before = commit_file(checkout, "README.md")
+    after = commit_file(checkout, filename)
+
+    assert classify_push(checkout, before, after)["windows_client"] == expected

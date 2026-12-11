@@ -1,4 +1,3 @@
-#![cfg(feature = "host")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -21,14 +20,13 @@ use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 use serde_json::{Value, json};
 
-mod support;
+use super::support::{LinkClient, RunningArms};
 use hebbian_contracts::{
     ArmMode, ArmMove, Command, CommandOutcome, CommandRecord, CornerPlan, Event, Sample, Segment,
 };
 use hebbian_rua_core::controller_transport::{ControllerAnswer, ControllerRequest};
-use support::{LinkClient, RunningArms};
 
-const CONFIG: &str = include_str!("support/two_joint_config.json");
+const CONFIG: &str = include_str!("../support/two_joint_config.json");
 
 fn control() -> Arc<MotionAuthority> {
     Arc::new(MotionAuthority::new())

@@ -6,7 +6,7 @@
     reason = "This integration-test target may abort on failed setup or unexpected outcomes."
 )]
 
-#[path = "controller_process/tls.rs"]
+#[path = "../controller_process/tls.rs"]
 mod tls;
 
 use std::path::{Path, PathBuf};
@@ -548,11 +548,7 @@ async fn verify_grouped_server_job(
         .await?
         .wait()
         .await?;
-    assert!(
-        matches!(run.phase, JobRunPhase::Completed),
-        "{:?}",
-        run.phase
-    );
+    assert_eq!(run.phase, JobRunPhase::Completed);
     assert_eq!(run.steps[0][0].arm, "left");
     assert_eq!(run.steps[1][0].arm, "right");
     client.disable("left").await?;
