@@ -25,12 +25,20 @@ pub(crate) struct GripperController {
 
 impl GripperController {
     pub fn new(limits: &GripperLimits, motion_limits: &MotionLimits, position: f64) -> Self {
+        // WHY: The short-stroke jaw needs more acceleration to reach its requested
+        // speed. Keep the arm's trajectory limits and jaw contact handling separate.
+        const JAW_ACCELERATION_AND_JERK_SCALE: f64 = 3.0;
+        let jaw_motion_limits = MotionLimits {
+            acceleration_limit: motion_limits.acceleration_limit * JAW_ACCELERATION_AND_JERK_SCALE,
+            jerk_limit: motion_limits.jerk_limit * JAW_ACCELERATION_AND_JERK_SCALE,
+            ..motion_limits.clone()
+        };
         Self {
             tolerance: limits.position_tolerance_radians,
             contact_dwell_seconds: limits.contact_dwell_seconds,
             contact_detection_dwell_seconds: limits.contact_dwell_seconds,
             requested_speed: None,
-            motion_limits: motion_limits.clone(),
+            motion_limits: jaw_motion_limits,
             target: position,
             reference: Reference::at_rest(&[position], None),
             trajectory: None,
