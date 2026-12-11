@@ -1,6 +1,6 @@
 [package]
 name = "hebbian-rua-server"
-version = "0.1.14"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.92"
 authors = ["Hebbian Robotics"]
