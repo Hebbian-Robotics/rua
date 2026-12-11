@@ -69,8 +69,10 @@ fn gripper_reached(
         && matches!(
             &record.phase,
             CommandPhase::Finished { completion, .. }
-                if matches!(completion.gripper, Some(GripperResult::Reached { measured_angle_radians })
-                    if limits.is_some_and(|limits|
+                if matches!(completion.gripper, Some(
+                    GripperResult::Reached { measured_angle_radians }
+                    | GripperResult::StoppedShort { measured_angle_radians, .. }
+                ) if limits.is_some_and(|limits|
                         (measured_angle_radians - target.radians()).abs()
                             <= limits.position_tolerance_radians))
         )
