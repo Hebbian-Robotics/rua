@@ -10,8 +10,8 @@ use crate::control_link::{LinkHandle, SubmissionAuthority};
 use super::admission::{AdmissionClosed, AdmissionState};
 use super::http_state::ServerHttpState;
 use super::submissions::{
-    Admission, CommandOutcomeUnknown, OperationId, PendingAdmission, SubmissionRequest,
-    SubmissionReservation, wait_for_outcome,
+    Admission, AdmissionFailure, AdmissionResponse, CommandOutcomeUnknown, OperationId,
+    PendingAdmission, SubmissionRequest, SubmissionReservation, wait_for_outcome,
 };
 
 #[derive(Debug)]
@@ -22,10 +22,11 @@ pub(super) enum SubmissionFailure {
     Expired,
     Full,
     OutcomeLost,
+    LedgerUnavailable,
     CommandOutcome(CommandOutcomeUnknown),
 }
 
-type CommandSubmissionOutcome = Option<Admission>;
+type CommandSubmissionOutcome = Option<AdmissionResponse>;
 
 fn follow_or_start_submission(
     reservation: SubmissionReservation,
@@ -116,11 +117,27 @@ async fn submit_server_command<
             let reservation = operations.reserve(id, request);
             follow_or_start_submission(reservation, |pending| {
                 tokio::spawn(async move {
-                    let prepared =
-                        tokio::task::spawn_blocking(move || prepare(&links, generation)).await;
+                    // INVARIANT: Consume the ID before any controller work can be enqueued.
+                    let ledger = Arc::clone(&server.control_ids);
+                    let prepared = tokio::task::spawn_blocking(move || match ledger.claim(id) {
+                        Ok(true) => Ok(prepare(&links, generation)),
+                        Ok(false) => Err(AdmissionFailure::Expired),
+                        Err(error) => {
+                            tracing::error!(%error, "Cannot claim control request ID");
+                            Err(AdmissionFailure::LedgerUnavailable)
+                        }
+                    })
+                    .await;
                     let admitted = match prepared {
-                        Ok(Ok(commit)) => server.admission.decide(commit).await,
-                        Ok(Err(refusal)) => Ok(Err(refusal)),
+                        Ok(Err(failure)) => {
+                            let _ = server
+                                .admission
+                                .decide(move |_| pending.reject_claim(failure))
+                                .await;
+                            return;
+                        }
+                        Ok(Ok(Ok(commit))) => server.admission.decide(commit).await,
+                        Ok(Ok(Err(refusal))) => Ok(Err(refusal)),
                         Err(_) => Err(AdmissionClosed),
                     };
                     let outcome = command_submission_outcome(admitted, into_arm_records).await;
@@ -150,7 +167,11 @@ async fn submit_server_command<
     wait_for_outcome(response)
         .await
         .map_err(|_| SubmissionFailure::OutcomeLost)?
-        .map_err(SubmissionFailure::CommandOutcome)
+        .map_err(|failure| match failure {
+            AdmissionFailure::Expired => SubmissionFailure::Expired,
+            AdmissionFailure::LedgerUnavailable => SubmissionFailure::LedgerUnavailable,
+            AdmissionFailure::OutcomeUnknown(error) => SubmissionFailure::CommandOutcome(error),
+        })
 }
 
 async fn await_motion_completion(
@@ -301,6 +322,51 @@ mod tests {
         })
         .await
         .expect("controller request")
+    }
+
+    #[tokio::test]
+    async fn an_evicted_disable_cannot_reach_the_controller_again() {
+        let (server, link, endpoint) = server_with_controller();
+        let (id, mut request) = enable_request(&server);
+        request.command = ControlCommand::Disable;
+        let first = tokio::spawn(submit_command(Arc::clone(&server), id, request.clone()));
+        let ArmRequest::Single(SingleArmRequest::Submit { reply, .. }) =
+            next_controller_request(&endpoint).await
+        else {
+            panic!("expected a controller submission");
+        };
+        drop(reply);
+        assert!(matches!(
+            first.await.unwrap(),
+            Err(SubmissionFailure::CommandOutcome(
+                CommandOutcomeUnknown::ControllerReplyLost
+            ))
+        ));
+
+        let filler_request = request.clone();
+        server
+            .admission
+            .with_operations(move |operations| {
+                for _ in 0..2 * super::super::submissions::MAX_RETAINED_SUBMISSIONS {
+                    let filler = OperationId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
+                    let SubmissionReservation::New { pending, .. } = operations
+                        .reserve(filler, SubmissionRequest::Single(filler_request.clone()))
+                    else {
+                        panic!("expected a fresh reservation");
+                    };
+                    pending.complete(Err(CommandOutcomeUnknown::AdmissionWorker));
+                }
+                assert!(operations.status(id).is_none());
+            })
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            submit_command(Arc::clone(&server), id, request).await,
+            Err(SubmissionFailure::Expired)
+        ));
+        assert!(endpoint.inbox.next().is_none());
+        link.close();
     }
 
     #[tokio::test]

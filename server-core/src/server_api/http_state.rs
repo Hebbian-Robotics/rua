@@ -48,6 +48,7 @@ pub(super) struct ServerHttpState {
     telemetry: Arc<dyn RunTelemetry>,
     run_changes: watch::Sender<()>,
     pub(super) admission: AdmissionOwner,
+    pub(super) control_ids: Arc<super::submissions::ControlIdLedger>,
     pub(super) instance_id: String,
     events: Arc<EventJournal>,
 }
@@ -75,6 +76,7 @@ impl ServerHttpState {
             telemetry,
             run_changes: watch::Sender::new(()),
             admission: AdmissionOwner::start(runtime, Arc::clone(&events)),
+            control_ids: Arc::default(),
             instance_id: Uuid::new_v4().to_string(),
             events,
         }
