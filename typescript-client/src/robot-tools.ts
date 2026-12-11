@@ -632,7 +632,7 @@ function createRobotToolsCore(
       .with({ kind: "rehome" }, (item) =>
         fromPromise((signal) =>
           runMotionStep(
-            { arms: { [arm]: { kind: "rehome" } } },
+            { arms: { [item.arm]: { kind: "rehome" } } },
             revisions,
             "Return the arm to its saved home pose.",
             signal,

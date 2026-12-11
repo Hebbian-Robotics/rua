@@ -92,6 +92,24 @@ test("optional group moves and gripper commands cannot target unselected arms", 
   }
 });
 
+test("the named scope also applies to a tool whose arm is implicit", () => {
+  const call = { id: "rehome", name: "rehome", arguments: {} };
+  const context = {
+    arm: "left",
+    jobScope: { kind: "named", arms: ["left", "right"] },
+    jobActions: new Set(),
+    availableToolNames: new Map([["rehome", "rehome"]]),
+  } satisfies Parameters<typeof parseRobotToolCall>[1];
+  expect(parseRobotToolCall(call, context)).toMatchObject({
+    kind: "rehome",
+    arm: "left",
+  });
+  expect(parseRobotToolCall(call, { ...context, arm: "spare" })).toMatchObject({
+    kind: "invalid",
+    error: expect.stringContaining("Arm spare is not available"),
+  });
+});
+
 test("timed sequences convert angles and retain waypoint and goal seconds", () => {
   const parsed = parseRobotToolCall(
     {
