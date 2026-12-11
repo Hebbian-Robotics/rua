@@ -198,7 +198,7 @@ jobs:
         if: needs.changes.outputs.rust_full == 'true'
         env:
           # Cargo builds the CLI alongside the SDK's integration test.
-          HEBBIAN_RUA_TEST_CLI: ${{ github.workspace }}/target/debug/hebbian-rua
+          HEBBIAN_RUA_TEST_CLI: ${{ github.workspace }}/target/debug/rua
       - run: cargo test --locked -p hebbian-rua-core --no-default-features
         if: needs.changes.outputs.rust_full == 'true'
       - run: cargo clippy --locked --all-targets --all-features -p hebbian-rua -p hebbian-rua-python -- -D warnings
@@ -210,7 +210,7 @@ jobs:
       - run: cargo test --locked -p hebbian-rua-server --test sdk
         if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
         env:
-          HEBBIAN_RUA_TEST_CLI: ${{ github.workspace }}/target/debug/hebbian-rua
+          HEBBIAN_RUA_TEST_CLI: ${{ github.workspace }}/target/debug/rua
 
   typescript:
     needs: changes
@@ -294,6 +294,10 @@ jobs:
       - uses: ./.github/actions/setup-check-server
         with:
           install-python-sdk: 'false'
+      - name: Build the separate simulation runtime for the installed SDK check
+        run: |
+          cargo build --locked -p hebbian-rua-server -p livekit-cameras --bin hebbian-rua-server --bin hebbian-rua-media
+          echo "RUA_WHEEL_TEST_SERVER=$PWD/target/debug/hebbian-rua-server" >> "$GITHUB_ENV"
       - name: Build and check the installed wheel
         shell: bash
         env:
@@ -301,14 +305,6 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: |
           wheel="$(uv run --no-sync rua-dev package rua | tail -n 1)"
-          uv run --no-sync python - "$wheel" "$RUNNER_TEMP/server-image" <<'PYTHON'
-          import sys
-          from pathlib import Path
-
-          from rua_dev.packaging import stage_container_from_wheel
-
-          stage_container_from_wheel(Path(sys.argv[1]), Path(sys.argv[2]))
-          PYTHON
           dependency_lock="$RUNNER_TEMP/pylock.rua-wheel.toml"
           uv export --locked --package hebbian-rua --no-dev --no-emit-workspace \
             --format pylock.toml -o "$dependency_lock"
@@ -320,10 +316,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [server, cli, media, sdk]
+        component: [cli, sdk]
     runs-on:
       - nscloud-ubuntu-24.04-arm64-4x8-with-cache
-      - ${{ matrix.component == 'server' && 'nscloud-cache-tag-rua-check-wheel-arm64' || format('nscloud-cache-tag-rua-check-wheel-arm64-{0}', matrix.component) }}
+      - ${{ format('nscloud-cache-tag-rua-check-wheel-arm64-{0}', matrix.component) }}
       - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
     timeout-minutes: 60
@@ -331,25 +327,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-check-server
-        if: matrix.component == 'server' || matrix.component == 'media'
-        with:
-          install-python-sdk: 'false'
-          install-media-tools: ${{ matrix.component == 'media' }}
       - name: Install the Linux linker
-        if: matrix.component == 'cli' || matrix.component == 'sdk'
         run: sudo apt-get update && sudo apt-get install -y mold
       - uses: ./.github/actions/setup-check-rust-python
-        if: matrix.component == 'cli' || matrix.component == 'sdk'
         with:
           install-python-sdk: 'false'
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: matrix.component == 'server'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: matrix.component == 'server'
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
       - name: Install Maturin from its GitHub release
         shell: bash
         run: |

@@ -27,7 +27,7 @@ companion logs the mode the camera opened. The capture worker drains that mode
 and skips surplus frames before decoding.
 
 For a 640×360 USB mode at 30 fps and an 8 fps stream, set these variables before
-starting the server or running `rua camera publish`:
+starting the server or running `cargo run --locked -p hebbian-rua-server -- camera publish`:
 
 ```sh
 export LIVEKIT_CAMERA_WIDTH=640 LIVEKIT_CAMERA_HEIGHT=360

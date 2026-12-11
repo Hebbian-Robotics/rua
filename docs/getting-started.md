@@ -5,15 +5,14 @@ If you already have an assigned arm, start with the
 and run your own arm locally.
 
 Use the browser viewer to verify manual control and run your first agent.
-Use a published server and build the viewer from the same release tag.
-For development, follow [Install from source](install-from-source.md).
+Follow [Install from source](install-from-source.md) to build the server, media companion and viewer at the same revision.
 
 If you need to calibrate your arm, follow the [SO-101 calibration guide](so101-calibration.md).
 
 ## Before you start
 
 - New or uncalibrated arm: calibrate it first with the [SO-101 calibration guide](so101-calibration.md).
-- Reusing a LeRobot calibration: complete [step 1](#1-install-rua) as written, then in [section 2](#2-verify-manual-control) start the server with the configuration from [Use an existing LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration) instead of the default `rua serve` command. Continue with the viewer and manual-control checks there.
+- Reusing a LeRobot calibration: complete [step 1](#1-install-rua) as written, then in [section 2](#2-verify-manual-control) start the server with the configuration from [Use an existing LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration) instead of the default `cargo run --locked -p hebbian-rua-server -- serve` command. Continue with the viewer and manual-control checks there.
 - Clear objects and other arms from the arm's reach, and keep a physical power cutoff accessible.
 - Supervise the first motions. [Section 2](#2-verify-manual-control) covers manual control before you enable the arm.
 
@@ -28,7 +27,7 @@ See [Windows with WSL2](windows-wsl.md) for Windows setup considerations.
 ### Check out the examples
 
 Choose a tag from the [RUA releases](https://github.com/Hebbian-Robotics/rua/releases)
-with a Python wheel for your platform. Enter that tag when prompted.
+and enter that tag when prompted.
 
 ```sh
 git clone https://github.com/Hebbian-Robotics/rua.git
@@ -38,7 +37,7 @@ read -r rua_release
 git switch --detach "$rua_release"
 ```
 
-[Build the viewer](install-from-source.md#build-the-viewer) from that checkout
+[Prepare the checkout](install-from-source.md#prepare-the-checkout), [build the media companion](cameras.md#rua-configuration), and [build the viewer](install-from-source.md#build-the-viewer)
 so it uses the matching workspace SDK.
 
 ## 2. Verify manual control
@@ -49,8 +48,7 @@ arms, supervise the first motions, and keep a physical power cutoff accessible.
 Configure LiveKit with `lk cloud auth` or set the three [LiveKit variables](cameras.md#connect-a-usb-camera). [Install FFmpeg](recording.md#install-ffmpeg) for recording, or add `--no-recording` to the command below. Then run the server from the repository root:
 
 ```sh
-rua_release=$(git describe --tags --exact-match HEAD)
-uvx --from "hebbian-rua==${rua_release#v}" rua serve
+cargo run --locked -p hebbian-rua-server -- serve
 ```
 
 Start the viewer in a second terminal with `pnpm start:viewer`. Manual control needs no model key.

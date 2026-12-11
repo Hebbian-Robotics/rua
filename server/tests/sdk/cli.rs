@@ -76,7 +76,7 @@ fn cli_binary() -> &'static Path {
                 "--package",
                 "hebbian-rua",
                 "--bin",
-                "hebbian-rua",
+                "rua",
                 "--message-format=json-render-diagnostics",
             ])
             .stderr(std::process::Stdio::inherit())
@@ -88,8 +88,7 @@ fn cli_binary() -> &'static Path {
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .find_map(|message| {
-                (message["reason"] == "compiler-artifact"
-                    && message["target"]["name"] == "hebbian-rua")
+                (message["reason"] == "compiler-artifact" && message["target"]["name"] == "rua")
                     .then(|| message["executable"].as_str().map(PathBuf::from))
                     .flatten()
             })
@@ -168,7 +167,12 @@ async fn observation_and_compilation_workflows_use_server_state() -> TestResult 
     )?;
     let compiled = cli(
         &server.url,
-        &["compilation", "compile", source_path.to_str().unwrap()],
+        &[
+            "debug",
+            "compilation",
+            "compile",
+            source_path.to_str().unwrap(),
+        ],
     )
     .await;
     assert_eq!(
@@ -180,12 +184,17 @@ async fn observation_and_compilation_workflows_use_server_state() -> TestResult 
     let artifact = compiled.stdout_json();
     let id = artifact["compilation_id"].as_str().unwrap();
     std::fs::write(&artifact_path, &compiled.output.stdout)?;
-    let inspected = cli(&server.url, &["compilation", "inspect", id]).await;
+    let inspected = cli(&server.url, &["debug", "compilation", "inspect", id]).await;
     assert_eq!(inspected.code(), Some(0));
     assert_eq!(inspected.stdout_json()["compilation_id"], id);
     let imported = cli(
         &server.url,
-        &["compilation", "import", artifact_path.to_str().unwrap()],
+        &[
+            "debug",
+            "compilation",
+            "import",
+            artifact_path.to_str().unwrap(),
+        ],
     )
     .await;
     assert_eq!(
@@ -198,6 +207,7 @@ async fn observation_and_compilation_workflows_use_server_state() -> TestResult 
     let executed = cli(
         &server.url,
         &[
+            "debug",
             "compilation",
             "run",
             id,
@@ -232,7 +242,12 @@ async fn verify_continuation_and_revision(
     )?;
     let revised = cli(
         &server.url,
-        &["compilation", "compile", source_path.to_str().unwrap()],
+        &[
+            "debug",
+            "compilation",
+            "compile",
+            source_path.to_str().unwrap(),
+        ],
     )
     .await;
     assert_eq!(
@@ -247,6 +262,7 @@ async fn verify_continuation_and_revision(
         &server.url,
         &[
             "--raw",
+            "debug",
             "compilation",
             "run",
             revised_id,
@@ -617,16 +633,9 @@ async fn a_timed_job_runs_from_a_model_unit_file() -> TestResult {
 }
 
 fn installed_cli() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
-    let server_binary = Path::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
-    let build_directory = server_binary
-        .parent()
-        .ok_or_else(|| std::io::Error::other("server binary has no build directory"))?;
-    let install = tempfile::tempdir_in(build_directory)?;
+    let install = tempfile::tempdir()?;
     let rua = install.path().join("rua");
-    // WHY: Keep the install path used for companion discovery without opening
-    // a writable executable that concurrent child processes could inherit.
-    std::fs::hard_link(server_binary, &rua)?;
-    std::os::unix::fs::symlink(cli_binary(), install.path().join("hebbian-rua"))?;
+    std::os::unix::fs::symlink(cli_binary(), &rua)?;
     Ok((install, rua))
 }
 
@@ -927,7 +936,7 @@ async fn traces_pull_same_named_files_by_id_and_without_a_selection() -> TestRes
         std::fs::write(directory.join(trace_name), payload)?;
     }
 
-    let listing = cli(&server.url, &["traces", "list"]).await;
+    let listing = cli(&server.url, &["debug", "traces", "list"]).await;
     assert_eq!(listing.code(), Some(0), "{:?}", listing.output);
     let listed: Vec<hebbian_rua::contracts::TraceFile> =
         serde_json::from_slice(&listing.output.stdout)?;
@@ -941,7 +950,7 @@ async fn traces_pull_same_named_files_by_id_and_without_a_selection() -> TestRes
 
     for (mode, selection) in [("explicit", trace_ids.as_slice()), ("all", &[])] {
         let destination = scratch.path().join(mode);
-        let mut arguments = vec!["traces", "pull"];
+        let mut arguments = vec!["debug", "traces", "pull"];
         arguments.extend_from_slice(selection);
         arguments.extend(["--output", destination.to_str().unwrap()]);
         let pull = cli(&server.url, &arguments).await;

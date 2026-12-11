@@ -7,7 +7,7 @@ joint limits, trajectory checks and watchdogs.
 
 ## Start
 
-For the published server, follow [Getting started](getting-started.md).
+For the source-built server, follow [Getting started](getting-started.md).
 The commands below use a source checkout. Follow
 [source setup](install-from-source.md#prepare-the-checkout) and
 [build the viewer](install-from-source.md#optional-viewer).
@@ -142,7 +142,7 @@ profiles inherit a 0.5-second timeout by default.
 
 ## Controls
 
-From the checkout root, use `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state`
+From the checkout root, use `cargo run --locked -p hebbian-rua --bin rua -- state`
 to read the same arms. Replace `state` with `enable <arm>` or `stop <arm>`
 for power or stop commands. See the [CLI guide](../cli/README.md) for the command
 installed by the release wheel.

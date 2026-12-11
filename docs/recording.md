@@ -3,7 +3,7 @@
 The server makes recording available by default. Capture starts when a client
 requests a recording and saves server telemetry and LiveKit video to an
 MCAP file for playback in the browser viewer.
-Use `rua serve --no-recording` to keep LiveKit streaming without FFmpeg.
+Use `cargo run --locked -p hebbian-rua-server -- serve --no-recording` to keep LiveKit streaming without FFmpeg.
 
 RUA owns recording sessions, server telemetry and interruption status.
 [LiveKit Cameras](https://github.com/Hebbian-Robotics/livekit-cameras/tree/main/native/recorder)
@@ -13,15 +13,14 @@ cover those components independently of RUA.
 
 ## Prerequisites
 
-Installed wheels include the media companion. For source runs, build the
+Build the
 [media companion](../livekit-cameras/README.md#build-and-verification).
 Install `ffmpeg` on the server process’s `PATH`.
 
 ## Install FFmpeg
 
 Install FFmpeg on the machine running the server, in the environment that
-launches `rua serve`. Installing it only on a remote SDK client is insufficient.
-Install it separately when using the RUA wheel.
+launches `cargo run --locked -p hebbian-rua-server -- serve`. Installing it only on a remote SDK client is insufficient.
 
 ### Ubuntu / Debian
 
@@ -122,7 +121,7 @@ topics, timestamps and gaps.
 ## Export and playback
 
 The server writes recordings to `recordings/` by default. Use
-`--recordings-directory` (or `HEBBIAN_RECORDINGS_DIRECTORY`) with `rua serve`
+`--recordings-directory` (or `HEBBIAN_RECORDINGS_DIRECTORY`) with `cargo run --locked -p hebbian-rua-server -- serve`
 to choose another location. Each recording is a directory named after the
 recording, and its MCAP file is `recordings/<recording-name>/recording.mcap`.
 A relative directory is resolved from the server process's working directory,
@@ -168,16 +167,16 @@ SQLite history and local recordings.
 
 ### Export history across robots
 
-On each robot, export from the server's recordings directory. Each export
+With the Python package installed on each robot, export from the server's recordings directory. Each export
 contains a consistent SQLite snapshot and the finalized MCAP files it
 references. Finish any active recording before exporting if you want its media
 included. A reference remains queryable when its recording is unavailable.
 
 ```sh
-rua history export recordings robot-a
+rua debug history export recordings robot-a
 # Repeat on the second robot and bring its export to the same machine.
-rua history merge combined robot-a robot-b
-rua history query combined 'SELECT run_id, name, relative_path FROM history_archive_recordings'
+rua debug history merge combined robot-a robot-b
+rua debug history query combined 'SELECT run_id, name, relative_path FROM history_archive_recordings'
 ```
 
 Export and merge create new directories. Repeated exports can overlap.

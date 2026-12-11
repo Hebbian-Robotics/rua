@@ -10,6 +10,8 @@ For an arm assigned in RUA Cloud, start with the
 to get the controller URL and bearer credentials. For a self-managed arm,
 use the application's configured server URL and authentication.
 
+For local simulation or self-hosting, use the [source setup guide](https://github.com/Hebbian-Robotics/rua/blob/main/docs/install-from-source.md) to build the runtime.
+
 Use the application's language. Check its installed SDK and server versions,
 then select the matching release of the guide and examples.
 

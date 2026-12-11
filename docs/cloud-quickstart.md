@@ -33,7 +33,7 @@ organizer.
    without moving the arm:
 
    ```sh
-   rua client --server "$RUA_API_URL/v1/controllers/CONTROLLER_ID" state
+   rua --server "$RUA_API_URL/v1/controllers/CONTROLLER_ID" state
    ```
 
 Your saved sign-in is sufficient for interactive use. To list arms with an

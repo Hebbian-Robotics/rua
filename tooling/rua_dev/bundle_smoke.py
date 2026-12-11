@@ -1,20 +1,15 @@
 # CONSTRAINT: This release smoke check verifies transport and packaging, not
 # physical robot behavior or simulator physics.
 import asyncio
-import hashlib
-import importlib.metadata
-import importlib.util
 import json
 import os
 import shutil
 import signal
 import socket
 import subprocess
-import sysconfig
 import tempfile
 import threading
 import time
-import tomllib
 from pathlib import Path
 
 from hebbian_rua import RuaClient
@@ -139,67 +134,7 @@ def check_server_cli(server_cli: str, address: str) -> None:
     print("Installed CLI read server state")
 
 
-def check_so101_setup(command: str, shared_data: Path) -> None:
-    subprocess.run([command, "so101", "--version"], check=True)
-    subprocess.run(
-        [command, "so101", "setup", "--help"], check=True, stdout=subprocess.DEVNULL
-    )
-    subprocess.run(["so101", "--version"], check=True)
-    for invocation in ([command, "so101"], ["so101"]):
-        update = subprocess.run(
-            [*invocation, "update"], capture_output=True, text=True, check=False
-        )
-        if update.returncode != 1 or "Upgrade hebbian-rua" not in update.stderr:
-            raise RuntimeError(
-                f"Bundled SO-101 update did not redirect: {update.stderr}"
-            )
-    for filename in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"):
-        notice = shared_data / "hebbian-rua-so101" / filename
-        if not notice.read_text().strip():
-            raise RuntimeError(f"The installed SO-101 notice is empty: {filename}")
-
-
-def main() -> None:
-    own_distributions = sorted(
-        distribution.metadata["Name"]
-        for distribution in importlib.metadata.distributions()
-        if distribution.metadata["Name"].startswith("hebbian-")
-    )
-    if own_distributions != ["hebbian-rua"]:
-        raise RuntimeError(f"Expected one public distribution: {own_distributions}")
-    for unwanted in ("hebbian_robot_use_client", "mujoco", "so101_setup", "rustypot"):
-        if importlib.util.find_spec(unwanted) is not None:
-            raise RuntimeError(f"Unexpected runtime dependency: {unwanted}")
-    command = shutil.which("rua")
-    media = shutil.which("hebbian-rua-media")
-    server_cli = shutil.which("hebbian-rua")
-    if command is None or media is None or server_cli is None:
-        raise RuntimeError("The installed wheel is missing its commands")
-    for executable in (command, media, server_cli):
-        subprocess.run([executable, "--help"], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([command, "--version"], check=True)
-    shared_data = Path(sysconfig.get_path("data")) / "share"
-    check_so101_setup(command, shared_data)
-    subprocess.run(
-        [command, "camera", "livekit", "--help"], check=True, stdout=subprocess.DEVNULL
-    )
-    shared_assets = shared_data / "hebbian-rua"
-    asset_pin = tomllib.loads((shared_assets / "robots/so101/assets.toml").read_text())
-    model_directory = shared_assets / "robots/so101/model"
-    installed_files = {
-        path.relative_to(model_directory).as_posix()
-        for path in model_directory.rglob("*")
-        if path.is_file()
-    }
-    if installed_files != asset_pin["files"].keys():
-        raise RuntimeError("Installed robot assets differ from the wheel allowlist")
-    for filename, digest in asset_pin["files"].items():
-        asset = model_directory / filename
-        if hashlib.sha256(asset.read_bytes()).hexdigest() != digest:
-            raise RuntimeError(
-                f"Installed robot asset does not match its pin: {filename}"
-            )
-    print("Installed models, license and attribution match the pinned SO-101 release")
+def check_live_installation(server_binary: str) -> None:
     port = available_port()
     stopped = threading.Event()
     with tempfile.TemporaryDirectory(
@@ -230,7 +165,7 @@ def main() -> None:
         with (directory / "server.log").open("w+") as log:
             process = subprocess.Popen(
                 [
-                    command,
+                    server_binary,
                     "serve",
                     "--local-only-no-remote-cameras",
                     "--config",
@@ -263,7 +198,7 @@ def main() -> None:
                 )
                 peer.start()
                 asyncio.run(check_client(f"http://127.0.0.1:{port}"))
-                check_server_cli(server_cli, f"http://127.0.0.1:{port}")
+                check_server_cli("rua", f"http://127.0.0.1:{port}")
             except Exception:
                 log.flush()
                 log.seek(0)
@@ -280,9 +215,22 @@ def main() -> None:
                         process.wait()
                 if peer is not None:
                     peer.join(timeout=2)
-    print(
-        "Single-wheel install, SDK, CLI, server, media and external simulator connection passed"
-    )
+
+
+def main() -> None:
+    assert callable(RuaClient)
+    for command in (
+        ["state", "--help"],
+        ["debug", "traces", "--help"],
+        ["auth", "--help"],
+    ):
+        subprocess.run(["rua", *command], check=True)
+    for executable in ("hebbian-rua-server", "hebbian-rua-media", "so101"):
+        if shutil.which(executable):
+            raise RuntimeError(f"Unexpected executable in installation: {executable}")
+
+    if server := os.environ.get("RUA_WHEEL_TEST_SERVER"):
+        check_live_installation(server)
 
 
 if __name__ == "__main__":

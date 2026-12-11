@@ -1,19 +1,14 @@
 # Release RUA
 
 A release ties the Python distribution and both SDKs to one version and one
-source commit. The Python wheels include the server, media companion,
-`hebbian-rua` CLI and the pinned SO-101 setup CLI. Linux ARM64 builds the setup
-CLI from its pinned source revision using Node.js, pnpm and Cargo. Update the
-version, revision and archive checksums in [the CLI manifest](../robots/so101/cli.toml)
-when adopting a new SO-101 release.
+source commit. Public standalone archives contain the client CLI. Python wheels include the client and SDK. Self-hosters [build the runtime from source](install-from-source.md).
 
 | Registry | Package | Purpose |
 | --- | --- | --- |
-| PyPI | `hebbian-rua` | Python SDK and server runtime |
+| PyPI | `hebbian-rua` | Python SDK and CLI |
 | npm | `hebbian-rua` | TypeScript SDK |
 | crates.io | `hebbian-rua` | Rust SDK and CLI |
 | crates.io | `hebbian-rua-contracts` | Shared server wire types, installed automatically by Cargo |
-| GHCR | `ghcr.io/hebbian-robotics/rua-server` | Linux x86-64 server container |
 | GHCR | `ghcr.io/hebbian-robotics/rua-viewer` | Linux x86-64 example viewer container |
 
 ## Prepare and verify
@@ -75,18 +70,14 @@ release commit on `main`. The GitHub release is visible before its checks comple
 publishes to PyPI, npm, and crates.io using short-lived GitHub Actions credentials.
 It uploads the contracts crate before the Rust SDK and publishes the tested npm
 tarball. Then it publishes the wheels to PyPI and attaches the packages and
-checksums to the GitHub release. The container jobs run independently of
-package publication and push the server and viewer images to GHCR using the
-same release tag. See the
-[server container guide](../deploy/container/README.md) and
-[viewer container guide](../examples/typescript/viewer/README.md#run-with-docker).
+checksums to the GitHub release. The example viewer image is published to GHCR.
 Pushing a tag alone leaves the registries unchanged.
 
 Registry writes happen independently. If a publish job fails, rerun it using
 the same release commit. The SDK job checks each registry and skips versions
 that are already live.
 After publishing, install the exact release from each registry in a clean
-project and verify the SDK imports, server startup, and a simulator connection.
+project and verify the SDK imports, CLI help, and a connection to a separately built server.
 
 The [Publish workflow](../.github/workflows/publish.yml) opens a pull request
 to update the Python example pins and lockfiles after the wheel is available on
@@ -96,6 +87,4 @@ The release workflow starts the `Check` workflow on the generated pull request's
 branch and enables squash auto-merge. Review and approve the pull request.
 GitHub merges it once the required checks pass and the approval is in place.
 
-The [hardware quickstart](getting-started.md#check-out-the-examples) derives the
-server package version from the viewer checkout tag. Verify that the new tag
-works with those instructions.
+After the first client-only release passes clean installation checks from each registry, inventory older artifacts by content. Yank PyPI versions containing the server, remove server-bearing GitHub release assets and withdraw old server container images. Preserve client-only SDK packages and source tags.

@@ -7,7 +7,7 @@ configured USB cameras to its LiveKit room and serves JPEG snapshots by name.
 ## Connect a USB camera
 
 1. If you run RUA from source, [build the media companion](#rua-configuration)
-   once. The Python wheel includes it. On Raspberry Pi OS, install the
+   once. On Raspberry Pi OS, install the
    TurboJPEG runtime when setting up the camera publisher.
 
    ```sh
@@ -41,8 +41,7 @@ configured USB cameras to its LiveKit room and serves JPEG snapshots by name.
 3. [Install FFmpeg](recording.md#install-ffmpeg) or pass
    `--no-recording` to keep LiveKit streaming without recording. Connect the
    cameras and start the server using the
-   [source start command](install-from-source.md#start-the-server) or the
-   [published wheel command](getting-started.md#2-verify-manual-control).
+   [source start command](install-from-source.md#start-the-server).
    For a registered arm whose config includes a wrist-camera selector, RUA
    finds the capture device by USB vendor, product and serial. It waits if
    the camera is disconnected or if several physical devices match. A replug
@@ -52,14 +51,14 @@ If an active capture stops delivering frames for five seconds, RUA releases
 the stale capture process and looks up the USB camera again. LiveKit retries
 its connection separately, so a room outage leaves healthy capture running.
 
-Use `rua status --camera wrist` to see if a wrist snapshot is available.
+Use `cargo run --locked -p hebbian-rua-server -- status --camera wrist` to see if a wrist snapshot is available.
 The CLI and viewer distinguish a disconnected camera, multiple USB matches,
 stalled capture, and a healthy capture waiting for LiveKit. To add cameras or
 override an automatic selection, run these commands on the server host.
 
 ```sh
-rua camera-devices
-rua serve --camera wrist=2 --camera overhead=4
+cargo run --locked -p hebbian-rua-server -- camera-devices
+cargo run --locked -p hebbian-rua-server -- serve --camera wrist=2 --camera overhead=4
 ```
 
 Replace `2` and `4` with the `device` values returned for your cameras. Repeat
@@ -94,26 +93,25 @@ precedence over these files.
 
 ## Publish a camera from another computer
 
-With RUA installed on the computer connected to the camera, list its local
-devices and open the bundled publisher's help:
+On the camera computer, [prepare the checkout](install-from-source.md#prepare-the-checkout), [build the media companion](#rua-configuration), and run `cargo build --locked -p hebbian-rua --bin rua`. From that checkout, list local devices and inspect the publisher options:
 
 ```sh
-rua camera devices
-rua camera livekit --help
+cargo run --locked -p hebbian-rua-server -- camera devices
+cargo run --locked -p hebbian-rua-server -- camera livekit --help
 ```
 
-To publish to a hosted arm, sign in with `rua auth login`, then find its ID with
-`rua arms list`. Use the device identifier from `rua camera devices`:
+To publish to a hosted arm from that checkout, sign in with `target/debug/rua auth login`, then find its ID with
+`target/debug/rua arms list`. Use the device identifier from `cargo run --locked -p hebbian-rua-server -- camera devices`:
 
 ```sh
-rua camera publish --arm ARM_ID --name wrist --device DEVICE
+cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_ID --name wrist --device DEVICE
 ```
 
 For a controller with multiple arms, publish to its room using the controller
 ID returned by `GET /v1/controllers`.
 
 ```sh
-rua camera publish --controller CONTROLLER_ID --name overview --device DEVICE
+cargo run --locked -p hebbian-rua-server -- camera publish --controller CONTROLLER_ID --name overview --device DEVICE
 ```
 
 To send a camera to several separate arm rooms on the same LiveKit server,
@@ -122,7 +120,7 @@ the saved cloud session before starting one camera capture. Arms that share a
 LiveKit room receive one publication in that room.
 
 ```sh
-rua camera publish --arm ARM_A --arm ARM_B --name overview --device DEVICE
+cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_A --arm ARM_B --name overview --device DEVICE
 ```
 
 
@@ -131,8 +129,8 @@ Use `--server http://127.0.0.1:PORT` if it listens on a different port.
 
 For a room outside RUA, use the bundled LiveKit command directly. Set
 `LIVEKIT_URL` and `LIVEKIT_TOKEN` to the LiveKit server URL and a publishing
-token issued for that room. Then run `rua camera livekit --name wrist --device DEVICE`
-with the identifier returned by `rua camera devices`. Keep the publishing token
+token issued for that room. Then run `cargo run --locked -p hebbian-rua-server -- camera livekit --name wrist --device DEVICE`
+with the identifier returned by `cargo run --locked -p hebbian-rua-server -- camera devices`. Keep the publishing token
 private and prefer the environment variable over passing it on the command line.
 
 ### Share a camera across arm groups
@@ -163,7 +161,7 @@ publisher can use a configured name. For a webcam attached to the camera host,
 request a publishing grant for the publisher group only:
 
 ```sh
-rua camera publish --arm ARM_A --name overview --device DEVICE
+cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_A --name overview --device DEVICE
 ```
 
 If the camera is configured as a native input of the publisher group, the
@@ -189,7 +187,7 @@ macOS. Store it in the deployment secrets and configure both sides:
    credential as `Authorization: Bearer <issuer-credential>` when forwarding
    `POST /media/camera-publish-token`. Replace the user's authorization header.
 3. Restart the server and apply the gateway configuration before trying
-   `rua camera publish --arm ARM_ID`. A missing or invalid issuer value on a
+   `cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_ID`. A missing or invalid issuer value on a
    grouped server leaves token issuance unavailable. A mismatch between the
    gateway and server returns an invalid issuer credential error.
 
@@ -221,7 +219,7 @@ also watch the feed under **Workspace**.
 ## Add a phone
 
 With LiveKit configured, run
-`cargo run --locked -p hebbian-rua --bin hebbian-rua -- phone-invite overhead` from the
+`cargo run --locked -p hebbian-rua --bin rua -- phone-invite overhead` from the
 checkout root on the server host and open the printed URL on your phone.
 You can also use the HTTP request below and open the response’s `url`. On the
 camera page, select **Start streaming**, then allow camera access if the browser
@@ -266,11 +264,11 @@ With the server running, list available camera names and save a JPEG from
 the checkout root:
 
 ```sh
-cargo run --locked -p hebbian-rua --bin hebbian-rua -- camera list
-cargo run --locked -p hebbian-rua --bin hebbian-rua -- camera snapshot wrist --out wrist.jpg
+cargo run --locked -p hebbian-rua --bin rua -- camera list
+cargo run --locked -p hebbian-rua --bin rua -- camera snapshot wrist --out wrist.jpg
 ```
 
-If you installed the release wheel, use [its `hebbian-rua` command](../cli/README.md).
+If you installed the release wheel, use [its `rua` command](../cli/README.md).
 Use the [hosted room viewer](#watch-a-usb-camera) for live playback.
 
 ## When LiveKit Cloud is unavailable
@@ -318,7 +316,7 @@ values and restart the server when the service returns.
 
 ### Preview local cameras during an outage
 
-Restart the server with `rua serve --local-only-no-remote-cameras` and keep
+Restart the server with `cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras` and keep
 your existing `--camera NAME=DEVICE` arguments. Open or reload the
 [example viewer](http://127.0.0.1:8793/viewer/) to see the local feeds under
 **Cameras**. You can watch while a CLI command or Python agent controls the arm.
@@ -326,7 +324,7 @@ You can watch cameras without configuring a model provider.
 [Example viewer setup](../examples/typescript/viewer/README.md)
 
 Phone camera invites, remote feeds, and recording are disabled in this mode.
-To keep LiveKit streaming on a host without FFmpeg, use `rua serve --no-recording`.
+To keep LiveKit streaming on a host without FFmpeg, use `cargo run --locked -p hebbian-rua-server -- serve --no-recording`.
 
 The viewer previews each camera by fetching its latest JPEG snapshot several
 times a second, from the same USB capture used for model snapshots. Custom

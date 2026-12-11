@@ -34,7 +34,6 @@ gemini = [
 
 [project.scripts]
 rua = "hebbian_rua.cli:main"
-so101 = "hebbian_rua.cli:so101_main"
 
 [build-system]
 requires = ["maturin>=1.12,<2"]

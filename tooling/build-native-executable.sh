@@ -5,8 +5,8 @@ component=${1:?Provide server, client, or media}
 platform=${2:?Provide the artifact platform}
 output_directory=${3:?Provide an output directory}
 case "$component" in
-    server) package=hebbian-rua-server; binary=hebbian-rua-server; executable=rua ;;
-    client) package=hebbian-rua; binary=hebbian-rua; executable=hebbian-rua ;;
+    server) package=hebbian-rua-server; binary=hebbian-rua-server; executable=hebbian-rua-server ;;
+    client) package=hebbian-rua; binary=rua; executable=rua ;;
     media) package=livekit-cameras; binary=hebbian-rua-media; executable=hebbian-rua-media ;;
     *) echo 'Expected server, client, or media.' >&2; exit 1 ;;
 esac
@@ -49,11 +49,13 @@ from pathlib import Path
 
 from rua_dev.licenses.rust import collect_rust_licenses
 from rua_dev.licenses.webrtc import collect_webrtc_license
-from rua_dev.packaging import host_target
+from rua_dev.packaging import host_target, stage_robot_assets
 
 package, bundle_path, messages = sys.argv[1:]
 bundle = Path(bundle_path)
 collect_rust_licenses(Path.cwd(), package, bundle / "licenses" / "rust", host_target())
+if package == "hebbian-rua-server":
+    stage_robot_assets(Path.cwd(), bundle)
 if package == "livekit-cameras":
     shutil.copy2("licenses/media-notices.md", bundle / "licenses")
     shutil.copytree("licenses/recording-schema", bundle / "licenses" / "recording-schema")

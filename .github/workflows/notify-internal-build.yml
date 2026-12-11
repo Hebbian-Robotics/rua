@@ -1,0 +1,17 @@
+name: Notify internal build
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.repository == 'Hebbian-Robotics/rua' && vars.RUA_BUILD_REPOSITORY != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send the source revision to the internal workflow
+        env:
+          GH_TOKEN: ${{ secrets.RUA_BUILD_DISPATCH_TOKEN }}
+          BUILD_REPOSITORY: ${{ vars.RUA_BUILD_REPOSITORY }}
+        run: gh workflow run build-rua.yml --repo "$BUILD_REPOSITORY" --ref main -f "source_sha=$GITHUB_SHA"

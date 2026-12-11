@@ -93,12 +93,12 @@ outcome ends the run.
 Follow the [camera setup](../../docs/cameras.md#connect-a-usb-camera) to add
 named cameras to the server. Repeat `--camera NAME` for each required camera.
 Use `--optional-camera NAME` for views the agent can proceed without if they
-are unavailable. Use `uv run hebbian-rua camera list` from this directory to find
+are unavailable. Use `uv run rua camera list` from this directory to find
 the server's camera names. Run a server of the version this example pins.
 
 To add a remote phone camera, configure LiveKit on the server and create an
 invite from **Workspace → Camera setup → Remote camera** in the viewer, or run
-`uv run hebbian-rua phone-invite overhead` from this directory on the server host. Open the invite
+`uv run rua phone-invite overhead` from this directory on the server host. Open the invite
 on the phone and start streaming. The label `overhead` appears as
 `phone_overhead`. Pass `--optional-camera phone_overhead` to the Python example,
 or use `--camera phone_overhead` if the run requires it.

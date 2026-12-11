@@ -5,19 +5,7 @@ to set up a physical SO-101 arm for RUA. It saves `setup.toml` and
 `calibration.json` together under `arms/<USB-serial>/` and writes the standard
 servo registers. RUA uses both files when `serve` automatically selects the arm.
 
-With the arm supported, torque off and the server stopped, run the SO-101
-CLI included in the RUA release wheel from your uv project:
-
-```sh
-uv run rua so101 setup
-```
-
-Outside a uv project, use `uvx --from hebbian-rua rua so101 setup`.
-
-Upgrade the RUA package to update its bundled `so101` executable. If you
-installed RUA with `uv tool install hebbian-rua`, run `rua update`.
-
-For source checkouts, download the `so101` archive from
+With the arm supported, torque off and server stopped, download the SO-101 setup CLI from
 [GitHub Releases](https://github.com/Hebbian-Robotics/so101/releases), put it on
 your PATH, and run `so101 setup`. If you use an older RUA release, consult
 the documentation at its release tag for the arm configuration directory.

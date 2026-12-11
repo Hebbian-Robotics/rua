@@ -22,8 +22,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use commands::{
-    CameraCommand, Cli, Command, CompilationCommand, JobCommand, MotionFileArgs, RecordCommand,
-    TracesCommand, TrajectoryArgs, duplicate_expected_revision,
+    CameraCommand, Cli, Command, CompilationCommand, DebugCommand, JobCommand, MotionFileArgs,
+    RecordCommand, TracesCommand, TrajectoryArgs, duplicate_expected_revision,
 };
 use output::{Failure, json_value, print_compactable};
 
@@ -43,36 +43,17 @@ async fn main() -> ExitCode {
     {
         return camera_publish::run(arguments).await;
     }
-    let command = Cli::command();
-    let mut matches = if executable
-        .as_deref()
-        .and_then(|name| Path::new(name).file_name())
-        .is_some_and(|name| name.eq_ignore_ascii_case("rua.exe"))
-    {
-        let mut launcher_matches = clap::Command::new("rua")
-            .bin_name("rua")
-            .version(env!("CARGO_PKG_VERSION"))
-            .about("Command-line client for a running RUA server")
-            .after_help(
-                "To run the RUA server on this PC, see the RUA Windows with WSL2 setup guide.",
-            )
-            .subcommand_required(true)
-            .arg_required_else_help(true)
-            .subcommand(command.name("client"))
-            .no_binary_name(true)
-            .get_matches_from(arguments);
-        let Some((_, client_matches)) = launcher_matches.remove_subcommand() else {
-            return ExitCode::from(2);
-        };
-        client_matches
-    } else {
-        let command = if executable.is_some_and(|name| name == "rua client") {
-            command.bin_name("rua client")
-        } else {
-            command
-        };
-        command.no_binary_name(true).get_matches_from(arguments)
-    };
+    let mut matches = Cli::command()
+        .subcommand(hosted::auth_command())
+        .subcommand(hosted::arms_command())
+        .no_binary_name(true)
+        .get_matches_from(arguments);
+    if let Some(auth) = matches.subcommand_matches("auth") {
+        return hosted::run_auth_matches(auth).await;
+    }
+    if let Some(arms) = matches.subcommand_matches("arms") {
+        return hosted::run_arms_matches(arms).await;
+    }
     let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
     if let Some(arm) = duplicate_expected_revision(&cli.expected_revision) {
         eprintln!("error: duplicate --expected-revision for arm {arm:?}");
@@ -81,12 +62,14 @@ async fn main() -> ExitCode {
     let raw = cli.raw
         || matches!(
             cli.command,
-            Command::Traces(TracesCommand::List)
-                | Command::Compilation(
-                    CompilationCommand::Compile { .. }
-                        | CompilationCommand::Inspect { .. }
-                        | CompilationCommand::Import { .. }
-                )
+            Command::Debug(
+                DebugCommand::Traces(TracesCommand::List)
+                    | DebugCommand::Compilation(
+                        CompilationCommand::Compile { .. }
+                            | CompilationCommand::Inspect { .. }
+                            | CompilationCommand::Import { .. }
+                    )
+            )
         );
     let invite_url_only = matches!(cli.command, Command::PhoneInvite { .. }) && !raw;
     match execute(cli).await {
@@ -166,6 +149,7 @@ async fn dispatch(
 ) -> Result<Value, Failure> {
     let options = || session.options.clone();
     match command {
+        Command::Describe => json_value(&server.describe_robot().await?),
         Command::State => json_value(&server.get_state().await?),
         Command::Observation {
             arm,
@@ -173,8 +157,12 @@ async fn dispatch(
             optional_camera,
             output,
         } => capture_observation(server, arm, camera, optional_camera, &output).await,
-        Command::Operation { id } => json_value(&server.get_operation(&id).await?),
-        Command::Compilation(command) => compilation(server, session, command).await,
+        Command::Debug(DebugCommand::Operation { id }) => {
+            json_value(&server.get_operation(&id).await?)
+        }
+        Command::Debug(DebugCommand::Compilation(command)) => {
+            compilation(server, session, command).await
+        }
         Command::Enable { arm } => json_value(&server.enable_with(&arm, options()).await?),
         Command::ApproveRecovery { arm } => {
             json_value(&server.approve_recovery_with(&arm, options()).await?)
@@ -250,12 +238,12 @@ async fn dispatch(
             json_value(&server.preview_pose_candidates(&arm, candidates).await?)
         }
         Command::Job(command) => job(server, session, command).await,
-        Command::Record(command) => record(server, command).await,
+        Command::Debug(DebugCommand::Record(command)) => record(server, command).await,
         Command::PhoneInvite { label } => {
             json_value(&server.phone_invite(&PhoneInviteRequest { label }).await?)
         }
         Command::Camera(command) => camera(server, command).await,
-        Command::Traces(command) => traces(server, command).await,
+        Command::Debug(DebugCommand::Traces(command)) => traces(server, command).await,
     }
 }
 

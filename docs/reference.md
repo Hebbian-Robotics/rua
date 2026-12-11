@@ -8,7 +8,7 @@ Use the [Cloud Quickstart](cloud-quickstart.md) for an assigned arm,
 ## RUA server
 
 The server serves state, commands, events, camera access and recordings.
-`hebbian-rua` is a [separate client CLI](../cli/README.md). The [server configuration](controller.md#configuring-the-server)
+`rua` is the [client CLI](../cli/README.md). The [server configuration](controller.md#configuring-the-server)
 assigns arms to controllers, and each robot profile supplies its model, hardware
 mapping and limits. Use a separate work directory for each
 running server. See [serve options](../server/src/commands/mod.rs) or run
@@ -36,7 +36,7 @@ manual credentials, and reconnect behavior.
 ### Check a running server
 
 ```sh
-rua status --camera wrist
+cargo run --locked -p hebbian-rua-server -- status --camera wrist
 ```
 
 The check looks for advancing arm feedback, which works with torque off, and
@@ -120,7 +120,7 @@ with the run and its recording references.
 A job submission requires a nonblank `purpose` describing what the job should accomplish.
 The server saves it on the run and includes it in history text search.
 The default `run_job` tool requires `purpose`. With the CLI, pass
-`--purpose "Lift the part clear of the tray"` to `job run` or `compilation run`.
+`--purpose "Lift the part clear of the tray"` to `job run` or `debug compilation run`.
 
 Harnesses can save model turns and tool results through `POST /history/events`.
 Keep the event ID stable when retrying. A successful response means the event

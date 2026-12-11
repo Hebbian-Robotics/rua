@@ -1,6 +1,6 @@
 # RUA command-line client
 
-Use `rua client` to read robot state, fetch camera images and send commands
+Use `rua` to read robot state, fetch camera images and send commands
 to a running RUA server. The command is built on the RUA Rust SDK.
 Coding agents can chain these commands in the shell. Each invocation opens a
 connection and runs one command. Commands print JSON to stdout, with plain-text
@@ -25,14 +25,12 @@ check the installed CLI's `--help` if your server uses an older release.
 
 ## Install and run the CLI
 
-Use the CLI from the server’s release. For an assigned arm, continue with
+Use a CLI version matching the server. For an assigned arm, continue with
 [cloud sign-in](../docs/cloud-quickstart.md#connect-with-the-cli) after installing.
 
 ### Standalone CLI on Linux and macOS
 
-The standalone release includes the server, controller, camera companion,
-SO-101 setup tools, and robot models. It runs without Python, Node.js, or Rust
-on Ubuntu 24.04 or compatible Linux (amd64 and ARM64) and macOS on Apple Silicon.
+The standalone archive contains the RUA client for Linux amd64, Linux ARM64, and Apple Silicon.
 Install a release that provides standalone archives:
 
 ```sh
@@ -41,9 +39,7 @@ sh rua-install.sh
 rua --help
 ```
 
-Run `rua serve` to start a local RUA server, `rua controller` to attach a
-controller, `rua client --help` for robot commands, and `rua so101 --help`
-for hardware setup. Rerun the installer to update the standalone CLI.
+Build the [server and controller from source](../docs/install-from-source.md) to host your own robot. Rerun the installer to update the standalone CLI.
 Set `RUA_VERSION` to pin a release tag. The installer verifies the release
 archive and puts the command in `~/.local/bin` by default.
 
@@ -55,42 +51,41 @@ your RUA server version. In PowerShell, run:
 
 ```powershell
 Expand-Archive -Path .\rua-client-windows-amd64.zip -DestinationPath .\rua-client
-.\rua-client\rua.exe client --server http://192.168.1.10:8792 state
+.\rua-client\rua.exe --server http://192.168.1.10:8792 state
 ```
 
 Replace the example address with your server URL. Add the extracted folder
-to your Windows PATH to run `rua client` from any directory. The ZIP contains
-the `rua client` commands. See
+to your Windows PATH to run `rua` from any directory. See
 [Windows with WSL2](../docs/windows-wsl.md) for running the server.
 
 ### Run against a local server
 
 ```sh
-rua client --help
-rua client state
-rua client enable arm
-rua client move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
-rua client move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
-rua client preview-pose arm --position-mm 200,0,100
+rua --help
+rua state
+rua enable arm
+rua move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
+rua move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
+rua preview-pose arm --position-mm 200,0,100
 ```
 
 ### Other installation methods
 
 The [Python wheel](../hebbian_rua/client/README.md#install) includes the client.
-In a uv project, run `uv run rua client`.
+In a uv project, run `uv run rua`.
 
 Install the CLI from crates.io with `cargo install hebbian-rua --version VERSION`,
 using the server’s release version.
 
-Without a project, pin the server’s version with `uvx --from hebbian-rua==VERSION rua client state`.
-From a source checkout, `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state` builds and runs
+Without a project, pin the server’s version with `uvx --from hebbian-rua==VERSION rua state`.
+From a source checkout, `cargo run --locked -p hebbian-rua --bin rua -- state` builds and runs
 the current source, and `cargo install --locked --path sdk` installs it. The
 examples below omit the `uv run` prefix.
 
 ## Connection and input conventions
 
 These examples use `arm`, the name assigned by native SO-101 setup. Run
-`rua client state` to discover the names served by a custom profile.
+`rua state` to discover the names served by a custom profile.
 
 `--server` (default `http://127.0.0.1:8792`) is the server URL, including for
 camera requests. Set
@@ -117,32 +112,69 @@ fields `position_mm`, `joints_degrees`, and
 
 ## Commands
 
+```text
+rua state
+rua describe
+rua observation
+rua enable
+rua approve-recovery
+rua disable
+rua stop
+rua clear-fault
+rua rehome
+rua move-joints
+rua move-pose
+rua move-arms
+rua gripper
+rua preview-pose
+rua preview-poses
+rua job  run | cancel | inspect | trace | images
+rua phone-invite
+rua camera  list | snapshot
+rua debug
+  operation
+  compilation  compile | inspect | import | run
+  record  start | stop | status
+  traces  list | pull
+rua auth
+  login
+  token
+  logout
+  keys  list | create | revoke
+rua arms  list | controllers
+rua help [COMMAND]...
+```
+
+The Python installation also provides `rua update` for uv tool installs and `rua debug history export|merge|query` for local recording archives. Use `--help` at any level for arguments and flags.
+
+Use `rua describe` for robot geometry and coordinate frames, `rua observation` for current feedback and camera images, and `rua stop ARM` to interrupt motion. Use `rua debug --help` for retained operations, compilation artifacts, recordings and controller traces.
+
 `observation [--arm NAME] [--camera NAME] [--optional-camera NAME] --output DIR`
 captures selected arms and saves JPEGs, with per-frame timestamps and missing optional
 cameras. The server checks selected arm revisions across capture; frames are not necessarily
 simultaneous. Required cameras fail the observation if unavailable.
-`operation <id>` reads retained operation status. Use `job cancel` to cancel a named job or `stop` to stop an arm.
+`debug operation <id>` reads retained operation status. Use `job cancel` to cancel a named job or `stop` to stop an arm.
 
-`compilation compile <file|->` compiles a job without moving and prints its native-unit
-artifact; `compilation inspect <id>` retrieves it, and `compilation import <file>` recompiles
-a saved artifact for this server. Save an artifact using shell redirection. `compilation run
+`debug compilation compile <file|->` compiles a job without moving and prints its native-unit
+artifact; `debug compilation inspect <id>` retrieves it, and `debug compilation import <file>` recompiles
+a saved artifact for this server. Save an artifact using shell redirection. `debug compilation run
 <id> --purpose "Run the inspected job"` starts a job and waits for the result, applying `--expected-revision`.
 Compile input uses model units by default or native units with `--input-native`. Artifacts
 are always printed in native units so they can be imported unchanged.
 The run prints `job_run_id` alongside the result. Compile the new program and
 link its run to a finished job with
-`compilation run <id> --purpose "Finish the placement" --prior-job-run <job-run-id>`.
+`debug compilation run <id> --purpose "Finish the placement" --prior-job-run <job-run-id>`.
 The linked run starts at step zero.
 
-For the full command tree and flags, run `rua client --help` or
-`rua client <command> --help`. The [CLI definitions](../sdk/src/bin/cli/commands/mod.rs)
+For the full command tree and flags, run `rua --help` or
+`rua <command> --help`. The [CLI definitions](../sdk/src/bin/cli/commands/mod.rs)
 also supply that help. To publish a camera, follow the
 [remote camera workflow](../docs/cameras.md#publish-a-camera-from-another-computer).
 
 ## Timed jobs
 
 Save this model-unit example as `steps.json` and run
-`rua client job run steps.json --purpose "Move to the inspection pose"`. Replace `arm` with the server's
+`rua job run steps.json --purpose "Move to the inspection pose"`. Replace `arm` with the server's
 arm name if needed.
 
 ```json
@@ -171,8 +203,8 @@ merged with revisions in the request, and conflicting values are rejected.
 To sample cameras during a job, repeat `--camera` on the run command:
 
 ```sh
-rua client job run steps.json --purpose "Move to the inspection pose" --camera wrist --camera overhead
-rua client job images <job-run-id> --output job-images
+rua job run steps.json --purpose "Move to the inspection pose" --camera wrist --camera overhead
+rua job images <job-run-id> --output job-images
 ```
 
 When cameras are selected, the run prints `job_run_id` alongside its result. The images command saves numbered JPEGs and
@@ -187,7 +219,7 @@ do not currently request camera capture.
 Follow the [camera guide](../docs/cameras.md) to configure LiveKit, select
 devices, list cameras, and watch their feeds. It also covers phone invites and
 [options when LiveKit Cloud is unavailable](../docs/cameras.md#when-livekit-cloud-is-unavailable).
-Run `rua client camera --help` for CLI commands.
+Run `rua camera --help` for CLI commands.
 
 ## Exit codes and errors
 

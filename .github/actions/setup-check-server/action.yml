@@ -1,6 +1,9 @@
 name: Set up the server for checks
 description: Prepare native tools, dependencies, and pinned robot assets
 inputs:
+  namespace-cache:
+    description: Attach the Namespace cache volume on Namespace runners
+    default: 'true'
   install-python-sdk:
     description: Build and install the Python SDK from the checkout
     default: 'true'
@@ -46,6 +49,7 @@ runs:
         } >> "$GITHUB_ENV"
     - uses: ./.github/actions/setup-check-rust-python
       with:
+        namespace-cache: ${{ inputs.namespace-cache }}
         install-python-sdk: ${{ inputs.install-python-sdk }}
     - name: Prepare pinned robot assets
       shell: bash
