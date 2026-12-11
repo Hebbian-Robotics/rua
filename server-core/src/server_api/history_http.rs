@@ -200,6 +200,7 @@ mod tests {
         HistoryHttpState {
             job_history: Arc::new(OnceLock::new()),
             instance_id: String::new(),
+            task_observer: Arc::new(OnceLock::new()),
         }
     }
 
