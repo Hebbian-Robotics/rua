@@ -31,6 +31,7 @@ import {
 import { errorMessage } from "../../errors.js";
 import {
   decideStart,
+  defaultRunArms,
   inferenceModeOptions,
   isRunActive,
   type RunFormValues,
@@ -127,9 +128,10 @@ export function AgentControl({
     ? preferredInferenceMode
     : DEFAULT_INFERENCE_MODE;
   const [selectedRunArms, setSelectedRunArms] = useState<string[] | null>(null);
-  const armNames = serverState?.arms.map((arm) => arm.arm) ?? [];
+  const controllerArms = serverState?.arms ?? [];
+  const armNames = controllerArms.map(({ arm }) => arm);
   const hasArmPicker = armNames.length > 1 || selectedRunArms !== null;
-  const runArms = selectedRunArms ?? (armName ? [armName] : []);
+  const runArms = selectedRunArms ?? defaultRunArms(controllerArms);
   const unavailableArm = serverState?.arms.find(
     (arm) => runArms.includes(arm.arm) && arm.mode !== "holding",
   );

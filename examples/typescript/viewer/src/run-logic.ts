@@ -1,3 +1,4 @@
+import type { ArmState } from "hebbian-rua";
 import { match } from "ts-pattern";
 import {
   type InferenceMode,
@@ -28,6 +29,17 @@ function runState(run: Run): RunState {
     .with({ state: "stopping" }, () => "stopping" as const)
     .with({ state: "ended" }, ({ outcome }) => outcome.kind)
     .exhaustive();
+}
+
+export function defaultRunArms(
+  arms: readonly Pick<ArmState, "arm" | "mode">[],
+): string[] {
+  return arms
+    .filter(
+      ({ mode }) =>
+        arms.length === 1 || mode === "holding" || mode === "moving",
+    )
+    .map(({ arm }) => arm);
 }
 
 export interface RunFormValues {

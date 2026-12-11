@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   buildRunRequest,
   decideStart,
+  defaultRunArms,
   formatElapsed,
   inferenceModeOptions,
   type Run,
@@ -66,6 +67,18 @@ test("a described task on a known arm may start, with a trimmed request", () => 
       reasoningEffort: "high",
     },
   });
+});
+
+test("multi-arm runs default to enabled arms and single-arm runs retain their arm", () => {
+  expect(
+    defaultRunArms([
+      { arm: "left", mode: "holding" },
+      { arm: "right", mode: "moving" },
+      { arm: "spare", mode: "disabled" },
+      { arm: "offline", mode: "reconnected" },
+    ]),
+  ).toEqual(["left", "right"]);
+  expect(defaultRunArms([{ arm: "left", mode: "disabled" }])).toEqual(["left"]);
 });
 
 test("a coordinated task includes only the selected arms in one run", () => {
