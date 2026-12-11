@@ -127,15 +127,18 @@ test("one viewer agent task submits both named arms in a coordinated step", asyn
   expect(outcome.kind).toBe("completed");
   expect([...server.jobSubmissions.values()]).toMatchObject([
     {
-      job: {
-        steps: [
-          {
-            arms: {
-              left: { gripper_opening: 0.4 },
-              right: { gripper_opening: 0.4 },
+      program: {
+        kind: "source",
+        job: {
+          steps: [
+            {
+              arms: {
+                left: { gripper_opening: 0.4 },
+                right: { gripper_opening: 0.4 },
+              },
             },
-          },
-        ],
+          ],
+        },
       },
     },
   ]);
