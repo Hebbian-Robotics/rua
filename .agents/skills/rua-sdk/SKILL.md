@@ -5,12 +5,13 @@ description: Build or troubleshoot applications that use the public Hebbian RUA 
 
 # RUA SDK
 
-For an arm assigned in RUA Cloud, start with the
+Use the physical arm assigned in RUA Cloud. Follow the
 [RUA Cloud Quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#run-a-terminal-agent)
 to get the controller URL and bearer credentials. For a self-managed arm,
 use the application's configured server URL and authentication.
 
-For local simulation or self-hosting, use the [source setup guide](https://github.com/Hebbian-Robotics/rua/blob/main/docs/install-from-source.md) to build the runtime.
+If no physical arm is available, use [simulation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/simulation.md)
+as a fallback.
 
 Use the application's language. Check its installed SDK and server versions,
 then select the matching release of the guide and examples.
@@ -19,8 +20,7 @@ then select the matching release of the guide and examples.
 - [TypeScript](https://github.com/Hebbian-Robotics/rua/blob/main/typescript-client/README.md)
 - [Rust](https://github.com/Hebbian-Robotics/rua/blob/main/sdk/README.md)
 
-Start with a read-only state call and validate changes in
-[simulation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/simulation.md).
+Start with a read-only state call.
 
 Rely on server-side joint limits, interlocks, revision checks, and
 [modeled geometry guards](https://github.com/Hebbian-Robotics/rua/blob/main/docs/control-invariants.md#geometry-guards)
