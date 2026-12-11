@@ -191,7 +191,10 @@ jobs:
           if ! command -v ffmpeg >/dev/null; then
             case "$RUNNER_OS" in
               Linux) sudo apt-get install -y --no-install-recommends ffmpeg ;;
-              macOS) brew install ffmpeg ;;
+              macOS)
+                brew update
+                brew install ffmpeg
+                ;;
             esac
           fi
       - run: cargo test --locked --workspace --all-features
