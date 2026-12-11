@@ -42,58 +42,83 @@ test("builds aligned arm tracks, events and spans from a recorder-written MCAP",
   expect(timeline.spans[0]?.attributes).not.toHaveProperty("hebbian.active");
 });
 
-test("replays task and token events from a recording without camera fields", async () => {
-  const recording = new TempBuffer();
-  const writer = new McapWriter({ writable: recording });
-  await writer.start();
-  const channelId = await writer.registerChannel({
-    topic: "/model/events",
-    schemaId: 0,
-    messageEncoding: "json",
-    metadata: new Map(),
-  });
-  const usage = {
-    run_id: "sample",
-    turns: 1,
-    input_tokens: 42,
-    cached_input_tokens: 8,
-    output_tokens: 12,
-    reasoning_tokens: 3,
-  };
-  const events = [
-    { type: "run_started", task: "Sample playback task" },
-    { type: "usage_update", usage },
-    { type: "observation", cameras: { front: "synthetic image" } },
-  ];
-  const encoder = new TextEncoder();
-  for (const [index, event] of events.entries()) {
-    const logTime = BigInt(index + 1) * 1_000_000_000n;
-    await writer.addMessage({
-      channelId,
-      sequence: index,
-      logTime,
-      publishTime: logTime,
-      data: encoder.encode(
-        JSON.stringify({
-          seq: index,
-          received_unix_nano: String(logTime),
-          event,
-        }),
-      ),
+test.each([0, 5001])(
+  "replays task and token events after %i recording statistics",
+  async (statisticsCount) => {
+    const recording = new TempBuffer();
+    const writer = new McapWriter({ writable: recording });
+    await writer.start();
+    const register = (topic: string) =>
+      writer.registerChannel({
+        topic,
+        schemaId: 0,
+        messageEncoding: "json",
+        metadata: new Map(),
+      });
+    const statisticsChannel = await register("/server/recording_statistics");
+    const modelChannel = await register("/model/events");
+    const statusChannel = await register("/recording/status");
+    const encoder = new TextEncoder();
+    const writeEvent = (
+      channelId: number,
+      sequence: number,
+      values: unknown,
+    ) => {
+      const logTime = BigInt(sequence + 1) * 1_000_000_000n;
+      return writer.addMessage({
+        channelId,
+        sequence,
+        logTime,
+        publishTime: logTime,
+        data: encoder.encode(JSON.stringify(values)),
+      });
+    };
+    for (let index = 0; index < statisticsCount; index++) {
+      await writeEvent(statisticsChannel, index, {
+        camera: "front",
+        received: index,
+        encoded: index,
+      });
+    }
+    const usage = {
+      run_id: "sample",
+      turns: 1,
+      input_tokens: 42,
+      cached_input_tokens: 8,
+      output_tokens: 12,
+      reasoning_tokens: 3,
+    };
+    const events = [
+      { type: "run_started", task: "Sample playback task" },
+      { type: "usage_update", usage },
+      { type: "observation", cameras: { front: "synthetic image" } },
+    ];
+    for (const [index, event] of events.entries()) {
+      const sequence = statisticsCount + index;
+      await writeEvent(modelChannel, sequence, {
+        seq: index,
+        received_unix_nano: String(BigInt(sequence + 1) * 1_000_000_000n),
+        event,
+      });
+    }
+    await writeEvent(statusChannel, statisticsCount + events.length, {
+      status: "complete",
     });
-  }
-  await writer.end();
+    await writer.end();
 
-  const { timeline } = await loadRecording(recording);
-  expect(timeline.truncated).toBe(false);
-  expect(timeline.events).toHaveLength(3);
-  expect(timeline.events[2]?.data).toMatchObject({
-    event: { type: "observation", cameras: ["front"] },
-  });
-  const { memoryUpdates, usageUpdates } = recordedRunTelemetry(timeline);
-  expect(memoryUpdates[0]?.memory.task).toBe("Sample playback task");
-  expect(usageUpdates.at(-1)?.usage).toEqual(usage);
-});
+    const { timeline } = await loadRecording(recording);
+    const { memoryUpdates, usageUpdates } = recordedRunTelemetry(timeline);
+    expect(timeline.outcome).toEqual({ status: "complete" });
+    expect(memoryUpdates[0]?.memory.task).toBe("Sample playback task");
+    expect(usageUpdates.at(-1)?.usage).toEqual(usage);
+    expect(recordingBounds(timeline).end).toBe(statisticsCount + events.length);
+    expect(timeline.truncated).toBe(statisticsCount > 5000);
+    expect(timeline.events).toHaveLength(Math.min(5000, statisticsCount) + 3);
+    expect(timeline.events.at(-1)?.data).toMatchObject({
+      event: { type: "observation", cameras: ["front"] },
+    });
+  },
+);
 
 test("a recording cut off mid-write keeps what was read before the cut", async () => {
   const { timeline } = await loadRecording(
