@@ -22,6 +22,8 @@ import type { TraceSpan } from "./span-time.js";
 
 const MAXIMUM_EVENTS = 5000;
 const NANOSECONDS_PER_SECOND = 1_000_000_000;
+// CONSTRAINT: The MCAP remuxer gives an isolated video packet this duration.
+const SINGLE_FRAME_DURATION_SECONDS = 1 / 30;
 const EVENT_TOPICS = new Set([
   "/recording/metadata",
   "/server/requests",
@@ -321,6 +323,8 @@ async function buildTimeline(
   const samples: { time: number; jointNames: string[]; arms: ArmSample[] }[] =
     [];
   const clips = new Map<string, RecordingClip>();
+  const startedSegments = new Set<string>();
+  const endedSegments = new Set<string>();
   let truncated = truncatedInput;
 
   function addEvent(
@@ -361,6 +365,7 @@ async function buildTimeline(
         };
         if (marker.started_unix_nano !== undefined) {
           clip.startNanoseconds = BigInt(marker.started_unix_nano);
+          startedSegments.add(marker.segment);
           clip.startTime =
             Number(clip.startNanoseconds) / NANOSECONDS_PER_SECOND;
           clip.width = marker.width ?? clip.width;
@@ -368,6 +373,7 @@ async function buildTimeline(
         }
         if (marker.ended_unix_nano !== undefined) {
           clip.endNanoseconds = BigInt(marker.ended_unix_nano);
+          endedSegments.add(marker.segment);
           clip.durationSeconds =
             Number(clip.endNanoseconds - clip.startNanoseconds) /
             NANOSECONDS_PER_SECOND;
@@ -396,11 +402,29 @@ async function buildTimeline(
     }
   }
 
+  const orderedClips = [...clips.values()].sort(
+    (first, second) => first.startTime - second.startTime,
+  );
+  for (const cameraClips of groupRecordingClips(orderedClips).values()) {
+    for (const [index, clip] of cameraClips.entries()) {
+      if (
+        !startedSegments.has(clip.segment) ||
+        !endedSegments.has(clip.segment) ||
+        clip.startNanoseconds !== clip.endNanoseconds
+      )
+        continue;
+      const next = cameraClips[index + 1];
+      clip.durationSeconds = next
+        ? Math.min(
+            SINGLE_FRAME_DURATION_SECONDS,
+            next.startTime - clip.startTime,
+          )
+        : SINGLE_FRAME_DURATION_SECONDS;
+    }
+  }
   events.sort((first, second) => first.timestamp - second.timestamp);
   return {
-    clips: [...clips.values()].sort(
-      (first, second) => first.startTime - second.startTime,
-    ),
+    clips: orderedClips,
     events,
     truncated,
     state: stateTrack(samples),
