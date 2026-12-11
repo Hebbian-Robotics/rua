@@ -105,6 +105,7 @@ export interface RecordingTimeline {
   events: TimelineEvent[];
 
   truncated: boolean;
+  outcome?: z.infer<typeof recordingOutcomeSchema>;
   state: StateTrack | null;
   spans: TraceSpan[];
 }
@@ -204,6 +205,11 @@ const segmentMarkerSchema = z.object({
   width: z.number().optional(),
   height: z.number().optional(),
 });
+
+const recordingOutcomeSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("complete") }),
+  z.object({ status: z.literal("incomplete"), reason: z.string() }),
+]);
 
 interface TopicMessage {
   topic: string;
@@ -322,6 +328,7 @@ async function buildTimeline(
     [];
   const clips = new Map<string, RecordingClip>();
   let truncated = truncatedInput;
+  let outcome: RecordingTimeline["outcome"];
 
   function addEvent(
     time: number,
@@ -338,8 +345,10 @@ async function buildTimeline(
     const { topic } = message;
     const time = Number(message.logTime) / NANOSECONDS_PER_SECOND;
     const isSegment = segmentTopic.test(topic);
+    const isOutcome = topic === "/recording/status";
     if (
       !isSegment &&
+      !isOutcome &&
       topic !== "/server/state" &&
       topic !== "/trace/spans" &&
       !EVENT_TOPICS.has(topic)
@@ -347,7 +356,10 @@ async function buildTimeline(
       continue;
     try {
       const value: unknown = JSON.parse(decoder.decode(message.data));
-      if (isSegment) {
+      if (isOutcome) {
+        const parsed = recordingOutcomeSchema.safeParse(value);
+        if (parsed.success) outcome = parsed.data;
+      } else if (isSegment) {
         const marker = segmentMarkerSchema.parse(value);
         const clip = clips.get(marker.segment) ?? {
           cameraName: marker.camera,
@@ -387,6 +399,7 @@ async function buildTimeline(
         addEvent(time, topic, eventData(topic, value));
       }
     } catch (error: unknown) {
+      if (isOutcome) continue;
       truncated = true;
       addEvent(time, "/server/recording_errors", {
         source: "playback",
@@ -403,6 +416,7 @@ async function buildTimeline(
     ),
     events,
     truncated,
+    outcome,
     state: stateTrack(samples),
     spans: [...spans.values()].sort((first, second) =>
       Number(
