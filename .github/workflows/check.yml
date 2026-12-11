@@ -301,6 +301,14 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: |
           wheel="$(uv run --no-sync rua-dev package rua | tail -n 1)"
+          uv run --no-sync python - "$wheel" "$RUNNER_TEMP/server-image" <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          from rua_dev.packaging import stage_container_from_wheel
+
+          stage_container_from_wheel(Path(sys.argv[1]), Path(sys.argv[2]))
+          PYTHON
           dependency_lock="$RUNNER_TEMP/pylock.rua-wheel.toml"
           uv export --locked --package hebbian-rua --no-dev --no-emit-workspace \
             --format pylock.toml -o "$dependency_lock"
