@@ -102,7 +102,7 @@ impl ActiveMotion {
             return Ok(WaypointGripperStatus::Waiting);
         };
         if let Some(saved_angle) = self.supervisor.final_gripper_angle() {
-            if !gripper_reached(record, saved_angle, gripper_limits) {
+            if outcome != CommandOutcome::Completed {
                 let detail = record
                     .detail()
                     .unwrap_or("The jaw did not complete its move");
@@ -110,6 +110,11 @@ impl ActiveMotion {
                     "Saved gripper opening was not reached (target {:.3} rad): {detail}",
                     saved_angle.radians()
                 )));
+            }
+            if !gripper_reached(record, saved_angle, gripper_limits) {
+                tracing::warn!(%command_id, target_radians = saved_angle.radians(),
+                    detail = record.detail().unwrap_or_default(),
+                    "Rehome reached the saved joint pose with a partial gripper move");
             }
         } else if outcome != CommandOutcome::Completed {
             return Err(Trip::Trajectory(format!(
@@ -315,8 +320,9 @@ impl Loop<'_> {
         let Activity::Motion(active) = &mut self.activity else {
             return Err(Trip::Trajectory("No motion is running".into()));
         };
-        // ROBOT-SAFETY: Keep the initial joint reference and leave the trajectory clock stopped
-        // until the jaw reaches the release target.
+        // ROBOT-SAFETY: Hold the initial joint pose until the bounded release attempt finishes.
+        // Accept a partial release after a successful write. Refused or failed writes still
+        // prevent joint travel.
         if let Some(angle) = active.initial_gripper_angle {
             let Some(command_id) = &active.waypoint_gripper_command else {
                 let target = active.gripper_target(&self.core, angle)?;
@@ -331,10 +337,10 @@ impl Loop<'_> {
                     "Lost the release jaw command record; the object may still be held".into(),
                 )
             })?;
-            if record.outcome().is_none() {
+            let Some(outcome) = record.outcome() else {
                 return Ok(Some(MotionEffects::default()));
-            }
-            if !gripper_reached(record, angle, self.config.gripper.as_ref()) {
+            };
+            if outcome != CommandOutcome::Completed {
                 let detail = record
                     .detail()
                     .unwrap_or("The jaw did not reach the open position");
@@ -345,6 +351,11 @@ impl Loop<'_> {
                     )),
                     feedback,
                 )));
+            }
+            if !gripper_reached(record, angle, self.config.gripper.as_ref()) {
+                tracing::warn!(%command_id, target_radians = angle.radians(),
+                    detail = record.detail().unwrap_or_default(),
+                    "Rehome release stopped short of the full gripper opening");
             }
             active.initial_gripper_angle = None;
             active.waypoint_gripper_command = None;
