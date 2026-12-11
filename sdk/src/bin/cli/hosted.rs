@@ -93,6 +93,9 @@ enum AuthCommand {
         /// The registered RUA CLI OAuth client ID.
         #[arg(long, env = "RUA_OAUTH_CLIENT_ID")]
         client_id: uuid::Uuid,
+        /// Registered HTTPS callback served by a reverse proxy to the loopback listener.
+        #[arg(long)]
+        redirect_uri: Option<String>,
     },
     /// Print a short-lived access token for a local client to consume.
     Token {
@@ -221,8 +224,11 @@ pub(super) async fn run_auth(arguments: impl IntoIterator<Item = OsString>) -> E
                 api_url,
                 auth_url,
                 client_id,
+                redirect_uri,
             } => {
-                let api_origin = hosted_session::login(&api_url, &auth_url, client_id).await?;
+                let api_origin =
+                    hosted_session::login(&api_url, &auth_url, client_id, redirect_uri.as_deref())
+                        .await?;
                 serde_json::json!({ "api_url": api_origin.as_str(), "signed_in": true })
             }
             AuthCommand::Token { api_url } => {

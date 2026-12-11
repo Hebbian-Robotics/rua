@@ -145,11 +145,16 @@ impl SessionStore {
     }
 }
 
-pub(super) async fn login(api_origin: &str, auth_origin: &str, client_id: Uuid) -> Result<Url> {
+pub(super) async fn login(
+    api_origin: &str,
+    auth_origin: &str,
+    client_id: Uuid,
+    redirect_uri: Option<&str>,
+) -> Result<Url> {
     let api_origin = parse_origin(api_origin)?;
     let auth_origin = parse_origin(auth_origin)?;
     let directory = session_directory()?;
-    let tokens = oauth::sign_in(&auth_origin, client_id).await?;
+    let tokens = oauth::sign_in(&auth_origin, client_id, redirect_uri).await?;
     let expires_at = now()?.saturating_add(tokens.expires_in);
     SessionStore::lock(&directory)?.write(&Session {
         api_origin: HostedOrigin(api_origin.clone()),

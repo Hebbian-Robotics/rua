@@ -112,13 +112,39 @@ pub(super) async fn refresh(
     )
 }
 
-pub(super) async fn sign_in(issuer: &Url, client_id: Uuid) -> Result<SessionTokens> {
+fn https_callback(redirect_uri: &str) -> Result<RedirectUrl> {
+    let url = Url::parse(redirect_uri)
+        .map_err(|_| Error::Connection("invalid RUA sign-in callback URL".into()))?;
+    if url.scheme() != "https"
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != CALLBACK_PATH
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Error::Connection(
+            "the sign-in redirect must be an HTTPS URL ending in /oauth/callback".into(),
+        ));
+    }
+    Ok(RedirectUrl::from_url(url))
+}
+
+pub(super) async fn sign_in(
+    issuer: &Url,
+    client_id: Uuid,
+    redirect_uri: Option<&str>,
+) -> Result<SessionTokens> {
+    let oauth = oauth_client(issuer, client_id)?;
+    let oauth = match redirect_uri {
+        Some(redirect_uri) => oauth.set_redirect_uri(https_callback(redirect_uri)?),
+        None => oauth,
+    };
     let listener = TcpListener::bind(CALLBACK_ADDRESS).await.map_err(|error| {
         Error::Connection(format!(
             "could not listen for RUA sign-in on {CALLBACK_ADDRESS}: {error}"
         ))
     })?;
-    let oauth = oauth_client(issuer, client_id)?;
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let (authorization_url, state) = oauth
         .authorize_url(CsrfToken::new_random)
