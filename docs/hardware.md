@@ -48,7 +48,7 @@ If you already calibrated your SO-101 with LeRobot, point a local RUA profile
 at its calibration ID and serial port. For a new arm, follow the
 [SO-101 calibration guide](so101-calibration.md).
 
-See `rua serve --help` for the configuration options in your installed release.
+See `cargo run --locked -p hebbian-rua-server -- serve --help` for the configuration options in your installed release.
 
 Every physical arm needs its own serial port, LeRobot calibration and verified
 model mapping. The bundled profile provides starting values, not a calibration

@@ -27,7 +27,7 @@ Tests cover
 
 Server integration tests also run the packed TypeScript SDK against a
 deterministic server and camera. The installed-wheel check exercises the
-assembled distribution's commands, assets, SDK, and simulator socket.
+installed SDK and client command tree.
 Use it when validating packaging or launch changes.
 
 The optional SO-101 policy preview tests exercise the real model through ONNX

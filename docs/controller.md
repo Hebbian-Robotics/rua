@@ -12,26 +12,12 @@ Measure on the deployed host under representative load.
 
 ## Building an executable for an existing install
 
-The manual [Publish workflow](../.github/workflows/publish.yml) can build one
-native executable on Linux ARM64, Linux x86-64, or Apple Silicon macOS.
-For example, build the executable used by `rua controller` on a Pi:
+Follow [source setup](install-from-source.md#prepare-the-checkout) on the target machine, then build the executable that provides both server and controller modes:
 
 ```sh
-gh workflow run publish.yml -f component=server -f platform=linux-arm64
+cargo build --locked --release -p hebbian-rua-server
+target/release/hebbian-rua-server controller --help
 ```
-
-Select `client` for `hebbian-rua` or `media` for `hebbian-rua-media`. Select
-`release` to run the full release build. The single-executable artifact has a
-checksum, source revision, and license notices. Linux builds target Ubuntu
-24.04's runtime library baseline, and the macOS build targets macOS 14 or later.
-
-These artifacts are for updating a compatible installation. Keep the existing
-model assets, camera dependencies, and native libraries. Unpack the artifact
-beside a copy of the current install and verify its checksum. For a standalone
-install, resolve the symlink under `bin/` in that copy and replace the file it
-points to, so the executable can still find the adjacent data directory. Check
-its help output on the target host before switching the service to the copy.
-The original installation is the rollback target.
 
 ## Configuring the server
 
@@ -129,7 +115,7 @@ and events to that controller. For the CLI, the same URL works with
 ### Enrolling a remote SO-101
 
 On the server, make the existing [SO-101 arm registry](so101-manual-control.md#automatically-select-a-registered-so-101) available. Set an
-arm's `so101_serial` to the adapter serial shown by `rua so101-discover`.
+arm's `so101_serial` to the adapter serial shown by `cargo run --locked -p hebbian-rua-server -- so101-discover`.
 RUA loads `arms/<serial>/setup.toml` and `calibration.json` from that
 checkout and uses the same serial for USB matching on the controller. Set
 `so101_config_directory` on the arm if the checkout is outside the default
@@ -152,7 +138,7 @@ server using the same user that runs RUA. Each code expires after 15 minutes and
 replaces any unused code for that group.
 
 ```sh
-rua pairing-code --file /path/to/private/left-controller.pairing
+target/release/hebbian-rua-server pairing-code --file /path/to/private/left-controller.pairing
 ```
 
 A hosted gateway can issue the same code for a controller group, including a group with multiple arms.
@@ -165,10 +151,10 @@ Give only the gateway access to this credential and endpoint.
 On the computer connected to the arm over USB, enter the code when prompted.
 
 ```sh
-rua controller --pair --server-endpoint https://controller.example.com:8793
+cargo run --locked -p hebbian-rua-server -- controller --pair --server-endpoint https://controller.example.com:8793
 ```
 
-After enrollment, run `rua controller` to use the saved connection.
+After enrollment, run `cargo run --locked -p hebbian-rua-server -- controller` to use the saved connection.
 Use `--connection-file PATH` on both invocations if the computer runs
 multiple controller groups. Each enrolled process waits for its assigned
 adapter, retries bus communication failures while the arm starts, and
@@ -177,7 +163,7 @@ failed motor safety checks require operator intervention. A reconnect
 uses a new controller session and fresh disabled feedback. Enable motion
 again when the arm is ready. Interrupted commands are never replayed.
 
-To launch automatically at login, run the installed `rua` executable with
+To launch automatically at login, run the source-built `hebbian-rua-server` executable with
 the single argument `controller` in a macOS LaunchAgent or a Linux systemd
 user service. Use the same user and connection file as enrollment and
 disable service-manager restart policies. RUA owns reconnect and waits
@@ -429,8 +415,8 @@ hidden partial file remains in its trace directory for recovery. From the
 checkout root, use the CLI to list traces and download gzip-compressed files:
 
 ```sh
-cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces list
-cargo run --locked -p hebbian-rua --bin hebbian-rua -- traces pull --output ./traces
+cargo run --locked -p hebbian-rua --bin rua -- debug traces list
+cargo run --locked -p hebbian-rua --bin rua -- debug traces pull --output ./traces
 ```
 
 A controller connected over HTTPS queues completed segments for its assigned

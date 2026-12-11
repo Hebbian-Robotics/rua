@@ -28,9 +28,6 @@ uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-
   --config server.json --work-directory /tmp/rua-server
 ```
 
-If you installed a wheel built from this checkout, use `rua serve` with the
-same arguments.
-
 Then start your simulator integration before the server's connection timeout,
 30 seconds by default (`--simulator-connect-seconds`).
 For the bundled SO-101 profile it connects to `/tmp/rua-server/arm.plant.sock`.

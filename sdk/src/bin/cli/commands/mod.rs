@@ -40,7 +40,7 @@ Exit codes: 0 completed, 1 refused or not completed (stopped, faulted, limited..
 Failures print {\"error\": {\"kind\", \"detail\", ...}} as JSON on stderr.";
 
 #[derive(Debug, Parser)]
-#[command(name = "hebbian-rua", version, about = "Connect to a running RUA server", long_about = ABOUT)]
+#[command(name = "rua", bin_name = "rua", version, about = "Connect to a running RUA server", long_about = ABOUT)]
 pub struct Cli {
     /// The RUA server URL.
     #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]
@@ -69,8 +69,10 @@ pub(crate) fn duplicate_expected_revision(values: &[(String, u64)]) -> Option<&s
 pub enum Command {
     /// Print one state snapshot: arms, measured joints, tool pose, faults, interlocks.
     ///
-    /// Example: rua client state
+    /// Example: rua state
     State,
+    /// Describe the robot, its arms and coordinate frames.
+    Describe,
     /// Capture selected arms and camera frames while checking arm revisions.
     /// Camera timestamps may differ; repeat --camera or --optional-camera.
     Observation {
@@ -84,39 +86,34 @@ pub enum Command {
         #[arg(long, default_value = "observation")]
         output: PathBuf,
     },
-    /// Inspect the retained status of an operation by ID.
-    Operation { id: String },
-    /// Compile, inspect, import or run a retained job.
-    #[command(subcommand)]
-    Compilation(CompilationCommand),
     /// Preflight, then enable the arm holding its current pose.
     ///
-    /// Example: rua client enable arm
+    /// Example: rua enable arm
     Enable { arm: String },
     /// Approve recovery after inspecting and supporting the arm, once it has faulted or been
     /// disabled and the server is waiting for approval (`recovery_issue` in state).
     ///
-    /// Example: rua client approve-recovery arm
+    /// Example: rua approve-recovery arm
     ApproveRecovery { arm: String },
     /// Turn torque off where the arm is; an unsupported arm falls.
     ///
-    /// Example: rua client disable arm
+    /// Example: rua disable arm
     Disable { arm: String },
     /// Stop the active motion and hold. Always accepted.
     ///
-    /// Example: rua client stop arm
+    /// Example: rua stop arm
     Stop { arm: String },
     /// Acknowledge a fault after inspecting the arm.
     ///
-    /// Example: rua client clear-fault arm
+    /// Example: rua clear-fault arm
     ClearFault { arm: String },
     /// Return to the pose the arm was enabled at.
     ///
-    /// Example: rua client rehome arm
+    /// Example: rua rehome arm
     Rehome { arm: String },
     /// Move to joint angles in the state's joint_names order.
     ///
-    /// Example: rua client move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
+    /// Example: rua move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
     MoveJoints {
         arm: String,
         #[command(flatten)]
@@ -127,7 +124,7 @@ pub enum Command {
     /// Move the tool to a position in the world frame. Without an orientation option the tool
     /// keeps the orientation it has now.
     ///
-    /// Example: rua client move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
+    /// Example: rua move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
     #[command(group(ArgGroup::new("position").required(true).args(["position_mm", "position_m"])))]
     MovePose {
         arm: String,
@@ -140,7 +137,7 @@ pub enum Command {
     /// one rejection means no arm moves, and if one arm stops the others stop too. Takes a JSON
     /// motion request in SDK model units from a file, or `-` for stdin.
     ///
-    /// Example: echo '{"goals":{"left":{"position_mm":[200,150,80],"orientation":{"quaternion":[0,0,0,1]}}},"max_joint_speed_degrees_per_second":30}' | rua client move-arms -
+    /// Example: echo '{"goals":{"left":{"position_mm":[200,150,80],"orientation":{"quaternion":[0,0,0,1]}}},"max_joint_speed_degrees_per_second":30}' | rua move-arms -
     MoveArms {
         #[command(flatten)]
         input: MotionFileArgs,
@@ -148,7 +145,7 @@ pub enum Command {
     /// Open or close the gripper: 0 closed, 1 fully open. It stops on an object and keeps
     /// squeezing at the profile's force cap; the outcome says whether it arrived or stopped short.
     ///
-    /// Example: rua client gripper arm 0.5
+    /// Example: rua gripper arm 0.5
     Gripper {
         arm: String,
         /// 0 closed to 1 open.
@@ -157,7 +154,7 @@ pub enum Command {
     /// Where an arm would take the tool toward a pose; nothing moves. Without an orientation
     /// option the solver chooses the orientation.
     ///
-    /// Example: rua client preview-pose arm --position-mm 200,0,100 --approach forward --jaw-yaw-degrees 90
+    /// Example: rua preview-pose arm --position-mm 200,0,100 --approach forward --jaw-yaw-degrees 90
     #[command(group(ArgGroup::new("position").required(true).args(["position_mm", "position_m"])))]
     PreviewPose {
         arm: String,
@@ -170,7 +167,7 @@ pub enum Command {
     /// moves. Takes a JSON array of {"label"?, "position_mm": [x, y, z], "orientation"?} from a
     /// file or `-`, and prints one projection or refusal per pose in the same order.
     ///
-    /// Example: echo '[{"position_mm":[200,0,100],"orientation":{"approach":[0,0,-1],"jaw_yaw_degrees":90}}]' | rua client preview-poses arm -
+    /// Example: echo '[{"position_mm":[200,0,100],"orientation":{"approach":[0,0,-1],"jaw_yaw_degrees":90}}]' | rua preview-poses arm -
     PreviewPoses {
         arm: String,
         #[command(flatten)]
@@ -179,12 +176,9 @@ pub enum Command {
     /// Run a job across one or more arms, cancel a run, or inspect it.
     #[command(subcommand)]
     Job(JobCommand),
-    /// Record the server: spans, state and video.
-    #[command(subcommand)]
-    Record(RecordCommand),
     /// Print an invite URL that streams a phone as camera `phone_<label>`.
     ///
-    /// Example: rua client phone-invite table_left
+    /// Example: rua phone-invite table_left
     PhoneInvite {
         /// Where the phone is placed: lowercase letters, digits and underscores.
         label: String,
@@ -192,8 +186,8 @@ pub enum Command {
     /// List the cameras, or save a JPEG frame.
     ///
     /// For live video, run `lk cloud auth` or set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET in the
-    /// server's environment or .env. Run `rua camera-devices` and start the server with
-    /// `rua serve --camera wrist=2 --camera overhead=4`, using your device selectors.
+    /// server's environment or .env. Run `cargo run --locked -p hebbian-rua-server -- camera-devices` and start the server with
+    /// `cargo run --locked -p hebbian-rua-server -- serve --camera wrist=2 --camera overhead=4`, using your device selectors.
     /// Open Room viewer at https://hebbian-robotics.github.io/livekit-cameras/ and enter
     /// the server_url and token from `curl --fail http://127.0.0.1:8792/media/access-token`.
     ///
@@ -202,6 +196,22 @@ pub enum Command {
     /// See docs/cameras.md, "When LiveKit Cloud is unavailable".
     #[command(subcommand)]
     Camera(CameraCommand),
+
+    /// Inspect operations, compilations, recordings and controller traces.
+    #[command(subcommand)]
+    Debug(DebugCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DebugCommand {
+    /// Inspect the retained status of an operation by ID.
+    Operation { id: String },
+    /// Compile, inspect, import or run a retained job.
+    #[command(subcommand)]
+    Compilation(CompilationCommand),
+    /// Record the server: spans, state and video.
+    #[command(subcommand)]
+    Record(RecordCommand),
     /// The controller's per-cycle traces.
     #[command(subcommand)]
     Traces(TracesCommand),
@@ -382,7 +392,7 @@ pub enum JobCommand {
     /// Run a job in SDK model units from a file or `-` for stdin and wait for it to
     /// end; exits 1 unless it completed.
     ///
-    /// Example: rua client job run steps.json --purpose "Move to the inspection pose"
+    /// Example: rua job run steps.json --purpose "Move to the inspection pose"
     #[command(after_long_help = concat!(
         "A request (steps run in order; arms within a step start together and settle before \
          the next step; goal and gripper targets on an arm start together):\n",
@@ -404,11 +414,11 @@ pub enum JobCommand {
     },
     /// Cancel a job run by ID and print its final record.
     ///
-    /// Example: rua client job cancel <run-id>
+    /// Example: rua job cancel <run-id>
     Cancel { id: String },
     /// Print a job run by ID.
     ///
-    /// Example: rua client job inspect <run-id>
+    /// Example: rua job inspect <run-id>
     Inspect { id: String },
     /// Print the durable execution trace, including its recording references.
     Trace { id: String },
@@ -449,15 +459,15 @@ pub enum CompilationCommand {
 pub enum RecordCommand {
     /// Start recording until `record stop`; prints the recording's name.
     ///
-    /// Example: rua client record start
+    /// Example: rua debug record start
     Start,
     /// Request recording stop and print `{"stopped":true}`. Check status for finalization.
     ///
-    /// Example: rua client record stop
+    /// Example: rua debug record stop
     Stop,
     /// Print the recorder state as JSON, with a recording name when available.
     ///
-    /// Example: rua client record status
+    /// Example: rua debug record status
     Status,
 }
 
@@ -465,11 +475,11 @@ pub enum RecordCommand {
 pub enum CameraCommand {
     /// List the cameras the media service knows, as a JSON array of {name, available}.
     ///
-    /// Example: rua client camera list
+    /// Example: rua camera list
     List,
     /// Save the newest JPEG frame of a camera to a file and print its path.
     ///
-    /// Example: rua client camera snapshot wrist --out wrist.jpg
+    /// Example: rua camera snapshot wrist --out wrist.jpg
     Snapshot {
         name: String,
         #[arg(long)]
@@ -481,12 +491,12 @@ pub enum CameraCommand {
 pub enum TracesCommand {
     /// List the trace files, newest first.
     ///
-    /// Example: rua client traces list
+    /// Example: rua debug traces list
     List,
     /// Download traces into a directory exactly as served, still gzip-compressed (`gunzip` them);
     /// every trace unless IDs from `traces list` are given. Prints the paths written.
     ///
-    /// Example: rua client traces pull --output traces
+    /// Example: rua debug traces pull --output traces
     Pull {
         trace_ids: Vec<String>,
         #[arg(long, default_value = "traces")]
@@ -706,13 +716,13 @@ mod tests {
     #[test]
     fn documented_auxiliary_commands_accept_their_public_arguments() {
         for arguments in [
-            &["record", "start"][..],
-            &["record", "status"],
+            &["debug", "record", "start"][..],
+            &["debug", "record", "status"],
             &["phone-invite", "table_left"],
             &["camera", "list"],
             &["camera", "snapshot", "wrist", "--out", "wrist.jpg"],
-            &["traces", "list"],
-            &["traces", "pull", "a.gz", "b.gz", "--output", "out"],
+            &["debug", "traces", "list"],
+            &["debug", "traces", "pull", "a.gz", "b.gz", "--output", "out"],
             &["job", "cancel", "seq-1"],
         ] {
             parse(arguments).unwrap_or_else(|error| panic!("{arguments:?}: {error}"));

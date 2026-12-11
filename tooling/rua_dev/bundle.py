@@ -1,6 +1,5 @@
 import tempfile
 import tomllib
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile, ZipInfo
 
@@ -8,31 +7,13 @@ from packaging.utils import parse_wheel_filename
 from wheel.wheelfile import WheelFile
 
 from rua_dev.models import WheelComponent
-from rua_dev.packaging import robot_model_manifests, tracked_robot_assets
-from rua_dev.robot_assets import RobotAssetSource, asset_path
 
 
-@dataclass(frozen=True)
-class NativeComponentWheels:
-    server: Path
-    media: Path
-    cli: Path
-
-    def by_distribution(self) -> tuple[tuple[Path, str], ...]:
-        return (
-            (self.server, "hebbian-rua-server"),
-            (self.media, "hebbian-rua-media"),
-            (self.cli, "hebbian-rua-cli"),
-        )
-
-
-def bundle_platforms(
-    sdk_wheel: Path, native_wheels: NativeComponentWheels, version: str
-) -> set[str]:
+def bundle_platforms(sdk_wheel: Path, cli_wheel: Path, version: str) -> set[str]:
     native_platforms: set[str] | None = None
     for artifact, expected_name in (
         (sdk_wheel, "hebbian-rua"),
-        *native_wheels.by_distribution(),
+        (cli_wheel, "hebbian-rua-cli"),
     ):
         artifact_name, artifact_version, _, tags = parse_wheel_filename(artifact.name)
         if artifact_name != expected_name:
@@ -51,7 +32,7 @@ def bundle_platforms(
 def assemble_bundle(
     repository: Path,
     sdk_wheel: Path,
-    native_wheels: NativeComponentWheels,
+    cli_wheel: Path,
     output: Path,
 ) -> Path:
     source_manifest = tomllib.loads((repository / "pyproject.toml").read_text())
@@ -59,16 +40,8 @@ def assemble_bundle(
     if project["name"] != "hebbian-rua":
         raise ValueError("The root package must be hebbian-rua")
     version = project["version"]
-    native_platforms = bundle_platforms(sdk_wheel, native_wheels, version)
+    native_platforms = bundle_platforms(sdk_wheel, cli_wheel, version)
     platform_tag = ".".join(sorted(native_platforms))
-    tracked_assets = tracked_robot_assets(repository)
-    robot_assets = {asset.as_posix() for asset in tracked_assets}
-    for manifest in robot_model_manifests(tracked_assets):
-        asset_pin = RobotAssetSource.load(asset_path(repository, manifest.as_posix()))
-        robot_assets.update(
-            (manifest.parent / "model" / filename).as_posix()
-            for filename in asset_pin.files
-        )
     output.mkdir(parents=True, exist_ok=True)
     # WHY: Keep staging on the output filesystem so publication is one atomic rename.
     with tempfile.TemporaryDirectory(prefix=".rua-bundle-", dir=output) as temporary:
@@ -81,8 +54,7 @@ def assemble_bundle(
         included: set[str] = set()
         staged_wheel = staging / destination.name
         with WheelFile(staged_wheel, "w") as bundle:
-            native_artifacts = [path for path, _ in native_wheels.by_distribution()]
-            for artifact in (sdk_wheel, *native_artifacts):
+            for artifact in (sdk_wheel, cli_wheel):
                 with ZipFile(artifact) as source:
                     for entry in source.infolist():
                         if entry.is_dir() or entry.filename.endswith("/RECORD"):
@@ -93,11 +65,9 @@ def assemble_bundle(
                         target = entry.filename
                         if parts[0].endswith(".data"):
                             target = f"{distribution}.data/" + "/".join(parts[1:])
-                            asset = target.split("/data/share/hebbian-rua/", 1)
-                            if len(asset) == 2 and not include_bundle_asset(
-                                asset[1], robot_assets
-                            ):
-                                continue
+                        if artifact == cli_wheel and parts[1:] == ("scripts", "rua"):
+                            # The Python rua entry point also supports local history and uv updates.
+                            target = f"{distribution}.data/scripts/hebbian-rua"
                         if target in included:
                             raise ValueError(
                                 f"Conflicting bundled wheel file: {target}"
@@ -115,12 +85,6 @@ def assemble_bundle(
                                 for platform in sorted(native_platforms)
                             )
                             content = ("\n".join(metadata) + "\n").encode()
-                        if target.endswith(
-                            "/data/share/hebbian-rua/THIRD_PARTY_NOTICES.md"
-                        ):
-                            content = (
-                                repository / "THIRD_PARTY_NOTICES.md"
-                            ).read_bytes()
                         copied_entry = ZipInfo(target, entry.date_time)
                         copied_entry.external_attr = entry.external_attr
                         copied_entry.compress_type = entry.compress_type
@@ -133,14 +97,6 @@ def assemble_bundle(
     return destination
 
 
-def include_bundle_asset(relative_path: str, robot_assets: set[str]) -> bool:
-    if relative_path.startswith("dist/"):
-        return False
-    if relative_path.startswith("robots/"):
-        return relative_path in robot_assets
-    return True
-
-
 def assemble_component_wheels(repository: Path, directory: Path, output: Path) -> Path:
     from rua_dev.packaging import built_wheel
 
@@ -150,22 +106,16 @@ def assemble_component_wheels(repository: Path, directory: Path, output: Path) -
     return assemble_bundle(
         repository,
         built_wheel(directory, "hebbian_rua", version),
-        NativeComponentWheels(
-            server=built_wheel(directory, "hebbian_rua_server", version),
-            media=built_wheel(directory, "hebbian_rua_media", version),
-            cli=built_wheel(directory, "hebbian_rua_cli", version),
-        ),
+        built_wheel(directory, "hebbian_rua_cli", version),
         output,
     )
 
 
-def build_rua_bundle(repository: Path, *, source_directory: Path | None = None) -> Path:
+def build_rua_bundle(repository: Path) -> Path:
     from rua_dev.packaging import build_component_wheel
 
     with tempfile.TemporaryDirectory(prefix="rua-native-wheels-") as temporary:
         directory = Path(temporary)
-        for component in WheelComponent:
+        for component in (WheelComponent.SDK, WheelComponent.CLI):
             build_component_wheel(repository, component, directory)
-        return assemble_component_wheels(
-            source_directory or repository, directory, repository / "dist"
-        )
+        return assemble_component_wheels(repository, directory, repository / "dist")

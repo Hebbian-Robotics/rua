@@ -1,6 +1,9 @@
 name: Set up Rust and Python for checks
 description: Load the pinned toolchains, mount the caches, and sync Python
 inputs:
+  namespace-cache:
+    description: Attach the Namespace cache volume on Namespace runners
+    default: 'true'
   install-python-sdk:
     description: Build and install the Python SDK from the checkout
     default: 'true'
@@ -16,6 +19,7 @@ runs:
       shell: bash
       run: cargo --version
     - name: Attach the Rust and uv cache volume
+      if: inputs.namespace-cache == 'true'
       uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
       with:
         cache: |

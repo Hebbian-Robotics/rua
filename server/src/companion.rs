@@ -22,7 +22,7 @@ pub(crate) fn run_camera_publish(arguments: &[OsString]) -> anyhow::Result<()> {
 fn client_executable() -> anyhow::Result<PathBuf> {
     let executable = std::env::current_exe()?
         .canonicalize()?
-        .with_file_name("hebbian-rua");
+        .with_file_name("rua");
     anyhow::ensure!(
         executable.is_file(),
         "Cannot find the RUA client companion beside the server"

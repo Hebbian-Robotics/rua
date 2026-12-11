@@ -39,7 +39,7 @@ server command.
 ## 2. Run hello_robot
 
 Wait for populated `measured_joints` in [server state](http://127.0.0.1:8792/state)
-or run `uv run --locked rua client --raw state`. Then run the
+or run `cargo run --locked -p hebbian-rua --bin rua -- --raw state`. Then run the
 [Python example](../examples/python/hello_robot.py) in a third terminal:
 
 ```sh
@@ -48,10 +48,6 @@ uv run --locked python examples/python/hello_robot.py
 
 The example enables the arm, previews a target 160 mm above the table, moves
 to it, and opens the gripper after the move completes.
-
-The integration check runs this single-arm quickstart under the candidate wheel.
-It then connects the packed TypeScript SDK to the same server and verifies
-that it can capture the simulator overview camera while connected to the server.
 
 For two arms, restart the server with
 [`server-bimanual.json`](../examples/mujoco_sim/server-bimanual.json) in place of
@@ -99,8 +95,8 @@ For headless rendering on Linux, install OSMesa (`libosmesa6` on
 Ubuntu) or set `MUJOCO_GL` to a backend supported by your system.
 
 ```sh
-uv run --locked rua client camera list
-uv run --locked rua client camera snapshot sim_overview --out overview.jpg
+cargo run --locked -p hebbian-rua --bin rua -- camera list
+cargo run --locked -p hebbian-rua --bin rua -- camera snapshot sim_overview --out overview.jpg
 ```
 
 Use `sim_wrist` for a single-arm wrist view or `sim_left_wrist` and

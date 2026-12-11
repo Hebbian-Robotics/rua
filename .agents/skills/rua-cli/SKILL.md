@@ -10,7 +10,7 @@ For an arm assigned in RUA Cloud, start with the
 for sign-in, controller discovery, and a read-only state check. For a
 self-managed arm, use the server URL supplied by the operator.
 
-Use the CLI from the server’s release. Follow the
+Use a CLI version matching the server. Follow the
 [CLI installation guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#install-and-run-the-cli)
 and use the installed CLI's `--help` and `<command> --help` for command syntax,
 defaults, units, and exit codes.

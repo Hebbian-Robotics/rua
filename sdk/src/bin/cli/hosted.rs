@@ -41,11 +41,14 @@ enum ArmsCommand {
 }
 
 pub(super) async fn run(arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
-    let mut parsed = HostedArms::command()
+    let parsed = HostedArms::command()
         .no_binary_name(true)
         .get_matches_from(arguments);
-    let arguments =
-        HostedArms::from_arg_matches_mut(&mut parsed).unwrap_or_else(|error| error.exit());
+    run_arms_matches(&parsed).await
+}
+
+pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
+    let arguments = HostedArms::from_arg_matches(parsed).unwrap_or_else(|error| error.exit());
     let result: Result<_, Failure> = async {
         let api_url = match &arguments.command {
             ArmsCommand::List { api_url } | ArmsCommand::Controllers { api_url } => {
@@ -210,11 +213,14 @@ async fn manage_keys(command: KeyCommand) -> Result<Value, Failure> {
 }
 
 pub(super) async fn run_auth(arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
-    let mut parsed = HostedAuth::command()
+    let parsed = HostedAuth::command()
         .no_binary_name(true)
         .get_matches_from(arguments);
-    let arguments =
-        HostedAuth::from_arg_matches_mut(&mut parsed).unwrap_or_else(|error| error.exit());
+    run_auth_matches(&parsed).await
+}
+
+pub(super) async fn run_auth_matches(parsed: &clap::ArgMatches) -> ExitCode {
+    let arguments = HostedAuth::from_arg_matches(parsed).unwrap_or_else(|error| error.exit());
     let result: Result<_, Failure> = async {
         Ok(match arguments.command {
             AuthCommand::Login {
@@ -251,4 +257,12 @@ fn print_result(result: Result<serde_json::Value, Failure>) -> ExitCode {
             failure.exit_code()
         }
     }
+}
+
+pub(super) fn auth_command() -> clap::Command {
+    HostedAuth::command()
+}
+
+pub(super) fn arms_command() -> clap::Command {
+    HostedArms::command()
 }

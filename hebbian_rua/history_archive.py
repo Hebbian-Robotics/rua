@@ -265,7 +265,7 @@ def query_history(directory: Path, statement: str, output: TextIO) -> None:
 
 def history_command(arguments: list[str], output: TextIO) -> None:
     parser = ArgumentParser(
-        prog="rua history",
+        prog="rua debug history",
         description="Portable, offline copies of server-owned history and its finalized recordings.",
     )
     commands = parser.add_subparsers(dest="action", required=True)

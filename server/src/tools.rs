@@ -76,9 +76,7 @@ pub(crate) fn check_arm(config_path: &Path) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
     let mut servos = open_servos(&config).map_err(|error| {
         if serial_bus_may_be_busy(&error) {
-            error.context(
-                "A running server (rua serve) or another process may be holding the serial port",
-            )
+            error.context("A running RUA server or another process may be holding the serial port")
         } else {
             error
         }

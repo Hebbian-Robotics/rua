@@ -6,9 +6,7 @@ commands and execute jobs through the RUA server.
 ## Install
 
 The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) includes
-the Python SDK, model adapters, RUA server, media companion,
-[`hebbian-rua` CLI](../../cli/README.md), and SO-101 profiles and geometry.
-The release includes the SO-101 setup CLI. Install only the model SDK extras you need.
+the Python SDK, model adapters and the [RUA CLI](../../cli/README.md).
 Prebuilt wheels support Linux x86-64 and ARM64
 (glibc 2.39+) and macOS 14+ on Apple Silicon; Windows uses
 [WSL2](../../docs/windows-wsl.md). The Python package requires CPython 3.12 or later.
@@ -17,7 +15,7 @@ such as `uv add 'hebbian-rua[openai]'`.
 For a CLI install managed by uv, run `uv tool install hebbian-rua`. Use
 `rua update` to upgrade that install. In a uv project, run
 `uv lock --upgrade-package hebbian-rua` and `uv sync` to update the dependency.
-Run `uv run rua serve --help` for server options. The [hardware profile guide](../../docs/hardware.md)
+Run `cargo run --locked -p hebbian-rua-server -- serve --help` for server options. The [hardware profile guide](../../docs/hardware.md)
 shows how to configure a robot setup with an existing calibration.
 
 ## Connect and read state

@@ -6,8 +6,7 @@ import tempfile
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from enum import StrEnum
-from pathlib import Path, PurePosixPath
-from zipfile import ZipFile
+from pathlib import Path
 
 from rua_dev.licenses.rust import collect_rust_licenses
 from rua_dev.licenses.webrtc import collect_webrtc_license
@@ -143,43 +142,6 @@ def stage_container_notices(
         target,
     )
     collect_webrtc_license(build_messages, image_context / ContainerNotice.WEBRTC)
-
-
-def stage_container_from_wheel(wheel: Path, destination: Path) -> None:
-    # CONSTRAINT: Use the original wheel before auditwheel rewrites its native executables.
-    mappings = {
-        "scripts/hebbian-rua-server": "hebbian-rua-server",
-        "scripts/hebbian-rua-media": "hebbian-rua-media",
-        "data/share/hebbian-rua/robots": "robots",
-        "data/share/hebbian-rua/LICENSE": ContainerNotice.LICENSE,
-        "data/share/hebbian-rua/THIRD_PARTY_NOTICES.md": ContainerNotice.THIRD_PARTY,
-        "data/share/hebbian-rua/licenses/rust": ContainerNotice.SERVER_DEPENDENCIES,
-        "data/share/hebbian-rua-media/THIRD_PARTY_NOTICES.md": ContainerNotice.MEDIA,
-        "data/share/hebbian-rua-media/licenses/rust": ContainerNotice.MEDIA_DEPENDENCIES,
-        "data/share/hebbian-rua-media/licenses/recording-schema": ContainerNotice.RECORDING_SCHEMA,
-        "data/share/hebbian-rua-media/licenses/webrtc": ContainerNotice.WEBRTC,
-    }
-    matched: set[str] = set()
-    with ZipFile(wheel) as source:
-        for entry in source.infolist():
-            path = PurePosixPath(entry.filename)
-            if path.is_absolute() or ".." in path.parts:
-                raise ValueError(f"Invalid wheel path: {entry.filename}")
-            if entry.is_dir() or not path.parts[0].endswith(".data"):
-                continue
-            relative_path = PurePosixPath(*path.parts[1:])
-            for prefix, target in mappings.items():
-                if relative_path.is_relative_to(prefix):
-                    output = destination / target / relative_path.relative_to(prefix)
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    with source.open(entry) as reader, output.open("wb") as writer:
-                        shutil.copyfileobj(reader, writer)
-                    matched.add(prefix)
-                    break
-    if missing := mappings.keys() - matched:
-        raise ValueError(
-            f"Wheel is missing container files: {', '.join(sorted(missing))}"
-        )
 
 
 @contextmanager

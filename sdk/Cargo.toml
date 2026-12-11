@@ -17,7 +17,7 @@ default = ["cli"]
 cli = ["dep:axum", "dep:clap", "dep:oauth2", "dep:open", "dep:tempfile"]
 
 [[bin]]
-name = "hebbian-rua"
+name = "rua"
 path = "src/bin/cli/main.rs"
 required-features = ["cli"]
 doc = false

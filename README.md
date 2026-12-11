@@ -56,7 +56,7 @@ for setup, SDK guides and the server reference.
 | Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |
 
-For development on the current checkout, see [Install from source](docs/install-from-source.md).
+Public packages provide the client SDKs and CLI. To host an arm, [build the server, controller and media companion from source](docs/install-from-source.md).
 
 Codex discovers the RUA skills when you open this checkout as a local project.
 To use the [`rua-setup` skill](.agents/skills/rua-setup/SKILL.md) from another

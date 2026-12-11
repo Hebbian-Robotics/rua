@@ -1,4 +1,3 @@
-import hashlib
 import subprocess
 from pathlib import Path
 from zipfile import ZipFile
@@ -151,70 +150,9 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
     (repository / "hebbian_rua/__init__.py").write_text("")
     (repository / "schemas").mkdir()
     (repository / "schemas/sim-plant.schema.json").write_text("{}")
-    (repository / "robots/so101").mkdir(parents=True)
-    model_assets = {
-        "robot.urdf": b"stock robot geometry",
-        "LICENSE.txt": b"model license",
-        "README.md": b"model provenance",
-        "soft-gripper-camera/finger.stl": b"soft gripper geometry",
-    }
-    (repository / "robots/so101/assets.toml").write_text(
-        tomli_w.dumps(
-            {
-                "repository": "fixture/so101",
-                "revision": "0" * 40,
-                "asset_directory": "robot",
-                "files": {
-                    name: hashlib.sha256(content).hexdigest()
-                    for name, content in model_assets.items()
-                },
-            }
-        )
-    )
-    profile_path = "robots/so101/profiles/so101.toml"
-    (repository / profile_path).parent.mkdir()
-    (repository / profile_path).write_text('name = "so101"\n')
-    public_config_path = "robots/so101/server.json"
-    (repository / public_config_path).write_text("{}")
-    installation_path = "robots/so101/local/calibration.toml"
-    (repository / installation_path).parent.mkdir()
-    (repository / installation_path).write_text('name = "local"\n')
-    subprocess.run(["git", "add", "--force", "robots"], cwd=repository, check=True)
-    untracked_profile_path = "robots/so101/profiles/untracked.toml"
-    (repository / untracked_profile_path).write_text('name = "untracked"\n')
-    for filename in ("README.md", "LICENSE"):
-        (repository / filename).write_text("Release fixture\n")
-    server_wheel = tmp_path / "hebbian_rua_server-0.1.0-py3-none-linux_x86_64.whl"
-    media_wheel = tmp_path / "hebbian_rua_media-0.1.0-py3-none-linux_x86_64.whl"
     cli_wheel = tmp_path / "hebbian_rua_cli-0.1.0-py3-none-linux_x86_64.whl"
-    with ZipFile(server_wheel, "w") as archive:
-        archive.writestr(
-            "hebbian_rua_server-0.1.0.data/scripts/hebbian-rua-server",
-            b"server executable",
-        )
-        archive.writestr(
-            f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/{profile_path}",
-            (repository / profile_path).read_bytes(),
-        )
-        for path in (public_config_path, installation_path, untracked_profile_path):
-            archive.writestr(
-                f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/{path}",
-                (repository / path).read_bytes(),
-            )
-        for filename, content in model_assets.items():
-            archive.writestr(
-                f"hebbian_rua_server-0.1.0.data/data/share/hebbian-rua/robots/so101/model/{filename}",
-                content,
-            )
-    with ZipFile(media_wheel, "w") as archive:
-        archive.writestr(
-            "hebbian_rua_media-0.1.0.data/scripts/hebbian-rua-media",
-            b"media executable",
-        )
     with ZipFile(cli_wheel, "w") as archive:
-        archive.writestr(
-            "hebbian_rua_cli-0.1.0.data/scripts/hebbian-rua", b"cli executable"
-        )
+        archive.writestr("hebbian_rua_cli-0.1.0.data/scripts/rua", b"cli executable")
     output_directory = tmp_path / "dist"
     sdk_wheel = tmp_path / "hebbian_rua-0.1.0-cp312-abi3-linux_x86_64.whl"
     with ZipFile(sdk_wheel, "w") as archive:
@@ -225,36 +163,16 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
     previous_release = release.read_bytes()
     with ZipFile(release) as archive:
         assert (
-            archive.read("hebbian_rua-0.1.0.data/scripts/hebbian-rua-media")
-            == b"media executable"
-        )
-        assert (
             archive.read("hebbian_rua-0.1.0.data/scripts/hebbian-rua")
             == b"cli executable"
         )
-        assert (
-            archive.read(
-                f"hebbian_rua-0.1.0.data/data/share/hebbian-rua/{profile_path}"
-            )
-            == (repository / profile_path).read_bytes()
+        assert all(
+            "server" not in name and "media" not in name for name in archive.namelist()
         )
-        model_prefix = (
-            "hebbian_rua-0.1.0.data/data/share/hebbian-rua/robots/so101/model/"
-        )
-        asset_prefix = "hebbian_rua-0.1.0.data/data/share/hebbian-rua/"
-        assert archive.read(asset_prefix + public_config_path) == b"{}"
-        assert asset_prefix + installation_path not in archive.namelist()
-        assert asset_prefix + untracked_profile_path not in archive.namelist()
-        assert archive.read(model_prefix + "robot.urdf") == b"stock robot geometry"
-        assert (
-            archive.read(model_prefix + "soft-gripper-camera/finger.stl")
-            == b"soft gripper geometry"
-        )
-    with ZipFile(media_wheel, "w") as archive:
-        archive.writestr(
-            "hebbian_rua_media-0.1.0.data/scripts/hebbian-rua-server",
-            b"conflicting executable",
-        )
+    with ZipFile(cli_wheel, "a") as archive:
+        archive.writestr("hebbian_rua/simulated.py", b"client")
+    with ZipFile(sdk_wheel, "a") as archive:
+        archive.writestr("hebbian_rua/simulated.py", b"sdk")
     with pytest.raises(ValueError, match="Conflicting bundled wheel file"):
         assemble_component_wheels(repository, tmp_path, output_directory)
     assert release.read_bytes() == previous_release
