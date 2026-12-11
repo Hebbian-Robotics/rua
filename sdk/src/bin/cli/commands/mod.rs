@@ -110,7 +110,11 @@ pub enum Command {
     /// Return to the pose the arm was enabled at.
     ///
     /// Example: rua rehome arm
-    Rehome { arm: String },
+    Rehome {
+        arm: String,
+        #[command(flatten)]
+        submission: JobSubmissionArgs,
+    },
     /// Move to joint angles in the state's joint_names order.
     ///
     /// Example: rua move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
@@ -120,6 +124,8 @@ pub enum Command {
         joints: JointArgs,
         #[command(flatten)]
         trajectory: TrajectoryArgs,
+        #[command(flatten)]
+        submission: JobSubmissionArgs,
     },
     /// Move the tool to a position in the world frame. Without an orientation option the tool
     /// keeps the orientation it has now.
@@ -132,6 +138,8 @@ pub enum Command {
         pose: PoseArgs,
         #[command(flatten)]
         trajectory: TrajectoryArgs,
+        #[command(flatten)]
+        submission: JobSubmissionArgs,
     },
     /// Move several arms together: they start and arrive together. Every target is planned first;
     /// one rejection means no arm moves, and if one arm stops the others stop too. Takes a JSON
@@ -141,6 +149,8 @@ pub enum Command {
     MoveArms {
         #[command(flatten)]
         input: MotionFileArgs,
+        #[command(flatten)]
+        submission: JobSubmissionArgs,
     },
     /// Open or close the gripper: 0 closed, 1 fully open. It stops on an object and keeps
     /// squeezing at the profile's force cap; the outcome says whether it arrived or stopped short.
@@ -150,6 +160,8 @@ pub enum Command {
         arm: String,
         /// 0 closed to 1 open.
         opening: f64,
+        #[command(flatten)]
+        submission: JobSubmissionArgs,
     },
     /// Where an arm would take the tool toward a pose; nothing moves. Without an orientation
     /// option the solver chooses the orientation.
@@ -387,6 +399,13 @@ fn parse_approach(text: &str) -> Result<Approach, String> {
         vector => parse_vector::<3>(vector).map(Approach::Direction),
     }
 }
+#[derive(Debug, clap::Args)]
+pub struct JobSubmissionArgs {
+    /// Return the accepted job ID without waiting for completion.
+    #[arg(long)]
+    pub no_wait: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum JobCommand {
     /// Run a job in SDK model units from a file or `-` for stdin and wait for it to
@@ -411,6 +430,8 @@ pub enum JobCommand {
         /// A short description of what this job should accomplish.
         #[arg(long)]
         purpose: String,
+        #[command(flatten)]
+        submission: JobSubmissionArgs,
     },
     /// Cancel a job run by ID and print its final record.
     ///
@@ -452,6 +473,8 @@ pub enum CompilationCommand {
         /// A short description of what this job should accomplish.
         #[arg(long)]
         purpose: String,
+        #[command(flatten)]
+        submission: JobSubmissionArgs,
     },
 }
 

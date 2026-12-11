@@ -45,7 +45,8 @@ The Python package contains a PyO3 extension for CPython 3.12 and later.
 Published wheels include the Rust client. Source installs build it with maturin.
 Motion helpers on `RuaClient.arm` submit one-step jobs and wait for their
 outcomes. Use `execution = await server.start_job_execution(source, purpose="Move to the inspection pose")`
-to obtain a durable job handle. Use `await execution.cancel()` to request a
+to obtain a durable job handle, or use `await arm.start_job(steps, purpose=...)`
+for steps on one arm. Use `await execution.cancel()` to request a
 stop and `await execution.wait()` to see the confirmed outcome. The job ID
 remains available after restart.
 Use `await client.inspect_execution_trace(run_id)` to read the durable trace

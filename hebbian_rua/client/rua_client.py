@@ -206,7 +206,20 @@ class Arm(ArmPowerCommands, ArmMotionCommands):
         The server reserves the arm for the run and stops it on a safety
         interruption. An accepted run continues if this connection closes.
         """
-        execution = await self._client.start_job_execution(
+        execution = await self.start_job(
+            steps, expected_revision=expected_revision, purpose=purpose
+        )
+        return await execution.wait()
+
+    async def start_job(
+        self,
+        steps: list[JobMove | JobGripper | JobRehome],
+        *,
+        expected_revision: int | None = None,
+        purpose: str,
+    ) -> "JobRunHandle":
+        """Submit arm steps and return a handle for inspecting, waiting, or cancelling."""
+        return await self._client.start_job_execution(
             Job(
                 steps=[JobStep(arms={self.name: action}) for action in steps],
             ),
@@ -216,7 +229,6 @@ class Arm(ArmPowerCommands, ArmMotionCommands):
             else None,
             required_cameras=self._required_cameras,
         )
-        return await execution.wait()
 
     async def move_to_pose(
         self,

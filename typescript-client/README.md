@@ -66,6 +66,8 @@ An accepted run continues when the connection closes. Reconnect and look up
 the run by ID. Supply an `operationId` in the submission options to retry a
 lost response with the same job ID. See the [control model](../docs/control-model.md).
 
+Use the same API with one step for a standalone move. Save `execution.id`
+before waiting so you can call `connection.inspectRun(id)` after reconnecting.
 Pass `signal` or `timeoutMilliseconds` to `execution.wait()` to bound the
 client's wait. To stop a running job, call `execution.cancel()` and wait for a terminal result before submitting another move.
 

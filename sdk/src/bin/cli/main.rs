@@ -17,13 +17,14 @@ use hebbian_rua::contracts::{
     ObservationAnswer, ObservationFrame, ObservationRequest, PhoneInviteRequest, PreviewPose,
     RobotCommand, SnapshotName,
 };
-use hebbian_rua::{CommandOptions, ConnectOptions, Error, RuaClient};
+use hebbian_rua::{CommandOptions, ConnectOptions, Error, JobRunHandle, RuaClient};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use commands::{
-    CameraCommand, Cli, Command, CompilationCommand, DebugCommand, JobCommand, MotionFileArgs,
-    RecordCommand, TracesCommand, TrajectoryArgs, duplicate_expected_revision,
+    CameraCommand, Cli, Command, CompilationCommand, DebugCommand, JobCommand, JointArgs,
+    MotionFileArgs, PoseArgs, RecordCommand, TracesCommand, TrajectoryArgs,
+    duplicate_expected_revision,
 };
 use output::{Failure, json_value, print_compactable};
 
@@ -170,54 +171,42 @@ async fn dispatch(
         Command::Disable { arm } => json_value(&server.disable_with(&arm, options()).await?),
         Command::Stop { arm } => json_value(&server.stop(&arm).await?),
         Command::ClearFault { arm } => json_value(&server.clear_fault_with(&arm, options()).await?),
-        Command::Rehome { arm } => json_value(
-            &server
-                .run_server_command(&arm, RobotCommand::Rehome, options())
-                .await?,
-        ),
+        Command::Rehome { arm, submission } => {
+            let handle = server
+                .start_motion_command(&arm, RobotCommand::Rehome, options())
+                .await?;
+            motion_result(handle, submission.no_wait).await
+        }
         Command::MoveJoints {
             arm,
             joints,
             trajectory,
+            submission,
         } => {
-            let options = motion_options(session, &trajectory);
-            let command = RobotCommand::MoveToJoints {
-                joints: joints.into_radians(),
-                max_joint_speed: requested_speed(trajectory.speed_radians())?,
-                max_joint_acceleration: options.max_joint_acceleration,
-                max_joint_jerk: options.max_joint_jerk,
-            };
-            json_value(&server.run_server_command(&arm, command, options).await?)
+            move_joints(
+                server,
+                session,
+                &arm,
+                joints,
+                trajectory,
+                submission.no_wait,
+            )
+            .await
         }
         Command::MovePose {
             arm,
             pose,
             trajectory,
-        } => {
-            let options = motion_options(session, &trajectory);
-            let orientation = match pose.orientation() {
-                Some(orientation) => orientation,
-                None => server.current_orientation(&arm).await?,
-            };
-            let command = RobotCommand::MoveToPose {
-                position: pose.position_metres(),
-                orientation,
-                max_joint_speed: requested_speed(trajectory.speed_radians())?,
-                max_joint_acceleration: options.max_joint_acceleration,
-                max_joint_jerk: options.max_joint_jerk,
-            };
-            json_value(&server.run_server_command(&arm, command, options).await?)
+            submission,
+        } => move_pose(server, session, &arm, pose, trajectory, submission.no_wait).await,
+        Command::MoveArms { input, submission } => {
+            move_arms(server, session, &input, submission.no_wait).await
         }
-        Command::MoveArms { input } => move_arms(server, session, &input).await,
-        Command::Gripper { arm, opening } => {
-            let opening = hebbian_rua::contracts::GripperOpening::try_from(opening)
-                .map_err(|error| Failure::Usage(error.to_string()))?;
-            let command = RobotCommand::SetGripper {
-                opening,
-                max_joint_speed: None,
-            };
-            json_value(&server.run_server_command(&arm, command, options()).await?)
-        }
+        Command::Gripper {
+            arm,
+            opening,
+            submission,
+        } => move_gripper(server, &arm, opening, options(), submission.no_wait).await,
         Command::PreviewPose {
             arm,
             pose,
@@ -247,16 +236,107 @@ async fn dispatch(
     }
 }
 
+async fn move_joints(
+    server: &RuaClient,
+    session: &Session,
+    arm: &str,
+    joints: JointArgs,
+    trajectory: TrajectoryArgs,
+    no_wait: bool,
+) -> Result<Value, Failure> {
+    let options = motion_options(session, &trajectory);
+    let command = RobotCommand::MoveToJoints {
+        joints: joints.into_radians(),
+        max_joint_speed: requested_speed(trajectory.speed_radians())?,
+        max_joint_acceleration: options.max_joint_acceleration,
+        max_joint_jerk: options.max_joint_jerk,
+    };
+    let handle = server.start_motion_command(arm, command, options).await?;
+    motion_result(handle, no_wait).await
+}
+
+async fn move_pose(
+    server: &RuaClient,
+    session: &Session,
+    arm: &str,
+    pose: PoseArgs,
+    trajectory: TrajectoryArgs,
+    no_wait: bool,
+) -> Result<Value, Failure> {
+    let options = motion_options(session, &trajectory);
+    let orientation = match pose.orientation() {
+        Some(orientation) => orientation,
+        None => server.current_orientation(arm).await?,
+    };
+    let command = RobotCommand::MoveToPose {
+        position: pose.position_metres(),
+        orientation,
+        max_joint_speed: requested_speed(trajectory.speed_radians())?,
+        max_joint_acceleration: options.max_joint_acceleration,
+        max_joint_jerk: options.max_joint_jerk,
+    };
+    let handle = server.start_motion_command(arm, command, options).await?;
+    motion_result(handle, no_wait).await
+}
+
 async fn move_arms(
     server: &RuaClient,
     session: &Session,
     input: &MotionFileArgs,
+    no_wait: bool,
 ) -> Result<Value, Failure> {
     let command: MoveArmsCommand = read_json(input)?;
+    let handle = server
+        .start_arm_group(command, session.options.clone())
+        .await?;
+    if no_wait {
+        return Ok(job_identity(&handle));
+    }
     json_value(
-        &server
-            .run_arm_group(command, session.options.clone())
-            .await?,
+        &handle
+            .wait_for_commands()
+            .await
+            .map_err(|error| job_wait_failure(&handle, error))?,
+    )
+}
+
+async fn move_gripper(
+    server: &RuaClient,
+    arm: &str,
+    opening: f64,
+    options: CommandOptions,
+    no_wait: bool,
+) -> Result<Value, Failure> {
+    let opening = hebbian_rua::contracts::GripperOpening::try_from(opening)
+        .map_err(|error| Failure::Usage(error.to_string()))?;
+    let command = RobotCommand::SetGripper {
+        opening,
+        max_joint_speed: None,
+    };
+    let handle = server.start_motion_command(arm, command, options).await?;
+    motion_result(handle, no_wait).await
+}
+
+fn job_identity(handle: &JobRunHandle) -> Value {
+    json!({"job_run_id": handle.id()})
+}
+
+fn job_wait_failure(handle: &JobRunHandle, error: Error) -> Failure {
+    Failure::JobWait {
+        job_run_id: handle.id().to_owned(),
+        error,
+    }
+}
+
+async fn motion_result(handle: JobRunHandle, no_wait: bool) -> Result<Value, Failure> {
+    if no_wait {
+        return Ok(job_identity(&handle));
+    }
+    json_value(
+        &handle
+            .wait_for_command()
+            .await
+            .map_err(|error| job_wait_failure(&handle, error))?,
     )
 }
 
@@ -341,8 +421,9 @@ async fn compilation(
             id,
             prior_job_run,
             purpose,
+            submission,
         } => {
-            let record = server
+            let handle = server
                 .start_compiled_job_execution(
                     &id,
                     session.options.expected_revisions.clone(),
@@ -350,9 +431,14 @@ async fn compilation(
                     Vec::new(),
                     purpose,
                 )
-                .await?
-                .wait()
                 .await?;
+            if submission.no_wait {
+                return Ok(job_identity(&handle));
+            }
+            let record = handle
+                .wait()
+                .await
+                .map_err(|error| job_wait_failure(&handle, error))?;
             require_completed_job_run(&record)?;
             Ok(json!({"job_run_id": record.id, "result": record}))
         }
@@ -399,11 +485,12 @@ async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Resu
             input,
             camera,
             purpose,
+            submission,
         } => {
             let request: Job = read_json(&input)?;
             let cameras = parse_camera_names(camera)?;
             let capture_requested = !cameras.is_empty();
-            let record = server
+            let handle = server
                 .start_job_execution_with(
                     request,
                     purpose,
@@ -413,9 +500,14 @@ async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Resu
                         ..Default::default()
                     },
                 )
-                .await?
-                .wait()
                 .await?;
+            if submission.no_wait {
+                return Ok(job_identity(&handle));
+            }
+            let record = handle
+                .wait()
+                .await
+                .map_err(|error| job_wait_failure(&handle, error))?;
             require_completed_job_run(&record)?;
             if capture_requested {
                 Ok(json!({"job_run_id": record.id, "result": record}))

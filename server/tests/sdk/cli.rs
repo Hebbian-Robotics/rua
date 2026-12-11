@@ -438,12 +438,47 @@ async fn a_refused_command_exits_1_with_the_reason() -> TestResult {
     let error = run.stderr_json();
     assert_eq!(error["error"]["kind"], "refused");
     assert_eq!(error["error"]["reason"], "not_enabled");
+    let job_run_id = error["error"]["job_run_id"]
+        .as_str()
+        .expect("accepted job ID");
+    let inspected = cli(&server.url, &["--raw", "job", "inspect", job_run_id]).await;
+    assert_eq!(inspected.code(), Some(0));
+    assert_eq!(inspected.stdout_json()["id"], job_run_id);
     assert!(
         error["error"]["detail"]
             .as_str()
             .is_some_and(|detail| detail.contains("enable"))
     );
     assert_eq!(run.output.stdout.as_slice(), b"");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detached_motion_returns_an_inspectable_job_id() -> TestResult {
+    let server = TestServer::start().await?;
+    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    let submitted = cli(
+        &server.url,
+        &[
+            "move-joints",
+            ARM,
+            "--joints-degrees",
+            "10,-30,30,0,0",
+            "--no-wait",
+        ],
+    )
+    .await;
+    assert_eq!(submitted.code(), Some(0));
+    let identity = submitted.stdout_json();
+    let job_run_id = identity["job_run_id"].as_str().expect("accepted job ID");
+    let inspected = cli(&server.url, &["--raw", "job", "inspect", job_run_id]).await;
+    assert_eq!(inspected.code(), Some(0));
+    let job = inspected.stdout_json();
+    assert_eq!(job["id"], job_run_id);
+    assert_eq!(
+        job["requested_steps"].as_array().expect("job steps").len(),
+        1
+    );
     Ok(())
 }
 
