@@ -276,19 +276,29 @@ export function AgentControl({
         startingRun,
       );
       if (submission.kind === "blocked") throw new MessageNotSentError();
-      const promptImages = (message.attachments ?? []).flatMap((attachment) => {
-        const image = attachment.content.find((part) => part.type === "image");
-        return image?.image.startsWith(JPEG_DATA_URL_PREFIX)
-          ? [
-              {
-                filename: attachment.name,
-                jpegBase64: image.image.slice(JPEG_DATA_URL_PREFIX.length),
-              },
-            ]
-          : [];
-      });
-      const request = promptImages.length
-        ? { ...submission.request, promptImages }
+      const submittedImages = (message.attachments ?? []).flatMap(
+        (attachment) => {
+          const image = attachment.content.find(
+            (part) => part.type === "image",
+          );
+          return image?.image.startsWith(JPEG_DATA_URL_PREFIX)
+            ? [
+                {
+                  attachment,
+                  promptImage: {
+                    filename: attachment.name,
+                    jpegBase64: image.image.slice(JPEG_DATA_URL_PREFIX.length),
+                  },
+                },
+              ]
+            : [];
+        },
+      );
+      const request = submittedImages.length
+        ? {
+            ...submission.request,
+            promptImages: submittedImages.map(({ promptImage }) => promptImage),
+          }
         : submission.request;
       const requestSize = new TextEncoder().encode(
         JSON.stringify(request),
@@ -301,8 +311,22 @@ export function AgentControl({
       }
       const started = await onStartRun(request);
       if (!started) throw new MessageNotSentError();
-      if (!runtime.thread.composer.getState().text) {
-        runtime.thread.composer.setText(messageText);
+      const composer = runtime.thread.composer;
+      if (!composer.getState().text) composer.setText(messageText);
+      // Successful sends clear the draft. Reuse the prepared JPEGs without reading
+      // or encoding the original files again.
+      for (const { attachment } of submittedImages) {
+        if (
+          composer.getState().attachments.some(({ id }) => id === attachment.id)
+        )
+          continue;
+        await composer.addAttachment({
+          id: attachment.id,
+          name: attachment.name,
+          type: "image",
+          contentType: "image/jpeg",
+          content: attachment.content,
+        });
       }
     },
   });
