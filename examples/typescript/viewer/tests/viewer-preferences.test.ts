@@ -25,6 +25,11 @@ test("viewer preferences follow the system theme and hide commanded joints by de
     showCommandedJoints: false,
     showCameraLabels: true,
     agentModelSelection: null,
+    agentRunOptions: {
+      reasoning: "high",
+      preferredInferenceMode: "standard",
+      cameras: {},
+    },
     recordWithControl: true,
   });
 });
@@ -34,6 +39,11 @@ test("saved preferences are shared and invalid or missing values get safe defaul
   const preferences = {
     ...readViewerPreferences(preferencesStorage),
     showTargetJoints: false,
+    agentRunOptions: {
+      reasoning: "low" as const,
+      preferredInferenceMode: "fast" as const,
+      cameras: { overhead: "optional" as const, wrist: "off" as const },
+    },
     showCommandedJoints: true,
     agentModelSelection: {
       provider: "gemini" as const,
@@ -58,6 +68,11 @@ test("saved preferences are shared and invalid or missing values get safe defaul
     showTargetJoints: true,
     showCommandedJoints: false,
     agentModelSelection: null,
+    agentRunOptions: {
+      reasoning: "high",
+      preferredInferenceMode: "standard",
+      cameras: {},
+    },
     recordWithControl: true,
   });
 });
