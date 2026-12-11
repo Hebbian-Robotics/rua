@@ -90,6 +90,60 @@ test("a task with no arm name on a multi-arm server requires selection", async (
   });
 });
 
+test("one viewer agent task submits both named arms in a coordinated step", async () => {
+  server.armNames = ["left", "right", "spare"];
+  const outcome = await server.run(
+    runAgent(
+      { ...config, arm: "left", arms: ["left", "right"] },
+      {
+        openConversation: () =>
+          new ScriptedConversation([
+            turn([
+              "run_job",
+              {
+                purpose: "Try an unselected arm",
+                steps: [{ arms: { spare: { gripper_opening: 0.4 } } }],
+              },
+            ]),
+            turn([
+              "run_job",
+              {
+                purpose: "Open both grippers together",
+                steps: [
+                  {
+                    arms: {
+                      left: { gripper_opening: 0.4 },
+                      right: { gripper_opening: 0.4 },
+                    },
+                  },
+                ],
+              },
+            ]),
+            turn(["finish", { outcome: "succeeded", reason: "done" }]),
+          ]),
+      },
+    ),
+  );
+  expect(outcome.kind).toBe("completed");
+  expect([...server.jobSubmissions.values()]).toMatchObject([
+    {
+      program: {
+        kind: "source",
+        job: {
+          steps: [
+            {
+              arms: {
+                left: { gripper_opening: 0.4 },
+                right: { gripper_opening: 0.4 },
+              },
+            },
+          ],
+        },
+      },
+    },
+  ]);
+});
+
 test("aborting ends the agent task as stopped", async () => {
   const cancellation = new AbortController();
   const outcome = await server.run(

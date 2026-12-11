@@ -45,6 +45,7 @@ import { estimateModelCost, RunUsage, type UsageSnapshot } from "./usage.js";
 
 export interface LoopConfig {
   arm?: string;
+  arms?: readonly string[];
   task: string;
   referenceImagesJpeg?: Uint8Array[];
 
@@ -126,7 +127,7 @@ async function awaitModelTurn(
 
 const CANCELLED_RESULT = "Run cancelled.";
 
-type ResolvedLoopConfig = LoopConfig & { arm: string };
+type ResolvedLoopConfig = LoopConfig & { arm: string; arms: readonly string[] };
 
 export function requirePositiveModelTurnLimit(maxModelTurns: number): number {
   if (!Number.isSafeInteger(maxModelTurns) || maxModelTurns < 1) {
@@ -147,6 +148,17 @@ async function resolveSoleArm(connection: RuaClient): Promise<string> {
   return soleArm.arm;
 }
 
+export function unsupportedRunMotionLimits({
+  arms,
+  motionLimits,
+}: Pick<LoopConfig, "arms" | "motionLimits">): string | null {
+  return (arms?.length ?? 0) > 1 &&
+    (motionLimits?.max_joint_acceleration != null ||
+      motionLimits?.max_joint_jerk != null)
+    ? "Coordinated moves do not support joint acceleration or jerk limits. Select one arm to run with the saved limits."
+    : null;
+}
+
 export async function drive(
   requested: LoopConfig,
   endpoints: ServerEndpoints,
@@ -154,6 +166,8 @@ export async function drive(
 ): Promise<DriveResult> {
   if (requested.maxModelTurns !== undefined)
     requirePositiveModelTurnLimit(requested.maxModelTurns);
+  const motionSettingsProblem = unsupportedRunMotionLimits(requested);
+  if (motionSettingsProblem !== null) throw new Error(motionSettingsProblem);
   const print = options.print ?? ((line: string) => console.log(line));
   return runAgentTask(
     endpoints.connection,
@@ -185,14 +199,26 @@ async function driveTask(
 ): Promise<DriveResult> {
   const { connection } = endpoints;
   const taskId = task.id;
-  const config: ResolvedLoopConfig = {
-    ...requested,
-    arm: requested.arm ?? (await resolveSoleArm(connection)),
-  };
+  const arm =
+    requested.arm ?? requested.arms?.[0] ?? (await resolveSoleArm(connection));
+  const arms = requested.arms ?? [arm];
+  if (!arms.includes(arm) || new Set(arms).size !== arms.length)
+    throw new Error("Select distinct run arms including the primary arm");
+  if (arms.length > 1) {
+    const unavailable = unavailableRunArms(await connection.state(), arms);
+    if (unavailable.length)
+      throw new Error(
+        `Enable these arms and wait for them to hold: ${unavailable.join(", ")}`,
+      );
+  }
+  const config: ResolvedLoopConfig = { ...requested, arm, arms };
   const usage = new RunUsage(taskId);
   const robot = task
     .robotTools({
       arm: config.arm,
+      ...(config.arms.length > 1
+        ? { jobScope: { kind: "named", arms: config.arms } as const }
+        : {}),
       cameras: config.cameras,
       optionalCameras: config.optionalCameras,
       ...(config.motionLimits === undefined
@@ -290,6 +316,7 @@ async function runLoop(
     type: "run_started",
     task: config.task,
     arm: config.arm,
+    ...(config.arms.length > 1 ? { arms: config.arms } : {}),
     provider: config.provider,
     model: config.model,
     cameras: config.cameras.length > 0 ? config.cameras.join(",") : null,
@@ -365,12 +392,44 @@ async function runLoop(
 
 function armRevisionChangedSinceObservation(
   state: Awaited<ReturnType<RuaClient["state"]>>,
-  arm: string,
+  arms: readonly string[],
   observation: RevisedObservation,
 ): boolean {
-  const current = state.arms.find((snapshot) => snapshot.arm === arm);
-  return (
-    current !== undefined && current.revision !== observation.revisions[arm]
+  return state.arms.some(
+    (snapshot) =>
+      arms.includes(snapshot.arm) &&
+      snapshot.revision !== observation.revisions[snapshot.arm],
+  );
+}
+
+function selectedArmProblem(
+  state: Awaited<ReturnType<RuaClient["state"]>>,
+  arms: readonly string[],
+): string | null {
+  for (const arm of arms) {
+    const snapshot = state.arms.find((candidate) => candidate.arm === arm);
+    if (snapshot === undefined) return `Arm ${arm} is no longer available.`;
+    if (snapshot.mode === "faulted")
+      return `Arm fault; loop stopped: ${arm}: ${snapshot.fault}`;
+    if (
+      arms.length > 1 &&
+      (snapshot.mode === "disconnected" || snapshot.mode === "reconnected")
+    )
+      return `Arm ${arm} lost its connection. Wait for all selected arms to hold before starting another run.`;
+    if (snapshot.mode === "disabled") return `Arm ${arm} was disabled.`;
+  }
+  return null;
+}
+
+function unavailableRunArms(
+  state: Awaited<ReturnType<RuaClient["state"]>>,
+  arms: readonly string[],
+): string[] {
+  return arms.filter(
+    (arm) =>
+      !state.arms.some(
+        (snapshot) => snapshot.arm === arm && snapshot.mode === "holding",
+      ),
   );
 }
 
@@ -444,7 +503,8 @@ async function runTurns(
   signal: AbortSignal | undefined,
   toolNames: readonly string[],
 ): Promise<LoopEnding> {
-  const { connection, withSpan, arm } = environment;
+  const { connection, withSpan } = environment;
+  const { arms } = config;
   let lastObservation = firstObservation;
   let modelTurns = 0;
   while (
@@ -452,12 +512,11 @@ async function runTurns(
     modelTurns < config.maxModelTurns
   ) {
     throwIfInterrupted(signal);
+    const stateBeforeTurn = await connection.state();
+    const beforeTurnProblem = selectedArmProblem(stateBeforeTurn, arms);
+    if (beforeTurnProblem !== null) return incompleteEnding(beforeTurnProblem);
     if (
-      armRevisionChangedSinceObservation(
-        await connection.state(),
-        arm,
-        lastObservation,
-      )
+      armRevisionChangedSinceObservation(stateBeforeTurn, arms, lastObservation)
     ) {
       lastObservation = await observe(
         environment,
@@ -466,13 +525,6 @@ async function runTurns(
       conversation.addObservation(lastObservation.observation);
       continue;
     }
-    const faultedArms = (await connection.state()).arms.filter(
-      (snapshot) => snapshot.mode === "faulted",
-    );
-    if (faultedArms.length > 0)
-      return incompleteEnding(
-        `Arm fault; loop stopped: ${faultedArms.map((snapshot) => `${snapshot.arm}: ${snapshot.fault}`).join("; ")}`,
-      );
     modelTurns += 1;
     const turnId = newOperationId();
     const turn = await withSpan(
@@ -539,14 +591,16 @@ async function runTurns(
       continue;
     }
     const stateAfterTurn = await connection.state();
-    const armState = stateAfterTurn.arms.find(
-      (snapshot) => snapshot.arm === arm,
+    const afterTurnProblem = selectedArmProblem(stateAfterTurn, arms);
+    if (afterTurnProblem !== null) return incompleteEnding(afterTurnProblem);
+    const armDisconnected = stateAfterTurn.arms.some(
+      (snapshot) =>
+        arms.includes(snapshot.arm) &&
+        (snapshot.mode === "disconnected" || snapshot.mode === "reconnected"),
     );
-    const armDisconnected =
-      armState?.mode === "disconnected" || armState?.mode === "reconnected";
     if (
       armDisconnected ||
-      armRevisionChangedSinceObservation(stateAfterTurn, arm, lastObservation)
+      armRevisionChangedSinceObservation(stateAfterTurn, arms, lastObservation)
     ) {
       const staleResults = turn.toolCalls.map((call) =>
         createAgentToolResult(

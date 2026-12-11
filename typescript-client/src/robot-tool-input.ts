@@ -48,7 +48,11 @@ type ParsedRobotToolCall =
       readonly wait: number;
       readonly source: "current" | "last_job_run";
     }
-  | { readonly kind: "rehome"; readonly call: RobotToolCall }
+  | {
+      readonly kind: "rehome";
+      readonly call: RobotToolCall;
+      readonly arm: string;
+    }
   | { readonly kind: "describe_robot"; readonly call: RobotToolCall }
   | {
       readonly kind: "invalid";
@@ -158,6 +162,39 @@ function addMovementKind(value: unknown): unknown {
   );
 }
 
+function toolArm(
+  args: Record<string, unknown>,
+  context: ToolInputContext,
+): string {
+  return context.jobScope.kind === "single"
+    ? context.arm
+    : z.string().parse(args["arm"]);
+}
+
+// WHY: Scope the normalized operation so tool aliases cannot disagree about which arms they control.
+function targetedArms(call: ParsedRobotToolCall): string[] {
+  return match(call)
+    .with({ kind: "preview" }, { kind: "rehome" }, ({ arm }) => [arm])
+    .with({ kind: "message" }, ({ message }) =>
+      match(message)
+        .with({ kind: "command" }, ({ arm }) => [arm])
+        .with({ kind: "move_arms" }, ({ command }) =>
+          Object.keys(command.goals),
+        )
+        .with({ kind: "start_job" }, ({ job }) =>
+          job.steps.flatMap(({ arms }) => Object.keys(arms)),
+        )
+        .exhaustive(),
+    )
+    .with(
+      { kind: "observe_robot" },
+      { kind: "describe_robot" },
+      { kind: "invalid" },
+      () => [],
+    )
+    .exhaustive();
+}
+
 export function parseRobotToolCall(
   call: RobotToolCall,
   context: ToolInputContext,
@@ -169,7 +206,7 @@ export function parseRobotToolCall(
     const toolName = context.availableToolNames.get(call.name);
     if (toolName === undefined)
       throw new Error(`Tool ${call.name} is not available`);
-    return match(toolName)
+    const parsed = match(toolName)
       .returnType<ParsedRobotToolCall>()
       .with("run_job", () => {
         const input = runJobArguments.parse(args);
@@ -188,13 +225,6 @@ export function parseRobotToolCall(
               return {
                 arms: Object.fromEntries(
                   Object.entries(armActions).map(([name, rawAction]) => {
-                    if (
-                      context.jobScope.kind === "named" &&
-                      !context.jobScope.arms.includes(name)
-                    )
-                      throw new Error(
-                        `Arm ${name} is not available in this job`,
-                      );
                     const raw = argumentsObject.parse(rawAction);
                     const action = armCommandSchema.parse({
                       ...raw,
@@ -261,13 +291,20 @@ export function parseRobotToolCall(
           )
           .min(1)
           .parse(args["poses"]);
-        if (Object.keys(args).some((key) => key !== "poses"))
+        const arm = toolArm(args, context);
+        if (
+          Object.keys(args).some(
+            (key) =>
+              key !== "poses" &&
+              !(key === "arm" && context.jobScope.kind === "named"),
+          )
+        )
           throw new Error("Unexpected preview arguments");
         const request = posePreviewBatchRequestSchema
           .omit({
             poses: true,
           })
-          .parse({ arm: context.arm });
+          .parse({ arm });
         return {
           kind: "preview",
           call,
@@ -302,24 +339,27 @@ export function parseRobotToolCall(
       })
       .with("set_arm_gripper", () => {
         const input = gripperArguments.parse(args);
-        const message = commandMessageForArm(input.arm).setGripper(
+        const { arm } = input;
+        const message = commandMessageForArm(arm).setGripper(
           input.opening,
           input.max_joint_speed ?? undefined,
-          context.revisions?.[input.arm],
+          context.revisions?.[arm],
         );
         if (message.kind !== "command")
           throw new Error("Invalid gripper command");
         return { kind: "message", call, message };
       })
       .with("stop", () => {
-        stopArguments.parse(args);
-        const message = commandMessageForArm(context.arm).stop();
+        const arm = toolArm(args, context);
+        if (context.jobScope.kind === "single") stopArguments.parse(args);
+        else z.object({ arm: z.string() }).strict().parse(args);
+        const message = commandMessageForArm(arm).stop();
         if (message.kind !== "command") throw new Error("Invalid stop command");
         return { kind: "message", call, message };
       })
       .with("rehome", () => {
         stopArguments.parse(args);
-        return { kind: "rehome", call };
+        return { kind: "rehome", call, arm: context.arm };
       })
       .with("describe_robot", () => {
         stopArguments.parse(args);
@@ -335,6 +375,15 @@ export function parseRobotToolCall(
         };
       })
       .exhaustive();
+    const scope = context.jobScope;
+    if (scope.kind === "named") {
+      const unselectedArm = targetedArms(parsed).find(
+        (arm) => !scope.arms.includes(arm),
+      );
+      if (unselectedArm !== undefined)
+        throw new Error(`Arm ${unselectedArm} is not available in this job`);
+    }
+    return parsed;
   } catch (error) {
     return {
       kind: "invalid",

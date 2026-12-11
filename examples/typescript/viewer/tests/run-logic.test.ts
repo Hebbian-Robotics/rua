@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   buildRunRequest,
   decideStart,
+  defaultRunArms,
   formatElapsed,
   inferenceModeOptions,
   type Run,
@@ -65,6 +66,33 @@ test("a described task on a known arm may start, with a trimmed request", () => 
       model: "gpt-6.2-astra",
       reasoningEffort: "high",
     },
+  });
+});
+
+test("runs default to enabled arms even with a single arm", () => {
+  expect(
+    defaultRunArms([
+      { arm: "left", mode: "holding" },
+      { arm: "right", mode: "moving" },
+      { arm: "spare", mode: "disabled" },
+      { arm: "offline", mode: "reconnected" },
+    ]),
+  ).toEqual(["left", "right"]);
+  expect(defaultRunArms([{ arm: "left", mode: "disabled" }])).toEqual([]);
+  expect(defaultRunArms([{ arm: "left", mode: "holding" }])).toEqual(["left"]);
+});
+
+test("a coordinated task includes only the selected arms in one run", () => {
+  const decision = decideStart(
+    { ...form, arms },
+    null,
+    [...arms, "spare"],
+    false,
+  );
+  expect(decision).toMatchObject({ kind: "allowed", request: { arms } });
+  expect(decideStart({ ...form, arms }, null, ["follower"], false)).toEqual({
+    kind: "blocked",
+    reason: "Wait for all selected arms to connect.",
   });
 });
 

@@ -64,6 +64,7 @@ export function ArmControl({
   onSelectArm,
   runActive,
   onPowerTransition,
+  onRehomeTransition,
   stopRehomeRef,
   stopControl,
   stopFeedback,
@@ -73,6 +74,7 @@ export function ArmControl({
   onSelectArm: (name: string) => void;
   runActive: boolean;
   onPowerTransition: (changing: boolean) => void;
+  onRehomeTransition: (changing: boolean) => void;
   stopRehomeRef: React.RefObject<(() => void) | null>;
   stopControl: React.ReactNode;
   stopFeedback: React.ReactNode;
@@ -114,6 +116,7 @@ export function ArmControl({
     const cancellation = new AbortController();
     rehomeCancellation.current = cancellation;
     setRehoming(true);
+    onRehomeTransition(true);
     if (disableAfterRehome) onPowerTransition(true);
     setMessage(disableAfterRehome ? "Rehoming, then disabling…" : "Rehoming…");
     try {
@@ -148,6 +151,7 @@ export function ArmControl({
     } finally {
       rehomeCancellation.current = null;
       setRehoming(false);
+      onRehomeTransition(false);
       if (disableAfterRehome) onPowerTransition(false);
     }
   }

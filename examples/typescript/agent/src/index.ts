@@ -1,4 +1,4 @@
-export type { LoopConfig } from "./loop.js";
+export { type LoopConfig, unsupportedRunMotionLimits } from "./loop.js";
 export {
   DEFAULT_INFERENCE_MODE,
   DEFAULT_REASONING_EFFORT,

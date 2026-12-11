@@ -9,6 +9,7 @@ import {
   runAgent,
   unsupportedInferenceMode,
   unsupportedReasoningEffort,
+  unsupportedRunMotionLimits,
 } from "../../../agent/src/index.js";
 import {
   type ParsedRunRequest,
@@ -77,7 +78,8 @@ export class RunManager {
     const { provider, model, reasoningEffort, inferenceMode } = settings;
     const settingsProblem =
       unsupportedReasoningEffort(provider, model, reasoningEffort) ??
-      unsupportedInferenceMode(provider, model, inferenceMode);
+      unsupportedInferenceMode(provider, model, inferenceMode) ??
+      unsupportedRunMotionLimits(request);
     if (settingsProblem !== null) throw new RunSettingsError(settingsProblem);
     const apiKey =
       configuredApiKey(provider, this.options.environment) ??
@@ -200,6 +202,7 @@ export class RunManager {
         {
           runId: entry.run.id,
           arm: request.arm,
+          ...(request.arms ? { arms: request.arms } : {}),
           task: request.task,
           ...(request.promptImages?.length
             ? {

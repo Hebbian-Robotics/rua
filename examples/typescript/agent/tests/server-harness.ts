@@ -25,6 +25,7 @@ export class ScriptedServer {
   armNames = ["follower"];
   revision = 0;
   armMode = "holding";
+  readonly armModes = new Map<string, string>();
   armSampledAt: number | null = 1;
   events: Record<string, unknown>[] = [];
   spans: WireSpan[] = [];
@@ -63,7 +64,7 @@ export class ScriptedServer {
     return stateMessage(
       this.armNames.map((arm) => ({
         arm,
-        mode: this.armMode,
+        mode: this.armModes.get(arm) ?? this.armMode,
         sampledAt: this.armSampledAt,
         revision: this.revision,
         ...(this.lastCommandId ? { lastCommandId: this.lastCommandId } : {}),

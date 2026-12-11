@@ -331,7 +331,8 @@ function createRobotToolsCore(
   ) {
     return Effect.gen(function* () {
       const selection = {
-        arms: [],
+        arms:
+          catalog.jobScope.kind === "named" ? [...catalog.jobScope.arms] : [],
         required_cameras: [...cameras],
         optional_cameras: [...optionalCameras],
       };
@@ -621,7 +622,7 @@ function createRobotToolsCore(
       .with({ kind: "rehome" }, (item) =>
         fromPromise((signal) =>
           runMotionStep(
-            { arms: { [arm]: { kind: "rehome" } } },
+            { arms: { [item.arm]: { kind: "rehome" } } },
             revisions,
             "Return the arm to its saved home pose.",
             signal,

@@ -1,3 +1,4 @@
+import type { ArmState } from "hebbian-rua";
 import { match } from "ts-pattern";
 import {
   type InferenceMode,
@@ -30,9 +31,20 @@ function runState(run: Run): RunState {
     .exhaustive();
 }
 
+export function isRunArmEnabled(mode: ArmState["mode"]): boolean {
+  return mode === "holding" || mode === "moving";
+}
+
+export function defaultRunArms(
+  arms: readonly Pick<ArmState, "arm" | "mode">[],
+): string[] {
+  return arms.filter(({ mode }) => isRunArmEnabled(mode)).map(({ arm }) => arm);
+}
+
 export interface RunFormValues {
   task: string;
   arm: string;
+  arms?: string[];
   cameras: string;
   optionalCameras: string;
   provider: Provider | "";
@@ -88,6 +100,11 @@ export function decideStart(
           ? "Waiting for the robot's arms."
           : "Choose an arm.",
     };
+  if (form.arms?.some((name) => !armNames.includes(name)))
+    return {
+      kind: "blocked",
+      reason: "Wait for all selected arms to connect.",
+    };
   if (!form.provider)
     return { kind: "blocked", reason: "Choose a model provider." };
   if (!form.model.trim()) return { kind: "blocked", reason: "Choose a model." };
@@ -113,6 +130,7 @@ export function buildRunRequest(
 ): RunRequest {
   return {
     arm: form.arm,
+    ...(form.arms ? { arms: form.arms } : {}),
     task: form.task.trim(),
     cameras: splitNames(form.cameras),
     optionalCameras: splitNames(form.optionalCameras),

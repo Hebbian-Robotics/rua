@@ -31,8 +31,10 @@ import {
 import { errorMessage } from "../../errors.js";
 import {
   decideStart,
+  defaultRunArms,
   inferenceModeOptions,
   isRunActive,
+  isRunArmEnabled,
   type RunFormValues,
   type RunRequest,
   runStatusLine,
@@ -58,6 +60,8 @@ export function AgentControl({
   onStartRun,
   runError,
   armName,
+  onRequestEnable,
+  armSelectionLocked = false,
   modelSelection,
   onModelSelectionChange,
   onStopRun,
@@ -74,6 +78,8 @@ export function AgentControl({
   onStartRun: (request: RunRequest) => Promise<boolean>;
   runError: string;
   armName: string;
+  onRequestEnable: (arm: string) => void;
+  armSelectionLocked?: boolean;
   modelSelection: AgentModelSelection;
   onModelSelectionChange: (selection: AgentModelSelection) => void;
   onStopRun: () => Promise<void>;
@@ -126,11 +132,23 @@ export function AgentControl({
   )
     ? preferredInferenceMode
     : DEFAULT_INFERENCE_MODE;
-  const armNames = serverState?.arms.map((arm) => arm.arm) ?? [];
-  const selectedArmState = serverState?.arms.find((arm) => arm.arm === armName);
+  const [selectedRunArms, setSelectedRunArms] = useState<string[] | null>(null);
+  const controllerArms = serverState?.arms ?? [];
+  const armNames = controllerArms.map(({ arm }) => arm);
+  const hasArmPicker = armNames.length > 0;
+  const runArms = selectedRunArms ?? defaultRunArms(controllerArms);
+  const unavailableArm =
+    controllerArms.find(
+      (arm) => runArms.includes(arm.arm) && arm.mode !== "holding",
+    ) ??
+    (runArms.length === 0 &&
+    controllerArms.every(({ mode }) => !isRunArmEnabled(mode))
+      ? (controllerArms.find((arm) => arm.arm === armName) ?? controllerArms[0])
+      : undefined);
   const form: RunFormValues = {
     task,
-    arm: armName,
+    arm: runArms[0] ?? "",
+    ...(runArms.length > 1 ? { arms: runArms } : {}),
     cameras: cameraNames
       .filter((name) => (cameras[name] ?? "required") === "required")
       .join(","),
@@ -147,8 +165,8 @@ export function AgentControl({
   const runStopping = stoppingRun || run?.phase.state === "stopping";
   const settingsLocked = startingRun || active;
   const armNeedsEnable =
-    selectedArmState?.mode === "disabled" ||
-    selectedArmState?.mode === "reconnected";
+    unavailableArm?.mode === "disabled" ||
+    unavailableArm?.mode === "reconnected";
   let unavailable = "";
   if (!serverState) {
     unavailable = "Connect to the RUA server to start a task.";
@@ -158,12 +176,20 @@ export function AgentControl({
     unavailable = `Could not load model providers: ${providersError}`;
   } else if (providers === null) {
     unavailable = "Checking model providers…";
-  } else if (selectedArmState?.mode !== "holding") {
-    unavailable =
-      selectedArmState?.mode === "disabled" ||
-      selectedArmState?.mode === "reconnected"
-        ? "Enable the arm to start a task."
-        : "Wait for the arm to hold before starting a task.";
+  } else if (unavailableArm) {
+    const label = armNames.length > 1 ? unavailableArm.arm : "the arm";
+    if (
+      unavailableArm.mode === "disconnected" ||
+      unavailableArm.sampled_unix_nano === null
+    ) {
+      unavailable = `No live feedback from ${label}. Check the controller connection.`;
+    } else if (unavailableArm.mode === "faulted") {
+      unavailable = `Clear the fault on ${label} before starting a task.`;
+    } else {
+      unavailable = armNeedsEnable
+        ? `Enable ${label} to start a task.`
+        : `Wait for ${label} to hold before starting a task.`;
+    }
   }
   const noProviders = providers !== null && usableProviders.length === 0;
   const startBlocker =
@@ -173,7 +199,9 @@ export function AgentControl({
   const sendBlocker =
     startBlocker || (decision.kind === "blocked" ? decision.reason : "");
   const blockerLink =
-    armNeedsEnable && unavailable === "Enable the arm to start a task."
+    armNeedsEnable &&
+    unavailableArm?.arm === armName &&
+    startBlocker === unavailable
       ? { label: "Open arm controls", href: "#enable-arm" }
       : status === "unreachable" && serverState
         ? { label: "Connection settings", href: "#settings/agent" }
@@ -316,6 +344,56 @@ export function AgentControl({
             aria-label="Run a task"
             className="grid gap-3"
           >
+            {hasArmPicker && (
+              <fieldset
+                className="flex flex-wrap gap-x-4 gap-y-2 text-sm"
+                disabled={settingsLocked}
+              >
+                <legend className="mb-1 font-medium">Arms for this run</legend>
+                {controllerArms.map(({ arm, mode }) => {
+                  const checked = runArms.includes(arm);
+                  if (!checked && !isRunArmEnabled(mode)) {
+                    const canEnable =
+                      mode === "disabled" || mode === "reconnected";
+                    return (
+                      <button
+                        key={arm}
+                        type="button"
+                        aria-label={
+                          canEnable ? `Enable ${arm} before selecting it` : arm
+                        }
+                        disabled={!canEnable || armSelectionLocked}
+                        data-reveal-enable-arm={canEnable ? "" : undefined}
+                        className="flex items-center gap-2 disabled:opacity-50"
+                        onClick={() => onRequestEnable(arm)}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="size-3.5 rounded-sm border border-input"
+                        />
+                        {arm}
+                      </button>
+                    );
+                  }
+                  return (
+                    <label key={arm} className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(event) => {
+                          setSelectedRunArms(
+                            event.currentTarget.checked
+                              ? [...runArms, arm]
+                              : runArms.filter((name) => name !== arm),
+                          );
+                        }}
+                      />
+                      {arm}
+                    </label>
+                  );
+                })}
+              </fieldset>
+            )}
             <label className="sr-only" htmlFor="agent-task">
               Task
             </label>

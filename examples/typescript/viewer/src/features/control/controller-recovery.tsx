@@ -3,6 +3,7 @@ import { controllerStatusSchema } from "hebbian-rua";
 import { useId, useState } from "react";
 import { z } from "zod";
 import { Alert } from "@/components/ui/alert.js";
+import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
 import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
@@ -10,6 +11,7 @@ import { errorMessage } from "../../errors.js";
 const controllerGroupsSchema = z.record(z.string(), controllerStatusSchema);
 const controllerGroupsKey = ["controller-groups"];
 type ControllerStatus = z.infer<typeof controllerStatusSchema>;
+type ControllerGroups = z.infer<typeof controllerGroupsSchema>;
 
 function lastReport(reports: string[]): string | null {
   const report = reports.at(-1);
@@ -22,9 +24,8 @@ function lastReport(reports: string[]): string | null {
   }
 }
 
-// WHY: Recovery controls must remain available when the controller no longer supplies state.
-export function ControllerRecovery() {
-  const controllerQuery = useQuery({
+export function useControllerGroups() {
+  return useQuery({
     queryKey: controllerGroupsKey,
     queryFn: async () =>
       controllerGroupsSchema.parse(await serverJson("/api/controllers")),
@@ -32,8 +33,59 @@ export function ControllerRecovery() {
     refetchIntervalInBackground: true,
     retry: false,
   });
-  if (controllerQuery.isError || !controllerQuery.data) return null;
-  return Object.entries(controllerQuery.data).map(([group, status]) =>
+}
+
+const controllerPhaseLabel = {
+  online: "connected",
+  starting: "connecting",
+  stopping: "stopping",
+  unavailable: "offline",
+  waiting_for_guard: "recovering",
+} satisfies Record<Exclude<ControllerStatus["phase"], "unmanaged">, string>;
+
+export function ControllerConnectionStatus({
+  groups,
+  statusUnavailable,
+}: {
+  groups: ControllerGroups | undefined;
+  statusUnavailable: boolean;
+}) {
+  if (statusUnavailable)
+    return (
+      <Badge variant="outline" role="status">
+        Controller status unavailable
+      </Badge>
+    );
+  if (!groups) return null;
+  const managedGroups = Object.entries(groups).filter(
+    ([, status]) => status.phase !== "unmanaged",
+  );
+  return managedGroups.map(([group, status]) =>
+    status.phase === "unmanaged" ? null : (
+      <div
+        key={group}
+        role="status"
+        title={"reason" in status ? status.reason : undefined}
+      >
+        <Badge
+          variant={status.phase === "unavailable" ? "destructive" : "outline"}
+        >
+          {managedGroups.length > 1 ? group : "Controller"}{" "}
+          {controllerPhaseLabel[status.phase]}
+        </Badge>
+      </div>
+    ),
+  );
+}
+
+// WHY: Recovery controls must remain available when the controller no longer supplies state.
+export function ControllerRecovery({
+  groups,
+}: {
+  groups: ControllerGroups | undefined;
+}) {
+  if (!groups) return null;
+  return Object.entries(groups).map(([group, status]) =>
     status.phase === "online" || status.phase === "unmanaged" ? null : (
       <ControllerGroupRecovery key={group} group={group} status={status} />
     ),
@@ -64,7 +116,7 @@ function ControllerGroupRecovery({
         ),
       ),
     onSuccess: (updatedStatus) => {
-      queryClient.setQueryData<z.infer<typeof controllerGroupsSchema>>(
+      queryClient.setQueryData<ControllerGroups>(
         controllerGroupsKey,
         (current) => current && { ...current, [group]: updatedStatus },
       );
