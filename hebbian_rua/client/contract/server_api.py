@@ -714,6 +714,14 @@ class RecoveryApprovalRequiredInterlock(BaseModel):
     motors: list[str]
 
 
+class ControlLedgerUnavailableInterlock(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["control_ledger_unavailable"] = "control_ledger_unavailable"
+
+
 class JawClosingAxis(StrEnum):
     x = "x"
     y = "y"
@@ -2721,7 +2729,11 @@ class ArmState(BaseModel):
         ),
     ]
     interlocks: Annotated[
-        list[ArmDisconnectedInterlock | RecoveryApprovalRequiredInterlock],
+        list[
+            ArmDisconnectedInterlock
+            | RecoveryApprovalRequiredInterlock
+            | ControlLedgerUnavailableInterlock
+        ],
         Field(description="Conditions refusing motion on this arm until they clear."),
     ]
     last_command: CommandRecord | None

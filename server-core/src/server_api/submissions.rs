@@ -215,7 +215,19 @@ pub(super) enum AdmissionFailure {
 }
 
 #[derive(Default)]
-pub(super) struct ControlIdLedger(Mutex<Option<ControlIdDatabase>>);
+pub(super) struct ControlIdLedger(Mutex<ControlIdLedgerState>);
+
+#[derive(Default)]
+struct ControlIdLedgerState {
+    database: Option<ControlIdDatabase>,
+    unavailable: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ControlIdLedgerHealth {
+    Recovered,
+    Failed,
+}
 
 struct ControlIdDatabase {
     connection: rusqlite::Connection,
@@ -240,12 +252,43 @@ impl ControlIdDatabase {
 }
 
 impl ControlIdLedger {
-    pub(super) fn claim(&self, id: OperationId) -> anyhow::Result<bool> {
-        let mut database = self
+    pub(super) fn claim(
+        &self,
+        id: OperationId,
+        health_changed: impl FnOnce(ControlIdLedgerHealth),
+    ) -> anyhow::Result<bool> {
+        let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let database = match &mut *database {
+        let result = state.claim(id);
+        // INVARIANT: Apply health transitions in database order before another claim starts.
+        if result.is_err() && !state.unavailable {
+            state.unavailable = true;
+            health_changed(ControlIdLedgerHealth::Failed);
+        } else if matches!(result, Ok(true)) && state.unavailable {
+            state.unavailable = false;
+            health_changed(ControlIdLedgerHealth::Recovered);
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_read_only(&self, read_only: bool) {
+        let mut state = self.0.lock().unwrap();
+        let database = state
+            .database
+            .get_or_insert_with(|| ControlIdDatabase::open().unwrap());
+        database
+            .connection
+            .pragma_update(None, "query_only", read_only)
+            .unwrap();
+    }
+}
+
+impl ControlIdLedgerState {
+    fn claim(&mut self, id: OperationId) -> anyhow::Result<bool> {
+        let database = match &mut self.database {
             Some(database) => database,
             empty @ None => empty.insert(ControlIdDatabase::open()?),
         };
