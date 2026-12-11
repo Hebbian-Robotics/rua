@@ -162,6 +162,21 @@ export type AgentHistoryEventSchemaType = z.infer<
   typeof agentHistoryEventSchema
 >;
 
+/**
+ * A saved task event and any recording request that could not be honored.
+ */
+export const agentHistoryEventReceiptSchema = z
+  .strictObject({
+    recording_warning: z.string().nullish(),
+  })
+  .describe(
+    "A saved task event and any recording request that could not be honored.",
+  );
+
+export type AgentHistoryEventReceiptSchemaType = z.infer<
+  typeof agentHistoryEventReceiptSchema
+>;
+
 export const agentHistoryPageSchema = z.object({
   events: z.array(agentHistoryEventSchema),
   next_after: z

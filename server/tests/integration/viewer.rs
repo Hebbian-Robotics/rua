@@ -261,7 +261,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     server
         .scope()
         .attach_agent_task_observer(move |task_id, activity| {
-            recording.agent_task_activity(task_id, activity);
+            recording.agent_task_activity(task_id, activity)
         });
     let recording = mounted.recording.clone();
     server
@@ -411,23 +411,26 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         }
     }
 
-    let post_task_event = |event: Value| {
+    let post_task_event = |task_id: &str, event: Value| {
         post_json(
             address,
             "/history/events",
             &json!({
                 "event_id": uuid::Uuid::new_v4(),
-                "task_id": "inspection-42",
+                "task_id": task_id,
                 "occurred_unix_nano": "1",
                 "event": event,
             }),
         )
-        .0
     };
+    let start_task = json!({"kind": "task_started", "description": "Inspect", "record": true});
     assert_eq!(
-        post_task_event(json!({"kind": "task_started", "description": "Inspect", "record": true})),
-        204
+        post_task_event("inspection-42", start_task.clone()),
+        (200, json!({"recording_warning": null}))
     );
+    let (status, receipt) = post_task_event("other-inspection", start_task);
+    assert_eq!(status, 200);
+    assert!(receipt["recording_warning"].is_string(), "{receipt}");
     let recording = get_json(address, "/recordings")["active"].clone();
     assert!(recording.is_string());
     let request_id = uuid::Uuid::new_v4();
@@ -493,8 +496,12 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     plant_failed.store(false, Ordering::Relaxed);
     assert_eq!(get_json(address, "/recordings")["active"], recording);
     assert_eq!(
-        post_task_event(json!({"kind": "task_finished", "outcome": "abandoned"})),
-        204
+        post_task_event(
+            "inspection-42",
+            json!({"kind": "task_finished", "outcome": "abandoned"})
+        )
+        .0,
+        200
     );
     assert_ne!(get_json(address, "/recording/status")["state"], "recording");
     server.close();

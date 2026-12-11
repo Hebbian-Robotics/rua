@@ -199,6 +199,13 @@ pub struct AgentHistoryEvent {
     pub event: AgentHistoryPayload,
 }
 
+/// A saved task event and any recording request that could not be honored.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHistoryEventReceipt {
+    pub recording_warning: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentHistoryPayload {

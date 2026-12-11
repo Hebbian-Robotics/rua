@@ -125,6 +125,19 @@
         ],
         "type": "object"
       },
+      "AgentHistoryEventReceipt": {
+        "additionalProperties": false,
+        "description": "A saved task event and any recording request that could not be honored.",
+        "properties": {
+          "recording_warning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "AgentHistoryPage": {
         "properties": {
           "events": {
@@ -7390,8 +7403,15 @@
           "required": true
         },
         "responses": {
-          "204": {
-            "description": "No content"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentHistoryEventReceipt"
+                }
+              }
+            },
+            "description": "OK"
           },
           "default": {
             "content": {
@@ -9611,8 +9631,15 @@
           "required": true
         },
         "responses": {
-          "204": {
-            "description": "No content"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentHistoryEventReceipt"
+                }
+              }
+            },
+            "description": "OK"
           },
           "default": {
             "content": {

@@ -339,3 +339,21 @@ test("the viewer retains only the most recent session", async () => {
   expect(runs.current()?.id).toBe(second.id);
   await untilEnded(runs, second.id);
 });
+
+test("the viewer reports an auto-record refusal while the task still runs", async () => {
+  server.recordingWarning = "A recording is stopping";
+  conversations.push(
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "done" }]),
+    ]),
+  );
+  const runs = manager();
+  const ended = await untilEnded(
+    runs,
+    runs.start({ ...request, autoRecord: true }).id,
+  );
+  expect(ended.phase).toMatchObject({ outcome: { kind: "completed" } });
+  expect(ended.output).toContain(
+    "Recording start failed: A recording is stopping",
+  );
+});

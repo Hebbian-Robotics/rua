@@ -88,7 +88,8 @@ tasks** in Settings. The agent sends this preference with its task start event.
 The server owns the resulting recording and finalizes it when that task finishes,
 fails, or is cancelled. If the agent disappears, the recording expires after ten
 minutes without a task event. An existing manual recording can span tasks and
-stays under manual control.
+stays under manual control. If automatic capture cannot start, the task still
+runs and the viewer displays the server's reason.
 
 During shutdown, the server refuses new recordings, finalizes the active one,
 and waits for the final LiveKit room-state announcement attempt. Announcement

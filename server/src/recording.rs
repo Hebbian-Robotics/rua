@@ -404,12 +404,17 @@ impl RecordingManager {
         self.start(RecordingStart::StartOrJoin, None)
     }
 
-    pub fn agent_task_activity(&self, task_id: &str, activity: AgentTaskActivity) {
+    pub fn agent_task_activity(
+        &self,
+        task_id: &str,
+        activity: AgentTaskActivity,
+    ) -> Option<String> {
         if let AgentTaskActivity::Started { record } = activity {
             if record && let Err(error) = self.start(RecordingStart::New, Some(task_id)) {
                 tracing::info!(%task_id, %error, "Agent recording did not start");
+                return Some(error);
             }
-            return;
+            return None;
         }
         let recording_to_stop = {
             let state = self
@@ -417,25 +422,26 @@ impl RecordingManager {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let RecordingState::Recording { session, .. } = &*state else {
-                return;
+                return None;
             };
             let Some(agent) = session
                 .agent
                 .as_ref()
                 .filter(|owner| owner.task_id == task_id)
             else {
-                return;
+                return None;
             };
             match activity {
                 AgentTaskActivity::Progress => {
                     agent.activity.send_replace(());
-                    return;
+                    return None;
                 }
                 AgentTaskActivity::Finished => session.name.clone(),
-                AgentTaskActivity::Started { .. } => return,
+                AgentTaskActivity::Started { .. } => return None,
             }
         };
         self.stop_matching_recording(Some(&recording_to_stop));
+        None
     }
 
     fn start(&self, request: RecordingStart, run_id: Option<&str>) -> Result<String, String> {

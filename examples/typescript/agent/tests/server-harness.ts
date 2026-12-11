@@ -99,6 +99,8 @@ export class ScriptedServer {
     );
   }
 
+  recordingWarning: string | null = null;
+
   private route(url: URL, init?: RequestInit): Response {
     const method = init?.method ?? "GET";
     this.requests.push(`${method} ${url.pathname}`);
@@ -235,7 +237,13 @@ export class ScriptedServer {
     }
     if (path === "/history/events") {
       this.historyEvents.push(body);
-      return new Response(null, { status: 204 });
+      return Response.json({
+        recording_warning:
+          (body["event"] as { kind?: string } | undefined)?.kind ===
+          "task_started"
+            ? this.recordingWarning
+            : null,
+      });
     }
     if (path === "/run/spans") {
       this.spans.push(...(body["spans"] as WireSpan[]));

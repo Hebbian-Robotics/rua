@@ -7,7 +7,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, HistoryQuery};
+use hebbian_contracts::{
+    AgentHistoryEvent, AgentHistoryEventReceipt, AgentHistoryPayload, HistoryQuery,
+};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -20,7 +22,8 @@ pub enum AgentTaskActivity {
     Finished,
 }
 
-pub(super) type AgentTaskObserver = Arc<dyn Fn(&str, AgentTaskActivity) + Send + Sync>;
+pub(super) type AgentTaskObserver =
+    Arc<dyn Fn(&str, AgentTaskActivity) -> Option<String> + Send + Sync>;
 
 #[derive(Clone)]
 struct HistoryHttpState {
@@ -148,12 +151,13 @@ async fn record_agent_event(
     });
     match history.append_agent_event(event).await {
         Ok(AgentEventReceipt::Recorded) => {
-            if let Some((observer, task_id, activity)) = task_activity {
-                observer(&task_id, activity);
-            }
-            StatusCode::NO_CONTENT.into_response()
+            let recording_warning = task_activity
+                .and_then(|(observer, task_id, activity)| observer(&task_id, activity));
+            Json(AgentHistoryEventReceipt { recording_warning }).into_response()
         }
-        Ok(AgentEventReceipt::AlreadyRecorded) => StatusCode::NO_CONTENT.into_response(),
+        Ok(AgentEventReceipt::AlreadyRecorded) => {
+            Json(AgentHistoryEventReceipt::default()).into_response()
+        }
         Ok(AgentEventReceipt::ConflictingId) => (
             StatusCode::CONFLICT,
             "History event identifier already belongs to a different event",

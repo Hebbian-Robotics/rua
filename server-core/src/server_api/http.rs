@@ -70,7 +70,7 @@ impl HttpScope {
 
     pub fn attach_agent_task_observer(
         &self,
-        observer: impl Fn(&str, super::AgentTaskActivity) + Send + Sync + 'static,
+        observer: impl Fn(&str, super::AgentTaskActivity) -> Option<String> + Send + Sync + 'static,
     ) {
         let _ = self
             .server_state
@@ -1271,7 +1271,7 @@ mod event_stream_tests {
                 "event_id": "event-1",
                 "task_id": "task-1",
                 "occurred_unix_nano": "1",
-                "event": {"kind": "task_started", "description": "Inspect the workspace"},
+                "event": {"kind": "task_started", "description": "Inspect the workspace", "record": false},
             });
             assert_eq!(
                 client
@@ -1282,7 +1282,7 @@ mod event_stream_tests {
                     .await
                     .unwrap()
                     .status(),
-                StatusCode::NO_CONTENT
+                StatusCode::OK
             );
             assert!(
                 next_event(&mut stream)
