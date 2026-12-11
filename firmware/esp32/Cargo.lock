@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-contracts"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "backon",
  "schemars",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-core"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "hdrhistogram",

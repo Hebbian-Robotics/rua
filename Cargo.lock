@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "axum",
  "backon",
@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-contracts"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "backon",
  "schemars",
@@ -1599,7 +1599,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-core"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-compression",
@@ -1638,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-python"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "hebbian-rua",
  "pyo3",
@@ -1659,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-server"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2484,7 +2484,7 @@ dependencies = [
 
 [[package]]
 name = "livekit-cameras"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "axum",
  "camera-media",
