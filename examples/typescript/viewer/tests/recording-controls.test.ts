@@ -75,6 +75,7 @@ test("manual control leaves recording idle until requested, and agent tasks hono
   };
 
   const requests: string[] = [];
+  const autoRecordRequests: boolean[] = [];
   let recording = false;
   function emit(event: ViewerEvent) {
     if (!stream?.onmessage)
@@ -102,6 +103,7 @@ test("manual control leaves recording idle until requested, and agent tasks hono
       case "/api/runs/current":
         return Response.json(null);
       case "/api/runs":
+        autoRecordRequests.push(JSON.parse(String(init?.body)).autoRecord);
         return Response.json(
           { detail: "Test endpoint received the task" },
           { status: 409 },
@@ -222,9 +224,8 @@ test("manual control leaves recording idle until requested, and agent tasks hono
     await interact(() => button("Enable arm").click());
     await interact(() => button("Send").click());
     expect(requests.filter((path) => path === "/api/runs")).toHaveLength(1);
-    expect(recordingStarts()).toBe(2);
-
-    await interact(() => button("Stop recording").click());
+    expect(recordingStarts()).toBe(1);
+    expect(autoRecordRequests).toEqual([true]);
     await interact(() => {
       location.hash = "#settings";
     });
@@ -238,7 +239,8 @@ test("manual control leaves recording idle until requested, and agent tasks hono
     });
     await interact(() => button("Send").click());
     expect(requests.filter((path) => path === "/api/runs")).toHaveLength(2);
-    expect(recordingStarts()).toBe(2);
+    expect(recordingStarts()).toBe(1);
+    expect(autoRecordRequests).toEqual([true, false]);
   } finally {
     vi.clearAllTimers();
     vi.unstubAllGlobals();

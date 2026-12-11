@@ -134,7 +134,7 @@ test("completed output is available in the live session and the server captures 
     ]),
   );
   const runs = manager();
-  const started = runs.start(request);
+  const started = runs.start({ ...request, autoRecord: true });
   const events: RunEvent[] = [];
   runs.subscribe(started.id, (event) => events.push(event));
   expect(started.phase.state).toBe("running");
@@ -156,6 +156,8 @@ test("completed output is available in the live session and the server captures 
       },
     }),
   );
+  expect(server.requests).toContain("POST /recording/stop");
+  expect(server.activeRecording).toBeNull();
 });
 
 test("explicit model settings are preserved in the run record", async () => {
@@ -188,9 +190,11 @@ test("stop aborts the loop and records the task stopped", async () => {
   ]);
   conversations.push(model);
   const runs = manager();
-  const run = runs.start(request);
+  const run = runs.start({ ...request, autoRecord: true });
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "stopped" } });
+  expect(server.requests).toContain("POST /recording/stop");
+  expect(server.activeRecording).toBeNull();
 });
 
 test("a loop that throws is a failed run and the manager keeps working", async () => {
@@ -201,7 +205,10 @@ test("a loop that throws is a failed run and the manager keeps working", async (
     ]),
   );
   const runs = manager();
-  const failed = await untilEnded(runs, runs.start(request).id);
+  const failed = await untilEnded(
+    runs,
+    runs.start({ ...request, autoRecord: true }).id,
+  );
   expect(failed.phase).toMatchObject({
     outcome: { kind: "failed", detail: "model exploded" },
   });
@@ -217,11 +224,13 @@ test("a loop that throws is a failed run and the manager keeps working", async (
   );
   const next = await untilEnded(runs, runs.start(request).id);
   expect(next.phase).toMatchObject({ outcome: { kind: "completed" } });
+  expect(server.requests).toContain("POST /recording/stop");
+  expect(server.activeRecording).toBeNull();
 });
 
 test("a missing API key fails the run without touching the server", () => {
   const runs = manager({ environment: {} });
-  expect(() => runs.start(request)).toThrow("API key");
+  expect(() => runs.start({ ...request, autoRecord: true })).toThrow("API key");
   expect(server.requests).toEqual([]);
 });
 
@@ -286,9 +295,11 @@ test("shutdown aborts the active loop and records it interrupted", async () => {
     ]),
   );
   const runs = manager();
-  const run = runs.start(request);
+  const run = runs.start({ ...request, autoRecord: true });
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "interrupted" } });
+  expect(server.requests).toContain("POST /recording/stop");
+  expect(server.activeRecording).toBeNull();
 });
 
 test("shutdown while stopping records the run as interrupted", async () => {
@@ -325,4 +336,60 @@ test("the viewer retains only the most recent session", async () => {
   expect(() => runs.get(first.id)).toThrow("No run");
   expect(runs.current()?.id).toBe(second.id);
   await untilEnded(runs, second.id);
+});
+
+test("an existing manual recording continues after the task", async () => {
+  server.activeRecording = "manual";
+  conversations.push(
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "done" }]),
+    ]),
+  );
+  const runs = manager();
+  const ended = await untilEnded(
+    runs,
+    runs.start({ ...request, autoRecord: true }).id,
+  );
+  expect(ended.phase).toMatchObject({ outcome: { kind: "completed" } });
+  expect(server.requests).not.toContain("POST /recording/stop");
+  expect(server.activeRecording).toBe("manual");
+});
+
+test("an incomplete run stops its recording without stopping a manual replacement", async () => {
+  conversations.push(
+    new ScriptedConversation([
+      () => {
+        expect(server.activeRecording).toBe("task-recording");
+        server.activeRecording = "manual-replacement";
+        return { kind: "refusal", usage: null };
+      },
+    ]),
+  );
+  const runs = manager();
+  const ended = await untilEnded(
+    runs,
+    runs.start({ ...request, autoRecord: true }).id,
+  );
+  expect(ended.phase).toMatchObject({ outcome: { kind: "incomplete" } });
+  expect(server.requests).toContain("POST /recording/stop");
+  expect(server.activeRecording).toBe("manual-replacement");
+});
+
+test("a new task runs while the previous recording is stopping", async () => {
+  server.recordingStopping = true;
+  conversations.push(
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "done" }]),
+    ]),
+  );
+  const runs = manager();
+  const ended = await untilEnded(
+    runs,
+    runs.start({ ...request, autoRecord: true }).id,
+  );
+  expect(ended.phase).toMatchObject({ outcome: { kind: "completed" } });
+  expect(ended.output).toContainEqual(
+    expect.stringContaining("A recording is stopping"),
+  );
+  expect(server.requests).not.toContain("POST /recording/stop");
 });

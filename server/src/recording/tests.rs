@@ -3,6 +3,22 @@ use std::os::unix::process::ExitStatusExt as _;
 use tokio::sync::mpsc;
 
 #[test]
+fn delayed_stop_only_finishes_the_named_session() {
+    let (stop, _stopped) = oneshot::channel();
+    let mut state = RecordingState::Recording {
+        session: RecordingSession {
+            name: "replacement".into(),
+            controller_interrupted: false,
+        },
+        stop,
+    };
+    assert!(state.stop(Some("previous")).is_none());
+    assert!(matches!(state, RecordingState::Recording { .. }));
+    assert!(state.stop(Some("replacement")).is_some());
+    assert!(matches!(state, RecordingState::Stopping(_)));
+}
+
+#[test]
 fn only_a_confirmed_finalization_can_report_a_controller_warning() {
     let requested_exit = |code| {
         Ok(ProcessExit::Requested(std::process::ExitStatus::from_raw(

@@ -132,7 +132,7 @@ type WorkspaceAppProps = {
   navigationLinks?: readonly ViewerNavigationLink[];
   statusIndicator?: ReactNode;
   renderAdditionalControls?: (run: Run | null) => ReactNode;
-  beforeAgentStart?: () => Promise<void>;
+  autoRecord?: boolean;
 };
 
 export function WorkspaceApp({
@@ -141,7 +141,7 @@ export function WorkspaceApp({
   navigationLinks,
   statusIndicator,
   renderAdditionalControls,
-  beforeAgentStart,
+  autoRecord = false,
 }: WorkspaceAppProps) {
   const controllerQuery = useControllerGroups();
   const controllerGroups = controllerQuery.isError
@@ -308,7 +308,6 @@ export function WorkspaceApp({
     setStartingRun(true);
     setRunError("");
     try {
-      if (beforeAgentStart) await beforeAgentStart();
       const runArms = request.arms ?? [request.arm];
       const useMotionLimits = serverState?.arms.some(
         ({ arm, controller }) => runArms.includes(arm) && controller === "ik",
@@ -318,6 +317,7 @@ export function WorkspaceApp({
           agentUrl,
           {
             ...request,
+            autoRecord,
             ...(useMotionLimits
               ? { motionLimits: preferences.motionLimits }
               : {}),

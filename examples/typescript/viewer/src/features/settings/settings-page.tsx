@@ -178,9 +178,8 @@ export function SettingsPage({
           />
         </label>
         <p id="auto-record-description">
-          When recording is available, a task starts recording and stops it when
-          it completes. Use the recording controls to record in Manual or stop
-          recording after cancelling a task.
+          Each task stops the recording it starts when it ends, including after
+          cancellation. You can also record manually.
         </p>
       </Card>
       <Card className="my-4 gap-2 p-5">

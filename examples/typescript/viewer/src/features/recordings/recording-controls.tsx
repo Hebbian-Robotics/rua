@@ -15,7 +15,7 @@ import type { Run } from "../../run-logic.js";
 
 const recordingStatusKey = ["recording-status"] as const;
 
-export function useControlRecording(recordWithControl: boolean) {
+export function useControlRecording() {
   const queryClient = useQueryClient();
   const enabled =
     useQuery({
@@ -71,10 +71,6 @@ export function useControlRecording(recordWithControl: boolean) {
     return request;
   }
 
-  async function startForAgent(): Promise<void> {
-    if (enabled && recordWithControl) await changeRecording("start");
-  }
-
   const changeError = change.error ? errorMessage(change.error) : "";
   const error = change.error
     ? `Could not ${change.variables ?? "change"} recording: ${changeError} ${
@@ -100,7 +96,6 @@ export function useControlRecording(recordWithControl: boolean) {
       status.data?.state === "finished" &&
       status.data.warning === "controller_interrupted",
     changeRecording,
-    startForAgent,
   };
 }
 

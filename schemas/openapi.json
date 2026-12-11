@@ -8673,6 +8673,17 @@
     "/recording/stop": {
       "post": {
         "operationId": "stop_recording",
+        "parameters": [
+          {
+            "description": "Stop only this recording. A different active recording continues.",
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -11138,6 +11149,15 @@
             "in": "path",
             "name": "controller_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Stop only this recording. A different active recording continues.",
+            "in": "query",
+            "name": "name",
+            "required": false,
             "schema": {
               "type": "string"
             }

@@ -38,7 +38,7 @@ function FullViewer() {
   const viewerPreferences = useViewerPreferences();
   const { preferences } = viewerPreferences;
   const cameras = useCameraRoom();
-  const recording = useControlRecording(preferences.recordWithControl);
+  const recording = useControlRecording();
 
   return (
     <WorkspaceApp
@@ -51,7 +51,7 @@ function FullViewer() {
           roomMetadata={cameras.roomMetadata}
         />
       }
-      beforeAgentStart={recording.startForAgent}
+      autoRecord={recording.enabled && preferences.recordWithControl}
       renderAdditionalControls={(run) => (
         <RecordingControls recording={recording} run={run} />
       )}
