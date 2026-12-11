@@ -50,7 +50,7 @@ pub(in crate::control_loop) struct ActiveMotion {
     pub(super) supervisor: MotionSupervisor,
     pub(super) checkpoints_sent: usize,
     initial_gripper_angle: Option<hebbian_contracts::JawAngle>,
-    rehome_gripper_notes: Vec<String>,
+    rehome_release_note: Option<String>,
     pub(super) waypoint_gripper_command: Option<hebbian_contracts::CommandId>,
 }
 
@@ -87,19 +87,21 @@ fn release_open_enough(
     let CommandPhase::Finished { completion, .. } = &record.phase else {
         return false;
     };
-    let measured_angle = match completion.gripper {
-        Some(
-            GripperResult::Reached {
-                measured_angle_radians,
-            }
-            | GripperResult::StoppedShort {
-                measured_angle_radians,
-                ..
-            },
-        ) => measured_angle_radians,
-        None => return false,
+    let Some(
+        GripperResult::Reached {
+            measured_angle_radians,
+        }
+        | GripperResult::StoppedShort {
+            measured_angle_radians,
+            ..
+        },
+    ) = completion.gripper
+    else {
+        return false;
     };
-    limits.is_some_and(|limits| limits.opening(measured_angle) >= MINIMUM_REHOME_RELEASE_OPENING)
+    limits.is_some_and(|limits| {
+        limits.opening(measured_angle_radians) >= MINIMUM_REHOME_RELEASE_OPENING
+    })
 }
 
 impl ActiveMotion {
@@ -210,7 +212,7 @@ impl Loop<'_> {
             speed_fraction: 1.0,
             checkpoints_sent: 0,
             initial_gripper_angle,
-            rehome_gripper_notes: Vec::new(),
+            rehome_release_note: None,
             waypoint_gripper_command: None,
         }));
         Ok(())
@@ -331,22 +333,7 @@ impl Loop<'_> {
                 && active.waypoint_gripper_command.is_none()
                 && waypoint_gripper.is_none(),
         );
-        let gripper_notes = if status == MotionStatus::Reached {
-            std::mem::take(&mut active.rehome_gripper_notes)
-        } else {
-            Vec::new()
-        };
         let mut effects = self.prepare_motion_effects(feedback, progress);
-        if let Some(detail) = effects
-            .completion
-            .as_mut()
-            .and_then(|completion| completion.detail.as_mut())
-        {
-            for note in gripper_notes {
-                detail.push_str(". ");
-                detail.push_str(&note);
-            }
-        }
         effects.waypoint_gripper = waypoint_gripper;
         Ok(effects)
     }
@@ -393,7 +380,7 @@ impl Loop<'_> {
                 )));
             }
             if !gripper_reached(record, angle, self.config.gripper.as_ref()) {
-                active.rehome_gripper_notes.push(format!(
+                active.rehome_release_note = Some(format!(
                     "Gripper release stopped short of full opening: {}",
                     record
                         .detail()
@@ -451,11 +438,14 @@ impl Loop<'_> {
             MotionStatus::Reached => {
                 let final_error =
                     max_joint_deviation(&feedback.positions, &self.reference.positions);
-                (
-                    CommandOutcome::Completed,
-                    format!("Final joint error {final_error:.4} rad"),
-                    final_pose,
-                )
+                let mut detail = format!("Final joint error {final_error:.4} rad");
+                if let Activity::Motion(active) = &self.activity
+                    && let Some(note) = &active.rehome_release_note
+                {
+                    detail.push_str(". ");
+                    detail.push_str(note);
+                }
+                (CommandOutcome::Completed, detail, final_pose)
             }
         };
         self.reference.set_at_rest(&hold, None);
