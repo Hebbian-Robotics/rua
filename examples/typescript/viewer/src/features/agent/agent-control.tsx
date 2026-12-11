@@ -224,7 +224,7 @@ export function AgentControl({
     isRunning: active,
     isSendDisabled: !!sendBlocker,
     onCancel: onStopRun,
-    // Task submission belongs to the form. If Assistant UI attempts a chat send,
+    // CONSTRAINT: Task submission belongs to the form. If Assistant UI attempts a chat send,
     // reject it so the library keeps the draft.
     onNew: async () => {
       throw new MessageNotSentError();
@@ -335,7 +335,7 @@ export function AgentControl({
             aria-label="Run a task"
             className="grid gap-3"
             onSubmit={(event) => {
-              // A task draft stays reusable after starting a run.
+              // WHY: Assistant UI clears the draft when it handles the submit event.
               event.preventDefault();
               void submitTask();
             }}

@@ -131,12 +131,14 @@ afterEach(async () => {
   document.documentElement.removeAttribute("data-theme");
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 async function mountAgentControl(
   requests: RunRequest[],
   armDisabled = false,
   onRequestEnable: (arm: string) => void = () => {},
+  runAccepted: () => boolean = () => true,
 ) {
   await act(async () => {
     root?.unmount();
@@ -147,7 +149,7 @@ async function mountAgentControl(
         onRequestEnable,
         onStartRun: async (request) => {
           requests.push(request);
-          return true;
+          return runAccepted();
         },
       }),
     );
@@ -294,6 +296,80 @@ test("a custom model is saved, restored on reload, and submitted by ID", async (
   expect(requireControl<HTMLTextAreaElement>("textarea").value).toBe(
     "Inspect the work area",
   );
+});
+
+test("task submission retains prepared images until the user removes them", async () => {
+  const requests: RunRequest[] = [];
+  const runAccepted = vi.fn(() => true).mockReturnValueOnce(false);
+  await mountAgentControl(requests, false, undefined, runAccepted);
+  const input = requireControl<HTMLTextAreaElement>("textarea");
+  await enterText(input, "Draw the reference");
+  await selectOption(providerSelect(), "OpenAI");
+  await selectOption(modelSelect(), "GPT-6 Sol");
+
+  // CONSTRAINT: jsdom has no image decoder or canvas rasterizer.
+  const decodeImage = vi.fn(async () => ({ width: 4, height: 3, close() {} }));
+  vi.stubGlobal("createImageBitmap", decodeImage);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    fillRect() {},
+    drawImage() {},
+  } as unknown as CanvasRenderingContext2D);
+  const encodeImage = vi
+    .spyOn(HTMLCanvasElement.prototype, "toDataURL")
+    .mockReturnValueOnce("data:image/jpeg;base64,Zmlyc3Q=")
+    .mockReturnValueOnce("data:image/jpeg;base64,c2Vjb25k");
+  const clipboardPaste = new Event("paste", {
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(clipboardPaste, "clipboardData", {
+    value: {
+      files: [
+        new File(["first"], "first.png", { type: "image/png" }),
+        new File(["second"], "second.png", { type: "image/png" }),
+      ],
+    },
+  });
+  await act(async () => input.dispatchEvent(clipboardPaste));
+
+  const images = [
+    { filename: "first.png", jpegBase64: "Zmlyc3Q=" },
+    { filename: "second.png", jpegBase64: "c2Vjb25k" },
+  ];
+  const removeButtons = () =>
+    [...view.querySelectorAll("button")].filter(
+      (button) => button.textContent === "Remove image",
+    );
+  expect(removeButtons()).toHaveLength(2);
+
+  await act(async () => startButton().click());
+  expect(requests[0]?.promptImages).toEqual(images);
+  expect(removeButtons()).toHaveLength(2);
+  expect(input.value).toBe("Draw the reference");
+
+  await enterText(input, "Draw it again");
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(requests[1]).toMatchObject({
+    task: "Draw it again",
+    promptImages: images,
+  });
+  expect(removeButtons()).toHaveLength(2);
+  expect(input.value).toBe("Draw it again");
+
+  await act(async () => removeButtons()[0]?.click());
+  await act(async () => startButton().click());
+  expect(requests[2]?.promptImages).toEqual([images[1]]);
+  expect(removeButtons()).toHaveLength(1);
+  expect(decodeImage).toHaveBeenCalledTimes(2);
+  expect(encodeImage).toHaveBeenCalledTimes(2);
 });
 
 test("providers appear with a configured key and switching requires a new model", async () => {
