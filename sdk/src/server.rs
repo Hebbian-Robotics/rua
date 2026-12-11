@@ -162,6 +162,38 @@ impl JobRunHandle {
         }
     }
 
+    /// Wait for a single-arm motion and return its command record.
+    ///
+    /// # Errors
+    /// Returns a refusal or an incomplete outcome.
+    pub async fn wait_for_command(&self) -> Result<CommandRecord> {
+        let records = self.wait_for_motion_records().await?;
+        let [entry]: [ArmRecord; 1] = records
+            .try_into()
+            .map_err(|_| Error::Connection("expected one arm record".into()))?;
+        completed(entry.record)
+    }
+
+    /// Wait for a coordinated motion and return its command records.
+    ///
+    /// # Errors
+    /// Returns a refusal or an incomplete outcome.
+    pub async fn wait_for_commands(&self) -> Result<Vec<CommandRecord>> {
+        self.wait_for_motion_records()
+            .await?
+            .into_iter()
+            .map(|entry| completed(entry.record))
+            .collect()
+    }
+
+    async fn wait_for_motion_records(&self) -> Result<Vec<ArmRecord>> {
+        let run = self.wait().await?;
+        if run.requested_steps.len() != 1 {
+            return Err(Error::Connection("expected a one-step motion job".into()));
+        }
+        self.server.motion_records(run).await
+    }
+
     /// # Errors
     /// The server cannot confirm the cancellation request.
     pub async fn cancel(&self) -> Result<()> {
@@ -851,23 +883,47 @@ impl RuaClient {
         command: RobotCommand,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
-        let action = match command {
-            RobotCommand::Enable => {
-                return self.run_with(arm, ControlCommand::Enable, options).await;
-            }
-            RobotCommand::Disable => {
-                return self.run_with(arm, ControlCommand::Disable, options).await;
-            }
-            RobotCommand::Stop => return self.run_with(arm, ControlCommand::Stop, options).await,
+        match command {
+            RobotCommand::Enable => self.run_with(arm, ControlCommand::Enable, options).await,
+            RobotCommand::Disable => self.run_with(arm, ControlCommand::Disable, options).await,
+            RobotCommand::Stop => self.run_with(arm, ControlCommand::Stop, options).await,
             RobotCommand::ClearFault => {
-                return self
-                    .run_with(arm, ControlCommand::ClearFault, options)
-                    .await;
+                self.run_with(arm, ControlCommand::ClearFault, options)
+                    .await
             }
             RobotCommand::ApproveRecovery => {
-                return self
-                    .run_with(arm, ControlCommand::ApproveRecovery, options)
-                    .await;
+                self.run_with(arm, ControlCommand::ApproveRecovery, options)
+                    .await
+            }
+            motion => {
+                self.start_motion_command(arm, motion, options)
+                    .await?
+                    .wait_for_command()
+                    .await
+            }
+        }
+    }
+
+    /// Submit one arm motion as a job and return its accepted run handle.
+    ///
+    /// # Errors
+    /// Returns a submission error or refuses immediate control commands.
+    pub async fn start_motion_command(
+        &self,
+        arm: &str,
+        command: RobotCommand,
+        options: CommandOptions,
+    ) -> Result<JobRunHandle> {
+        let action = match command {
+            RobotCommand::Enable
+            | RobotCommand::Disable
+            | RobotCommand::Stop
+            | RobotCommand::ClearFault
+            | RobotCommand::ApproveRecovery => {
+                return Err(Error::Refused {
+                    reason: RejectionReason::InvalidTarget,
+                    detail: "Immediate controls cannot be submitted as motion jobs".into(),
+                });
             }
             RobotCommand::Rehome => ArmCommand::Rehome,
             RobotCommand::MoveToJoints {
@@ -904,14 +960,8 @@ impl RuaClient {
                 max_joint_speed: max_joint_speed.map(f64::from),
             },
         };
-        let mut records = self
-            .run_motion_step(JobStep::single(arm, action), options)
-            .await?
-            .into_iter();
-        let record = records
-            .next()
-            .ok_or_else(|| Error::Connection("The run has no arm record".into()))?;
-        completed(record.record)
+        self.start_motion_step(JobStep::single(arm, action), options)
+            .await
     }
 
     /// Run a coordinated move as one job step.
@@ -923,11 +973,10 @@ impl RuaClient {
         command: MoveArmsCommand,
         options: CommandOptions,
     ) -> Result<Vec<CommandRecord>> {
-        self.run_arm_group_records(command, options)
+        self.start_arm_group(command, options)
             .await?
-            .into_iter()
-            .map(|entry| completed(entry.record))
-            .collect()
+            .wait_for_commands()
+            .await
     }
 
     pub(crate) async fn run_arm_group_records(
@@ -935,6 +984,21 @@ impl RuaClient {
         command: MoveArmsCommand,
         options: CommandOptions,
     ) -> Result<Vec<ArmRecord>> {
+        self.start_arm_group(command, options)
+            .await?
+            .wait_for_motion_records()
+            .await
+    }
+
+    /// Submit a coordinated move and return its accepted run handle.
+    ///
+    /// # Errors
+    /// Returns an error if the server cannot confirm submission.
+    pub async fn start_arm_group(
+        &self,
+        command: MoveArmsCommand,
+        options: CommandOptions,
+    ) -> Result<JobRunHandle> {
         let max_joint_speed = command.max_joint_speed.map(f64::from);
         let arms = command
             .goals
@@ -961,49 +1025,50 @@ impl RuaClient {
                 )
             })
             .collect();
-        self.run_motion_step(JobStep { arms }, options).await
+        self.start_motion_step(JobStep { arms }, options).await
     }
 
-    async fn run_motion_step(
+    async fn start_motion_step(
         &self,
         step: JobStep,
         options: CommandOptions,
-    ) -> Result<Vec<ArmRecord>> {
+    ) -> Result<JobRunHandle> {
         let expected_revisions = options
             .expected_revisions
             .into_iter()
             .filter(|(arm, _)| step.arms.contains_key(arm))
             .collect();
-        let handle = self
-            .start_job_execution_with(
-                Job { steps: vec![step] },
-                "Execute a motion command".into(),
-                JobSubmissionOptions {
-                    expected_revisions,
-                    operation_id: options.operation_id,
-                    required_cameras: options.required_cameras,
-                    trace_context: options.job_trace_context.or_else(|| {
-                        options
-                            .trace_context
-                            .map(|trace| hebbian_contracts::JobTraceContext {
-                                trace: Some(trace),
-                                task_id: None,
-                                turn_id: None,
-                                tool_call_id: None,
-                            })
-                    }),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|error| match error {
-                Error::Http { status: 422, body } => Error::Refused {
-                    reason: RejectionReason::InvalidTarget,
-                    detail: body,
-                },
-                other => other,
-            })?;
-        let run = handle.wait().await?;
+        self.start_job_execution_with(
+            Job { steps: vec![step] },
+            "Execute a motion command".into(),
+            JobSubmissionOptions {
+                expected_revisions,
+                operation_id: options.operation_id,
+                required_cameras: options.required_cameras,
+                trace_context: options.job_trace_context.or_else(|| {
+                    options
+                        .trace_context
+                        .map(|trace| hebbian_contracts::JobTraceContext {
+                            trace: Some(trace),
+                            task_id: None,
+                            turn_id: None,
+                            tool_call_id: None,
+                        })
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|error| match error {
+            Error::Http { status: 422, body } => Error::Refused {
+                reason: RejectionReason::InvalidTarget,
+                detail: body,
+            },
+            other => other,
+        })
+    }
+
+    async fn motion_records(&self, run: JobRun) -> Result<Vec<ArmRecord>> {
         let records = run.steps.into_iter().flatten().collect::<Vec<_>>();
         if records.is_empty()
             && let hebbian_contracts::JobRunPhase::Stopped { failure } = run.phase

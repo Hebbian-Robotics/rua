@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 #[derive(Debug)]
 pub enum Failure {
     Sdk(Error),
+    JobWait {
+        job_run_id: String,
+        error: Error,
+    },
     JobRunStopped {
         detail: String,
         record: Value,
@@ -45,6 +49,7 @@ pub fn print_compactable(value: Value, raw: bool) -> String {
             value.get("steps")?;
             value.get("id").map(|id| ("id", id.clone()))
         });
+    let error_job_run_id = value.pointer("/error/job_run_id").cloned();
     let mut output = concise_response_with(
         value,
         ConciseOptions {
@@ -56,6 +61,11 @@ pub fn print_compactable(value: Value, raw: bool) -> String {
     {
         fields.insert(key.to_owned(), identity);
     }
+    if let Some(identity) = error_job_run_id
+        && let Some(error) = output.get_mut("error").and_then(Value::as_object_mut)
+    {
+        error.insert("job_run_id".to_owned(), identity);
+    }
     output.to_string()
 }
 
@@ -64,7 +74,7 @@ impl Failure {
         ExitCode::from(match self {
             Self::Usage(_) => 2,
             Self::Io(_) | Self::JobRunStopped { .. } | Self::Rejected { .. } => 1,
-            Self::Sdk(error) => match error {
+            Self::Sdk(error) | Self::JobWait { error, .. } => match error {
                 Error::Connection(_) | Error::Timeout(_) => 3,
                 Error::Refused { .. }
                 | Error::Incomplete { .. }
@@ -106,7 +116,10 @@ impl Failure {
                 put("kind", json!("io"));
                 put("detail", json!(detail));
             }
-            Self::Sdk(error) => {
+            Self::Sdk(error) | Self::JobWait { error, .. } => {
+                if let Self::JobWait { job_run_id, .. } = self {
+                    put("job_run_id", json!(job_run_id));
+                }
                 put("detail", json!(error.to_string()));
                 match error {
                     Error::Connection(_) => put("kind", json!("connection")),

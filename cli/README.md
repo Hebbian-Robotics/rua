@@ -200,6 +200,12 @@ for how the server applies those times.
 The global `--expected-revision ARM=REV` also applies to `job run`; it is
 merged with revisions in the request, and conflicting values are rejected.
 
+Pass `--no-wait` to `job run`, `debug compilation run`, or a motion shortcut
+(`move-pose`, `move-joints`, `move-arms`, `gripper`, `rehome`) to return
+`{"job_run_id":"…"}` upon acceptance. Use `job inspect <id>` or
+`job cancel <id>` with that ID. Blocking invocations include the accepted ID
+in errors reported after submission.
+
 To sample cameras during a job, repeat `--camera` on the run command:
 
 ```sh

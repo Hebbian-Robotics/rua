@@ -59,6 +59,8 @@ submission with the same ID after losing its response.
 - `RuaClient` provides immediate controls such as `enable`, `disable`, `stop`
   and `approve_recovery`. Its `move_to_joints`, `move_to_pose`, `set_gripper`,
   `rehome` and `run_arm_group` methods submit one-step jobs. Use
+  `start_motion_command` or `start_arm_group` to obtain the job handle before
+  waiting. Use
   `GripperOpening::try_from(0.5)?` for a half-open gripper target and
   `JointSpeed::new(0.5)?` for 0.5 rad/s.
 - Requests use HTTP; an event-stream task reconnects using the server cursor.

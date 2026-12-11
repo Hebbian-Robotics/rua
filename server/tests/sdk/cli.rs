@@ -103,6 +103,7 @@ async fn cli(server: &str, arguments: &[&str]) -> Run {
             .args(["--server", server])
             .args(arguments)
             .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -438,12 +439,60 @@ async fn a_refused_command_exits_1_with_the_reason() -> TestResult {
     let error = run.stderr_json();
     assert_eq!(error["error"]["kind"], "refused");
     assert_eq!(error["error"]["reason"], "not_enabled");
+    let job_run_id = error["error"]["job_run_id"]
+        .as_str()
+        .expect("accepted job ID");
+    let inspected = cli(&server.url, &["--raw", "job", "inspect", job_run_id]).await;
+    assert_eq!(inspected.code(), Some(0));
+    assert_eq!(inspected.stdout_json()["id"], job_run_id);
     assert!(
         error["error"]["detail"]
             .as_str()
             .is_some_and(|detail| detail.contains("enable"))
     );
     assert_eq!(run.output.stdout.as_slice(), b"");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detached_motion_returns_while_the_job_is_active() -> TestResult {
+    use hebbian_rua::contracts::{JobRun, JobRunPhase};
+
+    let server = TestServer::start().await?;
+    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    // WHY: This target takes at least 19 seconds at the requested speed.
+    let submitted = tokio::time::timeout(
+        Duration::from_secs(5),
+        cli(
+            &server.url,
+            &[
+                "move-joints",
+                ARM,
+                "--joints-degrees",
+                "57,-29,29,0,0",
+                "--speed-degrees-per-second",
+                "3",
+                "--no-wait",
+            ],
+        ),
+    )
+    .await
+    .expect("the CLI exits before the move can finish");
+    assert_eq!(submitted.code(), Some(0));
+    let identity = submitted.stdout_json();
+    let job_run_id = identity["job_run_id"].as_str().expect("accepted job ID");
+    let inspected = cli(&server.url, &["--raw", "job", "inspect", job_run_id]).await;
+    assert_eq!(inspected.code(), Some(0));
+    let job: JobRun = serde_json::from_value(inspected.stdout_json())?;
+    assert_eq!(job.id, job_run_id);
+    assert_eq!(job.requested_steps.len(), 1);
+    assert!(job.phase.is_active(), "{:?}", job.phase);
+
+    let canceled = cli(&server.url, &["--raw", "job", "cancel", job_run_id]).await;
+    assert_eq!(canceled.code(), Some(0));
+    let job: JobRun = serde_json::from_value(canceled.stdout_json())?;
+    assert_eq!(job.id, job_run_id);
+    assert!(matches!(job.phase, JobRunPhase::Canceled { .. }));
     Ok(())
 }
 
