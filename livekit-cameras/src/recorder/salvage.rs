@@ -6,11 +6,10 @@ use std::{fs::OpenOptions, io::BufWriter, path::Path};
 pub struct Salvage {
     /// Messages copied into the new file, in file order.
     pub messages: u64,
-    /// Input bytes after the last whole record, which the messages cannot be read from. Zero for a
-    /// finished recording.
+    /// Input bytes after the end of the last record whose messages were copied. Zero for a
+    /// finished recording, whose summary and footer are written again rather than copied.
     pub bytes_dropped: u64,
-    /// Whether the input was a finished recording, with its summary. `false` means the messages
-    /// may stop before the recording did.
+    /// Whether the input was a finished recording and every message was copied.
     pub complete: bool,
 }
 
@@ -27,52 +26,74 @@ fn record_end(data: &[u8], start: usize) -> Option<usize> {
     (next <= data.len()).then_some(next)
 }
 
-/// The offset just past the last record that is whole in `data`.
-fn whole_records_end(data: &[u8]) -> usize {
-    let mut end = MAGIC_LEN;
-    while let Some(next) = record_end(data, end) {
-        end = next;
+/// Offsets just past the magic and past each whole record, in file order.
+fn record_ends(data: &[u8]) -> Vec<usize> {
+    let mut ends = vec![MAGIC_LEN];
+    while let Some(next) = ends.last().and_then(|&end| record_end(data, end)) {
+        ends.push(next);
     }
-    end
+    ends
+}
+
+/// Whether every message in `data[..end]` can be read.
+fn decodes_cleanly(data: &[u8], end: usize) -> bool {
+    mcap::read::MessageStream::new_with_options(
+        &data[..end],
+        mcap::read::Options::IgnoreEndMagic.into(),
+    )
+    .is_ok_and(|stream| stream.into_iter().all(|message| message.is_ok()))
 }
 
 /// Copy every complete message from an unfinished MCAP into a new, indexed MCAP at `output`.
 ///
 /// A recorder that stops before it finishes leaves its file without the summary and footer, and
-/// its last chunk may be cut short. This reads the messages that are complete and writes them with
-/// a fresh summary. The input is only read, and `output` must not exist yet.
+/// its last chunk may be cut short. Messages are copied up to the last record boundary from which
+/// the file reads cleanly, so a damaged record also stops the copy, and the rest of the file is
+/// counted in `bytes_dropped`. The input is only read, and `output` must not exist yet.
 ///
 /// # Errors
 /// Returns an error when the input cannot be read, when `output` already exists, or when the input
 /// has no readable MCAP header.
 pub fn salvage_mcap(input: &Path, output: &Path) -> Result<Salvage, RecorderError> {
     let data = std::fs::read(input)?;
-    let stream = mcap::read::MessageStream::new_with_options(
-        &data,
-        mcap::read::Options::IgnoreEndMagic.into(),
-    )?;
+    mcap::read::MessageStream::new_with_options(&data, mcap::read::Options::IgnoreEndMagic.into())?;
+    let ends = record_ends(&data);
+    let (mut low, mut high) = (0, ends.len() - 1);
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if decodes_cleanly(&data, ends[middle]) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    let readable_end = ends[low];
+    let finished = matches!(mcap::Summary::read(&data), Ok(Some(_)));
+    let bytes_dropped = if finished && readable_end == ends[ends.len() - 1] {
+        0
+    } else {
+        (data.len() - readable_end) as u64
+    };
+
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(output)?;
     let mut writer = mcap::Writer::new(BufWriter::new(file))?;
     let mut messages = 0;
+    let stream = mcap::read::MessageStream::new_with_options(
+        &data[..readable_end],
+        mcap::read::Options::IgnoreEndMagic.into(),
+    )?;
     for message in stream {
-        let Ok(message) = message else { break };
-        writer.write(&message)?;
+        writer.write(&message?)?;
         messages += 1;
     }
     writer.finish()?;
-    let complete = matches!(mcap::Summary::read(&data), Ok(Some(_)));
-    let bytes_dropped = if complete {
-        0
-    } else {
-        (data.len() - whole_records_end(&data)) as u64
-    };
     Ok(Salvage {
         messages,
         bytes_dropped,
-        complete,
+        complete: finished && bytes_dropped == 0,
     })
 }
 
@@ -80,6 +101,8 @@ pub fn salvage_mcap(input: &Path, output: &Path) -> Result<Salvage, RecorderErro
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    const CHUNK_OPCODE: u8 = 0x06;
 
     fn recording(messages: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let mut buffer = std::io::Cursor::new(Vec::new());
@@ -131,6 +154,39 @@ mod tests {
         let salvaged = std::fs::read(&output)?;
         assert!(mcap::Summary::read(&salvaged)?.is_some());
         let kept = payloads(&salvaged)?;
+        assert_eq!(kept.len() as u64, salvage.messages);
+        assert_ne!(kept.len(), 0);
+        assert!(kept.len() < expected.len());
+        assert_eq!(kept, expected[..kept.len()]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_corrupted_middle_record_stops_the_copy_before_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let mut whole = recording(40)?;
+        let expected = payloads(&whole)?;
+        let ends = record_ends(&whole);
+        let chunks: Vec<usize> = (1..ends.len())
+            .filter(|&index| whole[ends[index - 1]] == CHUNK_OPCODE)
+            .collect();
+        let index = *chunks.get(chunks.len() / 2).ok_or("no chunk to corrupt")?;
+        let start = ends[index - 1];
+        let body = start + RECORD_HEADER_LEN;
+        assert!(ends[index] > body + 16);
+        for byte in &mut whole[body + 16..ends[index]] {
+            *byte ^= 0xff;
+        }
+        let input = directory.path().join("recording.mcap");
+        std::fs::write(&input, &whole)?;
+        let output = directory.path().join("salvaged.mcap");
+
+        let salvage = salvage_mcap(&input, &output)?;
+
+        assert!(!salvage.complete);
+        assert_eq!(salvage.bytes_dropped, (whole.len() - start) as u64);
+        let kept = payloads(&std::fs::read(&output)?)?;
         assert_eq!(kept.len() as u64, salvage.messages);
         assert_ne!(kept.len(), 0);
         assert!(kept.len() < expected.len());
