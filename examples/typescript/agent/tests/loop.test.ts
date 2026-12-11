@@ -701,6 +701,26 @@ test("an observation that went stale gets error results and a fresh observation,
   );
 });
 
+test.each(["disconnected", "reconnected"])(
+  "a %s secondary arm ends the run before another model turn",
+  async (mode) => {
+    server.armNames = ["follower", "second"];
+    const { result, incomplete } = await runLoop(
+      [
+        () => {
+          server.armModes.set("second", mode);
+          server.emitState();
+          return turn(["finish", { outcome: "succeeded", reason: "done" }]);
+        },
+      ],
+      { arms: server.armNames },
+    );
+    expect(incomplete).toBe(true);
+    expect(result).toContain("Arm second lost its connection");
+    expect(server.commands).toHaveLength(0);
+  },
+);
+
 test("an arm that faulted ends the run during recovery", async () => {
   server.armMode = "faulted";
   const { result } = await runLoop([]);

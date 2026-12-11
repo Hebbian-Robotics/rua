@@ -411,6 +411,11 @@ function selectedArmProblem(
     if (snapshot === undefined) return `Arm ${arm} is no longer available.`;
     if (snapshot.mode === "faulted")
       return `Arm fault; loop stopped: ${arm}: ${snapshot.fault}`;
+    if (
+      arms.length > 1 &&
+      (snapshot.mode === "disconnected" || snapshot.mode === "reconnected")
+    )
+      return `Arm ${arm} lost its connection. Wait for all selected arms to hold before starting another run.`;
     if (snapshot.mode === "disabled") return `Arm ${arm} was disabled.`;
   }
   return null;
