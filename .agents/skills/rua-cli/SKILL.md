@@ -5,6 +5,11 @@ description: Operate and inspect a Hebbian robot-use server with the hebbian-rua
 
 # RUA CLI
 
+For an arm assigned in RUA Cloud, start with the
+[RUA Cloud CLI quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#connect-with-the-cli)
+for sign-in, controller discovery, and a read-only state check. For a
+self-managed arm, use the server URL supplied by the operator.
+
 Use the CLI from the server’s release. Follow the
 [CLI installation guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#install-and-run-the-cli)
 and use the installed CLI's `--help` and `<command> --help` for command syntax,

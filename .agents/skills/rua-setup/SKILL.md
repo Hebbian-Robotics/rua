@@ -1,9 +1,16 @@
 ---
 name: rua-setup
-description: Set up a physical SO-101 arm with RUA, cameras, and the browser viewer or coding-agent CLI. Use when a user wants help getting a real arm running with RUA.
+description: Connect to an assigned arm through RUA Cloud or set up a physical SO-101 locally with RUA, cameras, and the browser viewer or coding-agent CLI.
 ---
 
 # Set up a physical arm with RUA
+
+First check whether the user has an arm assigned in RUA Cloud. If they do,
+follow the [RUA Cloud Quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md)
+for sign-in, arm discovery, and the viewer or CLI. Use the local setup below
+for a self-managed arm.
+
+## Set up a local SO-101
 
 Help the user get a physical SO-101 running with a matching published RUA
 server and checkout. Default to the browser viewer; use the coding-agent CLI

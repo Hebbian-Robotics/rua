@@ -5,6 +5,11 @@ description: Build or troubleshoot applications that use the public Hebbian RUA 
 
 # RUA SDK
 
+For an arm assigned in RUA Cloud, start with the
+[RUA Cloud Quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#run-a-terminal-agent)
+to get the controller URL and bearer credentials. For a self-managed arm,
+use the application's configured server URL and authentication.
+
 Use the application's language. Check its installed SDK and server versions,
 then select the matching release of the guide and examples.
 
