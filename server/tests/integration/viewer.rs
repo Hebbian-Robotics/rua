@@ -428,9 +428,19 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         post_task_event("inspection-42", start_task.clone()),
         (200, json!({"recording_warning": null}))
     );
-    let (status, receipt) = post_task_event("other-inspection", start_task);
+    let other_start = json!({
+        "event_id": uuid::Uuid::new_v4(),
+        "task_id": "other-inspection",
+        "occurred_unix_nano": "1",
+        "event": start_task,
+    });
+    let (status, receipt) = post_json(address, "/history/events", &other_start);
     assert_eq!(status, 200);
     assert!(receipt["recording_warning"].is_string(), "{receipt}");
+    assert_eq!(
+        post_json(address, "/history/events", &other_start),
+        (status, receipt)
+    );
     let recording = get_json(address, "/recordings")["active"].clone();
     assert!(recording.is_string());
     let request_id = uuid::Uuid::new_v4();
