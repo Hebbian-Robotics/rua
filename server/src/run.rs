@@ -37,7 +37,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use uuid::Uuid;
 
 use crate::commands::ControllerArguments;
-use crate::controller_backend::{ControllerPlant, backend_for};
+use crate::controller_backend::{Backend, ControllerPlant, backend_for};
 use crate::controller_connection::{
     ControllerTarget, claim_saved_connection, default_connection_file,
 };
@@ -142,20 +142,22 @@ fn simulator_setups(
     Ok(setups)
 }
 
-fn hardware_setups(
-    arms: &[ConfiguredArm],
-    control: &Arc<MotionAuthority>,
-) -> anyhow::Result<Vec<(ControllerArm, Link)>> {
-    // ROBOT-SAFETY: Refuse an invalid arm configuration before opening any bus.
-    let backends = arms
-        .iter()
+fn hardware_backends(arms: &[ConfiguredArm]) -> anyhow::Result<Vec<&'static Backend>> {
+    // ROBOT-SAFETY: Refuse invalid hardware configuration before opening any bus or controller session.
+    arms.iter()
         .map(|arm| {
             backend_for(&arm.config)
                 .and_then(|backend| backend.context("Hardware needs a backend or feetech section"))
                 .with_context(|| format!("Arm {}", arm.name.as_str()))
         })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+        .collect()
+}
 
+fn hardware_setups(
+    arms: &[ConfiguredArm],
+    backends: &[&Backend],
+    control: &Arc<MotionAuthority>,
+) -> anyhow::Result<Vec<(ControllerArm, Link)>> {
     arms.iter()
         .zip(backends)
         .map(|(arm, backend)| {
@@ -937,6 +939,11 @@ fn run_connected(
     connection: (tokio::runtime::Runtime, ControllerSocket),
     shutdown_requested: &Arc<AtomicBool>,
 ) -> anyhow::Result<Vec<(String, Report)>> {
+    validate_group_pacing(
+        setups
+            .iter()
+            .map(|setup| (setup.name.as_str(), setup.plant().pacing())),
+    )?;
     let (runtime, socket) = connection;
     let arms: BTreeMap<String, LinkHandle> = setups
         .iter()
@@ -1030,6 +1037,7 @@ fn connect_for_startup(
 
 fn wait_for_hardware(
     arms: &[ConfiguredArm],
+    backends: &[&Backend],
     control: &Arc<MotionAuthority>,
     target: &ControllerTarget,
     socket: &mut ControllerSocket,
@@ -1038,7 +1046,7 @@ fn wait_for_hardware(
 ) -> anyhow::Result<Option<Vec<(ControllerArm, Link)>>> {
     use hebbian_rua_core::controller_transport::{ControllerEvent, ControllerMessage};
     while !shutdown.load(Ordering::Acquire) {
-        match hardware_setups(arms, control) {
+        match hardware_setups(arms, backends, control) {
             Ok(setups) => return Ok(Some(setups)),
             Err(error)
                 if managed && error.is::<hebbian_rua_core::plant::CommunicationFailure>() =>
@@ -1135,9 +1143,11 @@ fn run_configured(
         )?;
         (setups, connect_for_startup(target, arms, configuration_id)?)
     } else if hardware {
+        let backends = hardware_backends(arms)?;
         let mut transport = connect_for_startup(target, arms, configuration_id)?;
         let Some(setups) = wait_for_hardware(
             arms,
+            &backends,
             &control,
             target,
             &mut transport.1,
@@ -1156,11 +1166,6 @@ fn run_configured(
     };
 
     let (mut setups, links): (Vec<_>, Vec<_>) = setups_and_links.into_iter().unzip();
-    validate_group_pacing(
-        setups
-            .iter()
-            .map(|setup| (setup.name.as_str(), setup.plant().pacing())),
-    )?;
     let reports = run_connected(
         &mut setups,
         &links,
