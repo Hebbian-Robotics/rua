@@ -224,6 +224,11 @@ export function AgentControl({
     isRunning: active,
     isSendDisabled: !!sendBlocker,
     onCancel: onStopRun,
+    // CONSTRAINT: Task submission belongs to the form. If Assistant UI attempts a chat send,
+    // reject it so the library keeps the draft.
+    onNew: async () => {
+      throw new MessageNotSentError();
+    },
     adapters: {
       attachments: {
         accept: PROMPT_IMAGE_TYPES,
@@ -263,21 +268,14 @@ export function AgentControl({
         }),
       },
     },
-    onNew: async (message) => {
-      if (startBlocker) throw new MessageNotSentError();
-      const messageText = message.content
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("\n");
-      const submission = decideStart(
-        { ...form, task: messageText },
-        run,
-        armNames,
-        startingRun,
-      );
-      if (submission.kind === "blocked") throw new MessageNotSentError();
-      const promptImages = (message.attachments ?? []).flatMap((attachment) => {
-        const image = attachment.content.find((part) => part.type === "image");
+  });
+
+  async function submitTask(): Promise<void> {
+    if (sendBlocker || decision.kind === "blocked") return;
+    const promptImages = runtime.thread.composer
+      .getState()
+      .attachments.flatMap((attachment) => {
+        const image = attachment.content?.find((part) => part.type === "image");
         return image?.image.startsWith(JPEG_DATA_URL_PREFIX)
           ? [
               {
@@ -287,25 +285,21 @@ export function AgentControl({
             ]
           : [];
       });
-      const request = promptImages.length
-        ? { ...submission.request, promptImages }
-        : submission.request;
-      const requestSize = new TextEncoder().encode(
-        JSON.stringify(request),
-      ).byteLength;
-      if (requestSize > MAX_RUN_REQUEST_BYTES - 64 * 1024) {
-        setPromptImageError(
-          "The task and images are too large. Remove some images and try again.",
-        );
-        throw new MessageNotSentError();
-      }
-      const started = await onStartRun(request);
-      if (!started) throw new MessageNotSentError();
-      if (!runtime.thread.composer.getState().text) {
-        runtime.thread.composer.setText(messageText);
-      }
-    },
-  });
+    const request = promptImages.length
+      ? { ...decision.request, promptImages }
+      : decision.request;
+    const requestSize = new TextEncoder().encode(
+      JSON.stringify(request),
+    ).byteLength;
+    if (requestSize > MAX_RUN_REQUEST_BYTES - 64 * 1024) {
+      setPromptImageError(
+        "The task and images are too large. Remove some images and try again.",
+      );
+      return;
+    }
+    await onStartRun(request);
+  }
+
   useEffect(() => {
     runtime.thread.composer.setText(task);
   }, [runtime, task]);
@@ -340,6 +334,11 @@ export function AgentControl({
           <ComposerPrimitive.Root
             aria-label="Run a task"
             className="grid gap-3"
+            onSubmit={(event) => {
+              // WHY: Assistant UI clears the draft when it handles the submit event.
+              event.preventDefault();
+              void submitTask();
+            }}
           >
             {hasArmPicker && (
               <fieldset
@@ -508,7 +507,7 @@ export function AgentControl({
                     Send
                   </Button>
                 ) : (
-                  <ComposerPrimitive.Send
+                  <button
                     className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground disabled:bg-disabled disabled:text-disabled-foreground"
                     type="submit"
                     aria-describedby={
@@ -518,7 +517,7 @@ export function AgentControl({
                   >
                     <ArrowUp aria-hidden="true" className="size-4" />
                     {startingRun ? "Sending…" : "Send"}
-                  </ComposerPrimitive.Send>
+                  </button>
                 )}
               </div>
             </div>
