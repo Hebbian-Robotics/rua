@@ -7,7 +7,7 @@ async fn recording_outage_grace_restarts_after_controller_recovery() {
     let (online, receiver) = watch::channel(false);
     let disconnect = wait_for_controller_outage(receiver);
     tokio::pin!(disconnect);
-    let brief_outage = CONTROLLER_RECORDING_GRACE - Duration::from_secs(1);
+    let brief_outage = CONTROLLER_RECORDING_GRACE.saturating_sub(Duration::from_secs(1));
     assert!(
         tokio::time::timeout(brief_outage, &mut disconnect)
             .await
