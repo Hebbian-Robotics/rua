@@ -41,6 +41,20 @@ explicit account access token, set `HEBBIAN_RUA_BEARER_TOKEN` and supply the
 API origin to `rua arms list`. Workspace administrators
 can create [arm-scoped API keys](#manage-arm-scoped-api-keys) for automation.
 
+### Sign in from a remote machine
+
+If you run the CLI over SSH and use the browser on your own computer, open
+the SSH session from that computer with the sign-in callback port forwarded:
+
+```sh
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8764:127.0.0.1:8764 USER@REMOTE_HOST
+```
+
+In that SSH session, run the `rua auth login` command from step 3. Open the
+sign-in URL printed by the CLI in your local browser and approve access. Keep
+SSH open until the CLI confirms sign-in. The session is saved on the remote
+machine, where you can continue with `rua arms list`.
+
 ## Run a terminal agent
 
 The Python and TypeScript examples take an explicit bearer token. Install
