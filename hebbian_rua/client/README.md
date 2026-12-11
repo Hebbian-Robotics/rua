@@ -1,8 +1,27 @@
 # RUA Python SDK
 
 Use the RUA Python SDK to read robot state and camera observations, send
-commands and execute jobs through the RUA server. Install it with
-`uv add hebbian-rua`.
+commands and execute jobs through the RUA server.
+
+## Install
+
+The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) includes
+the Python SDK, model adapters, RUA server, media companion,
+[`hebbian-rua` CLI](../../cli/README.md), and SO-101 profiles and geometry.
+The release includes the SO-101 setup CLI. Install only the model SDK extras you need.
+Prebuilt wheels support Linux x86-64 and ARM64
+(glibc 2.39+) and macOS 14+ on Apple Silicon; Windows uses
+[WSL2](../../docs/windows-wsl.md). The Python package requires CPython 3.12 or later.
+Add RUA to your agent project with `uv add hebbian-rua`, or choose an extra
+such as `uv add 'hebbian-rua[openai]'`.
+For a CLI install managed by uv, run `uv tool install hebbian-rua`. Use
+`rua update` to upgrade that install. In a uv project, run
+`uv lock --upgrade-package hebbian-rua` and `uv sync` to update the dependency.
+Run `uv run rua serve --help` for server options. The [hardware profile guide](../../docs/hardware.md)
+shows how to configure a robot setup with an existing calibration.
+
+## Connect and read state
+
 Import `RobotTools` and `RuaClient` from `hebbian_rua`; use
 `OpenAIRobotTools`, `AnthropicRobotTools` or `GeminiRobotTools` from the matching
 `hebbian_rua.client.llm.openai`, `.anthropic` or `.gemini` module with your model SDK.
@@ -14,6 +33,9 @@ server requests, including camera snapshots and observations. The SDK fetches
 from the server by run ID. The examples use the default model view.
 Use the [motion unit converters](../../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
+
+For RUA Cloud, get the controller URL and token from the
+[Cloud Quickstart](../../docs/cloud-quickstart.md#run-a-terminal-agent).
 
 For an authenticated gateway, pass its HTTPS URL and token explicitly as
 `RuaClient(server_url, bearer_token=token)`. The token applies to HTTP and

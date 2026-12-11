@@ -1,7 +1,8 @@
 # RUA server reference
 
-Follow [getting started](getting-started.md) to set up a physical arm.
-Use [simulation](simulation.md) to test without hardware. The
+Use the [Cloud Quickstart](cloud-quickstart.md) for an assigned arm,
+[Getting Started](getting-started.md) for a self-managed arm, or
+[simulation](simulation.md) to test without hardware. The
 [OpenAPI contract](../schemas/openapi.json) describes the server API.
 
 ## RUA server

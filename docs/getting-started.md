@@ -22,22 +22,24 @@ An arm already calibrated and configured for RUA can follow the steps as written
 ## 1. Install RUA
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), check out
-the examples below, and [build the viewer](install-from-source.md#optional-viewer).
+the examples below, and build the viewer from that checkout.
 See [Windows with WSL2](windows-wsl.md) for Windows setup considerations.
 
 ### Check out the examples
 
 Choose a tag from the [RUA releases](https://github.com/Hebbian-Robotics/rua/releases)
-with a Python wheel for your platform. For example:
+with a Python wheel for your platform. Enter that tag when prompted.
 
 ```sh
 git clone https://github.com/Hebbian-Robotics/rua.git
 cd rua
-git switch --detach v0.1.12
+printf 'RUA release tag: '
+read -r rua_release
+git switch --detach "$rua_release"
 ```
 
-Use the Node.js and pnpm versions specified by that checkout to build the
-viewer. Its SDK comes from the release workspace.
+[Build the viewer](install-from-source.md#build-the-viewer) from that checkout
+so it uses the matching workspace SDK.
 
 ## 2. Verify manual control
 

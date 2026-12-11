@@ -25,9 +25,29 @@ check the installed CLI's `--help` if your server uses an older release.
 
 ## Install and run the CLI
 
-If you have a cloud-assigned arm, follow the
-[RUA Cloud Quickstart](../docs/cloud-quickstart.md) to install the CLI, sign in,
-and find the controller URL. The commands below use a local server by default.
+Use the CLI from the server’s release. For an assigned arm, continue with
+[cloud sign-in](../docs/cloud-quickstart.md#connect-with-the-cli) after installing.
+
+### Standalone CLI on Linux and macOS
+
+The standalone release includes the server, controller, camera companion,
+SO-101 setup tools, and robot models. It runs without Python, Node.js, or Rust
+on Ubuntu 24.04 or compatible Linux (amd64 and ARM64) and macOS on Apple Silicon.
+Install a release that provides standalone archives:
+
+```sh
+curl -fsSLo rua-install.sh https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh
+sh rua-install.sh
+rua --help
+```
+
+Run `rua serve` to start a local RUA server, `rua controller` to attach a
+controller, `rua client --help` for robot commands, and `rua so101 --help`
+for hardware setup. Rerun the installer to update the standalone CLI.
+Set `RUA_VERSION` to pin a release tag. The installer verifies the release
+archive and puts the command in `~/.local/bin` by default.
+
+### Native Windows client
 
 On native Windows x64, download `rua-client-windows-amd64.zip` from the
 [GitHub release](https://github.com/Hebbian-Robotics/rua/releases) matching
@@ -43,8 +63,7 @@ to your Windows PATH to run `rua client` from any directory. The ZIP contains
 the `rua client` commands. See
 [Windows with WSL2](../docs/windows-wsl.md) for running the server.
 
-The [standalone RUA install](../README.md#install-the-rua-cli) provides
-`rua client`. Use the CLI from the same release as the server.
+### Run against a local server
 
 ```sh
 rua client --help
@@ -55,8 +74,10 @@ rua client move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degre
 rua client preview-pose arm --position-mm 200,0,100
 ```
 
-The PyPI wheel also includes the client. Install it in your agent project with
-`uv add hebbian-rua` and run `uv run rua client`.
+### Other installation methods
+
+The [Python wheel](../hebbian_rua/client/README.md#install) includes the client.
+In a uv project, run `uv run rua client`.
 
 Install the CLI from crates.io with `cargo install hebbian-rua --version VERSION`,
 using the server’s release version.
@@ -65,6 +86,8 @@ Without a project, pin the server’s version with `uvx --from hebbian-rua==VERS
 From a source checkout, `cargo run --locked -p hebbian-rua --bin hebbian-rua -- state` builds and runs
 the current source, and `cargo install --locked --path sdk` installs it. The
 examples below omit the `uv run` prefix.
+
+## Connection and input conventions
 
 These examples use `arm`, the name assigned by native SO-101 setup. Run
 `rua client state` to discover the names served by a custom profile.

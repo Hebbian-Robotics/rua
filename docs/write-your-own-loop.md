@@ -17,6 +17,9 @@ The examples below use Python. See the [TypeScript SDK guide](../typescript-clie
 for its equivalent workflow and [model output](model-output.md) for units,
 camera images and formatting across SDKs.
 
+For an assigned arm, follow [the cloud connection steps](cloud-quickstart.md#run-a-terminal-agent)
+to get the controller URL and credentials before running an example.
+
 ## Start with a working example
 
 With the server running, start with the Python SDK's
