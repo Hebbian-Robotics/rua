@@ -93,10 +93,11 @@ active. Server shutdown finalizes the active recording.
 During shutdown, the server refuses new recordings, finalizes the active one,
 and waits for the final LiveKit room-state announcement attempt. Announcement
 requests have a timeout; failures are logged and do not prevent shutdown.
-If the motor controller stops, recording continues while the server remains
-available. The recording includes controller availability events and ends with
-an incomplete status because arm telemetry has a gap, even if the controller
-later reconnects. When the archive finalizes successfully, the server reports
+If the motor controller disconnects for 15 seconds, the server stops and saves
+the recording. A reconnect within that window lets recording continue. The
+saved recording reports the interruption even if the controller reconnects.
+The server logs the recording name and the agent run ID when the viewer or
+reference agent starts the recording. When the archive finalizes successfully, the server reports
 `finished` with the `controller_interrupted` warning, and the viewer reports
 that the recording was saved with a telemetry gap. A `.controller-interrupted`
 file means the server observed a controller interruption. Use it to flag the

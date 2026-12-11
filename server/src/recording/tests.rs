@@ -2,6 +2,36 @@ use super::*;
 use std::os::unix::process::ExitStatusExt as _;
 use tokio::sync::mpsc;
 
+#[tokio::test(start_paused = true)]
+async fn recording_outage_grace_restarts_after_controller_recovery() {
+    let (online, receiver) = watch::channel(false);
+    let disconnect = wait_for_controller_outage(receiver);
+    tokio::pin!(disconnect);
+    let brief_outage = CONTROLLER_RECORDING_GRACE - Duration::from_secs(1);
+    assert!(
+        tokio::time::timeout(brief_outage, &mut disconnect)
+            .await
+            .is_err()
+    );
+
+    online.send_replace(true);
+    assert!(
+        tokio::time::timeout(CONTROLLER_RECORDING_GRACE, &mut disconnect)
+            .await
+            .is_err()
+    );
+
+    online.send_replace(false);
+    assert!(
+        tokio::time::timeout(brief_outage, &mut disconnect)
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(2), disconnect)
+        .await
+        .expect("a second, sustained outage must end the recording");
+}
+
 #[test]
 fn delayed_stop_only_finishes_the_named_session() {
     let (stop, _stopped) = oneshot::channel();

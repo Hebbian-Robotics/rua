@@ -26,6 +26,8 @@ use tokio::{
     sync::{oneshot, watch},
     time::Duration,
 };
+const CONTROLLER_RECORDING_GRACE: Duration = Duration::from_secs(15);
+
 pub struct RecordingConfiguration {
     pub credentials: server_access::Credentials,
     pub room: String,
@@ -109,6 +111,7 @@ pub struct RecordingManager {
     announced: watch::Receiver<u64>,
     state: Arc<Mutex<RecordingState>>,
     controller_available: Arc<dyn Fn() -> bool + Send + Sync>,
+    controller_online: watch::Sender<bool>,
     shutting_down: Arc<AtomicBool>,
     ended: watch::Sender<()>,
     archive_uploads: watch::Sender<BTreeSet<String>>,
@@ -240,6 +243,25 @@ fn finalized_recording(
     }
 }
 
+async fn wait_for_controller_outage(mut online: watch::Receiver<bool>) {
+    loop {
+        let available = *online.borrow_and_update();
+        if !available {
+            tokio::select! {
+                biased;
+                update = online.changed() => {
+                    if update.is_err() {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(CONTROLLER_RECORDING_GRACE) => return,
+            }
+        } else if online.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 impl RecordingManager {
     #[must_use]
     pub fn new(
@@ -248,6 +270,7 @@ impl RecordingManager {
         controller_available: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Self {
         let recording = configuration.map(Arc::new);
+        let controller_online = watch::Sender::new(controller_available());
         let (announcements, mut receiver) = watch::channel(RecordingAnnouncement::default());
         let (completed, announced) = watch::channel(0);
         let configuration = recording.clone();
@@ -269,6 +292,7 @@ impl RecordingManager {
             announced,
             state: Arc::new(Mutex::new(RecordingState::Idle)),
             controller_available: Arc::new(controller_available),
+            controller_online,
             shutting_down: Arc::new(AtomicBool::new(false)),
             ended: watch::Sender::new(()),
             archive_uploads: watch::Sender::new(BTreeSet::new()),
@@ -292,6 +316,8 @@ impl RecordingManager {
     // INVARIANT: Preserve controller loss even when recording stops before telemetry arrives.
     pub fn mark_controller_interruption(&self) {
         let recording_name = {
+            self.controller_online
+                .send_if_modified(|online| std::mem::replace(online, false));
             let mut state = self
                 .state
                 .lock()
@@ -307,6 +333,11 @@ impl RecordingManager {
         if let Err(error) = self.mark_interruption_file(&recording_name) {
             tracing::warn!(%error, "Could not mark the recording's controller interruption");
         }
+    }
+
+    pub fn mark_controller_available(&self) {
+        self.controller_online
+            .send_if_modified(|online| !std::mem::replace(online, true));
     }
 
     #[must_use]
@@ -347,14 +378,14 @@ impl RecordingManager {
         }
     }
     pub fn start_recording(&self) -> Result<String, String> {
-        self.start(RecordingStart::New)
+        self.start(RecordingStart::New, None)
     }
 
     pub fn ensure_recording(&self) -> Result<String, String> {
-        self.start(RecordingStart::StartOrJoin)
+        self.start(RecordingStart::StartOrJoin, None)
     }
 
-    fn start(&self, request: RecordingStart) -> Result<String, String> {
+    fn start(&self, request: RecordingStart, run_id: Option<uuid::Uuid>) -> Result<String, String> {
         let mut state = self
             .state
             .lock()
@@ -397,11 +428,24 @@ impl RecordingManager {
         };
         self.announce(true);
         drop(state);
+        let source = match (run_id, request) {
+            (Some(_), _) => "agent",
+            (None, RecordingStart::New) => "manual_or_unattributed",
+            (None, RecordingStart::StartOrJoin) => "ensure",
+        };
+        tracing::info!(recording = %name, source, ?run_id, "Recording started");
         let manager = self.clone();
         let recording_name = name.clone();
+        let controller_online = self.controller_online.subscribe();
         tokio::spawn(async move {
             let shutdown = async {
-                let _ = stopped.await;
+                tokio::select! {
+                    _ = stopped => {}
+                    () = wait_for_controller_outage(controller_online) => {
+                        tracing::info!(recording = %recording_name, "Stopping recording after sustained controller disconnect");
+                        manager.stop_matching_recording(Some(&recording_name));
+                    }
+                }
             };
             let finalized = recorder
                 .wait_or_stop(
@@ -619,14 +663,29 @@ async fn recording_status(State(manager): State<RecordingManager>) -> Json<Recor
     Json(manager.recording_status())
 }
 
-async fn start_recording(State(manager): State<RecordingManager>) -> Result<Json<String>, Refusal> {
-    manager.start_recording().map(Json).map_err(conflict)
+#[derive(serde::Deserialize)]
+struct RecordingStartQuery {
+    run_id: Option<uuid::Uuid>,
+}
+
+async fn start_recording(
+    State(manager): State<RecordingManager>,
+    Query(query): Query<RecordingStartQuery>,
+) -> Result<Json<String>, Refusal> {
+    manager
+        .start(RecordingStart::New, query.run_id)
+        .map(Json)
+        .map_err(conflict)
 }
 
 async fn ensure_recording(
     State(manager): State<RecordingManager>,
+    Query(query): Query<RecordingStartQuery>,
 ) -> Result<Json<String>, Refusal> {
-    manager.ensure_recording().map(Json).map_err(conflict)
+    manager
+        .start(RecordingStart::StartOrJoin, query.run_id)
+        .map(Json)
+        .map_err(conflict)
 }
 
 #[derive(serde::Deserialize)]

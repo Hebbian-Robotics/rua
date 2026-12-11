@@ -234,7 +234,7 @@ async function driveTask(
           bearerToken === undefined ? {} : { bearerToken },
         )
       : undefined;
-    if (recording) await recording.ensure();
+    if (recording) await recording.ensure(taskId);
     let taskEnded = false;
     let cancelled = false;
     let incomplete = false;

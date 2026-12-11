@@ -205,7 +205,7 @@ export class RunManager {
     try {
       if (request.autoRecord) {
         try {
-          ownedRecording = await recording.start();
+          ownedRecording = await recording.start(entry.run.id);
         } catch (error) {
           this.appendLine(entry, `Recording start failed: ${String(error)}`);
         }
