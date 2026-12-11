@@ -58,6 +58,40 @@ test("tool input units match the server contract", () => {
   });
 });
 
+test("optional group moves and gripper commands cannot target unselected arms", () => {
+  const context = {
+    arm: "left",
+    jobScope: { kind: "named", arms: ["left", "right"] },
+    jobActions: new Set(),
+    availableToolNames: new Map([
+      ["move_arms", "move_arms"],
+      ["set_arm_gripper", "set_arm_gripper"],
+    ]),
+  } satisfies Parameters<typeof parseRobotToolCall>[1];
+  const target = { joints_degrees: [0, 0, 0, 0, 0] };
+  for (const name of ["move_arms", "set_arm_gripper"] as const) {
+    const args = (arm: string) =>
+      name === "move_arms"
+        ? { goals: { left: target, [arm]: target } }
+        : { arm, opening: 0.4 };
+    expect(
+      parseRobotToolCall(
+        { id: "selected", name, arguments: args("right") },
+        context,
+      ),
+    ).toMatchObject({ kind: "message" });
+    expect(
+      parseRobotToolCall(
+        { id: "excluded", name, arguments: args("spare") },
+        context,
+      ),
+    ).toMatchObject({
+      kind: "invalid",
+      error: expect.stringContaining("Arm spare is not available"),
+    });
+  }
+});
+
 test("timed sequences convert angles and retain waypoint and goal seconds", () => {
   const parsed = parseRobotToolCall(
     {

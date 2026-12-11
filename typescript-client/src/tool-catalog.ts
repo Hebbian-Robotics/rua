@@ -171,19 +171,27 @@ export function createRobotToolCatalog(
         };
       }
     }
-    if (
-      jobScope.kind === "named" &&
-      (tool.name === "preview_pose" || tool.name === "stop")
-    ) {
-      schemaObject(parameters["properties"])["arm"] = {
-        type: "string",
-        enum: [...jobScope.arms],
-      };
-      const required = parameters["required"];
-      parameters["required"] = [
-        ...(Array.isArray(required) ? required : []),
-        "arm",
-      ];
+    if (jobScope.kind === "named") {
+      const properties = schemaObject(parameters["properties"]);
+      if (tool.name === "move_arms") {
+        const goals = schemaObject(properties["goals"]);
+        const goal = schemaObject(goals["additionalProperties"]);
+        goals["properties"] = Object.fromEntries(
+          jobScope.arms.map((arm) => [arm, goal]),
+        );
+        goals["additionalProperties"] = false;
+      }
+      if (
+        tool.name === "preview_pose" ||
+        tool.name === "stop" ||
+        tool.name === "set_arm_gripper"
+      ) {
+        properties["arm"] = { type: "string", enum: [...jobScope.arms] };
+        const required = parameters["required"];
+        parameters["required"] = [
+          ...new Set([...(Array.isArray(required) ? required : []), "arm"]),
+        ];
+      }
     }
     return {
       ...tool,

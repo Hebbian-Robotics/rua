@@ -158,15 +158,19 @@ function addMovementKind(value: unknown): unknown {
   );
 }
 
+function requireScopedArm(arm: string, scope: JobScope): string {
+  if (scope.kind === "named" && !scope.arms.includes(arm))
+    throw new Error(`Arm ${arm} is not available in this job`);
+  return arm;
+}
+
 function toolArm(
   args: Record<string, unknown>,
   context: ToolInputContext,
 ): string {
-  if (context.jobScope.kind === "single") return context.arm;
-  const arm = z.string().parse(args["arm"]);
-  if (!context.jobScope.arms.includes(arm))
-    throw new Error(`Arm ${arm} is not available in this job`);
-  return arm;
+  return context.jobScope.kind === "single"
+    ? context.arm
+    : requireScopedArm(z.string().parse(args["arm"]), context.jobScope);
 }
 
 export function parseRobotToolCall(
@@ -199,13 +203,7 @@ export function parseRobotToolCall(
               return {
                 arms: Object.fromEntries(
                   Object.entries(armActions).map(([name, rawAction]) => {
-                    if (
-                      context.jobScope.kind === "named" &&
-                      !context.jobScope.arms.includes(name)
-                    )
-                      throw new Error(
-                        `Arm ${name} is not available in this job`,
-                      );
+                    requireScopedArm(name, context.jobScope);
                     const raw = argumentsObject.parse(rawAction);
                     const action = armCommandSchema.parse({
                       ...raw,
@@ -306,7 +304,7 @@ export function parseRobotToolCall(
               typeof args["goals"] === "object" && args["goals"] !== null
                 ? Object.fromEntries(
                     Object.entries(args["goals"]).map(([name, target]) => [
-                      name,
+                      requireScopedArm(name, context.jobScope),
                       addMovementKind(target),
                     ]),
                   )
@@ -319,10 +317,11 @@ export function parseRobotToolCall(
       })
       .with("set_arm_gripper", () => {
         const input = gripperArguments.parse(args);
-        const message = commandMessageForArm(input.arm).setGripper(
+        const arm = requireScopedArm(input.arm, context.jobScope);
+        const message = commandMessageForArm(arm).setGripper(
           input.opening,
           input.max_joint_speed ?? undefined,
-          context.revisions?.[input.arm],
+          context.revisions?.[arm],
         );
         if (message.kind !== "command")
           throw new Error("Invalid gripper command");
