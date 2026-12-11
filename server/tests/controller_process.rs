@@ -115,7 +115,8 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
                 request_id: ControllerRequestId(0),
                 arm: "arm".into(),
                 request: ControllerRequest::Submit {
-                    command: ArmCommand::Enable,
+                    command: Box::new(ArmCommand::Enable),
+                    fencing_token: 0,
                     trace_context: None,
                 },
             },
@@ -492,14 +493,21 @@ async fn verify_grouped_server_job(
         .arms
         .insert("left".into(), right_action);
     let diagnostics = compile_job_diagnostics(http, address, &invalid_job).await?;
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].step, Some(1));
-    assert_eq!(diagnostics[0].arm.as_deref(), Some("right"));
-    assert!(
-        diagnostics[0]
+    let cross_controller = diagnostics
+        .iter()
+        .find(|diagnostic| {
+            diagnostic
+                .detail
+                .contains("must use arms on one controller")
+        })
+        .ok_or("expected a cross-controller diagnostic")?;
+    assert_eq!(cross_controller.step, Some(1));
+    assert_eq!(cross_controller.arm.as_deref(), Some("right"));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic
             .detail
-            .contains("must use arms on one controller")
-    );
+            .contains("Moving a jaw requires its own step")
+    }));
 
     let request_id = uuid::Uuid::new_v4();
     let error = client
@@ -526,22 +534,7 @@ async fn verify_grouped_server_job(
     assert!(trace.run.is_none(), "invalid job acquired a run: {trace:?}");
     assert!(trace.compilation.is_none() && trace.rejection.is_some());
 
-    let mut oversized_job = job.clone();
-    oversized_job
-        .steps
-        .resize(1025, oversized_job.steps[0].clone());
-    let right_action = job.steps[1].arms["right"].clone();
-    oversized_job.steps[1024]
-        .arms
-        .insert("right".into(), right_action);
-    let diagnostics = compile_job_diagnostics(http, address, &oversized_job).await?;
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].step, None);
-    assert_eq!(diagnostics[0].arm, None);
-    assert_eq!(
-        diagnostics[0].detail,
-        "A job may contain at most 1024 steps"
-    );
+    verify_oversized_job_rejection(http, address, &job).await?;
 
     let run = client
         .start_job_execution_with(
@@ -563,6 +556,34 @@ async fn verify_grouped_server_job(
     assert_eq!(run.steps[0][0].arm, "left");
     assert_eq!(run.steps[1][0].arm, "right");
     client.disable("left").await?;
+    Ok(())
+}
+
+async fn verify_oversized_job_rejection(
+    http: &reqwest::Client,
+    address: &str,
+    job: &hebbian_contracts::Job,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut oversized_job = job.clone();
+    oversized_job
+        .steps
+        .resize(1025, oversized_job.steps[0].clone());
+    let right_action = job.steps[1].arms["right"].clone();
+    oversized_job.steps[1024]
+        .arms
+        .insert("right".into(), right_action);
+    let diagnostics = compile_job_diagnostics(http, address, &oversized_job).await?;
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic.step.is_none()
+            && diagnostic.arm.is_none()
+            && diagnostic.detail == "A job may contain at most 1024 steps"
+    }));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic.step == Some(1024)
+            && diagnostic
+                .detail
+                .contains("must use arms on one controller")
+    }));
     Ok(())
 }
 

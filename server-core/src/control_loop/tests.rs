@@ -350,10 +350,14 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
     let (right_handle, right_inbox) = arm_channel();
     runners[0].inbox = left_inbox;
     runners[1].inbox = right_inbox;
-    let left_first = left_handle.submit_unawaited(Command::Enable, None).unwrap();
-    let left_second = left_handle.submit_unawaited(Command::Enable, None).unwrap();
+    let left_first = left_handle
+        .submit_unawaited(Command::Enable, 0, None)
+        .unwrap();
+    let left_second = left_handle
+        .submit_unawaited(Command::Enable, 0, None)
+        .unwrap();
     let right_first = right_handle
-        .submit_unawaited(Command::Enable, None)
+        .submit_unawaited(Command::Enable, 0, None)
         .unwrap();
     let mut next_request_arm = 0;
     let mut clearance = super::GroupClearanceWorker::new();

@@ -61,19 +61,6 @@ export const robotToolSpecifications = [
                         },
                         type: "array",
                       },
-                      max_joint_speed_degrees_per_second: {
-                        anyOf: [
-                          {
-                            type: "number",
-                          },
-                          {
-                            type: "null",
-                          },
-                        ],
-                        default: null,
-                        description:
-                          "Peak speed in degrees per second; clamped to the profile maximum.",
-                      },
                     },
                     required: ["joints_degrees"],
                     title: "JobJointsGoal",
@@ -82,19 +69,6 @@ export const robotToolSpecifications = [
                   {
                     additionalProperties: false,
                     properties: {
-                      max_joint_speed_degrees_per_second: {
-                        anyOf: [
-                          {
-                            type: "number",
-                          },
-                          {
-                            type: "null",
-                          },
-                        ],
-                        default: null,
-                        description:
-                          "Peak speed in degrees per second; clamped to the profile maximum.",
-                      },
                       orientation: {
                         description: "A tool orientation as a client gives it.",
                         oneOf: [
@@ -242,6 +216,7 @@ export const robotToolSpecifications = [
                             },
                           },
                           required: ["joints_degrees"],
+                          title: "JobJointsGoal",
                           type: "object",
                         },
                         {
@@ -326,6 +301,7 @@ export const robotToolSpecifications = [
                             },
                           },
                           required: ["position_mm", "orientation"],
+                          title: "JobPoseGoal",
                           type: "object",
                         },
                       ],

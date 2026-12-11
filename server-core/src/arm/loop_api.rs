@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::state::{ArmCore, CommandState, Job};
+use super::state::{ArmCore, ArmTask, CommandState};
 use super::types::{ArmFault, GripperTarget, Now, Observation, Poses, PowerState, ShutdownState};
 use hebbian_contracts::{Checkpoint, CommandOutcome, GripperResult};
 
@@ -85,7 +85,7 @@ impl ArmCore {
         }
     }
 
-    pub(crate) fn next_job(&mut self) -> Option<Job> {
+    pub(crate) fn next_job(&mut self) -> Option<ArmTask> {
         let job = match std::mem::replace(&mut self.command_state, CommandState::Idle) {
             CommandState::Queued(job) => job,
             other @ (CommandState::Idle

@@ -78,10 +78,11 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
         with httpx2.Client(base_url=server, timeout=3) as client:
             request = {
                 "request_id": str(uuid4()),
-                "compilation_id": str(uuid4()),
+                "server_instance_id": client.get("/instance").json()["id"],
+                "program": {"kind": "compiled", "compilation_id": str(uuid4())},
                 "purpose": "Check shutdown admission",
             }
-            original = client.post("/jobs/compiled/run", json=request)
+            original = client.post("/job-runs", json=request)
             assert original.status_code == 404, original.text
 
             os.kill(child, signal.SIGSTOP)
@@ -93,9 +94,9 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
                     message="server kept accepting compilation requests during shutdown",
                 )
                 new_request = {**request, "request_id": str(uuid4())}
-                new_submission = client.post("/jobs/compiled/run", json=new_request)
+                new_submission = client.post("/job-runs", json=new_request)
                 assert new_submission.status_code == 503, new_submission.text
-                replayed = client.post("/jobs/compiled/run", json=request)
+                replayed = client.post("/job-runs", json=request)
                 assert (replayed.status_code, replayed.text) == (404, original.text)
                 assert client.get("/health").status_code == 200
             finally:

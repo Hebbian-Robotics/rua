@@ -200,9 +200,12 @@ See [geometry guards](control-invariants.md#geometry-guards) for the scope and t
 
 Normal job submissions compile automatically. To inspect a
 job before reserving the arms, call `server.compile_job(source)`.
-Compilation checks structure and configured capabilities for up to 1,024
-ordered steps, including whether each synchronized step uses arms on one
-controller. The runtime prepares each step from measured state.
+Compilation checks up to 1,024 ordered steps and reports independent static
+problems together. It checks arm ownership, joint bounds, motion limits,
+gripper availability and synchronized-step restrictions. The compiled program
+distinguishes a single-arm action from a synchronized group of planned moves.
+The runtime captures one feedback sample per participating arm before planning
+the step.
 
 ```python
 from hebbian_rua.client.contract.server_api import (
@@ -234,8 +237,10 @@ before running. Compilation can succeed
 while an arm is disabled. Execution requires enablement and live admission checks. `inspect_compiled_job(compilation_id)` retrieves a retained
 artifact; an unknown or expired artifact returns HTTP 404. The server retains
 up to 128 compilations in memory, preserving those used by active executions.
-Compilation IDs are scoped to the running server. The source job contains
-only program steps. Supply revision fences on the execution request when a
+A compilation ID is a digest of the schema version, compiler version,
+referenced arm targets, and canonical source. Identical compiles reuse the
+retained artifact. The source job contains only program steps. Supply revision
+fences on the execution request when a
 run must use the arm revisions from an earlier observation.
 
 A completed or stopped execution includes its `compilation_id`, requested steps
@@ -243,8 +248,9 @@ and actual command records. Starting the compiled job again creates a new
 execution beginning at its first step. Inspecting an artifact never moves
 hardware.
 
-A stopped result carries `phase.failure` with a source step and a typed `stage`:
-`preparation`, `dispatch_not_started`, `admission`, `admission_unknown`,
+Clients see `stopping` while the server stops the reserved arms and settles
+the command records. A stopped result carries the source step and typed
+`stage` in `phase.failure`. The stages are `preparation`, `dispatch_not_started`, `admission`, `admission_unknown`,
 `execution`, `cancellation`,
 `authority` or `runtime`. Preparation failures also identify the arm; preparation
 and known admission refusals preserve the server rejection reason.
@@ -271,10 +277,9 @@ imported = await server.import_compiled_job(saved)
 ```
 
 Run this after the successful-compilation branch above. Import accepts schema
-version 4 and always recompiles the saved source against this server.
-Saved operations,
-configuration identities and compiler versions grant no authority. The imported
-result has a new compilation ID and still requires explicit execution.
+version 6 and always recompiles the saved source against this server. The
+imported result has the digest for the current compiler and target
+configuration. Execution remains an explicit request.
 
 ### Continue a finished execution
 
@@ -283,7 +288,10 @@ Python or `connection.continueJobExecution(priorJobRunId, remaining, "Finish the
 TypeScript. Supply the complete program for the new run and any revision
 fences or required cameras through the execution options. The server compiles
 the new program against current configuration and starts it at step zero.
-The HTTP route is `POST /jobs/continue`.
+Submit through `POST /job-runs` with the current `server_instance_id` and
+`program.kind` set to `continue`. The same endpoint accepts `source` and
+`compiled` programs with the same execution options. Immediate power, fault
+recovery, and stop requests use `POST /commands`.
 
 The parent must be terminal. The new run records its parent ID and the number
 of parent steps that reached or may have reached the controller. These fields
@@ -301,6 +309,6 @@ Explicit compile and import requests save a `compilation.json` inspection file.
 Executions of these compilations save records and per-step preparation and
 timing snapshots under the
 [temporary workspace](../server-core/src/server_api/artifact_workspace.rs).
-Preparation snapshots identify the planned source operations. Check the
-execution record for admission and completion. Export the inspection JSON or
+Preparation snapshots identify the compilation, run, step, and planned arms.
+Check the execution record for admission and completion. Export the inspection JSON or
 copy the workspace beside your recording for longer retention.

@@ -8,7 +8,7 @@ use super::activity::{
 use super::cycle::{CycleOutputs, GripperEffect};
 use super::recovery::{RecoveryHold, assess_recovery_hold, recovery_positions};
 use super::{LONGEST_RECORDED_CYCLE_MICROSECONDS, Report, TrajectoryTracking};
-use crate::arm::{ArmCore, Job, Now};
+use crate::arm::{ArmCore, ArmTask, Now};
 use crate::arm_requests::ArmInbox;
 use crate::config::ControllerConfig;
 use crate::controller_endpoint::{ControllerEndpoint, SampleRecycler};
@@ -349,7 +349,7 @@ impl<P: Plant> Runner<'_, P> {
 
     fn take_recovery_request(&mut self, now: Now) {
         if let Some(job) = self.state.arm().next_job() {
-            if matches!(job, Job::ApproveRecovery { .. })
+            if matches!(job, ArmTask::ApproveRecovery { .. })
                 && matches!(self.recovery, BusRecovery::AwaitingApproval(_))
             {
                 self.approve_recovery(now);
@@ -514,13 +514,13 @@ impl<P: Plant> Runner<'_, P> {
             return self.shutdown_step(now);
         };
         match job {
-            Job::ApproveRecovery { .. } => {
+            ArmTask::ApproveRecovery { .. } => {
                 self.state
                     .arm()
                     .failed("The arm is not waiting for recovery approval", now);
                 false
             }
-            Job::Enable { .. } => {
+            ArmTask::Enable { .. } => {
                 if mode.accepts_enable() {
                     self.start_enable(now);
                 } else {
@@ -528,7 +528,7 @@ impl<P: Plant> Runner<'_, P> {
                 }
                 true
             }
-            Job::Release { .. } => {
+            ArmTask::Release { .. } => {
                 if self.state.powered() {
                     self.release(now);
                 } else {
@@ -539,21 +539,25 @@ impl<P: Plant> Runner<'_, P> {
                 }
                 true
             }
-            Job::Move { .. } | Job::Stream { .. } | Job::Reach { .. } if !self.state.powered() => {
+            ArmTask::Move { .. } | ArmTask::Stream { .. } | ArmTask::Reach { .. }
+                if !self.state.powered() =>
+            {
                 self.state.arm().failed(
                     "The arm is not enabled; send enable, then repeat the command",
                     now,
                 );
                 false
             }
-            Job::Move { .. } | Job::Stream { .. } | Job::Reach { .. } if active_trip.is_some() => {
+            ArmTask::Move { .. } | ArmTask::Stream { .. } | ArmTask::Reach { .. }
+                if active_trip.is_some() =>
+            {
                 let reason = active_trip.map_or("", Trip::detail).to_owned();
                 self.state
                     .arm()
                     .failed(&format!("The arm is tripped: {reason}"), now);
                 false
             }
-            Job::Move {
+            ArmTask::Move {
                 plan,
                 group: Some(group),
                 ..
@@ -562,21 +566,21 @@ impl<P: Plant> Runner<'_, P> {
                 self.state.arm().begin_moving();
                 false
             }
-            Job::Move { plan, .. } => {
+            ArmTask::Move { plan, .. } => {
                 match self.state.start_motion(plan) {
                     Ok(()) => self.state.arm().begin_moving(),
                     Err(reason) => self.state.arm().failed(&format!("{reason:#}"), now),
                 }
                 false
             }
-            Job::Reach { goal, .. } => {
+            ArmTask::Reach { goal, .. } => {
                 match self.state.start_reach(goal) {
                     Ok(()) => self.state.arm().begin_moving(),
                     Err(reason) => self.state.arm().failed(&format!("{reason:#}"), now),
                 }
                 false
             }
-            Job::Stream { command_id } => {
+            ArmTask::Stream { command_id } => {
                 self.state.start_stream(command_id);
                 self.state.arm().begin_moving();
                 false

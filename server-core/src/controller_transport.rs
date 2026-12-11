@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 // INVARIANT: Bind each connection to one controller instance. Never replay requests after disconnect: resolve outstanding work as interrupted or unknown so old commands cannot execute on a replacement.
@@ -22,11 +23,13 @@ pub enum ControllerRequest {
         command_id: hebbian_contracts::CommandId,
     },
     Submit {
-        command: Command,
+        command: Box<Command>,
+        fencing_token: u64,
         trace_context: Option<TraceContext>,
     },
     ActionStep {
         actions: Vec<PreparedArmAction>,
+        fencing_tokens: BTreeMap<String, u64>,
         trace_context: Option<TraceContext>,
     },
 }
@@ -186,7 +189,8 @@ mod tests {
                 request_id: ControllerRequestId(3),
                 arm: "left".into(),
                 request: ControllerRequest::Submit {
-                    command: Command::Enable,
+                    command: Box::new(Command::Enable),
+                    fencing_token: 0,
                     trace_context: None,
                 },
             })
@@ -195,12 +199,9 @@ mod tests {
             controller.receive().unwrap(),
             ControllerMessage::Request {
                 request_id: ControllerRequestId(3),
-                request: ControllerRequest::Submit {
-                    command: Command::Enable,
-                    ..
-                },
+                request: ControllerRequest::Submit { command, .. },
                 ..
-            }
+            } if matches!(*command, Command::Enable)
         ));
     }
 
@@ -216,6 +217,7 @@ mod tests {
                         "arm": "left",
                         "request": {
                             "ActionStep": {
+                                "fencing_tokens": {"left": 0},
                                 "actions": [{"arm": "left", "kind": "gripper", "gripper": gripper}],
                                 "trace_context": null
                             }

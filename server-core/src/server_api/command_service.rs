@@ -1,3 +1,4 @@
+use hebbian_contracts::{Command, ControlCommand, Interlock};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -9,8 +10,8 @@ use crate::control_link::{LinkHandle, SubmissionAuthority};
 use super::admission::{AdmissionClosed, AdmissionState};
 use super::http_state::ServerHttpState;
 use super::submissions::{
-    Admission, CommandOutcomeUnknown, OperationId, PendingAdmission, SubmissionRequest,
-    SubmissionReservation, wait_for_outcome,
+    Admission, AdmissionFailure, AdmissionResponse, CommandOutcomeUnknown, ControlIdLedgerHealth,
+    OperationId, PendingAdmission, SubmissionRequest, SubmissionReservation, wait_for_outcome,
 };
 
 #[derive(Debug)]
@@ -21,10 +22,11 @@ pub(super) enum SubmissionFailure {
     Expired,
     Full,
     OutcomeLost,
+    LedgerUnavailable,
     CommandOutcome(CommandOutcomeUnknown),
 }
 
-type CommandSubmissionOutcome = Option<Admission>;
+type CommandSubmissionOutcome = Option<AdmissionResponse>;
 
 fn follow_or_start_submission(
     reservation: SubmissionReservation,
@@ -111,15 +113,34 @@ async fn submit_server_command<
     let response = server
         .admission
         .clone()
-        .decide(move |state| {
-            let reservation = state.operations.reserve(id, request);
+        .with_operations(move |operations| {
+            let reservation = operations.reserve(id, request);
             follow_or_start_submission(reservation, |pending| {
                 tokio::spawn(async move {
-                    let prepared =
-                        tokio::task::spawn_blocking(move || prepare(&links, generation)).await;
+                    // INVARIANT: Consume the ID before any controller work can be enqueued.
+                    let ledger = Arc::clone(&server.control_ids);
+                    let prepared = tokio::task::spawn_blocking(move || {
+                        match ledger.claim(id, |health| apply_control_ledger_health(&links, health))
+                        {
+                            Ok(true) => Ok(prepare(&links, generation)),
+                            Ok(false) => Err(AdmissionFailure::Expired),
+                            Err(error) => {
+                                tracing::error!(%error, "Cannot claim control request ID");
+                                Err(AdmissionFailure::LedgerUnavailable)
+                            }
+                        }
+                    })
+                    .await;
                     let admitted = match prepared {
-                        Ok(Ok(commit)) => server.admission.decide(commit).await,
-                        Ok(Err(refusal)) => Ok(Err(refusal)),
+                        Ok(Err(failure)) => {
+                            let _ = server
+                                .admission
+                                .decide(move |_| pending.reject_claim(failure))
+                                .await;
+                            return;
+                        }
+                        Ok(Ok(Ok(commit))) => server.admission.decide(commit).await,
+                        Ok(Ok(Err(refusal))) => Ok(Err(refusal)),
                         Err(_) => Err(AdmissionClosed),
                     };
                     let outcome = command_submission_outcome(admitted, into_arm_records).await;
@@ -136,7 +157,9 @@ async fn submit_server_command<
                         let result = await_motion_completion(links, unfinished).await;
                         let _ = server
                             .admission
-                            .decide(move |state| state.operations.motion_finished(id, result))
+                            .with_operations(move |operations| {
+                                operations.motion_finished(id, result);
+                            })
                             .await;
                     }
                 });
@@ -147,7 +170,38 @@ async fn submit_server_command<
     wait_for_outcome(response)
         .await
         .map_err(|_| SubmissionFailure::OutcomeLost)?
-        .map_err(SubmissionFailure::CommandOutcome)
+        .map_err(|failure| match failure {
+            AdmissionFailure::Expired => SubmissionFailure::Expired,
+            AdmissionFailure::LedgerUnavailable => SubmissionFailure::LedgerUnavailable,
+            AdmissionFailure::OutcomeUnknown(error) => SubmissionFailure::CommandOutcome(error),
+        })
+}
+
+fn apply_control_ledger_health(
+    links: &BTreeMap<String, LinkHandle>,
+    health: ControlIdLedgerHealth,
+) {
+    match health {
+        ControlIdLedgerHealth::Failed => {
+            for link in links.values() {
+                link.raise_interlock(Interlock::ControlLedgerUnavailable);
+            }
+            // ROBOT-SAFETY: A write failure triggers an independent stop for every arm.
+            // Never forward a command whose request ID could not be claimed.
+            for (arm, link) in links {
+                if let Err(error) = link.interrupt(None) {
+                    tracing::error!(%arm, detail = %error.detail, "Cannot queue control history safety stop");
+                }
+            }
+        }
+        ControlIdLedgerHealth::Recovered => {
+            for link in links.values() {
+                link.clear_interlocks(|interlock| {
+                    *interlock == Interlock::ControlLedgerUnavailable
+                });
+            }
+        }
+    }
 }
 
 async fn await_motion_completion(
@@ -216,24 +270,18 @@ fn prepare_single_command(
             "Unknown arm".to_owned(),
         ))?
         .clone();
-    let command = super::commands::arm_command(&link, &input.arm, input.command)?;
+    let command = match input.command {
+        ControlCommand::Stop => Command::Stop,
+        ControlCommand::Enable => Command::Enable,
+        ControlCommand::ApproveRecovery => Command::ApproveRecovery,
+        ControlCommand::Disable => Command::Disable,
+        ControlCommand::ClearFault => Command::ClearFault,
+    };
     Ok(move |_: &mut AdmissionState| {
-        let reply = match command {
-            hebbian_contracts::Command::Stop => link.interrupt_async(input.trace_context),
-            hebbian_contracts::Command::FinishStream { .. } => Err(rejection(
-                hebbian_contracts::RejectionReason::InvalidTarget,
-                "Finishing a controller stream is unavailable over HTTP".to_owned(),
-            )),
-            command @ (hebbian_contracts::Command::Disable
-            | hebbian_contracts::Command::Enable
-            | hebbian_contracts::Command::ApproveRecovery
-            | hebbian_contracts::Command::ClearFault
-            | hebbian_contracts::Command::Shutdown
-            | hebbian_contracts::Command::Move { .. }
-            | hebbian_contracts::Command::StreamJoints { .. }
-            | hebbian_contracts::Command::StreamPose { .. }
-            | hebbian_contracts::Command::ReachPose { .. }
-            | hebbian_contracts::Command::SetGripper { .. }) => link.submit_command_async(
+        let reply = if input.command == ControlCommand::Stop {
+            link.interrupt_async(input.trace_context)
+        } else {
+            link.submit_command_async(
                 command,
                 SubmissionAuthority {
                     reservation: None,
@@ -241,7 +289,7 @@ fn prepare_single_command(
                 },
                 input.trace_context,
                 input.expected_revision,
-            ),
+            )
         }?;
         Ok((input.arm, reply))
     })
@@ -254,7 +302,7 @@ mod tests {
     use crate::control_link::Link;
     use crate::controller_endpoint::ControllerEndpoint;
     use crate::motion_authority::MotionAuthority;
-    use hebbian_contracts::{CommandSubmissionRequest, RobotCommand};
+    use hebbian_contracts::{CommandSubmissionRequest, ControlCommand};
     use std::time::Duration;
 
     fn server_with_controller() -> (Arc<ServerHttpState>, Link, ControllerEndpoint) {
@@ -262,14 +310,19 @@ mod tests {
             "../../tests/support/two_joint_config.json"
         ))
         .unwrap();
-        let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let authority = Arc::new(MotionAuthority::new());
+        let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
         let server = Arc::new(ServerHttpState::new(
             &tokio::runtime::Handle::current(),
             Arc::default(),
             Vec::new(),
             Arc::new(super::super::telemetry::DiscardTelemetry),
         ));
-        server.attach_arms(BTreeMap::from([("arm".to_owned(), link.handle())]), None);
+        server.attach_arms(
+            BTreeMap::from([("arm".to_owned(), link.handle())]),
+            authority,
+            None,
+        );
         (server, link, endpoint)
     }
 
@@ -281,7 +334,7 @@ mod tests {
                 operation_id,
                 server_instance_id: server.instance_id.clone(),
                 arm: "arm".to_owned(),
-                command: RobotCommand::Enable,
+                command: ControlCommand::Enable,
                 expected_revision: None,
                 trace_context: None,
             },
@@ -299,6 +352,118 @@ mod tests {
         })
         .await
         .expect("controller request")
+    }
+
+    #[tokio::test]
+    async fn a_ledger_write_failure_stops_the_arm_and_blocks_motion_until_recovery() {
+        let (server, link, endpoint) = server_with_controller();
+        server.control_ids.set_read_only(true);
+        let (id, mut request) = enable_request(&server);
+        request.command = ControlCommand::Disable;
+        assert!(matches!(
+            submit_command(Arc::clone(&server), id, request.clone()).await,
+            Err(SubmissionFailure::LedgerUnavailable)
+        ));
+        let ArmRequest::Single(SingleArmRequest::Submit {
+            command,
+            fencing_token,
+            ..
+        }) = next_controller_request(&endpoint).await
+        else {
+            panic!("expected a safety stop");
+        };
+        assert!(matches!(*command, Command::Stop));
+        assert!(fencing_token > 0);
+
+        let handle = link.handle();
+        assert_eq!(
+            handle.interlocks().0,
+            vec![Interlock::ControlLedgerUnavailable]
+        );
+        assert_eq!(
+            handle
+                .submit_command_async(
+                    Command::Enable,
+                    SubmissionAuthority {
+                        reservation: None,
+                        generation: &[handle.submission_generation()],
+                    },
+                    None,
+                    None,
+                )
+                .unwrap_err()
+                .reason,
+            hebbian_contracts::RejectionReason::Interlocked
+        );
+        assert!(matches!(
+            submit_command(Arc::clone(&server), id, request).await,
+            Err(SubmissionFailure::LedgerUnavailable)
+        ));
+        assert!(endpoint.inbox.next().is_none());
+
+        server.control_ids.set_read_only(false);
+        let (fresh_id, fresh_request) = enable_request(&server);
+        let fresh = tokio::spawn(submit_command(Arc::clone(&server), fresh_id, fresh_request));
+        let ArmRequest::Single(SingleArmRequest::Submit { command, reply, .. }) =
+            next_controller_request(&endpoint).await
+        else {
+            panic!("expected enable after the ledger recovered");
+        };
+        assert!(matches!(*command, Command::Enable));
+        assert_eq!(handle.interlocks().0, []);
+        drop(reply);
+        assert!(matches!(
+            fresh.await.unwrap(),
+            Err(SubmissionFailure::CommandOutcome(
+                CommandOutcomeUnknown::ControllerReplyLost
+            ))
+        ));
+        link.close();
+    }
+
+    #[tokio::test]
+    async fn an_evicted_disable_cannot_reach_the_controller_again() {
+        let (server, link, endpoint) = server_with_controller();
+        let (id, mut request) = enable_request(&server);
+        request.command = ControlCommand::Disable;
+        let first = tokio::spawn(submit_command(Arc::clone(&server), id, request.clone()));
+        let ArmRequest::Single(SingleArmRequest::Submit { reply, .. }) =
+            next_controller_request(&endpoint).await
+        else {
+            panic!("expected a controller submission");
+        };
+        drop(reply);
+        assert!(matches!(
+            first.await.unwrap(),
+            Err(SubmissionFailure::CommandOutcome(
+                CommandOutcomeUnknown::ControllerReplyLost
+            ))
+        ));
+
+        let filler_request = request.clone();
+        server
+            .admission
+            .with_operations(move |operations| {
+                for _ in 0..2 * super::super::submissions::MAX_RETAINED_SUBMISSIONS {
+                    let filler = OperationId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
+                    let SubmissionReservation::New { pending, .. } = operations
+                        .reserve(filler, SubmissionRequest::Single(filler_request.clone()))
+                    else {
+                        panic!("expected a fresh reservation");
+                    };
+                    pending.complete(Err(CommandOutcomeUnknown::AdmissionWorker));
+                }
+                assert!(operations.status(id).is_none());
+            })
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            submit_command(Arc::clone(&server), id, request).await,
+            Err(SubmissionFailure::Expired)
+        ));
+        assert!(endpoint.inbox.next().is_none());
+        link.close();
     }
 
     #[tokio::test]

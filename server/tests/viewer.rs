@@ -226,7 +226,8 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         .to_string_lossy()
         .into_owned();
     let config = ControllerConfig::try_from(config).unwrap();
-    let (link, link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+    let authority = Arc::new(MotionAuthority::new());
+    let (link, link_endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
     let mut link_endpoint = Some(link_endpoint);
     let scratch = scratch_directory("server");
     let media_status = hebbian_rua_server::media_status::MediaStatus::default();
@@ -268,7 +269,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         .unwrap();
     let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
     mounted.attach_arms(&arms);
-    server.attach_arms(arms);
+    server.attach_arms(arms, authority);
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let loop_shutdown_requested = Arc::clone(&shutdown_requested);
     let plant_failed = Arc::new(AtomicBool::new(false));
@@ -411,16 +412,18 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let (status, recording) = post_json(address, "/recording/start", &json!({}));
     assert_eq!(status, 200, "{recording}");
     let request_id = uuid::Uuid::new_v4();
+    let instance = get_json(address, "/instance");
     let (status, accepted) = post_json(
         address,
-        "/jobs",
+        "/job-runs",
         &json!({
-            "request_id": request_id,
+            "request_id": request_id, "server_instance_id": instance["id"],
             "purpose": "Interrupt a recording job with controller loss",
-            "job": {"steps": [{"arms": {"arm": {
+            "program": {"kind": "source", "job": {"steps": [{"arms": {"arm": {
+                "kind": "move",
                 "goal": {"kind":"joints", "joints":[1.5,-1.5]},
                 "max_joint_speed":0.2
-            }}}]}
+            }}}]}}
         }),
     );
     assert_eq!(status, 200, "{accepted}");

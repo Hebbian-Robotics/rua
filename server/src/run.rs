@@ -267,6 +267,7 @@ fn start_controller_groups(
         groups.iter().map(|group| Arc::from(group.name.as_str())),
     ));
     let mut running = ControllerGroups {
+        motion_authority: Arc::clone(&motion_authority),
         supervisors: BTreeMap::new(),
         threads: Vec::new(),
         links: BTreeMap::new(),
@@ -323,6 +324,7 @@ fn start_controller_groups(
 }
 
 struct ControllerGroups {
+    motion_authority: Arc<MotionAuthority>,
     supervisors: BTreeMap<String, controller_supervisor::ControllerSupervisor>,
     threads: Vec<std::thread::JoinHandle<()>>,
     links: BTreeMap<String, Arc<Link>>,
@@ -507,7 +509,7 @@ impl RunningApi {
             .collect();
         mounted.attach_job_cameras(&scope);
         mounted.attach_arms(&handles);
-        scope.attach_arms(handles);
+        scope.attach_arms(handles, Arc::clone(&self.controllers.motion_authority));
         let routes = scope
             .routes()
             .merge(routes)

@@ -76,6 +76,15 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.serverInstanceSchema.parse(payload),
       );
     },
+    /** Submit a source, compiled, or continuation program. */
+    submitJobRunHttp(body: z.input<typeof schemas.submitJobRunRequestSchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/job-runs`),
+        "POST",
+        (payload) => z.string().parse(payload),
+        body,
+      );
+    },
     /** A running or recently finished job by identifier. */
     inspectRun(id: string) {
       return serverParsedJsonEffect(
@@ -131,15 +140,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.executionTraceSchema.parse(payload),
       );
     },
-    /** Start a job with a server-owned arm reservation. */
-    startJobHttp(body: z.input<typeof schemas.startJobRequestSchema>) {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/jobs`),
-        "POST",
-        (payload) => z.string().parse(payload),
-        body,
-      );
-    },
     /** Compile a job without acquiring control or moving hardware. */
     compileJob(body: z.input<typeof schemas.jobSchema>) {
       return serverParsedJsonEffect(
@@ -158,17 +158,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
-    /** Run a retained compilation as a server-owned job. */
-    runCompiledJobHttp(
-      body: z.input<typeof schemas.runCompiledJobRequestSchema>,
-    ) {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/jobs/compiled/run`),
-        "POST",
-        (payload) => z.string().parse(payload),
-        body,
-      );
-    },
     /** Inspect a retained server-owned compilation. */
     inspectCompiledJob(id: string) {
       return serverParsedJsonEffect(
@@ -176,15 +165,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
           serverRouteUrl(serverUrl, `/jobs/compiled/${encodeURIComponent(id)}`),
         "GET",
         (payload) => schemas.compiledJobSchema.parse(payload),
-      );
-    },
-    /** Start new work linked to a retained terminal execution. */
-    continueJobHttp(body: z.input<typeof schemas.continueJobRequestSchema>) {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/jobs/continue`),
-        "POST",
-        (payload) => z.string().parse(payload),
-        body,
       );
     },
     /** Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway. */

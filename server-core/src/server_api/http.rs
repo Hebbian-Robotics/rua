@@ -111,8 +111,13 @@ impl HttpScope {
             .map_err(|_| anyhow::anyhow!("Job history is already attached"))
     }
 
-    pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>) {
-        self.server_state.attach_arms(arms, Some(&self.runtime));
+    pub fn attach_arms(
+        &self,
+        arms: BTreeMap<String, LinkHandle>,
+        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
+    ) {
+        self.server_state
+            .attach_arms(arms, motion_authority, Some(&self.runtime));
     }
 }
 
@@ -169,8 +174,12 @@ impl HttpServer {
         self.scope.attach_job_history(path, active_recording)
     }
 
-    pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>) {
-        self.scope.attach_arms(arms);
+    pub fn attach_arms(
+        &self,
+        arms: BTreeMap<String, LinkHandle>,
+        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
+    ) {
+        self.scope.attach_arms(arms, motion_authority);
     }
 
     pub fn close(self) {
@@ -302,12 +311,7 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/run/spans", post(record_run_spans))
         .route("/traces", get(list_traces))
         .route("/traces/{id}", get(download_trace))
-        .route("/jobs", post(super::job_http::execute_source))
-        .route("/jobs/continue", post(super::job_http::continue_execution))
-        .route(
-            "/jobs/compiled/run",
-            post(super::job_http::run_compiled_job),
-        )
+        .route("/job-runs", post(super::job_http::submit_job))
         .route(
             "/jobs/compiled/{id}",
             get(super::job_http::inspect_compiled_job),
@@ -363,8 +367,10 @@ async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Res
                 RobotArmCapabilities {
                     joint_names: links[arm].config().server_joint_names().to_vec(),
                     joint_count: target.joint_count,
-                    supports_joint_moves: target.supports_joints,
-                    supports_pose_moves: target.supports_pose,
+                    supports_joint_moves: target.control_mode
+                        == hebbian_contracts::ArmControlMode::PlannedIk,
+                    supports_pose_moves: target.control_mode
+                        != hebbian_contracts::ArmControlMode::ObservationOnly,
                     has_gripper: target.has_gripper,
                 },
             )
@@ -655,6 +661,10 @@ fn submission_failure_response(failure: SubmissionFailure) -> (StatusCode, Strin
             StatusCode::SERVICE_UNAVAILABLE,
             "Too many command submissions are still in flight",
         ),
+        SubmissionFailure::LedgerUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Control request history is unavailable",
+        ),
         SubmissionFailure::OutcomeLost => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Command outcome is unknown",
@@ -672,19 +682,6 @@ async fn submit_command(
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
     server.require_server_instance(&input.server_instance_id)?;
     let id = parse_operation_id(&input.operation_id)?;
-    if !matches!(
-        input.command,
-        hebbian_contracts::RobotCommand::Enable
-            | hebbian_contracts::RobotCommand::Disable
-            | hebbian_contracts::RobotCommand::ApproveRecovery
-            | hebbian_contracts::RobotCommand::ClearFault
-            | hebbian_contracts::RobotCommand::Stop
-    ) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Use /jobs for motion and /commands for immediate controls".to_owned(),
-        ));
-    }
     command_service::submit_command(server, id, input)
         .await
         .map(Json)

@@ -197,18 +197,8 @@ function capJob(request: Job, limits: MotionCaps | undefined): Job {
       arms: Object.fromEntries(
         Object.entries(step.arms).map(([arm, action]) => [
           arm,
-          "goal" in action
-            ? {
-                ...action,
-                ...capMotion(
-                  {
-                    ...action,
-                    max_joint_speed:
-                      action.max_joint_speed ?? action.goal.max_joint_speed,
-                  },
-                  limits,
-                ),
-              }
+          action.kind === "move"
+            ? { ...action, ...capMotion(action, limits) }
             : action,
         ]),
       ),
@@ -649,13 +639,10 @@ function createRobotToolsCore(
                   Object.entries(message.command.goals).map(([arm, goal]) => [
                     arm,
                     {
-                      goal: {
-                        ...goal,
-                        max_joint_speed:
-                          message.command.max_joint_speed ?? null,
-                      },
+                      kind: "move" as const,
+                      goal,
                       gripper_opening: null,
-                      max_joint_speed: null,
+                      max_joint_speed: message.command.max_joint_speed ?? null,
                     },
                   ]),
                 ),
@@ -683,6 +670,7 @@ function createRobotToolsCore(
               {
                 arms: {
                   [message.arm]: {
+                    kind: "gripper",
                     gripper_opening: command.opening,
                     max_joint_speed: command.max_joint_speed ?? null,
                   },

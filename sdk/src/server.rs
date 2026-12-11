@@ -12,10 +12,10 @@ use std::time::Duration;
 use backon::{ConstantBuilder, Retryable as _};
 use hebbian_contracts::{
     ArmCommand, ArmRecord, CommandAnswer, CommandOutcome, CommandRecord, CommandSubmissionRequest,
-    ContinueJobRequest, Job, JobMoveGoal, JobRun, JobStep, MoveArmsCommand, PoseOrientation,
-    PosePreviewBatchRequest, PosePreviewCandidate, PoseProjection, PreviewAnswer, PreviewPose,
-    RejectionReason, RobotCommand, RobotState, RunCompiledJobRequest, RunEvent, ServerInstance,
-    StartJobRequest, TraceContext, TraceSpan, Waypoint,
+    ControlCommand, Job, JobContinuation, JobProgram, JobRun, JobStep, MoveArmsCommand, MoveGoal,
+    PoseOrientation, PosePreviewBatchRequest, PosePreviewCandidate, PoseProjection, PreviewAnswer,
+    PreviewPose, RejectionReason, RobotCommand, RobotState, RunEvent, ServerInstance,
+    SubmitJobRunRequest, TraceContext, TraceSpan, Waypoint,
 };
 use tokio::sync::{Mutex, broadcast, watch};
 
@@ -256,14 +256,16 @@ impl RuaClient {
         purpose: String,
         options: JobSubmissionOptions,
     ) -> Result<JobRunHandle> {
-        let submission = StartJobRequest {
+        let submission = SubmitJobRunRequest {
+            server_instance_id: self.get_server_instance().await?.id,
+            await_first_admission: false,
             purpose,
             trace_context: options.trace_context,
             request_id: options
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            job,
+            program: JobProgram::Source { job },
             expected_revisions: options.expected_revisions,
             capture_cameras: options.capture_cameras,
             required_cameras: options.required_cameras,
@@ -277,7 +279,8 @@ impl RuaClient {
             // WHY: Finish admission even when the caller cancels its wait, so
             // cleanup cannot race ahead of the server's job reservation.
             tokio::spawn(async move {
-                let result = retry_operation_request(|| server.start_job_http(&submission)).await;
+                let result =
+                    retry_operation_request(|| server.submit_job_run_http(&submission)).await;
                 match &result {
                     Ok(job_run_id) => {
                         pending.remove(&submission.request_id);
@@ -293,7 +296,7 @@ impl RuaClient {
             .await
             .map_err(|error| Error::Connection(format!("Job submission task failed: {error}")))??
         } else {
-            retry_operation_request(|| self.start_job_http(&submission)).await?
+            retry_operation_request(|| self.submit_job_run_http(&submission)).await?
         };
         Ok(JobRunHandle {
             server: self.clone(),
@@ -313,7 +316,11 @@ impl RuaClient {
         options: JobContinuationOptions,
         purpose: String,
     ) -> Result<JobRunHandle> {
-        let submission = ContinueJobRequest {
+        let submission = SubmitJobRunRequest {
+            server_instance_id: self.get_server_instance().await?.id,
+            await_first_admission: false,
+            operator: None,
+            demonstration_label: None,
             purpose,
             required_cameras: options.required_cameras,
             trace_context: options.trace_context,
@@ -321,12 +328,14 @@ impl RuaClient {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            prior_job_run_id: prior_job_run_id.to_owned(),
-            remaining,
+            program: JobProgram::Continue {
+                prior_job_run_id: prior_job_run_id.to_owned(),
+                remaining,
+            },
             expected_revisions: options.expected_revisions,
             capture_cameras: options.capture_cameras,
         };
-        let job_run_id = retry_operation_request(|| self.continue_job_http(&submission)).await?;
+        let job_run_id = retry_operation_request(|| self.submit_job_run_http(&submission)).await?;
         Ok(JobRunHandle {
             server: self.clone(),
             job_run_id,
@@ -435,7 +444,21 @@ impl RuaClient {
         purpose: String,
         options: RetainedJobSubmissionOptions,
     ) -> Result<JobRunHandle> {
-        let submission = RunCompiledJobRequest {
+        let continuation = if let Some(prior_job_run_id) = prior_job_run_id {
+            let prior = self.inspect_run(&prior_job_run_id).await?;
+            Some(JobContinuation {
+                prior_job_run_id,
+                parent_attempted_steps: prior.first_unattempted_step(),
+            })
+        } else {
+            None
+        };
+        let submission = SubmitJobRunRequest {
+            server_instance_id: self.get_server_instance().await?.id,
+            await_first_admission: false,
+            operator: None,
+            demonstration_label: None,
+            capture_cameras: vec![],
             purpose,
             required_cameras: options.required_cameras,
             trace_context: options.trace_context,
@@ -443,12 +466,13 @@ impl RuaClient {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            compilation_id: compilation_id.to_owned(),
-            prior_job_run_id,
+            program: JobProgram::Compiled {
+                compilation_id: compilation_id.to_owned(),
+                continuation,
+            },
             expected_revisions,
         };
-        let job_run_id =
-            retry_operation_request(|| self.run_compiled_job_http(&submission)).await?;
+        let job_run_id = retry_operation_request(|| self.submit_job_run_http(&submission)).await?;
         Ok(JobRunHandle {
             server: self.clone(),
             job_run_id,
@@ -741,7 +765,7 @@ impl RuaClient {
     async fn run_single_submission(
         &self,
         arm: &str,
-        command: RobotCommand,
+        command: ControlCommand,
         options: CommandOptions,
     ) -> Result<Vec<ArmRecord>> {
         let submission = CommandSubmissionRequest {
@@ -806,7 +830,7 @@ impl RuaClient {
     pub(crate) async fn run_with(
         &self,
         arm: &str,
-        command: RobotCommand,
+        command: ControlCommand,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
         let [finished]: [ArmRecord; 1] = self
@@ -828,24 +852,32 @@ impl RuaClient {
         options: CommandOptions,
     ) -> Result<CommandRecord> {
         let action = match command {
-            RobotCommand::Enable
-            | RobotCommand::Disable
-            | RobotCommand::Stop
-            | RobotCommand::ClearFault
-            | RobotCommand::ApproveRecovery => return self.run_with(arm, command, options).await,
-            RobotCommand::Rehome => ArmCommand::Rehome {
-                kind: hebbian_contracts::RehomeKind::Rehome,
-            },
+            RobotCommand::Enable => {
+                return self.run_with(arm, ControlCommand::Enable, options).await;
+            }
+            RobotCommand::Disable => {
+                return self.run_with(arm, ControlCommand::Disable, options).await;
+            }
+            RobotCommand::Stop => return self.run_with(arm, ControlCommand::Stop, options).await,
+            RobotCommand::ClearFault => {
+                return self
+                    .run_with(arm, ControlCommand::ClearFault, options)
+                    .await;
+            }
+            RobotCommand::ApproveRecovery => {
+                return self
+                    .run_with(arm, ControlCommand::ApproveRecovery, options)
+                    .await;
+            }
+            RobotCommand::Rehome => ArmCommand::Rehome,
             RobotCommand::MoveToJoints {
                 joints,
                 max_joint_speed,
                 max_joint_acceleration,
                 max_joint_jerk,
             } => planned_job_move(
-                JobMoveGoal::Joints {
-                    joints,
-                    max_joint_speed: max_joint_speed.map(f64::from),
-                },
+                MoveGoal::Joints { joints },
+                max_joint_speed.map(f64::from),
                 max_joint_acceleration,
                 max_joint_jerk,
             ),
@@ -856,11 +888,11 @@ impl RuaClient {
                 max_joint_acceleration,
                 max_joint_jerk,
             } => planned_job_move(
-                JobMoveGoal::Pose {
+                MoveGoal::Pose {
                     position,
                     orientation,
-                    max_joint_speed: max_joint_speed.map(f64::from),
                 },
+                max_joint_speed.map(f64::from),
                 max_joint_acceleration,
                 max_joint_jerk,
             ),
@@ -909,22 +941,23 @@ impl RuaClient {
             .into_iter()
             .map(|(arm, waypoint)| {
                 let goal = match waypoint {
-                    Waypoint::Joints { joints } => JobMoveGoal::Joints {
-                        joints,
-                        max_joint_speed,
-                    },
+                    Waypoint::Joints { joints } => MoveGoal::Joints { joints },
                     Waypoint::Pose {
                         position,
                         orientation,
-                    } => JobMoveGoal::Pose {
+                    } => MoveGoal::Pose {
                         position,
                         orientation,
-                        max_joint_speed,
                     },
                 };
                 (
                     arm,
-                    planned_job_move(goal, options.max_joint_acceleration, options.max_joint_jerk),
+                    planned_job_move(
+                        goal,
+                        max_joint_speed,
+                        options.max_joint_acceleration,
+                        options.max_joint_jerk,
+                    ),
                 )
             })
             .collect();
@@ -1239,7 +1272,8 @@ async fn retry_operation_request<Reply, RequestFuture: Future<Output = Result<Re
 }
 
 fn planned_job_move(
-    goal: JobMoveGoal,
+    goal: MoveGoal,
+    max_joint_speed: Option<f64>,
     max_joint_acceleration: Option<f64>,
     max_joint_jerk: Option<f64>,
 ) -> ArmCommand {
@@ -1248,7 +1282,7 @@ fn planned_job_move(
         waypoints: Vec::new(),
         at_seconds: None,
         gripper_opening: None,
-        max_joint_speed: None,
+        max_joint_speed,
         max_joint_acceleration,
         max_joint_jerk,
     }

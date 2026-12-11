@@ -13,8 +13,9 @@ use uuid::Uuid;
 use super::{
     AgentEventReceipt, AgentHistoryEvent, AgentHistoryPage, ExecutionTrace, HistoryJobMatch,
     HistoryMatches, HistoryQuery, HistoryTaskMatch, JobEvent, JobRecordingReference, JobRun,
-    JobSubmissionRecord, OperatorRole, UnixNanos, decode_saved_event, event_payload,
-    resolve_interrupted_phase, resolve_interrupted_run, resolve_interrupted_submission,
+    JobSubmissionRecord, OperatorRole, UnixNanos, decode_saved_event, decode_saved_run,
+    event_payload, resolve_interrupted_phase, resolve_interrupted_run,
+    resolve_interrupted_submission,
 };
 
 #[derive(Clone)]
@@ -252,9 +253,10 @@ impl PostgresHistory {
         .bind(kind)
         .fetch_optional(connection)
         .await?;
-        Ok(payload
-            .map(|payload| decode_saved_event(kind, payload))
-            .transpose()?)
+        let Some(payload) = payload else {
+            return Ok(None);
+        };
+        Ok(decode_saved_event(kind, payload)?)
     }
 
     pub(super) async fn inspect_run(
@@ -285,7 +287,7 @@ impl PostgresHistory {
         .await?;
         saved
             .map(|(payload, recorded_instance, checkpoint_at)| {
-                let run = serde_json::from_value(payload).context("Invalid saved job run")?;
+                let run = decode_saved_run(payload)?;
                 Ok(resolve_interrupted_run(
                     run,
                     &recorded_instance.to_string(),

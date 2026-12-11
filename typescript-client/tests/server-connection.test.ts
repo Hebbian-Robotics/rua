@@ -499,7 +499,8 @@ test.each(["still running", "retained", "close during wait"] as const)(
         {
           arms: {
             follower: {
-              goal: { kind: "joints", joints: [1], max_joint_speed: null },
+              kind: "move",
+              goal: { kind: "joints", joints: [1] },
               waypoints: [{ at: { kind: "joints", joints: [0.5] } }],
               gripper_opening: null,
               max_joint_speed: null,

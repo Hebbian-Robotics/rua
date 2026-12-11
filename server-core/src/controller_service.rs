@@ -604,7 +604,8 @@ mod tests {
             request_id: ControllerRequestId(0),
             arm: "arm".into(),
             request: ControllerRequest::Submit {
-                command: Command::Enable,
+                command: Box::new(Command::Enable),
+                fencing_token: 0,
                 trace_context: None,
             },
         };
@@ -672,7 +673,8 @@ mod tests {
                 request_id: ControllerRequestId(0),
                 arm: "arm".into(),
                 request: ControllerRequest::Submit {
-                    command: Command::Enable,
+                    command: Box::new(Command::Enable),
+                    fencing_token: 0,
                     trace_context: None,
                 },
             })
@@ -796,7 +798,8 @@ mod tests {
                 server_link
                     .controller_loop_arm()
                     .submit(ControllerRequest::Submit {
-                        command: Command::Enable,
+                        command: Box::new(Command::Enable),
+                        fencing_token: 0,
                         trace_context: None,
                     })
             {
@@ -843,7 +846,8 @@ mod tests {
             server_link
                 .controller_loop_arm()
                 .submit(ControllerRequest::Submit {
-                    command: Command::Enable,
+                    command: Box::new(Command::Enable),
+                    fencing_token: 0,
                     trace_context: None
                 })
                 .is_err()

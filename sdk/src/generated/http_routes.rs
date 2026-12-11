@@ -2,11 +2,11 @@
 use hebbian_contracts::{
     AgentHistoryEvent, AgentHistoryPage, ArmDescriptor, ArmState, CameraListing,
     CameraPublishRequest, CommandAnswer, CommandSubmissionRequest, CompilationOutcome, CompiledJob,
-    ContinueJobRequest, ControllerDescriptor, ExecutionTrace, HistoryMatches, HistoryQuery, Job,
-    JobCameraHistory, JobRun, ObservationAnswer, ObservationRequest, OperationCompletion,
-    OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
-    PosePreviewBatchResponse, RecordingStatus, RobotDescription, RobotState, RoomAccess,
-    RunCompiledJobRequest, RunEvent, RunSpansRequest, ServerInstance, StartJobRequest, TraceFile,
+    ControllerDescriptor, ExecutionTrace, HistoryMatches, HistoryQuery, Job, JobCameraHistory,
+    JobRun, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
+    PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
+    RecordingStatus, RobotDescription, RobotState, RoomAccess, RunEvent, RunSpansRequest,
+    ServerInstance, SubmitJobRunRequest, TraceFile,
 };
 use reqwest::{Method, Response};
 
@@ -106,6 +106,18 @@ impl RuaClient {
             .await?)
     }
 
+    /// Submit a source, compiled, or continuation program.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn submit_job_run_http(&self, body: &SubmitJobRunRequest) -> Result<String> {
+        Ok(self
+            .request(Method::POST, &["job-runs"], Some(body))
+            .await?
+            .json()
+            .await?)
+    }
+
     /// A running or recently finished job by identifier.
     ///
     /// # Errors
@@ -164,18 +176,6 @@ impl RuaClient {
             .await?)
     }
 
-    /// Start a job with a server-owned arm reservation.
-    ///
-    /// # Errors
-    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn start_job_http(&self, body: &StartJobRequest) -> Result<String> {
-        Ok(self
-            .request(Method::POST, &["jobs"], Some(body))
-            .await?
-            .json()
-            .await?)
-    }
-
     /// Compile a job without acquiring control or moving hardware.
     ///
     /// # Errors
@@ -200,18 +200,6 @@ impl RuaClient {
             .await?)
     }
 
-    /// Run a retained compilation as a server-owned job.
-    ///
-    /// # Errors
-    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn run_compiled_job_http(&self, body: &RunCompiledJobRequest) -> Result<String> {
-        Ok(self
-            .request(Method::POST, &["jobs", "compiled", "run"], Some(body))
-            .await?
-            .json()
-            .await?)
-    }
-
     /// Inspect a retained server-owned compilation.
     ///
     /// # Errors
@@ -219,18 +207,6 @@ impl RuaClient {
     pub async fn inspect_compiled_job(&self, id: &str) -> Result<CompiledJob> {
         Ok(self
             .request(Method::GET, &["jobs", "compiled", id], None::<&()>)
-            .await?
-            .json()
-            .await?)
-    }
-
-    /// Start new work linked to a retained terminal execution.
-    ///
-    /// # Errors
-    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn continue_job_http(&self, body: &ContinueJobRequest) -> Result<String> {
-        Ok(self
-            .request(Method::POST, &["jobs", "continue"], Some(body))
             .await?
             .json()
             .await?)

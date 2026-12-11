@@ -253,6 +253,9 @@ fn move_arms(client: &LinkClient, targets: [[f64; 2]; 2]) -> Vec<CommandRecord> 
         })
         .collect();
     match client.submit(ControllerRequest::ActionStep {
+        fencing_tokens: [("left".into(), 0), ("right".into(), 0)]
+            .into_iter()
+            .collect(),
         actions: moves,
         trace_context: None,
     }) {

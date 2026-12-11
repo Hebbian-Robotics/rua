@@ -1,363 +1,411 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#![deny(clippy::disallowed_methods)]
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use hebbian_contracts::{
-    CompilationDiagnostic, CompiledArmCommand, CompiledGoal, CompiledOperation, CompiledWaypoint,
-    MinimumSectionDuration,
+    Approach, ArmCommand, ArmControlMode, CompilationDiagnostic, CompiledGroupArmMove,
+    CompiledSingleArmOp, CompiledWaypoint, ContinuousWaypoints, GripperOpening, GroupedArmMoves,
+    Job, JobWaypoint, JointSpeed, MAX_JOB_STEPS, MinimumSectionDuration, MoveGoal, PoseOrientation,
+    TrajectoryLimits,
 };
 pub(crate) use hebbian_contracts::{CompilationTarget, CompiledJobPlan, CompiledStep};
-use sha2::{Digest, Sha256};
-
-use hebbian_contracts::{
-    ArmCommand, GripperOpening, Job, JobMoveGoal, JobStep, JobWaypoint, JointSpeed, MAX_JOB_STEPS,
-};
 
 use crate::motion_values::is_valid_trajectory_limit;
 
-pub(crate) fn requested_joints(action: &CompiledArmCommand) -> Option<&[f64]> {
-    match action {
-        CompiledArmCommand::Move {
-            goal: CompiledGoal::Joints { joints },
-            ..
-        } => Some(joints),
-        CompiledArmCommand::Move {
-            goal: CompiledGoal::Pose { .. },
-            ..
-        }
-        | CompiledArmCommand::Gripper { .. }
-        | CompiledArmCommand::Rehome => None,
-    }
-}
-
-fn validate_job_step_limit(request: &Job) -> Result<(), CompilationDiagnostic> {
-    if request.steps.len() > MAX_JOB_STEPS {
-        return Err(CompilationDiagnostic {
-            step: None,
-            arm: None,
-            detail: format!("A job may contain at most {MAX_JOB_STEPS} steps"),
-        });
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-pub(crate) struct RobotUseCompiler {
-    operations: BTreeMap<SourceLocation, CachedOperation>,
-    retention_order: VecDeque<SourceLocation>,
-}
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct SourceLocation {
-    step: usize,
-    arm: String,
-}
-
-struct CachedOperation {
-    source_operation_id: String,
-    target: CompilationTarget,
-    source: ArmCommand,
-    compiled: CompiledArmCommand,
-}
-
-// INVARIANT: Each barrier uses one configured controller. The runtime
-// still checks live authority and feedback before executing it.
-#[derive(Debug)]
-pub(crate) struct VerifiedBarrier {
-    controller_group: Option<String>,
-    operations: CompiledStep,
-}
-
-impl VerifiedBarrier {
-    pub(crate) fn operations(&self) -> &CompiledStep {
-        &self.operations
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct VerifiedJobPlan {
-    barriers: Vec<VerifiedBarrier>,
-    arms: Vec<String>,
-}
-
-impl VerifiedJobPlan {
-    pub(crate) fn barriers(&self) -> &[VerifiedBarrier] {
-        &self.barriers
-    }
-
-    pub(crate) fn participating_arms(&self) -> &[String] {
-        &self.arms
-    }
-
-    pub(crate) fn matches_targets(
-        &self,
-        original: &BTreeMap<String, CompilationTarget>,
-        current: &BTreeMap<String, CompilationTarget>,
-    ) -> bool {
-        self.barriers.iter().all(|barrier| {
-            barrier.operations.keys().all(|arm| {
-                current.get(arm).is_some_and(|target| {
-                    Some(target) == original.get(arm)
-                        && target.controller_group == barrier.controller_group
-                })
-            })
-        })
-    }
-
-    pub(crate) fn inspection_view(&self) -> CompiledJobPlan {
-        CompiledJobPlan {
-            steps: self
-                .barriers
-                .iter()
-                .map(|barrier| barrier.operations.clone())
-                .collect(),
-            arms: self.arms.clone(),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct VerifiedCompilation {
-    pub plan: VerifiedJobPlan,
-    pub reused_operations: usize,
-}
-
-impl RobotUseCompiler {
-    pub fn compile(
-        &mut self,
-        request: &Job,
-        targets: &BTreeMap<String, CompilationTarget>,
-    ) -> Result<VerifiedCompilation, CompilationDiagnostic> {
-        compile_program(request, targets, self)
-    }
-}
-
-fn compile_program(
+pub(crate) fn compile(
     request: &Job,
     targets: &BTreeMap<String, CompilationTarget>,
-    compilation_cache: &mut RobotUseCompiler,
-) -> Result<VerifiedCompilation, CompilationDiagnostic> {
-    validate_job_step_limit(request)?;
-    if request.steps.is_empty() {
-        return Err(CompilationDiagnostic {
+) -> Result<CompiledJobPlan, Vec<CompilationDiagnostic>> {
+    let mut diagnostics = Vec::new();
+    check_program_shape(request, &mut diagnostics);
+    resolve_arms_and_groups(request, targets, &mut diagnostics);
+    check_steps(request, targets, &mut diagnostics);
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+    lower_steps(request, targets)
+}
+
+fn check_program_shape(request: &Job, diagnostics: &mut Vec<CompilationDiagnostic>) {
+    let shape_error = if request.steps.is_empty() {
+        Some("A job must contain at least one step".into())
+    } else if request.steps.len() > MAX_JOB_STEPS {
+        Some(format!("A job may contain at most {MAX_JOB_STEPS} steps"))
+    } else {
+        None
+    };
+    if let Some(detail) = shape_error {
+        diagnostics.push(CompilationDiagnostic {
             step: None,
             arm: None,
-            detail: "A job must contain at least one step".into(),
+            detail,
         });
     }
-    let mut reused_operations = 0;
-    let mut source_identity = Vec::new();
-    let barriers = request
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(step_index, step)| {
-            check_step_shape(step_index, step)?;
-            let mut controller_group = None;
-            let operations = step
+    for (step, source) in request.steps.iter().enumerate() {
+        if source.arms.is_empty() {
+            diagnostics.push(CompilationDiagnostic {
+                step: Some(step),
+                arm: None,
+                detail: "A job step must contain at least one arm".into(),
+            });
+        }
+    }
+}
+
+fn resolve_arms_and_groups(
+    request: &Job,
+    targets: &BTreeMap<String, CompilationTarget>,
+    diagnostics: &mut Vec<CompilationDiagnostic>,
+) {
+    for (step, source) in request.steps.iter().enumerate() {
+        let mut group = None;
+        for arm in source.arms.keys() {
+            let error = match targets.get(arm) {
+                None => Some("Unknown arm"),
+                Some(target)
+                    if *group.get_or_insert(target.controller_group.as_deref())
+                        != target.controller_group.as_deref() =>
+                {
+                    Some("A synchronized step must use arms on one controller")
+                }
+                Some(_) => None,
+            };
+            if let Some(detail) = error {
+                diagnostics.push(CompilationDiagnostic {
+                    step: Some(step),
+                    arm: Some(arm.clone()),
+                    detail: detail.into(),
+                });
+            }
+        }
+    }
+}
+
+fn check_steps(
+    request: &Job,
+    targets: &BTreeMap<String, CompilationTarget>,
+    diagnostics: &mut Vec<CompilationDiagnostic>,
+) {
+    for (step, source) in request.steps.iter().enumerate() {
+        for (arm, action) in &source.arms {
+            check_action(
+                action,
+                targets.get(arm),
+                source.arms.len() > 1,
+                &mut |detail| {
+                    diagnostics.push(CompilationDiagnostic {
+                        step: Some(step),
+                        arm: Some(arm.clone()),
+                        detail: detail.into(),
+                    });
+                },
+            );
+        }
+    }
+}
+
+fn lower_steps(
+    request: &Job,
+    targets: &BTreeMap<String, CompilationTarget>,
+) -> Result<CompiledJobPlan, Vec<CompilationDiagnostic>> {
+    let mut steps = Vec::with_capacity(request.steps.len());
+    for (step_index, step) in request.steps.iter().enumerate() {
+        let mut actions = step.arms.iter();
+        let Some((arm, first)) = actions.next() else {
+            continue;
+        };
+        let target = &targets[arm];
+        let controller_group = target.controller_group.clone();
+        let diagnostic = |arm: &str, detail: &str| {
+            vec![CompilationDiagnostic {
+                step: Some(step_index),
+                arm: Some(arm.into()),
+                detail: detail.into(),
+            }]
+        };
+        if actions.len() == 0 {
+            let op = compile_arm_action(first.clone(), target)
+                .map_err(|detail| diagnostic(arm, detail))?;
+            steps.push(CompiledStep::SingleArm {
+                arm: arm.clone(),
+                controller_group,
+                op,
+            });
+        } else {
+            let moves = step
                 .arms
                 .iter()
-                .map(|(arm, action)| {
-                    let locate = |detail: &str| CompilationDiagnostic {
-                        step: Some(step_index),
-                        arm: Some(arm.clone()),
-                        detail: detail.to_owned(),
-                    };
-                    let target = targets.get(arm).ok_or_else(|| locate("Unknown arm"))?;
-                    let group = target.controller_group.as_deref();
-                    if *controller_group.get_or_insert(group) != group {
-                        return Err(locate(
-                            "A synchronized step must use arms on one controller",
-                        ));
-                    }
-                    let location = SourceLocation {
-                        step: step_index,
-                        arm: arm.clone(),
-                    };
-                    let cached = compilation_cache
-                        .operations
-                        .get(&location)
-                        .filter(|cached| cached.target == *target && cached.source == *action);
-                    let (compiled, source_operation_id) = if let Some(cached) = cached {
-                        reused_operations += 1;
-                        (cached.compiled.clone(), cached.source_operation_id.clone())
-                    } else {
-                        let compiled = compile_arm_action(action.clone()).map_err(locate)?;
-                        check_support(&compiled, target).map_err(locate)?;
-                        if !compilation_cache.operations.contains_key(&location) {
-                            if compilation_cache.operations.len() >= 2048
-                                && let Some(expired) = compilation_cache.retention_order.pop_front()
-                            {
-                                compilation_cache.operations.remove(&expired);
-                            }
-                            compilation_cache
-                                .retention_order
-                                .push_back(location.clone());
-                        }
-                        source_identity.clear();
-                        source_identity.reserve(128);
-                        serde_json::to_writer(&mut source_identity, &(step_index, arm, action))
-                            .map_err(|_| locate("Cannot identify source operation"))?;
-                        let source_operation_id = format!("{:x}", Sha256::digest(&source_identity));
-                        compilation_cache.operations.insert(
-                            location,
-                            CachedOperation {
-                                source_operation_id: source_operation_id.clone(),
-                                target: target.clone(),
-                                source: action.clone(),
-                                compiled: compiled.clone(),
-                            },
-                        );
-                        (compiled, source_operation_id)
-                    };
-                    Ok((
+                .map(|(arm, source)| match source {
+                    ArmCommand::Move {
+                        goal,
+                        max_joint_speed,
+                        ..
+                    } => Ok((
                         arm.clone(),
-                        CompiledOperation {
-                            source_operation_id,
-                            action: compiled,
+                        CompiledGroupArmMove {
+                            goal: goal.clone(),
+                            max_joint_speed: compile_speed(*max_joint_speed)
+                                .map_err(|detail| diagnostic(arm, detail))?,
                         },
-                    ))
+                    )),
+                    ArmCommand::Gripper { .. } | ArmCommand::Rehome => {
+                        Err(diagnostic(arm, "Grouped steps require an arm move"))
+                    }
                 })
-                .collect::<Result<CompiledStep, CompilationDiagnostic>>()?;
-            Ok(VerifiedBarrier {
-                controller_group: controller_group.flatten().map(str::to_owned),
-                operations,
-            })
-        })
-        .collect::<Result<Vec<_>, CompilationDiagnostic>>()?;
-    let arms = barriers
+                .collect::<Result<BTreeMap<_, _>, _>>()?;
+            let moves =
+                GroupedArmMoves::try_from(moves).map_err(|detail| diagnostic(arm, detail))?;
+            steps.push(CompiledStep::SynchronizedGroup {
+                controller_group,
+                moves,
+            });
+        }
+    }
+    let arms = steps
         .iter()
-        .flat_map(|barrier| barrier.operations.keys().cloned())
+        .flat_map(CompiledStep::arms)
+        .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    Ok(VerifiedCompilation {
-        plan: VerifiedJobPlan { barriers, arms },
-        reused_operations,
-    })
+    Ok(CompiledJobPlan { steps, arms })
 }
 
-fn check_step_shape(step_index: usize, step: &JobStep) -> Result<(), CompilationDiagnostic> {
-    if step.arms.is_empty() {
-        return Err(CompilationDiagnostic {
-            step: Some(step_index),
-            arm: None,
-            detail: "A job step must contain at least one arm".into(),
-        });
-    }
-    if step.arms.len() > 1
-        && let Some((arm, _)) = step.arms.iter().find(|(_, action)| {
-            matches!(
-                action,
-                ArmCommand::Move {
-                    at_seconds: Some(_),
-                    ..
+fn check_goal(goal: &MoveGoal, target: Option<&CompilationTarget>, report: &mut impl FnMut(&str)) {
+    match goal {
+        MoveGoal::Joints { joints } => {
+            if joints.iter().any(|joint| !joint.is_finite()) {
+                report("Joint targets must be finite");
+            }
+            if let Some(target) = target {
+                if target.control_mode != ArmControlMode::PlannedIk {
+                    report("This arm does not support joint movements");
                 }
-            )
-        })
-    {
-        return Err(CompilationDiagnostic {
-            step: Some(step_index),
-            arm: Some(arm.clone()),
-            detail: "Timing requires a step with one planned arm".into(),
-        });
+                if joints.len() != target.joint_count {
+                    report("Joint targets must match the configured joint count");
+                }
+                for (index, (joint, [lower, upper])) in
+                    joints.iter().zip(&target.joint_limits).enumerate()
+                {
+                    if joint.is_finite() && (joint < lower || joint > upper) {
+                        report(&format!(
+                            "Joint {index} target is outside [{lower}, {upper}]"
+                        ));
+                    }
+                }
+            }
+        }
+        MoveGoal::Pose {
+            position,
+            orientation,
+        } => {
+            if position.iter().any(|coordinate| !coordinate.is_finite()) {
+                report("Pose positions must be finite");
+            }
+            if target.is_some_and(|target| target.control_mode == ArmControlMode::ObservationOnly) {
+                report("This arm does not support pose movements");
+            }
+            let axis = target.map_or(hebbian_contracts::JawClosingAxis::X, |target| {
+                target.jaw_closing_axis
+            });
+            let finite = match orientation {
+                PoseOrientation::Quaternion { quaternion } => {
+                    quaternion.iter().all(|value| value.is_finite())
+                }
+                PoseOrientation::Grasp {
+                    approach,
+                    jaw_yaw_radians,
+                } => {
+                    let finite_approach = match approach {
+                        Approach::Named(_) => true,
+                        Approach::Direction(direction) => {
+                            direction.iter().all(|value| value.is_finite())
+                        }
+                    };
+                    finite_approach && jaw_yaw_radians.is_finite()
+                }
+            };
+            if !finite {
+                report("Pose orientation components must be finite");
+            } else if crate::orientation::pose_orientation_rotation(*orientation, axis).is_err() {
+                report("Invalid pose orientation");
+            }
+        }
     }
-    Ok(())
 }
 
-fn check_support(
-    action: &CompiledArmCommand,
-    target: &CompilationTarget,
-) -> Result<(), &'static str> {
+fn check_limit(
+    requested: Option<f64>,
+    ceiling: Option<f64>,
+    quantity: &str,
+    report: &mut impl FnMut(&str),
+) {
+    if let Some(value) = requested {
+        if !is_valid_trajectory_limit(value) {
+            report(&format!("A joint {quantity} must be positive and finite"));
+        } else if let Some(ceiling) = ceiling
+            && value > ceiling
+        {
+            report(&format!(
+                "Requested joint {quantity} exceeds the arm profile ceiling of {ceiling}"
+            ));
+        }
+    }
+}
+
+fn check_action(
+    action: &ArmCommand,
+    target: Option<&CompilationTarget>,
+    grouped: bool,
+    report: &mut impl FnMut(&str),
+) {
+    let planned = target.is_none_or(|target| target.control_mode == ArmControlMode::PlannedIk);
+    if grouped {
+        check_grouped_action(action, target, planned, report);
+    }
+    let mut requires_gripper = action.gripper_opening().is_some();
+    if let Some(opening) = action.gripper_opening()
+        && GripperOpening::try_from(opening).is_err()
+    {
+        report("A gripper opening must be finite and between 0 and 1");
+    }
     match action {
-        CompiledArmCommand::Move {
+        ArmCommand::Rehome => {
+            if !planned {
+                report("Returning home requires a planned joint move");
+            }
+        }
+        ArmCommand::Gripper {
+            max_joint_speed, ..
+        } => {
+            check_limit(*max_joint_speed, None, "speed", report);
+        }
+        ArmCommand::Move {
             goal,
-            gripper_opening,
             waypoints,
-            minimum_duration_seconds,
+            at_seconds,
+            max_joint_speed,
             max_joint_acceleration,
             max_joint_jerk,
             ..
         } => {
-            for goal in waypoints
-                .iter()
-                .map(|waypoint| &waypoint.at)
-                .chain(std::iter::once(goal))
-            {
-                match goal {
-                    CompiledGoal::Joints { joints } => {
-                        if !target.supports_joints {
-                            return Err("This arm does not support joint movements");
-                        }
-                        if joints.len() != target.joint_count
-                            || joints.iter().any(|joint| !joint.is_finite())
-                        {
-                            return Err(
-                                "Joint targets must be finite and match the configured joint count",
-                            );
-                        }
+            check_goal(goal, target, report);
+            for waypoint in waypoints {
+                check_goal(&waypoint.at, target, report);
+                requires_gripper |= waypoint.gripper_opening.is_some();
+            }
+            check_limit(*max_joint_speed, None, "speed", report);
+            check_limit(
+                *max_joint_acceleration,
+                target.map(|target| target.trajectory_limits.acceleration_limit),
+                "acceleration",
+                report,
+            );
+            check_limit(
+                *max_joint_jerk,
+                target.map(|target| target.trajectory_limits.jerk_limit),
+                "jerk",
+                report,
+            );
+            if let Err(detail) = compile_move_timing(waypoints.clone(), *at_seconds) {
+                report(detail);
+            }
+            let has_limits = max_joint_acceleration.is_some() || max_joint_jerk.is_some();
+            if !planned {
+                for (present, detail) in [
+                    (at_seconds.is_some(), "Timing requires a planned move"),
+                    (
+                        !waypoints.is_empty(),
+                        "Continuous moves require a planned move",
+                    ),
+                    (
+                        has_limits,
+                        "Per-move acceleration and jerk require an IK move",
+                    ),
+                ] {
+                    if present {
+                        report(detail);
                     }
-                    CompiledGoal::Pose {
-                        position,
-                        orientation,
-                    } => {
-                        if !target.supports_pose {
-                            return Err("This arm does not support pose movements");
-                        }
-                        if position.iter().any(|coordinate| !coordinate.is_finite()) {
-                            return Err("Pose positions must be finite");
-                        }
-                        crate::orientation::pose_orientation_rotation(
-                            *orientation,
-                            target.jaw_closing_axis,
-                        )
-                        .map_err(|_| "Invalid pose orientation")?;
-                    }
                 }
             }
-            // WHY: Server targets expose joint moves only when they use the trajectory planner.
-            if !target.supports_joints {
-                if minimum_duration_seconds.is_some() {
-                    return Err("Timing requires a planned move");
-                }
-                if !waypoints.is_empty() {
-                    return Err("Continuous moves require a planned move");
-                }
-                if max_joint_acceleration.is_some() || max_joint_jerk.is_some() {
-                    return Err("Per-move acceleration and jerk require an IK move");
-                }
-            }
-            if (gripper_opening.is_some()
-                || waypoints
-                    .iter()
-                    .any(|point| point.gripper_opening.is_some()))
-                && !target.has_gripper
-            {
-                return Err("This arm has no gripper");
-            }
         }
-        CompiledArmCommand::Gripper { .. } if !target.has_gripper => {
-            return Err("This arm has no gripper");
-        }
-        CompiledArmCommand::Rehome if !target.supports_joints => {
-            return Err("Returning home requires a planned joint move");
-        }
-        CompiledArmCommand::Gripper { .. } | CompiledArmCommand::Rehome => {}
     }
-    Ok(())
+    if requires_gripper && target.is_some_and(|target| !target.has_gripper) {
+        report("This arm has no gripper");
+    }
 }
 
-fn compile_arm_action(action: ArmCommand) -> Result<CompiledArmCommand, &'static str> {
-    let speed = |requested: Option<f64>| {
-        requested
-            .map(JointSpeed::new)
-            .transpose()
-            .map_err(|_| "A joint speed must be positive and finite")
-    };
+fn check_grouped_action(
+    action: &ArmCommand,
+    target: Option<&CompilationTarget>,
+    planned: bool,
+    report: &mut impl FnMut(&str),
+) {
+    if !planned {
+        report("Grouped motion requires planned IK");
+    }
+    if target.is_some_and(|target| !target.supports_grouped_clearance) {
+        report("Grouped motion requires a base pose and collision geometry");
+    }
+    match action {
+        ArmCommand::Rehome => report("Returning home requires its own step"),
+        ArmCommand::Gripper { .. } => report("Moving a jaw requires its own step"),
+        ArmCommand::Move {
+            waypoints,
+            at_seconds,
+            max_joint_acceleration,
+            max_joint_jerk,
+            gripper_opening,
+            ..
+        } => {
+            for (present, detail) in [
+                (!waypoints.is_empty(), "Waypoints require a single-arm step"),
+                (at_seconds.is_some(), "Timing requires a single-arm step"),
+                (
+                    max_joint_acceleration.is_some(),
+                    "Custom acceleration requires a single-arm step",
+                ),
+                (
+                    max_joint_jerk.is_some(),
+                    "Custom jerk requires a single-arm step",
+                ),
+                (
+                    gripper_opening.is_some(),
+                    "Moving a jaw requires its own step",
+                ),
+            ] {
+                if present {
+                    report(detail);
+                }
+            }
+        }
+    }
+}
+
+fn compile_speed(requested: Option<f64>) -> Result<Option<JointSpeed>, &'static str> {
+    requested
+        .map(JointSpeed::new)
+        .transpose()
+        .map_err(|_| "A joint speed must be positive and finite")
+}
+
+fn compile_arm_action(
+    action: ArmCommand,
+    target: &CompilationTarget,
+) -> Result<CompiledSingleArmOp, &'static str> {
     let opening = |requested| {
         GripperOpening::try_from(requested)
             .map_err(|_| "A gripper opening must be finite and between 0 and 1")
     };
     match action {
-        ArmCommand::Rehome { .. } => Ok(CompiledArmCommand::Rehome),
+        ArmCommand::Rehome => Ok(CompiledSingleArmOp::Rehome),
+        ArmCommand::Gripper {
+            gripper_opening,
+            max_joint_speed,
+        } => Ok(CompiledSingleArmOp::Gripper {
+            opening: opening(gripper_opening)?,
+            max_joint_speed: compile_speed(max_joint_speed)?,
+        }),
         ArmCommand::Move {
             waypoints,
             goal,
@@ -367,50 +415,46 @@ fn compile_arm_action(action: ArmCommand) -> Result<CompiledArmCommand, &'static
             max_joint_acceleration,
             max_joint_jerk,
         } => {
-            let (waypoints, minimum_duration_seconds) = compile_move_timing(waypoints, at_seconds)?;
-            let (goal, movement_speed) = match goal {
-                JobMoveGoal::Joints {
-                    joints,
-                    max_joint_speed,
-                } => (CompiledGoal::Joints { joints }, max_joint_speed),
-                JobMoveGoal::Pose {
+            let gripper_opening = gripper_opening.map(opening).transpose()?;
+            let max_joint_speed = compile_speed(max_joint_speed)?;
+            if target.control_mode == ArmControlMode::LearnedPolicy
+                && let MoveGoal::Pose {
                     position,
                     orientation,
-                    max_joint_speed,
-                } => (
-                    CompiledGoal::Pose {
-                        position,
-                        orientation,
-                    },
-                    max_joint_speed,
-                ),
-            };
-            let max_joint_speed = speed(max_joint_speed.or(movement_speed))?;
-            if !max_joint_acceleration.is_none_or(is_valid_trajectory_limit) {
-                return Err("A joint acceleration must be positive and finite");
+                } = goal
+            {
+                return Ok(CompiledSingleArmOp::PolicyReach {
+                    position,
+                    orientation,
+                    gripper_opening,
+                    gripper_joint_speed: gripper_opening.and(max_joint_speed),
+                });
             }
-            if !max_joint_jerk.is_none_or(is_valid_trajectory_limit) {
-                return Err("A joint jerk must be positive and finite");
+            let (waypoints, minimum_duration_seconds) = compile_move_timing(waypoints, at_seconds)?;
+            let trajectory_limits = (max_joint_acceleration.is_some() || max_joint_jerk.is_some())
+                .then(|| TrajectoryLimits {
+                    acceleration_limit: max_joint_acceleration
+                        .unwrap_or(target.trajectory_limits.acceleration_limit),
+                    jerk_limit: max_joint_jerk.unwrap_or(target.trajectory_limits.jerk_limit),
+                });
+            if waypoints.is_empty() {
+                Ok(CompiledSingleArmOp::DirectMove {
+                    goal,
+                    minimum_duration_seconds,
+                    gripper_opening,
+                    max_joint_speed,
+                    trajectory_limits,
+                })
+            } else {
+                Ok(CompiledSingleArmOp::ContinuousMove {
+                    waypoints: ContinuousWaypoints::try_from(waypoints)?,
+                    goal,
+                    minimum_duration_seconds,
+                    gripper_opening,
+                    max_joint_speed,
+                    trajectory_limits,
+                })
             }
-            Ok(CompiledArmCommand::Move {
-                waypoints,
-                goal,
-                minimum_duration_seconds,
-                gripper_opening: gripper_opening.map(opening).transpose()?,
-                max_joint_speed,
-                max_joint_acceleration,
-                max_joint_jerk,
-            })
-        }
-        ArmCommand::Gripper {
-            gripper_opening,
-            max_joint_speed,
-        } => {
-            let max_joint_speed = speed(max_joint_speed)?;
-            Ok(CompiledArmCommand::Gripper {
-                opening: opening(gripper_opening)?,
-                max_joint_speed,
-            })
         }
     }
 }
@@ -453,6 +497,159 @@ fn compile_move_timing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn planned_target() -> CompilationTarget {
+        CompilationTarget {
+            controller_group: Some("controller".into()),
+            configuration_identity: "fixture".into(),
+            joint_count: 1,
+            joint_limits: vec![[-1.0, 1.0]],
+            jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
+            max_joint_speed: 2.0,
+            trajectory_limits: hebbian_contracts::TrajectoryLimits {
+                acceleration_limit: 2.0,
+                jerk_limit: 10.0,
+            },
+            control_mode: ArmControlMode::PlannedIk,
+            has_gripper: true,
+            supports_grouped_clearance: true,
+        }
+    }
+
+    fn joint_move(joint: f64) -> ArmCommand {
+        ArmCommand::Move {
+            goal: MoveGoal::Joints {
+                joints: vec![joint],
+            },
+            waypoints: vec![],
+            at_seconds: None,
+            gripper_opening: None,
+            max_joint_speed: None,
+            max_joint_acceleration: None,
+            max_joint_jerk: None,
+        }
+    }
+
+    #[test]
+    fn compilation_is_deterministic() {
+        let targets = BTreeMap::from([("arm".into(), planned_target())]);
+        let job = Job {
+            steps: vec![
+                hebbian_contracts::JobStep::single("arm", joint_move(0.1)),
+                hebbian_contracts::JobStep::single("arm", joint_move(0.2)),
+            ],
+        };
+        let original = compile(&job, &targets).unwrap();
+        let repeated = compile(&job, &targets).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&original).unwrap(),
+            serde_json::to_vec(&repeated).unwrap()
+        );
+    }
+
+    #[test]
+    fn independent_static_errors_include_bounds_and_both_profile_ceilings() {
+        let targets = BTreeMap::from([("arm".into(), planned_target())]);
+        let mut invalid = joint_move(2.0);
+        if let ArmCommand::Move {
+            max_joint_acceleration,
+            max_joint_jerk,
+            ..
+        } = &mut invalid
+        {
+            *max_joint_acceleration = Some(3.0);
+            *max_joint_jerk = Some(11.0);
+        }
+        let job = Job {
+            steps: vec![
+                hebbian_contracts::JobStep {
+                    arms: BTreeMap::new(),
+                },
+                hebbian_contracts::JobStep::single("missing", joint_move(0.0)),
+                hebbian_contracts::JobStep::single("arm", invalid),
+            ],
+        };
+        let diagnostics = compile(&job, &targets).unwrap_err();
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.step)
+                .collect::<Vec<_>>(),
+            [Some(0), Some(1), Some(2), Some(2), Some(2)]
+        );
+        assert!(diagnostics[2].detail.contains("outside"));
+        assert!(diagnostics[3].detail.contains("acceleration exceeds"));
+        assert!(diagnostics[4].detail.contains("jerk exceeds"));
+    }
+
+    #[test]
+    fn grouped_steps_require_compatible_planned_motion_without_single_arm_options() {
+        let mut targets = BTreeMap::from([
+            ("left".into(), planned_target()),
+            ("right".into(), planned_target()),
+        ]);
+        let mut job = Job {
+            steps: vec![hebbian_contracts::JobStep {
+                arms: BTreeMap::from([
+                    ("left".into(), joint_move(0.0)),
+                    ("right".into(), joint_move(0.2)),
+                ]),
+            }],
+        };
+        assert!(compile(&job, &targets).is_ok());
+        targets.get_mut("right").unwrap().controller_group = Some("different".into());
+        targets.get_mut("right").unwrap().supports_grouped_clearance = false;
+        targets.get_mut("right").unwrap().control_mode = ArmControlMode::LearnedPolicy;
+        let diagnostics = compile(&job, &targets).unwrap_err();
+        for detail in ["one controller", "collision geometry", "planned IK"] {
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.detail.contains(detail))
+            );
+        }
+        targets.insert("right".into(), planned_target());
+        let mut modified = joint_move(0.0);
+        if let ArmCommand::Move {
+            waypoints,
+            at_seconds,
+            gripper_opening,
+            max_joint_acceleration,
+            max_joint_jerk,
+            ..
+        } = &mut modified
+        {
+            waypoints.push(JobWaypoint {
+                at: MoveGoal::Joints { joints: vec![0.1] },
+                at_seconds: Some(0.5),
+                gripper_opening: None,
+            });
+            *at_seconds = Some(1.0);
+            *gripper_opening = Some(0.5);
+            *max_joint_acceleration = Some(1.0);
+            *max_joint_jerk = Some(5.0);
+        }
+        for (action, count) in [
+            (modified, 5),
+            (ArmCommand::Rehome, 1),
+            (
+                ArmCommand::Gripper {
+                    gripper_opening: 0.5,
+                    max_joint_speed: None,
+                },
+                1,
+            ),
+        ] {
+            job.steps[0].arms.insert("left".into(), action);
+            let diagnostics = compile(&job, &targets).unwrap_err();
+            assert_eq!(diagnostics.len(), count);
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|diagnostic| diagnostic.detail.contains("step"))
+            );
+        }
+    }
+
     #[test]
     fn timing_requires_a_complete_increasing_schedule_on_one_arm() {
         let target = CompilationTarget {
@@ -460,8 +657,14 @@ mod tests {
             configuration_identity: "config".into(),
             joint_count: 1,
             jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-            supports_joints: true,
-            supports_pose: false,
+            control_mode: ArmControlMode::PlannedIk,
+            joint_limits: vec![[-1.0, 1.0]],
+            max_joint_speed: 2.0,
+            trajectory_limits: hebbian_contracts::TrajectoryLimits {
+                acceleration_limit: 2.0,
+                jerk_limit: 10.0,
+            },
+            supports_grouped_clearance: true,
             has_gripper: true,
         };
         let targets = BTreeMap::from([("arm".into(), target.clone()), ("other".into(), target)]);
@@ -469,12 +672,9 @@ mod tests {
             steps: vec![hebbian_contracts::JobStep::single(
                 "arm",
                 ArmCommand::Move {
-                    goal: JobMoveGoal::Joints {
-                        joints: vec![0.2],
-                        max_joint_speed: None,
-                    },
+                    goal: MoveGoal::Joints { joints: vec![0.2] },
                     waypoints: vec![JobWaypoint {
-                        at: CompiledGoal::Joints { joints: vec![0.1] },
+                        at: MoveGoal::Joints { joints: vec![0.1] },
                         at_seconds: waypoint_seconds,
                         gripper_opening: None,
                     }],
@@ -486,7 +686,7 @@ mod tests {
                 },
             )],
         };
-        let mut compiler = RobotUseCompiler::default();
+
         for (waypoint_seconds, goal_seconds, message) in [
             (None, Some(1.0), "every waypoint"),
             (Some(0.5), None, "every waypoint"),
@@ -495,22 +695,23 @@ mod tests {
             (Some(-0.1), Some(1.0), "non-negative"),
             (Some(0.5), Some(f64::INFINITY), "finite"),
         ] {
-            let error = compiler
-                .compile(&request(waypoint_seconds, goal_seconds), &targets)
-                .unwrap_err();
+            let errors = compile(&request(waypoint_seconds, goal_seconds), &targets).unwrap_err();
+            let error = &errors[0];
             assert_eq!(error.step, Some(0));
             assert!(error.detail.contains(message));
         }
-        compiler
-            .compile(&request(Some(0.0), Some(1.0)), &targets)
-            .unwrap();
+        compile(&request(Some(0.0), Some(1.0)), &targets).unwrap();
         let mut timed = request(Some(0.25), Some(1.0));
-        let program = compiler.compile(&timed, &targets).unwrap();
-        let CompiledArmCommand::Move {
-            waypoints,
-            minimum_duration_seconds,
+        let program = compile(&timed, &targets).unwrap();
+        let CompiledStep::SingleArm {
+            op:
+                CompiledSingleArmOp::ContinuousMove {
+                    waypoints,
+                    minimum_duration_seconds,
+                    ..
+                },
             ..
-        } = &program.plan.barriers()[0].operations()["arm"].action
+        } = &program.steps[0]
         else {
             panic!("Expected a compiled move");
         };
@@ -527,11 +728,10 @@ mod tests {
             },
         );
         assert!(
-            compiler
-                .compile(&timed, &targets)
+            compile(&timed, &targets)
                 .unwrap_err()
-                .detail
-                .contains("one planned arm")
+                .iter()
+                .any(|diagnostic| diagnostic.detail.contains("step"))
         );
     }
 
@@ -544,17 +744,22 @@ mod tests {
                 configuration_identity: "policy-config".into(),
                 joint_count: 5,
                 jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-                supports_joints: false,
-                supports_pose: true,
+                control_mode: ArmControlMode::LearnedPolicy,
+                joint_limits: vec![[-1.0, 1.0]],
+                max_joint_speed: 2.0,
+                trajectory_limits: hebbian_contracts::TrajectoryLimits {
+                    acceleration_limit: 2.0,
+                    jerk_limit: 10.0,
+                },
+                supports_grouped_clearance: true,
                 has_gripper: true,
             },
         )]);
-        let goal = JobMoveGoal::Pose {
+        let goal = MoveGoal::Pose {
             position: [0.2, 0.0, 0.1],
             orientation: hebbian_contracts::PoseOrientation::Quaternion {
                 quaternion: [0.0, 0.0, 0.0, 1.0],
             },
-            max_joint_speed: None,
         };
         let request = |at_seconds, waypoints, max_joint_acceleration, max_joint_jerk| Job {
             steps: vec![hebbian_contracts::JobStep::single(
@@ -570,11 +775,28 @@ mod tests {
                 },
             )],
         };
-        let mut compiler = RobotUseCompiler::default();
-        let untimed = request(None, vec![], None, None);
-        compiler.compile(&untimed, &targets).unwrap();
+
+        let mut untimed = request(None, vec![], None, None);
+        let ArmCommand::Move {
+            gripper_opening,
+            max_joint_speed,
+            ..
+        } = untimed.steps[0].arms.get_mut("policy").unwrap()
+        else {
+            panic!("Expected a pose move");
+        };
+        *gripper_opening = Some(0.5);
+        *max_joint_speed = Some(0.4);
+        let compiled = compile(&untimed, &targets).unwrap();
+        assert!(matches!(
+            &compiled.steps[0],
+            CompiledStep::SingleArm {
+                op: CompiledSingleArmOp::PolicyReach { gripper_joint_speed: Some(speed), .. },
+                ..
+            } if f64::from(*speed).to_bits() == 0.4_f64.to_bits()
+        ));
         let waypoint = JobWaypoint {
-            at: CompiledGoal::Pose {
+            at: MoveGoal::Pose {
                 position: [0.15, 0.0, 0.1],
                 orientation: hebbian_contracts::PoseOrientation::Quaternion {
                     quaternion: [0.0, 0.0, 0.0, 1.0],
@@ -602,71 +824,12 @@ mod tests {
             ),
         ] {
             unsupported.steps.insert(0, untimed.steps[0].clone());
-            let diagnostic = compiler.compile(&unsupported, &targets).unwrap_err();
+            let diagnostics = compile(&unsupported, &targets).unwrap_err();
+            let diagnostic = &diagnostics[0];
             assert_eq!(diagnostic.step, Some(1));
             assert_eq!(diagnostic.arm.as_deref(), Some("policy"));
             assert_eq!(diagnostic.detail, detail);
         }
-    }
-
-    #[test]
-    fn revisions_reuse_only_unchanged_operations_with_matching_configuration() {
-        let mut compiler = RobotUseCompiler::default();
-        let action = |opening| ArmCommand::Gripper {
-            gripper_opening: opening,
-            max_joint_speed: None,
-        };
-        let mut request = Job {
-            steps: vec![
-                hebbian_contracts::JobStep::single("arm", action(0.5)),
-                hebbian_contracts::JobStep::single("arm", action(0.8)),
-            ],
-        };
-        let mut targets = BTreeMap::from([(
-            "arm".into(),
-            CompilationTarget {
-                controller_group: None,
-                configuration_identity: "first-config".into(),
-                joint_count: 1,
-                jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-                supports_joints: true,
-                supports_pose: true,
-                has_gripper: true,
-            },
-        )]);
-        let original = compiler.compile(&request, &targets).unwrap();
-        assert_eq!(original.reused_operations, 0);
-        request.steps[1] = hebbian_contracts::JobStep::single("arm", action(0.2));
-        let edited = compiler.compile(&request, &targets).unwrap();
-        assert_eq!(edited.reused_operations, 1);
-        assert_eq!(
-            original.plan.barriers()[0].operations()["arm"].source_operation_id,
-            edited.plan.barriers()[0].operations()["arm"].source_operation_id
-        );
-        assert_ne!(
-            original.plan.barriers()[1].operations()["arm"].source_operation_id,
-            edited.plan.barriers()[1].operations()["arm"].source_operation_id
-        );
-        assert_eq!(
-            edited.plan.barriers()[1].operations()["arm"].action,
-            CompiledArmCommand::Gripper {
-                opening: GripperOpening::try_from(0.2).unwrap(),
-                max_joint_speed: None,
-            }
-        );
-        targets.get_mut("arm").unwrap().configuration_identity = "second-config".into();
-        assert_eq!(
-            compiler
-                .compile(&request, &targets)
-                .unwrap()
-                .reused_operations,
-            0
-        );
-        targets.get_mut("arm").unwrap().has_gripper = false;
-        let diagnostic = compiler.compile(&request, &targets).unwrap_err();
-        assert_eq!(diagnostic.step, Some(0));
-        assert_eq!(diagnostic.arm.as_deref(), Some("arm"));
-        assert_eq!(diagnostic.detail, "This arm has no gripper");
     }
 
     #[test]
@@ -699,17 +862,21 @@ mod tests {
                         configuration_identity: "fixture".into(),
                         joint_count: 1,
                         jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-                        supports_joints: true,
-                        supports_pose: true,
+                        control_mode: ArmControlMode::PlannedIk,
+                        joint_limits: vec![[-1.0, 1.0]],
+                        max_joint_speed: 2.0,
+                        trajectory_limits: hebbian_contracts::TrajectoryLimits {
+                            acceleration_limit: 2.0,
+                            jerk_limit: 10.0,
+                        },
+                        supports_grouped_clearance: true,
                         has_gripper: true,
                     },
                 )
             })
             .collect();
-        let diagnostic = RobotUseCompiler::default()
-            .compile(&request, &targets)
-            .err()
-            .unwrap();
+        let diagnostics = compile(&request, &targets).err().unwrap();
+        let diagnostic = &diagnostics[0];
         assert_eq!(diagnostic.step, Some(1));
         assert_eq!(diagnostic.arm.as_deref(), Some("right"));
         assert_eq!(
@@ -723,10 +890,7 @@ mod tests {
         let move_action = |max_joint_acceleration, max_joint_jerk| ArmCommand::Move {
             at_seconds: None,
             waypoints: vec![],
-            goal: JobMoveGoal::Joints {
-                joints: vec![0.1],
-                max_joint_speed: None,
-            },
+            goal: MoveGoal::Joints { joints: vec![0.1] },
             gripper_opening: None,
             max_joint_speed: None,
             max_joint_acceleration,
@@ -742,16 +906,22 @@ mod tests {
                 configuration_identity: "fixture".into(),
                 joint_count: 1,
                 jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-                supports_joints: true,
-                supports_pose: true,
+                control_mode: ArmControlMode::PlannedIk,
+                joint_limits: vec![[-1.0, 1.0]],
+                max_joint_speed: 2.0,
+                trajectory_limits: hebbian_contracts::TrajectoryLimits {
+                    acceleration_limit: 2.0,
+                    jerk_limit: 10.0,
+                },
+                supports_grouped_clearance: true,
                 has_gripper: false,
             },
         )]);
         let mut request = Job {
             steps: vec![step(None, None), step(Some(2.0), Some(10.0))],
         };
-        let mut compiler = RobotUseCompiler::default();
-        assert!(compiler.compile(&request, &targets).is_ok());
+
+        assert!(compile(&request, &targets).is_ok());
 
         for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             for (acceleration, jerk, quantity) in [
@@ -759,7 +929,8 @@ mod tests {
                 (None, Some(invalid), "jerk"),
             ] {
                 request.steps[1] = step(acceleration, jerk);
-                let diagnostic = compiler.compile(&request, &targets).unwrap_err();
+                let diagnostics = compile(&request, &targets).unwrap_err();
+                let diagnostic = &diagnostics[0];
                 assert_eq!(diagnostic.step, Some(1));
                 assert_eq!(diagnostic.arm.as_deref(), Some("arm"));
                 assert_eq!(
@@ -775,21 +946,18 @@ mod tests {
         let step = |gripper_speed| ArmCommand::Move {
             at_seconds: None,
             waypoints: vec![],
-            goal: JobMoveGoal::Joints {
-                joints: vec![0.1],
-                max_joint_speed: Some(0.7),
-            },
+            goal: MoveGoal::Joints { joints: vec![0.1] },
             gripper_opening: Some(0.5),
             max_joint_speed: gripper_speed,
             max_joint_acceleration: None,
             max_joint_jerk: None,
         };
-        for (requested, expected) in [(None, 0.7), (Some(0.3), 0.3)] {
-            let compiled = compile_arm_action(step(requested)).unwrap();
+        for (requested, expected) in [(Some(0.7), 0.7), (Some(0.3), 0.3)] {
+            let compiled = compile_arm_action(step(requested), &planned_target()).unwrap();
             assert!(matches!(
                 compiled,
-                CompiledArmCommand::Move {
-                    goal: CompiledGoal::Joints { .. },
+                CompiledSingleArmOp::DirectMove {
+                    goal: MoveGoal::Joints { .. },
                     gripper_opening: Some(_),
                     max_joint_speed: Some(speed),
                     ..

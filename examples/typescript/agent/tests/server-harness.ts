@@ -199,11 +199,7 @@ export class ScriptedServer {
         records: [{ arm: command.arm, record: commandRecord(id) }],
       });
     }
-    if (
-      path === "/jobs" ||
-      path === "/jobs/continue" ||
-      path === "/jobs/compiled/run"
-    ) {
+    if (path === "/job-runs") {
       const id = String(body["request_id"]);
       this.jobSubmissions.set(id, body);
       return Response.json(id);
@@ -213,7 +209,7 @@ export class ScriptedServer {
       const id = jobCompletion[1] ?? "";
       const submission = this.jobSubmissions.get(id);
       if (!submission) return new Response(null, { status: 404 });
-      const job = submission["job"] as { steps: unknown[] };
+      const { job } = submission["program"] as { job: { steps: unknown[] } };
       return Response.json({
         id,
         compilation_id: "compilation",

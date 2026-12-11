@@ -19,6 +19,18 @@ the step's commands are applied. The
 setpoints throughout execution. If any member’s setpoint write goes
 unconfirmed, the group stops and requires a new command.
 
+A stop or disable advances the arm’s fencing token under the server’s motion
+authority before enqueueing the interrupt. The controller remembers each arm’s
+highest token and rejects a step if any arm carries an older token. Grouped
+steps check every token before committing any arm, including after the
+clearance worker finishes. The controller continues to check numeric limits,
+trajectory structure, and live measured state at admission.
+
+The server records new control request IDs before forwarding their commands.
+If a ledger write fails, the server interlocks all arms and queues an
+independent stop. A successful write for a new request clears the interlock.
+Interrupted jobs still require explicit continuation.
+
 ## Geometry guards
 
 Collision checks, including the table surface guard, are best effort. They

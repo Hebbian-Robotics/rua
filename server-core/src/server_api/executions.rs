@@ -19,15 +19,7 @@ pub(super) struct ExecutionRegistry {
 }
 
 impl ExecutionRegistry {
-    pub(super) fn install(&mut self, job_run: ActiveExecution) -> Result<(), ExecutionRefusal> {
-        let arms = job_run.arms();
-        if self
-            .sequences
-            .iter()
-            .any(|active| active.is_running_on(&arms))
-        {
-            return Err(ExecutionRefusal::ArmBusy);
-        }
+    pub(super) fn install(&mut self, job_run: ActiveExecution) {
         while self.sequences.len() >= 100 {
             let Some(index) = self
                 .sequences
@@ -39,7 +31,6 @@ impl ExecutionRegistry {
             self.sequences.remove(index);
         }
         self.sequences.push_back(job_run);
-        Ok(())
     }
 
     #[must_use]
@@ -58,21 +49,6 @@ impl ExecutionRegistry {
 impl ActiveExecution {
     fn is_running(&self) -> bool {
         self.progress.updates.borrow().phase.is_active()
-    }
-
-    fn is_running_on(&self, arms: &[impl AsRef<str>]) -> bool {
-        let record = self.progress.updates.borrow();
-        record.phase.is_active()
-            && arms.iter().any(|arm| {
-                record
-                    .arms
-                    .iter()
-                    .any(|active_arm| active_arm == arm.as_ref())
-            })
-    }
-
-    fn arms(&self) -> Vec<String> {
-        self.progress.updates.borrow().arms.clone()
     }
 
     fn record_for_id(&self, id: &str) -> Option<JobRun> {
@@ -122,6 +98,7 @@ impl ExecutionProgress {
 pub(crate) enum ExecutionRefusal {
     PriorUnknown,
     PriorRunning,
+    PriorAttemptCountChanged,
     FreshRevisionsRequired,
     ArmBusy,
     Admission(String),
@@ -136,6 +113,7 @@ impl std::fmt::Display for ExecutionRefusal {
             Self::Interlocked(interlock) => interlock.fmt(formatter),
             Self::PriorUnknown => formatter.write_str("Prior execution is unknown or expired"),
             Self::PriorRunning => formatter.write_str("Finish or cancel the prior execution before continuing"),
+            Self::PriorAttemptCountChanged => formatter.write_str("The prior run has a different attempted step count"),
             Self::FreshRevisionsRequired => formatter.write_str("Observe every arm in the remaining job and supply its current revision after an uncertain outcome"),
             Self::ArmBusy => formatter.write_str("An arm required by this job is busy"),
             Self::Admission(detail) => formatter.write_str(detail),
