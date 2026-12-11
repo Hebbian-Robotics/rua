@@ -238,6 +238,16 @@ jobs:
           path: dist/repaired
       - name: Install wheel-check tooling
         run: uv sync --locked --package rua-dev --no-dev --no-install-package hebbian-rua
+      - uses: ./.github/actions/setup-check-server
+        if: matrix.os == 'ubuntu-24.04'
+        with:
+          install-python-sdk: 'false'
+          namespace-cache: 'false'
+      - name: Build the separate simulation runtime for the installed SDK check
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          cargo build --locked -p hebbian-rua-server -p livekit-cameras --bin hebbian-rua-server --bin hebbian-rua-media
+          echo "RUA_WHEEL_TEST_SERVER=$PWD/target/debug/hebbian-rua-server" >> "$GITHUB_ENV"
       - name: Verify the installed Python SDK and CLI
         run: |
           for wheel_path in dist/repaired/*.whl; do

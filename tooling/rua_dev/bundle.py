@@ -66,7 +66,7 @@ def assemble_bundle(
                         if parts[0].endswith(".data"):
                             target = f"{distribution}.data/" + "/".join(parts[1:])
                         if artifact == cli_wheel and parts[1:] == ("scripts", "rua"):
-                            # The Python rua entry point also supports local history and uv updates.
+                            # WHY: The Python rua entry point also supports local history and uv updates.
                             target = f"{distribution}.data/scripts/hebbian-rua"
                         if target in included:
                             raise ValueError(

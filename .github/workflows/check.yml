@@ -294,6 +294,10 @@ jobs:
       - uses: ./.github/actions/setup-check-server
         with:
           install-python-sdk: 'false'
+      - name: Build the separate simulation runtime for the installed SDK check
+        run: |
+          cargo build --locked -p hebbian-rua-server -p livekit-cameras --bin hebbian-rua-server --bin hebbian-rua-media
+          echo "RUA_WHEEL_TEST_SERVER=$PWD/target/debug/hebbian-rua-server" >> "$GITHUB_ENV"
       - name: Build and check the installed wheel
         shell: bash
         env:

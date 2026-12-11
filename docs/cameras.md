@@ -100,8 +100,8 @@ cargo run --locked -p hebbian-rua-server -- camera devices
 cargo run --locked -p hebbian-rua-server -- camera livekit --help
 ```
 
-To publish to a hosted arm, sign in with `rua auth login`, then find its ID with
-`rua arms list`. Use the device identifier from `cargo run --locked -p hebbian-rua-server -- camera devices`:
+To publish to a hosted arm from that checkout, sign in with `target/debug/rua auth login`, then find its ID with
+`target/debug/rua arms list`. Use the device identifier from `cargo run --locked -p hebbian-rua-server -- camera devices`:
 
 ```sh
 cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_ID --name wrist --device DEVICE
