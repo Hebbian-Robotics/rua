@@ -33,6 +33,7 @@ function runState(run: Run): RunState {
 export interface RunFormValues {
   task: string;
   arm: string;
+  arms?: string[];
   cameras: string;
   optionalCameras: string;
   provider: Provider | "";
@@ -88,6 +89,11 @@ export function decideStart(
           ? "Waiting for the robot's arms."
           : "Choose an arm.",
     };
+  if (form.arms?.some((name) => !armNames.includes(name)))
+    return {
+      kind: "blocked",
+      reason: "Wait for all selected arms to connect.",
+    };
   if (!form.provider)
     return { kind: "blocked", reason: "Choose a model provider." };
   if (!form.model.trim()) return { kind: "blocked", reason: "Choose a model." };
@@ -113,6 +119,7 @@ export function buildRunRequest(
 ): RunRequest {
   return {
     arm: form.arm,
+    ...(form.arms ? { arms: form.arms } : {}),
     task: form.task.trim(),
     cameras: splitNames(form.cameras),
     optionalCameras: splitNames(form.optionalCameras),

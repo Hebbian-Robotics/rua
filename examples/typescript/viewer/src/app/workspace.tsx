@@ -293,15 +293,16 @@ export function WorkspaceApp({
     setRunError("");
     try {
       if (beforeAgentStart) await beforeAgentStart();
-      const controller = serverState?.arms.find(
-        ({ arm }) => arm === request.arm,
-      )?.controller;
+      const runArms = request.arms ?? [request.arm];
+      const useMotionLimits = serverState?.arms.some(
+        ({ arm, controller }) => runArms.includes(arm) && controller === "ik",
+      );
       setRun(
         await agentApi.startRun(
           agentUrl,
           {
             ...request,
-            ...(controller === "ik"
+            ...(useMotionLimits
               ? { motionLimits: preferences.motionLimits }
               : {}),
           },

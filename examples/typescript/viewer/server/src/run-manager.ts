@@ -200,6 +200,7 @@ export class RunManager {
         {
           runId: entry.run.id,
           arm: request.arm,
+          ...(request.arms ? { arms: request.arms } : {}),
           task: request.task,
           ...(request.promptImages?.length
             ? {

@@ -158,6 +158,17 @@ function addMovementKind(value: unknown): unknown {
   );
 }
 
+function toolArm(
+  args: Record<string, unknown>,
+  context: ToolInputContext,
+): string {
+  if (context.jobScope.kind === "single") return context.arm;
+  const arm = z.string().parse(args["arm"]);
+  if (!context.jobScope.arms.includes(arm))
+    throw new Error(`Arm ${arm} is not available in this job`);
+  return arm;
+}
+
 export function parseRobotToolCall(
   call: RobotToolCall,
   context: ToolInputContext,
@@ -260,13 +271,20 @@ export function parseRobotToolCall(
           )
           .min(1)
           .parse(args["poses"]);
-        if (Object.keys(args).some((key) => key !== "poses"))
+        const arm = toolArm(args, context);
+        if (
+          Object.keys(args).some(
+            (key) =>
+              key !== "poses" &&
+              !(key === "arm" && context.jobScope.kind === "named"),
+          )
+        )
           throw new Error("Unexpected preview arguments");
         const request = posePreviewBatchRequestSchema
           .omit({
             poses: true,
           })
-          .parse({ arm: context.arm });
+          .parse({ arm });
         return {
           kind: "preview",
           call,
@@ -311,8 +329,10 @@ export function parseRobotToolCall(
         return { kind: "message", call, message };
       })
       .with("stop", () => {
-        stopArguments.parse(args);
-        const message = commandMessageForArm(context.arm).stop();
+        const arm = toolArm(args, context);
+        if (context.jobScope.kind === "single") stopArguments.parse(args);
+        else z.object({ arm: z.string() }).strict().parse(args);
+        const message = commandMessageForArm(arm).stop();
         if (message.kind !== "command") throw new Error("Invalid stop command");
         return { kind: "message", call, message };
       })

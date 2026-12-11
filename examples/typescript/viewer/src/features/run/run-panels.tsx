@@ -235,7 +235,10 @@ function RunRequestDetails({ run }: { run: Run }) {
             ["Model", request.settings.model],
             ["Reasoning effort", request.settings.reasoningEffort],
             ["Inference mode", request.settings.inferenceMode],
-            ["Arm", request.arm],
+            [
+              request.arms ? "Arms" : "Arm",
+              request.arms?.join(", ") ?? request.arm,
+            ],
             ["Required cameras", request.cameras.join(", ") || "None"],
             ["Optional cameras", request.optionalCameras.join(", ") || "None"],
           ].map(([label, value]) => (

@@ -68,6 +68,15 @@ test("a described task on a known arm may start, with a trimmed request", () => 
   });
 });
 
+test("a coordinated task includes the full selected arm group in one run", () => {
+  const decision = decideStart({ ...form, arms }, null, arms, false);
+  expect(decision).toMatchObject({ kind: "allowed", request: { arms } });
+  expect(decideStart({ ...form, arms }, null, ["follower"], false)).toEqual({
+    kind: "blocked",
+    reason: "Wait for all selected arms to connect.",
+  });
+});
+
 test("run state, a blank task, an unknown arm or a missing model choice blocks Start", () => {
   expect(
     decideStart(

@@ -34,6 +34,14 @@ export type MotionLimits = z.output<typeof motionLimitsSchema>;
 export const runRequestSchema = z.object({
   motionLimits: motionLimitsSchema.optional(),
   arm: z.string().min(1),
+  arms: z
+    .array(z.string().min(1))
+    .min(2)
+    .refine(
+      (arms) => new Set(arms).size === arms.length,
+      "Arm names must be unique",
+    )
+    .optional(),
   task: z.string().min(1),
   cameras: z.array(z.string().min(1)).default([]),
   optionalCameras: z.array(z.string().min(1)).default([]),

@@ -171,6 +171,20 @@ export function createRobotToolCatalog(
         };
       }
     }
+    if (
+      jobScope.kind === "named" &&
+      (tool.name === "preview_pose" || tool.name === "stop")
+    ) {
+      schemaObject(parameters["properties"])["arm"] = {
+        type: "string",
+        enum: [...jobScope.arms],
+      };
+      const required = parameters["required"];
+      parameters["required"] = [
+        ...(Array.isArray(required) ? required : []),
+        "arm",
+      ];
+    }
     return {
       ...tool,
       description:

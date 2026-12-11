@@ -126,11 +126,19 @@ export function AgentControl({
   )
     ? preferredInferenceMode
     : DEFAULT_INFERENCE_MODE;
+  const [useAllArms, setUseAllArms] = useState(false);
   const armNames = serverState?.arms.map((arm) => arm.arm) ?? [];
+  const runArms = useAllArms && armNames.length > 1 ? armNames : undefined;
+  const unavailableArm = serverState?.arms.find(
+    (arm) =>
+      (runArms?.includes(arm.arm) ?? arm.arm === armName) &&
+      arm.mode !== "holding",
+  );
   const selectedArmState = serverState?.arms.find((arm) => arm.arm === armName);
   const form: RunFormValues = {
     task,
     arm: armName,
+    ...(runArms ? { arms: runArms } : {}),
     cameras: cameraNames
       .filter((name) => (cameras[name] ?? "required") === "required")
       .join(","),
@@ -147,8 +155,8 @@ export function AgentControl({
   const runStopping = stoppingRun || run?.phase.state === "stopping";
   const settingsLocked = startingRun || active;
   const armNeedsEnable =
-    selectedArmState?.mode === "disabled" ||
-    selectedArmState?.mode === "reconnected";
+    unavailableArm?.mode === "disabled" ||
+    unavailableArm?.mode === "reconnected";
   let unavailable = "";
   if (!serverState) {
     unavailable = "Connect to the RUA server to start a task.";
@@ -158,12 +166,11 @@ export function AgentControl({
     unavailable = `Could not load model providers: ${providersError}`;
   } else if (providers === null) {
     unavailable = "Checking model providers…";
-  } else if (selectedArmState?.mode !== "holding") {
-    unavailable =
-      selectedArmState?.mode === "disabled" ||
-      selectedArmState?.mode === "reconnected"
-        ? "Enable the arm to start a task."
-        : "Wait for the arm to hold before starting a task.";
+  } else if (unavailableArm || !selectedArmState) {
+    const label = runArms && unavailableArm ? unavailableArm.arm : "the arm";
+    unavailable = armNeedsEnable
+      ? `Enable ${label} to start a task.`
+      : `Wait for ${label} to hold before starting a task.`;
   }
   const noProviders = providers !== null && usableProviders.length === 0;
   const startBlocker =
@@ -173,7 +180,9 @@ export function AgentControl({
   const sendBlocker =
     startBlocker || (decision.kind === "blocked" ? decision.reason : "");
   const blockerLink =
-    armNeedsEnable && unavailable === "Enable the arm to start a task."
+    armNeedsEnable &&
+    unavailableArm?.arm === armName &&
+    startBlocker === unavailable
       ? { label: "Open arm controls", href: "#enable-arm" }
       : status === "unreachable" && serverState
         ? { label: "Connection settings", href: "#settings/agent" }
@@ -316,6 +325,19 @@ export function AgentControl({
             aria-label="Run a task"
             className="grid gap-3"
           >
+            {armNames.length > 1 && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={useAllArms}
+                  disabled={settingsLocked}
+                  onChange={(event) =>
+                    setUseAllArms(event.currentTarget.checked)
+                  }
+                />
+                Use all arms in this run
+              </label>
+            )}
             <label className="sr-only" htmlFor="agent-task">
               Task
             </label>

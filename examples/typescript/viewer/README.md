@@ -21,6 +21,11 @@ that the server owns through completion, cancellation, or a safety stop. The bro
 model, connects directly to LiveKit for live video, and decodes recordings
 served through the example backend. The server owns capture and storage.
 
+For a controller with several arms, select **Agent** before enabling the arms.
+Enable each arm from **Selected arm**, then select **Use all arms in this run**.
+Every arm must be holding before the viewer can start the task. The agent can
+target one arm or include several arms in the same job step.
+
 ## Example scope
 
 The viewer accepts one user prompt per run. The model can take multiple

@@ -69,32 +69,20 @@ build your own, see [Write your own loop](write-your-own-loop.md).
 
 ## Open the viewer
 
-1. Under **My Arms**, download **Viewer launcher**. It includes the dashboard's
-   public cloud settings.
-2. [Build the viewer](install-from-source.md#build-the-viewer) from a RUA
-   checkout. The launcher starts the viewer using your cloud connection.
-
-3. From the directory with the launcher, start the viewer:
+1. Complete the [CLI sign-in](#connect-with-the-cli) and find the controller
+   ID with `rua arms controllers`.
+2. [Build the open-source example viewer](install-from-source.md#build-the-viewer)
+   from a RUA checkout.
+3. From that checkout, start the standard viewer with your hosted server URL
+   and saved CLI session. Replace `CONTROLLER_ID` with your controller ID.
 
    ```sh
-   node ./rua-cloud-viewer.mts --rua-dir /path/to/RUA
+   HEBBIAN_RUA_SERVER_URL="$RUA_API_URL/v1/controllers/CONTROLLER_ID" \
+   HEBBIAN_RUA_BEARER_COMMAND='["rua","auth","token"]' \
+   pnpm start:viewer
    ```
 
-4. Select your arm and open the local URL printed by the launcher. Leave the
-   terminal running. The launcher uses your saved CLI session. Add `--sign-in`
-   if you need to sign in again.
-
-If your organizer supplies a hosted viewer image, you can skip the source
-build. Download **Viewer setup** under **My Arms**, then run the image from
-the directory containing that file:
-
-```sh
-docker run --rm --init --publish 127.0.0.1:8764:8793 \
-  --mount type=bind,source="$PWD/rua-cloud.json",target=/etc/rua/rua-cloud.json,readonly \
-  HOSTED_VIEWER_IMAGE
-```
-
-Open http://127.0.0.1:8764/ in your browser, sign in, and choose your arm.
+4. Open <http://127.0.0.1:8793/viewer/> and leave the terminal running.
 
 Start by checking that the viewer shows current arm feedback. A model provider
 key in **Settings** is needed only if you want to run an agent. Already
