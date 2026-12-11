@@ -46,7 +46,11 @@ class AgentTask:
             }
         )
         try:
-            await self._client.record_agent_history_event(envelope)
+            receipt = await self._client.record_agent_history_event(envelope)
+            if receipt.recording_warning:
+                self._report_error(
+                    f"Recording start failed: {receipt.recording_warning}"
+                )
         except Exception as error:
             self._report_error(
                 f"Could not save history event {envelope.event_id}: {error}"

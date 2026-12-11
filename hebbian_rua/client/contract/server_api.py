@@ -17,6 +17,14 @@ from pydantic import (
 )
 
 
+class AgentHistoryEventReceipt(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    recording_warning: str | None = None
+
+
 class AgentHistoryPayload1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -24,6 +32,7 @@ class AgentHistoryPayload1(BaseModel):
     )
     description: str
     kind: Literal["task_started"] = "task_started"
+    record: bool = False
 
 
 class AgentHistoryPayload3(BaseModel):

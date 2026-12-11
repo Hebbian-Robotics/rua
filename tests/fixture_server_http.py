@@ -174,7 +174,7 @@ class ScriptedHttpServer:
                     }
             elif method == "POST" and path == "/history/events":
                 self.history_events.append(json.loads(request_body))
-                result = None
+                result = {"recording_warning": None}
             else:
                 raise AssertionError(f"Unexpected HTTP request {method} {path}")
             payload = json.dumps(result).encode() if result is not None else b""

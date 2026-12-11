@@ -827,6 +827,7 @@ mod tests {
             occurred_unix_nano: UnixNanos::now(),
             event: AgentHistoryPayload::TaskStarted {
                 description: "red cube".into(),
+                record: false,
             },
         };
         assert!(matches!(

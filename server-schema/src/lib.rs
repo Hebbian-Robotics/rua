@@ -248,7 +248,7 @@ fn routes() -> Vec<Route> {
             "/history/events",
             "Record an agent history event idempotently.",
             Some(schema_of::<hebbian_contracts::AgentHistoryEvent>),
-            Reply::NoContent,
+            Reply::Json(schema_of::<hebbian_contracts::AgentHistoryEventReceipt>),
             true,
         ),
         route(

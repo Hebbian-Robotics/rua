@@ -222,13 +222,14 @@ impl ControllerSupervisor {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = phase;
         // INVARIANT: Recording reads availability under its state lock, so release the
         // phase lock before marking an interruption.
-        if !available {
-            let recording = self
-                .recording
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(recording) = recording {
+        let recording = self
+            .recording
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(recording) = recording {
+            recording.refresh_controller_availability();
+            if !available {
                 recording.mark_controller_interruption();
             }
         }
@@ -242,11 +243,12 @@ impl ControllerSupervisor {
         }
     }
 
-    pub fn attach_recording(&self, recording: RecordingManager) {
+    pub fn attach_recording(&self, recording: &RecordingManager) {
         *self
             .recording
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(recording);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(recording.clone());
+        recording.refresh_controller_availability();
     }
 
     pub fn reconnect(&self) -> Result<(), &'static str> {

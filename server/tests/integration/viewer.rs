@@ -259,6 +259,12 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let mounted = mounted.unwrap();
     let recording = mounted.recording.clone();
     server
+        .scope()
+        .attach_agent_task_observer(move |task_id, activity| {
+            recording.agent_task_activity(task_id, activity)
+        });
+    let recording = mounted.recording.clone();
+    server
         .attach_job_history(&scratch.join("history.sqlite3"), move || {
             recording.active_recording()
         })
@@ -405,8 +411,38 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         }
     }
 
-    let (status, recording) = post_json(address, "/recording/start", &json!({}));
-    assert_eq!(status, 200, "{recording}");
+    let post_task_event = |task_id: &str, event: Value| {
+        post_json(
+            address,
+            "/history/events",
+            &json!({
+                "event_id": uuid::Uuid::new_v4(),
+                "task_id": task_id,
+                "occurred_unix_nano": "1",
+                "event": event,
+            }),
+        )
+    };
+    let start_task = json!({"kind": "task_started", "description": "Inspect", "record": true});
+    assert_eq!(
+        post_task_event("inspection-42", start_task.clone()),
+        (200, json!({"recording_warning": null}))
+    );
+    let other_start = json!({
+        "event_id": uuid::Uuid::new_v4(),
+        "task_id": "other-inspection",
+        "occurred_unix_nano": "1",
+        "event": start_task,
+    });
+    let (status, receipt) = post_json(address, "/history/events", &other_start);
+    assert_eq!(status, 200);
+    assert!(receipt["recording_warning"].is_string(), "{receipt}");
+    assert_eq!(
+        post_json(address, "/history/events", &other_start),
+        (status, receipt)
+    );
+    let recording = get_json(address, "/recordings")["active"].clone();
+    assert!(recording.is_string());
     let request_id = uuid::Uuid::new_v4();
     let instance = get_json(address, "/instance");
     let (status, accepted) = post_json(
@@ -469,8 +505,15 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     wait_for_arm(address, |arm| arm["mode"] == "faulted");
     plant_failed.store(false, Ordering::Relaxed);
     assert_eq!(get_json(address, "/recordings")["active"], recording);
-    let (status, stopped) = post_json(address, "/recording/stop", &json!({}));
-    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(
+        post_task_event(
+            "inspection-42",
+            json!({"kind": "task_finished", "outcome": "abandoned"})
+        )
+        .0,
+        200
+    );
+    assert_ne!(get_json(address, "/recording/status")["state"], "recording");
     server.close();
     shutdown_requested.store(true, Ordering::Relaxed);
     loop_thread.join().unwrap();

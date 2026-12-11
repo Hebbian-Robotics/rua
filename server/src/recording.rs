@@ -10,6 +10,7 @@ use hebbian_contracts::{
     CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingStatus,
     RecordingWarning,
 };
+use hebbian_rua_core::server_api::AgentTaskActivity;
 use nix::sys::signal::Signal;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,6 +27,9 @@ use tokio::{
     sync::{oneshot, watch},
     time::Duration,
 };
+const CONTROLLER_RECORDING_GRACE: Duration = Duration::from_secs(15);
+const AGENT_RECORDING_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+
 pub struct RecordingConfiguration {
     pub credentials: server_access::Credentials,
     pub room: String,
@@ -109,6 +113,7 @@ pub struct RecordingManager {
     announced: watch::Receiver<u64>,
     state: Arc<Mutex<RecordingState>>,
     controller_available: Arc<dyn Fn() -> bool + Send + Sync>,
+    controller_online: watch::Sender<bool>,
     shutting_down: Arc<AtomicBool>,
     ended: watch::Sender<()>,
     archive_uploads: watch::Sender<BTreeSet<String>>,
@@ -123,6 +128,12 @@ struct RecordingAnnouncement {
 struct RecordingSession {
     name: String,
     controller_interrupted: bool,
+    agent: Option<AgentRecording>,
+}
+
+struct AgentRecording {
+    task_id: String,
+    activity: watch::Sender<()>,
 }
 
 #[derive(Clone, Copy)]
@@ -240,6 +251,34 @@ fn finalized_recording(
     }
 }
 
+async fn wait_for_controller_outage(mut online: watch::Receiver<bool>) {
+    loop {
+        let available = *online.borrow_and_update();
+        if !available {
+            tokio::select! {
+                biased;
+                update = online.changed() => {
+                    if update.is_err() {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(CONTROLLER_RECORDING_GRACE) => return,
+            }
+        } else if online.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn wait_for_agent_inactivity(activity: Option<watch::Receiver<()>>) {
+    let Some(mut activity) = activity else {
+        return std::future::pending().await;
+    };
+    while let Ok(Ok(())) =
+        tokio::time::timeout(AGENT_RECORDING_IDLE_TIMEOUT, activity.changed()).await
+    {}
+}
+
 impl RecordingManager {
     #[must_use]
     pub fn new(
@@ -248,6 +287,7 @@ impl RecordingManager {
         controller_available: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Self {
         let recording = configuration.map(Arc::new);
+        let controller_online = watch::Sender::new(controller_available());
         let (announcements, mut receiver) = watch::channel(RecordingAnnouncement::default());
         let (completed, announced) = watch::channel(0);
         let configuration = recording.clone();
@@ -269,6 +309,7 @@ impl RecordingManager {
             announced,
             state: Arc::new(Mutex::new(RecordingState::Idle)),
             controller_available: Arc::new(controller_available),
+            controller_online,
             shutting_down: Arc::new(AtomicBool::new(false)),
             ended: watch::Sender::new(()),
             archive_uploads: watch::Sender::new(BTreeSet::new()),
@@ -309,6 +350,15 @@ impl RecordingManager {
         }
     }
 
+    pub fn refresh_controller_availability(&self) {
+        // INVARIANT: Serialize reads and publication so older notifications cannot
+        // overwrite a newer aggregate status.
+        self.controller_online.send_if_modified(|online| {
+            let available = (self.controller_available)();
+            std::mem::replace(online, available) != available
+        });
+    }
+
     #[must_use]
     pub fn archive_upload_pending(&self, name: &str) -> bool {
         self.archive_uploads.borrow().contains(name)
@@ -347,14 +397,51 @@ impl RecordingManager {
         }
     }
     pub fn start_recording(&self) -> Result<String, String> {
-        self.start(RecordingStart::New)
+        self.start(RecordingStart::New, None)
     }
 
     pub fn ensure_recording(&self) -> Result<String, String> {
-        self.start(RecordingStart::StartOrJoin)
+        self.start(RecordingStart::StartOrJoin, None)
     }
 
-    fn start(&self, request: RecordingStart) -> Result<String, String> {
+    pub fn agent_task_activity(
+        &self,
+        task_id: &str,
+        activity: AgentTaskActivity,
+    ) -> Option<String> {
+        if let AgentTaskActivity::Started { record } = activity {
+            if record && let Err(error) = self.start(RecordingStart::New, Some(task_id)) {
+                tracing::info!(%task_id, %error, "Agent recording did not start");
+                return Some(error);
+            }
+            return None;
+        }
+        let recording_to_stop = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let RecordingState::Recording { session, .. } = &*state else {
+                return None;
+            };
+            let agent = session
+                .agent
+                .as_ref()
+                .filter(|owner| owner.task_id == task_id)?;
+            match activity {
+                AgentTaskActivity::Progress => {
+                    agent.activity.send_replace(());
+                    return None;
+                }
+                AgentTaskActivity::Finished => session.name.clone(),
+                AgentTaskActivity::Started { .. } => return None,
+            }
+        };
+        self.stop_matching_recording(Some(&recording_to_stop));
+        None
+    }
+
+    fn start(&self, request: RecordingStart, run_id: Option<&str>) -> Result<String, String> {
         let mut state = self
             .state
             .lock()
@@ -375,7 +462,8 @@ impl RecordingManager {
             "{started_at_milliseconds}-{}",
             uuid::Uuid::new_v4().simple()
         );
-        let controller_interrupted = !(self.controller_available)();
+        self.refresh_controller_availability();
+        let controller_interrupted = !*self.controller_online.borrow();
         // INVARIANT: An ensure caller can only join a recording whose process has launched.
         let recorder = match self.launch_recorder(&name, controller_interrupted) {
             Ok(process) => process,
@@ -387,21 +475,44 @@ impl RecordingManager {
                 return Err(detail);
             }
         };
+        let agent = run_id.map(|task_id| AgentRecording {
+            task_id: task_id.to_owned(),
+            activity: watch::Sender::new(()),
+        });
+        let agent_activity = agent.as_ref().map(|owner| owner.activity.subscribe());
         let (stop, stopped) = oneshot::channel();
         *state = RecordingState::Recording {
             session: RecordingSession {
                 name: name.clone(),
                 controller_interrupted,
+                agent,
             },
             stop,
         };
         self.announce(true);
         drop(state);
+        let source = match (run_id, request) {
+            (Some(_), _) => "agent",
+            (None, RecordingStart::New) => "manual_or_unattributed",
+            (None, RecordingStart::StartOrJoin) => "ensure",
+        };
+        tracing::info!(recording = %name, source, ?run_id, "Recording started");
         let manager = self.clone();
         let recording_name = name.clone();
+        let controller_online = self.controller_online.subscribe();
         tokio::spawn(async move {
             let shutdown = async {
-                let _ = stopped.await;
+                tokio::select! {
+                    _ = stopped => {}
+                    () = wait_for_controller_outage(controller_online) => {
+                        tracing::info!(recording = %recording_name, "Stopping recording after sustained controller disconnect");
+                        manager.stop_matching_recording(Some(&recording_name));
+                    }
+                    () = wait_for_agent_inactivity(agent_activity) => {
+                        tracing::info!(recording = %recording_name, "Stopping recording after agent inactivity");
+                        manager.stop_matching_recording(Some(&recording_name));
+                    }
+                }
             };
             let finalized = recorder
                 .wait_or_stop(

@@ -41,9 +41,10 @@ export function createServerEffectApi(serverUrl: string | URL) {
     recordAgentHistoryEventHttp(
       body: z.input<typeof schemas.agentHistoryEventSchema>,
     ) {
-      return serverVoidEffect(
+      return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/history/events`),
         "POST",
+        (payload) => schemas.agentHistoryEventReceiptSchema.parse(payload),
         body,
       );
     },

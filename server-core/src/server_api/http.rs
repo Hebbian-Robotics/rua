@@ -68,6 +68,16 @@ impl HttpScope {
         router(Arc::clone(&self.server_state))
     }
 
+    pub fn attach_agent_task_observer(
+        &self,
+        observer: impl Fn(&str, super::AgentTaskActivity) -> Option<String> + Send + Sync + 'static,
+    ) {
+        let _ = self
+            .server_state
+            .agent_task_observer
+            .set(Arc::new(observer));
+    }
+
     pub fn attach_trace_archive(&self, archive: recordings::TraceArchive) {
         let _ = self.server_state.trace_archive.set(archive);
     }
@@ -299,6 +309,7 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .merge(super::history_http::routes(
             Arc::clone(&server_state.job_history),
             server_state.instance_id.clone(),
+            Arc::clone(&server_state.agent_task_observer),
         ))
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
         .route(
@@ -1260,7 +1271,7 @@ mod event_stream_tests {
                 "event_id": "event-1",
                 "task_id": "task-1",
                 "occurred_unix_nano": "1",
-                "event": {"kind": "task_started", "description": "Inspect the workspace"},
+                "event": {"kind": "task_started", "description": "Inspect the workspace", "record": false},
             });
             assert_eq!(
                 client
@@ -1271,7 +1282,7 @@ mod event_stream_tests {
                     .await
                     .unwrap()
                     .status(),
-                StatusCode::NO_CONTENT
+                StatusCode::OK
             );
             assert!(
                 next_event(&mut stream)

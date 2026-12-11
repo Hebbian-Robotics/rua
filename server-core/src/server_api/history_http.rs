@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::{Arc, OnceLock};
 
@@ -7,21 +8,39 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hebbian_contracts::{AgentHistoryEvent, HistoryQuery};
-use tokio::sync::mpsc;
+use hebbian_contracts::{
+    AgentHistoryEvent, AgentHistoryEventReceipt, AgentHistoryPayload, HistoryQuery,
+};
+use tokio::sync::{Mutex, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::job_history::{AgentEventReceipt, JobHistory};
+
+#[derive(Clone, Copy)]
+pub enum AgentTaskActivity {
+    Started { record: bool },
+    Progress,
+    Finished,
+}
+
+pub(super) type AgentTaskObserver =
+    Arc<dyn Fn(&str, AgentTaskActivity) -> Option<String> + Send + Sync>;
+
+const RECENT_RECORDING_WARNING_LIMIT: usize = 256;
+type RecordingWarnings = Arc<Mutex<VecDeque<(String, String)>>>;
 
 #[derive(Clone)]
 struct HistoryHttpState {
     job_history: Arc<OnceLock<JobHistory>>,
     instance_id: String,
+    task_observer: Arc<OnceLock<AgentTaskObserver>>,
+    recording_warnings: RecordingWarnings,
 }
 
 pub(super) fn routes<OuterState>(
     job_history: Arc<OnceLock<JobHistory>>,
     instance_id: String,
+    task_observer: Arc<OnceLock<AgentTaskObserver>>,
 ) -> Router<OuterState>
 where
     OuterState: Clone + Send + Sync + 'static,
@@ -37,6 +56,8 @@ where
         .with_state(HistoryHttpState {
             job_history,
             instance_id,
+            task_observer,
+            recording_warnings: Arc::default(),
         })
 }
 
@@ -122,9 +143,55 @@ async fn record_agent_event(
     let Some(history) = server.job_history.get() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let task_activity = server.task_observer.get().map(|observer| {
+        let activity = match &event.event {
+            AgentHistoryPayload::TaskStarted { record, .. } => {
+                AgentTaskActivity::Started { record: *record }
+            }
+            AgentHistoryPayload::TaskFinished { .. } => AgentTaskActivity::Finished,
+            AgentHistoryPayload::ModelTurn { .. } | AgentHistoryPayload::ToolResult { .. } => {
+                AgentTaskActivity::Progress
+            }
+        };
+        (observer, event.task_id.clone(), activity)
+    });
+    // INVARIANT: Serialize opt-in starts through receipt publication so a retry
+    // cannot see the durable event before its recording refusal is available.
+    let mut warnings = if matches!(
+        &event.event,
+        AgentHistoryPayload::TaskStarted { record: true, .. }
+    ) {
+        Some(server.recording_warnings.lock().await)
+    } else {
+        None
+    };
+    let event_id = warnings.as_ref().map(|_| event.event_id.clone());
     match history.append_agent_event(event).await {
-        Ok(AgentEventReceipt::Recorded | AgentEventReceipt::AlreadyRecorded) => {
-            StatusCode::NO_CONTENT.into_response()
+        Ok(AgentEventReceipt::Recorded) => {
+            let recording_warning = task_activity
+                .and_then(|(observer, task_id, activity)| observer(&task_id, activity));
+            if let Some((warnings, event_id)) = warnings.as_mut().zip(event_id)
+                && let Some(warning) = &recording_warning
+            {
+                if warnings.len() == RECENT_RECORDING_WARNING_LIMIT {
+                    warnings.pop_front();
+                }
+                warnings.push_back((event_id, warning.clone()));
+            }
+            Json(AgentHistoryEventReceipt { recording_warning }).into_response()
+        }
+        Ok(AgentEventReceipt::AlreadyRecorded) => {
+            let recording_warning =
+                warnings
+                    .as_ref()
+                    .zip(event_id)
+                    .and_then(|(warnings, event_id)| {
+                        warnings
+                            .iter()
+                            .find(|(id, _)| *id == event_id)
+                            .map(|(_, warning)| warning.clone())
+                    });
+            Json(AgentHistoryEventReceipt { recording_warning }).into_response()
         }
         Ok(AgentEventReceipt::ConflictingId) => (
             StatusCode::CONFLICT,
@@ -172,6 +239,8 @@ mod tests {
         HistoryHttpState {
             job_history: Arc::new(OnceLock::new()),
             instance_id: String::new(),
+            task_observer: Arc::new(OnceLock::new()),
+            recording_warnings: Arc::default(),
         }
     }
 

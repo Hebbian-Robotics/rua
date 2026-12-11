@@ -84,19 +84,21 @@ wait for it to finish before retrying.
 Finish a recording with `await server.stop_recording()`.
 In the viewer, use **Record** and **Stop recording** for manual sessions. To
 start recording automatically when you run a task, turn on **Auto-record agent
-tasks** in Settings. The viewer backend stops the recording it started when the run ends, including after a failure, cancellation, or graceful viewer shutdown. A recording already active when the run starts continues under its original owner’s control.
-
-Recording can continue across jobs. The TypeScript reference agent can
-stop recording on normal completion. Cancelling its run leaves recording
-active. Server shutdown finalizes the active recording.
+tasks** in Settings. The agent sends this preference with its task start event.
+The server owns the resulting recording and finalizes it when that task finishes,
+fails, or is cancelled. If the agent disappears, the recording expires after ten
+minutes without a task event. An existing manual recording can span tasks and
+stays under manual control. If automatic capture cannot start, the task still
+runs and the viewer displays the server's reason.
 
 During shutdown, the server refuses new recordings, finalizes the active one,
 and waits for the final LiveKit room-state announcement attempt. Announcement
 requests have a timeout; failures are logged and do not prevent shutdown.
-If the motor controller stops, recording continues while the server remains
-available. The recording includes controller availability events and ends with
-an incomplete status because arm telemetry has a gap, even if the controller
-later reconnects. When the archive finalizes successfully, the server reports
+If the motor controller disconnects for 15 seconds, the server stops and saves
+the recording. A reconnect within that window lets recording continue. The
+saved recording reports the interruption even if the controller reconnects.
+The server logs the recording name and the agent run ID when the viewer or
+reference agent starts the recording. When the archive finalizes successfully, the server reports
 `finished` with the `controller_interrupted` warning, and the viewer reports
 that the recording was saved with a telemetry gap. A `.controller-interrupted`
 file means the server observed a controller interruption. Use it to flag the

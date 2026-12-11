@@ -500,8 +500,12 @@ impl RunningApi {
                 active_recording,
             )?;
         }
+        let recording = mounted.recording.clone();
+        scope.attach_agent_task_observer(move |task_id, activity| {
+            recording.agent_task_activity(task_id, activity)
+        });
         for supervisor in self.controllers.supervisors.values() {
-            supervisor.attach_recording(mounted.recording.clone());
+            supervisor.attach_recording(&mounted.recording);
         }
         let handles = self
             .controllers

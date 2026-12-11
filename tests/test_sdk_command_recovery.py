@@ -102,7 +102,7 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
         "compiled_sequence": "/job-runs",
         "history": "/history/events",
     }[operation]
-    success_status = 204 if operation == "history" else 200
+    success_status = 200
     with running_server(server_binary) as server:
         upstream_address = urlsplit(server.server)
         submissions: list[tuple[str, str]] = []

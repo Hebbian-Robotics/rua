@@ -20,6 +20,7 @@ from hebbian_rua.client.contract.arm_commands import (
 )
 from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
+    AgentHistoryEventReceipt,
     AgentHistoryPage,
     ArmDescriptor,
     ArmRecord,
@@ -577,9 +578,13 @@ class RuaClient:
             await self._native.inspect_execution_trace(run_id)
         )
 
-    async def record_agent_history_event(self, event: AgentHistoryEvent) -> None:
-        """Persist a harness event before acknowledging it."""
-        await self._native.record_agent_history_event(event.model_dump(mode="json"))
+    async def record_agent_history_event(
+        self, event: AgentHistoryEvent
+    ) -> AgentHistoryEventReceipt:
+        """Persist a harness event and return its recording warning, if any."""
+        return AgentHistoryEventReceipt.model_validate(
+            await self._native.record_agent_history_event(event.model_dump(mode="json"))
+        )
 
     async def read_task_history_events(
         self, task_id: str, after: str = "0"

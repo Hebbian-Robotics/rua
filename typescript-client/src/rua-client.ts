@@ -13,6 +13,7 @@ import { HttpClient } from "effect/http";
 import { match, P } from "ts-pattern";
 import type { z } from "zod";
 import {
+  type AgentHistoryEventReceiptSchemaType,
   type AgentHistoryEventSchemaType,
   type AgentHistoryPageSchemaType,
   type ArmDescriptorSchemaType,
@@ -268,7 +269,9 @@ export interface RuaClient extends JobRequests {
   onRunRecord(listener: (record: RunRecord) => void): () => void;
   /** Report a model-loop event to the viewer's live run. */
   recordRunEvent(event: unknown): void;
-  recordAgentHistoryEvent(event: AgentHistoryEventSchemaType): Promise<void>;
+  recordAgentHistoryEvent(
+    event: AgentHistoryEventSchemaType,
+  ): Promise<AgentHistoryEventReceiptSchemaType>;
   readTaskHistoryEvents(
     taskId: string,
     after?: string,

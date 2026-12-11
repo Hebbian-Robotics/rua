@@ -111,6 +111,7 @@ export const agentHistoryPayloadSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     description: z.string(),
     kind: z.enum(["task_started"]),
+    record: z.boolean().optional().default(false),
   }),
   z.strictObject({
     input: z.unknown(),
@@ -159,6 +160,21 @@ export const agentHistoryEventSchema = z
 
 export type AgentHistoryEventSchemaType = z.infer<
   typeof agentHistoryEventSchema
+>;
+
+/**
+ * A saved task event and any recording request that could not be honored.
+ */
+export const agentHistoryEventReceiptSchema = z
+  .strictObject({
+    recording_warning: z.string().nullish(),
+  })
+  .describe(
+    "A saved task event and any recording request that could not be honored.",
+  );
+
+export type AgentHistoryEventReceiptSchemaType = z.infer<
+  typeof agentHistoryEventReceiptSchema
 >;
 
 export const agentHistoryPageSchema = z.object({

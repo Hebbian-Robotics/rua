@@ -19,6 +19,7 @@ mod state;
 mod submissions;
 mod telemetry;
 
+pub use history_http::AgentTaskActivity;
 pub use http::{
     HttpListener, HttpScope, HttpServer, controller_trace_directories, trace_directories,
 };

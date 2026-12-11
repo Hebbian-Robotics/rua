@@ -541,7 +541,7 @@ impl RuaClient {
     pub async fn record_agent_history_event(
         &self,
         event: &hebbian_contracts::AgentHistoryEvent,
-    ) -> Result<()> {
+    ) -> Result<hebbian_contracts::AgentHistoryEventReceipt> {
         retry_operation_request(|| self.record_agent_history_event_http(event)).await
     }
 
