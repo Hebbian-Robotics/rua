@@ -118,7 +118,7 @@ must be finite and non-negative and increase strictly from waypoint to goal.
 Omit all times for the default motion.
 
 This example uses the single-arm model tool. For a JSON file you can pass to
-`hebbian-rua job run`, see the [CLI example](../cli/README.md#timed-jobs).
+`rua job run`, see the [CLI example](../cli/README.md#timed-jobs).
 
 ```json
 {

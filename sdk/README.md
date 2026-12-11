@@ -6,7 +6,7 @@ checkout, add it as a path dependency. The package also includes the CLI:
 
 ```sh
 cargo install hebbian-rua
-hebbian-rua --help
+rua --help
 ```
 
 Library users can disable the default `cli` feature to avoid the CLI dependencies.

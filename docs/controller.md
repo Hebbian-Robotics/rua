@@ -430,14 +430,13 @@ a trace after the archive upload completes. The server can list and download
 those traces after its local disk is replaced.
 
 The listing shows each trace's original name and its opaque ID. Pass one or more
-listed IDs to `traces pull` to select specific traces. Each download is saved as
+listed IDs to `rua debug traces pull` to select specific traces. Each download is saved as
 `<trace-id>.jsonl.gz`, so traces with the same name can share an output directory.
 Trace IDs remain stable across server restarts while the files stay at the same
 paths.
 
 Trace downloads use the ID from the listing, including in `GET /traces/{id}`.
-The [release wheel](../cli/README.md) provides the same commands through
-`hebbian-rua`.
+The [release wheel](../cli/README.md) provides the same commands through `rua debug traces`.
 
 Each row contains feedback from the start of the cycle and the command computed
 from that feedback. Measure command-to-motion delay from one row's `writeTime`
