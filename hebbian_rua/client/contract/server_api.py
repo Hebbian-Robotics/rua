@@ -2409,6 +2409,9 @@ class CompiledSingleArmOp3(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    gripper_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
     gripper_opening: Annotated[
         StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
     ] = None
@@ -2853,7 +2856,7 @@ class CompiledStep2(BaseModel):
     )
     controller_group: str | None = None
     kind: Literal["synchronized_group"] = "synchronized_group"
-    moves: dict[str, CompiledGroupArmMove]
+    moves: Annotated[dict[str, CompiledGroupArmMove], Field(min_length=2)]
 
 
 class CompiledWaypoint(BaseModel):
@@ -3065,7 +3068,10 @@ class JobMove(BaseModel):
         ),
     ] = None
     max_joint_speed: Annotated[
-        StrictFloat | None, Field(description="Speed for both resources in rad/s.")
+        StrictFloat | None,
+        Field(
+            description="Speed in rad/s for planned arm motion and gripper motion.\nLearned arm motion follows the policy profile."
+        ),
     ] = None
     waypoints: Annotated[
         list[JobWaypoint],

@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hebbian_contracts::{
     Approach, ArmCommand, ArmControlMode, CompilationDiagnostic, CompiledGroupArmMove,
-    CompiledSingleArmOp, CompiledWaypoint, GripperOpening, Job, JobWaypoint, JointSpeed,
-    MAX_JOB_STEPS, MinimumSectionDuration, MoveGoal, PoseOrientation, TrajectoryLimits,
+    CompiledSingleArmOp, CompiledWaypoint, ContinuousWaypoints, GripperOpening, GroupedArmMoves,
+    Job, JobWaypoint, JointSpeed, MAX_JOB_STEPS, MinimumSectionDuration, MoveGoal, PoseOrientation,
+    TrajectoryLimits,
 };
 pub(crate) use hebbian_contracts::{CompilationTarget, CompiledJobPlan, CompiledStep};
 
@@ -151,7 +152,9 @@ fn lower_steps(
                         Err(diagnostic(arm, "Grouped steps require an arm move"))
                     }
                 })
-                .collect::<Result<_, _>>()?;
+                .collect::<Result<BTreeMap<_, _>, _>>()?;
+            let moves =
+                GroupedArmMoves::try_from(moves).map_err(|detail| diagnostic(arm, detail))?;
             steps.push(CompiledStep::SynchronizedGroup {
                 controller_group,
                 moves,
@@ -413,6 +416,7 @@ fn compile_arm_action(
             max_joint_jerk,
         } => {
             let gripper_opening = gripper_opening.map(opening).transpose()?;
+            let max_joint_speed = compile_speed(max_joint_speed)?;
             if target.control_mode == ArmControlMode::LearnedPolicy
                 && let MoveGoal::Pose {
                     position,
@@ -423,10 +427,10 @@ fn compile_arm_action(
                     position,
                     orientation,
                     gripper_opening,
+                    gripper_joint_speed: gripper_opening.and(max_joint_speed),
                 });
             }
             let (waypoints, minimum_duration_seconds) = compile_move_timing(waypoints, at_seconds)?;
-            let max_joint_speed = compile_speed(max_joint_speed)?;
             let trajectory_limits = (max_joint_acceleration.is_some() || max_joint_jerk.is_some())
                 .then(|| TrajectoryLimits {
                     acceleration_limit: max_joint_acceleration
@@ -443,7 +447,7 @@ fn compile_arm_action(
                 })
             } else {
                 Ok(CompiledSingleArmOp::ContinuousMove {
-                    waypoints,
+                    waypoints: ContinuousWaypoints::try_from(waypoints)?,
                     goal,
                     minimum_duration_seconds,
                     gripper_opening,
@@ -772,8 +776,25 @@ mod tests {
             )],
         };
 
-        let untimed = request(None, vec![], None, None);
-        compile(&untimed, &targets).unwrap();
+        let mut untimed = request(None, vec![], None, None);
+        let ArmCommand::Move {
+            gripper_opening,
+            max_joint_speed,
+            ..
+        } = untimed.steps[0].arms.get_mut("policy").unwrap()
+        else {
+            panic!("Expected a pose move");
+        };
+        *gripper_opening = Some(0.5);
+        *max_joint_speed = Some(0.4);
+        let compiled = compile(&untimed, &targets).unwrap();
+        assert!(matches!(
+            &compiled.steps[0],
+            CompiledStep::SingleArm {
+                op: CompiledSingleArmOp::PolicyReach { gripper_joint_speed: Some(speed), .. },
+                ..
+            } if f64::from(*speed).to_bits() == 0.4_f64.to_bits()
+        ));
         let waypoint = JobWaypoint {
             at: MoveGoal::Pose {
                 position: [0.15, 0.0, 0.1],

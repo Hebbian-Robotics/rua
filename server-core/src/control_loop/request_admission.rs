@@ -27,23 +27,29 @@ pub(super) fn apply_arm_request(request: SingleArmRequest, arm: &mut ArmCore) {
             now,
             reply,
         } => {
-            match command.as_ref() {
+            let fenced_motion = match command.as_ref() {
                 Command::Stop | Command::Disable | Command::Shutdown => {
                     arm.highest_fencing_token = arm.highest_fencing_token.max(fencing_token);
+                    false
                 }
-                Command::Enable
-                | Command::ApproveRecovery
-                | Command::ClearFault
-                | Command::Move { .. }
+                Command::Enable | Command::ApproveRecovery | Command::ClearFault => false,
+                Command::Move { .. }
                 | Command::StreamJoints { .. }
                 | Command::FinishStream { .. }
                 | Command::StreamPose { .. }
                 | Command::ReachPose { .. }
-                | Command::SetGripper { .. } => {}
+                | Command::SetGripper { .. } => true,
+            };
+            if fenced_motion && let Err(refusal) = check_fencing_token(arm, fencing_token) {
+                reply.send(Err(refusal));
+                return;
             }
             arm.set_trace_context(trace_context);
             let answer = arm.submit(*command, now);
             arm.set_trace_context(None);
+            if fenced_motion && answer.is_ok() {
+                arm.highest_fencing_token = fencing_token;
+            }
             reply.send(answer);
         }
     }
@@ -219,6 +225,16 @@ struct AdmittedArmAction<'arm> {
     gripper: Option<GripperTarget>,
 }
 
+fn check_fencing_token(core: &ArmCore, fencing_token: u64) -> Result<(), Rejection> {
+    if fencing_token < core.highest_fencing_token {
+        return Err(crate::arm::rejection(
+            RejectionReason::ArmBusy,
+            "Motion was superseded by an earlier controller fence",
+        ));
+    }
+    Ok(())
+}
+
 // INVARIANT: Decide the whole arm action without changing records, targets or events.
 fn prepare_arm_action(
     core: &mut ArmCore,
@@ -226,12 +242,7 @@ fn prepare_arm_action(
     fencing_token: u64,
     motion_scope: MotionScope,
 ) -> Result<AdmittedArmAction<'_>, Rejection> {
-    if fencing_token < core.highest_fencing_token {
-        return Err(crate::arm::rejection(
-            RejectionReason::ArmBusy,
-            "Motion was superseded by an earlier controller fence",
-        ));
-    }
+    check_fencing_token(core, fencing_token)?;
     let (arm, movement, gripper) = action.into_parts();
     let movement = movement
         .map(|movement| -> Result<_, Rejection> {
@@ -1011,6 +1022,32 @@ mod tests {
         let stop = handle.submit_unawaited(Command::Stop, token, None).unwrap();
         apply_single_request(inbox.next().unwrap(), core);
         stop.recv().unwrap().unwrap()
+    }
+
+    #[test]
+    fn stop_fences_a_delayed_direct_motion_submission() {
+        let mut core = holding_core();
+        let stop = accept_stop_fence(&mut core, 2);
+        let (handle, inbox) = arm_channel();
+        let delayed = handle
+            .submit_unawaited(
+                Command::StreamJoints {
+                    positions: vec![0.1, 0.0],
+                    gripper_angle: None,
+                    joint_speed: None,
+                    stream_command_id: None,
+                },
+                1,
+                None,
+            )
+            .unwrap();
+        apply_single_request(inbox.next().unwrap(), &mut core);
+        assert_eq!(
+            delayed.recv().unwrap().unwrap_err().reason,
+            RejectionReason::ArmBusy
+        );
+        assert_eq!(core.last_finished(), Some(&stop));
+        assert!(core.next_job().is_none());
     }
 
     #[test]

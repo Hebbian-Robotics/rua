@@ -367,7 +367,7 @@
               },
               "max_joint_speed": {
                 "default": null,
-                "description": "Speed for both resources in rad/s.",
+                "description": "Speed in rad/s for planned arm motion and gripper motion.\nLearned arm motion follows the policy profile.",
                 "format": "double",
                 "type": [
                   "number",
@@ -1908,6 +1908,15 @@
           {
             "additionalProperties": false,
             "properties": {
+              "gripper_joint_speed": {
+                "default": null,
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "gripper_opening": {
                 "maximum": 1.0,
                 "minimum": 0.0,
@@ -2030,6 +2039,7 @@
                 "additionalProperties": {
                   "$ref": "#/components/schemas/CompiledGroupArmMove"
                 },
+                "minProperties": 2,
                 "type": "object"
               }
             },

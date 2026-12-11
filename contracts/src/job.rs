@@ -56,7 +56,8 @@ pub enum ArmCommand {
         #[serde(default)]
         #[schemars(range(min = 0.0, max = 1.0))]
         gripper_opening: Option<f64>,
-        /// Speed for both resources in rad/s.
+        /// Speed in rad/s for planned arm motion and gripper motion.
+        /// Learned arm motion follows the policy profile.
         #[serde(default)]
         max_joint_speed: Option<f64>,
         /// Joint acceleration cap in rad/s²; defaults to the arm profile.
@@ -172,6 +173,31 @@ fn job_steps_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Sche
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "BTreeMap<String, CompiledGroupArmMove>")]
+#[schemars(!try_from, inline)]
+#[schemars(extend("minProperties" = 2))]
+pub struct GroupedArmMoves(BTreeMap<String, CompiledGroupArmMove>);
+
+impl TryFrom<BTreeMap<String, CompiledGroupArmMove>> for GroupedArmMoves {
+    type Error = &'static str;
+
+    fn try_from(moves: BTreeMap<String, CompiledGroupArmMove>) -> Result<Self, Self::Error> {
+        if moves.len() < 2 {
+            return Err("A synchronized group requires at least two arms");
+        }
+        Ok(Self(moves))
+    }
+}
+
+impl std::ops::Deref for GroupedArmMoves {
+    type Target = BTreeMap<String, CompiledGroupArmMove>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CompiledStep {
     SingleArm {
@@ -181,8 +207,7 @@ pub enum CompiledStep {
     },
     SynchronizedGroup {
         controller_group: Option<String>,
-        #[schemars(length(min = 2))]
-        moves: BTreeMap<String, CompiledGroupArmMove>,
+        moves: GroupedArmMoves,
     },
 }
 
@@ -280,6 +305,30 @@ pub struct CompiledWaypoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "Vec<CompiledWaypoint>")]
+#[schemars(!try_from, inline)]
+pub struct ContinuousWaypoints(#[schemars(length(min = 1))] Vec<CompiledWaypoint>);
+
+impl TryFrom<Vec<CompiledWaypoint>> for ContinuousWaypoints {
+    type Error = &'static str;
+
+    fn try_from(waypoints: Vec<CompiledWaypoint>) -> Result<Self, Self::Error> {
+        if waypoints.is_empty() {
+            return Err("A continuous move requires at least one waypoint");
+        }
+        Ok(Self(waypoints))
+    }
+}
+
+impl std::ops::Deref for ContinuousWaypoints {
+    type Target = Vec<CompiledWaypoint>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CompiledSingleArmOp {
     DirectMove {
@@ -290,8 +339,7 @@ pub enum CompiledSingleArmOp {
         trajectory_limits: Option<crate::TrajectoryLimits>,
     },
     ContinuousMove {
-        #[schemars(length(min = 1))]
-        waypoints: Vec<CompiledWaypoint>,
+        waypoints: ContinuousWaypoints,
         goal: MoveGoal,
         minimum_duration_seconds: Option<MinimumSectionDuration>,
         gripper_opening: Option<GripperOpening>,
@@ -302,6 +350,8 @@ pub enum CompiledSingleArmOp {
         position: [f64; 3],
         orientation: PoseOrientation,
         gripper_opening: Option<GripperOpening>,
+        #[serde(default)]
+        gripper_joint_speed: Option<JointSpeed>,
     },
     Gripper {
         opening: GripperOpening,
@@ -517,5 +567,29 @@ impl JobRun {
         } else {
             self.steps.len()
         }
+    }
+}
+
+#[cfg(test)]
+mod compiled_collection_tests {
+    use super::*;
+
+    #[test]
+    fn compiled_collections_reject_invalid_cardinalities_on_the_wire() {
+        for moves in [
+            serde_json::json!({}),
+            serde_json::json!({"arm": {"goal": {"kind": "joints", "joints": [0.0]}}}),
+        ] {
+            let wire = serde_json::json!({"kind": "synchronized_group", "moves": moves});
+            let error = serde_json::from_value::<CompiledStep>(wire).unwrap_err();
+            assert!(error.to_string().contains("at least two arms"));
+        }
+        let wire = serde_json::json!({
+            "kind": "continuous_move",
+            "goal": {"kind": "joints", "joints": [0.0]},
+            "waypoints": [],
+        });
+        let error = serde_json::from_value::<CompiledSingleArmOp>(wire).unwrap_err();
+        assert!(error.to_string().contains("at least one waypoint"));
     }
 }

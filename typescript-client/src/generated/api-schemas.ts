@@ -297,7 +297,9 @@ export const armCommandSchema = z
       max_joint_speed: z
         .number()
         .nullish()
-        .describe("Speed for both resources in rad/s."),
+        .describe(
+          "Speed in rad/s for planned arm motion and gripper motion.\nLearned arm motion follows the policy profile.",
+        ),
       waypoints: z
         .array(jobWaypointSchema)
         .optional()
@@ -1529,6 +1531,7 @@ export const compiledSingleArmOpSchema = z.discriminatedUnion("kind", [
     waypoints: z.array(compiledWaypointSchema).min(1),
   }),
   z.strictObject({
+    gripper_joint_speed: z.number().gt(0).nullish(),
     gripper_opening: z.number().min(0).max(1).nullish(),
     kind: z.enum(["policy_reach"]),
     orientation: poseOrientationSchema.describe(
@@ -1571,7 +1574,21 @@ export const compiledStepSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     controller_group: z.string().nullish(),
     kind: z.enum(["synchronized_group"]),
-    moves: z.record(z.string(), compiledGroupArmMoveSchema),
+    moves: z.pipe(
+      z
+        .unknown()
+        .check(
+          z.refine(
+            (value) =>
+              typeof value !== "object" ||
+              value === null ||
+              Array.isArray(value) ||
+              Object.keys(value).length >= 2,
+            { message: "Object must have at least 2 properties" },
+          ),
+        ),
+      z.record(z.string(), compiledGroupArmMoveSchema),
+    ),
   }),
 ]);
 

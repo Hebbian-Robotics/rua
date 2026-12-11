@@ -502,6 +502,7 @@ fn prepare_compiled_action(
             position,
             orientation,
             gripper_opening,
+            gripper_joint_speed,
         } => {
             HoldingFeedback::try_from(sample)?;
             (
@@ -511,7 +512,7 @@ fn prepare_compiled_action(
                     orientation: *orientation,
                 },
                 *gripper_opening,
-                None,
+                *gripper_joint_speed,
                 None,
                 None,
                 None,
@@ -696,11 +697,12 @@ mod tests {
         };
         let continuous = CompiledSingleArmOp::ContinuousMove {
             goal: joint_goal(0.3),
-            waypoints: vec![CompiledWaypoint {
+            waypoints: hebbian_contracts::ContinuousWaypoints::try_from(vec![CompiledWaypoint {
                 at: joint_goal(0.15),
                 minimum_duration_seconds: Some(MinimumSectionDuration::try_from(0.25).unwrap()),
                 gripper_opening: Some(GripperOpening::try_from(0.5).unwrap()),
-            }],
+            }])
+            .unwrap(),
             minimum_duration_seconds: Some(MinimumSectionDuration::try_from(0.5).unwrap()),
             gripper_opening: None,
             max_joint_speed: None,
@@ -712,10 +714,11 @@ mod tests {
         };
         let grouped = CompiledStep::SynchronizedGroup {
             controller_group: None,
-            moves: BTreeMap::from([
+            moves: hebbian_contracts::GroupedArmMoves::try_from(BTreeMap::from([
                 ("left".into(), group_move.clone()),
                 ("right".into(), group_move),
-            ]),
+            ]))
+            .unwrap(),
         };
         for (step, expected) in [
             (
@@ -785,7 +788,8 @@ mod tests {
             CompiledSingleArmOp::PolicyReach {
                 position,
                 orientation,
-                gripper_opening: None,
+                gripper_opening: Some(GripperOpening::try_from(0.5).unwrap()),
+                gripper_joint_speed: Some(JointSpeed::new(0.4).unwrap()),
             },
         );
         let action = lower_compiled_step(&step, &snapshot, &context)
@@ -795,7 +799,7 @@ mod tests {
         assert!(
             matches!(movement, Some(PreparedMovement::PolicyPose { position: observed, .. }) if observed.iter().zip(position).all(|(actual, target)| (actual - target).abs() < f64::EPSILON))
         );
-        assert!(gripper.is_none());
+        assert_eq!(gripper.unwrap().joint_speed.map(f64::from), Some(0.4));
 
         let step = single(
             "arm",

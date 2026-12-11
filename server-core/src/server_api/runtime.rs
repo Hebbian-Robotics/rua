@@ -380,9 +380,12 @@ async fn settle_stopped_job(
     } else {
         None
     };
+    let previous_phase = progress.subscribe().borrow().phase.clone();
     let dispatch_started = matches!(
-        progress.subscribe().borrow().phase,
-        JobRunPhase::DispatchIntent { .. } | JobRunPhase::Running { .. }
+        previous_phase,
+        JobRunPhase::DispatchIntent { .. }
+            | JobRunPhase::Running { .. }
+            | JobRunPhase::Stopping { .. }
     );
     let step = failure_step(&failure);
     let stopping = match admission.owner.begin_stopping(progress.clone(), step).await {
@@ -392,6 +395,13 @@ async fn settle_stopped_job(
     };
     let persist_stopping = async {
         if let Some(mut checkpoint) = stopping {
+            if let JobRunPhase::Preparing { .. } = previous_phase
+                && !matches!(failure, ExecutionFailure::AdmissionUnknown { .. })
+                && interrupted_records.is_empty()
+            {
+                // Keep proof that no motion was dispatched if the server restarts during the stop.
+                checkpoint.phase = previous_phase;
+            }
             if !interrupted_records.is_empty() {
                 checkpoint.steps.push(interrupted_records.clone());
             }
@@ -1258,6 +1268,77 @@ mod tests {
         let retry = reserve_test_arm(&handle, &authority);
         authority.release_run(&retry);
         drop(admission);
+        link.close();
+    }
+
+    #[tokio::test]
+    async fn restart_during_a_pre_dispatch_stop_leaves_the_step_unattempted() {
+        let config = crate::config::ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let authority = Arc::new(MotionAuthority::new());
+        let (link, endpoint) =
+            crate::control_link::Link::new(&config, Arc::clone(&authority)).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let admission = admission_for_one_arm(&link.handle(), &authority, &directory);
+        let (mut run, _) = pending_sequence_step();
+        let id = uuid::Uuid::new_v4().to_string();
+        run.id.clone_from(&id);
+        run.phase = JobRunPhase::Preparing { step: 0 };
+        let submission = serde_json::from_value(serde_json::json!({
+            "request": {"kind": "compiled", "compilation_id": run.compilation_id}
+        }))
+        .unwrap();
+        let operation_id = super::super::submissions::OperationId::parse(&id).unwrap();
+        assert!(
+            admission
+                .history
+                .reserve(operation_id, "original".into(), submission)
+                .await
+                .unwrap()
+        );
+        admission.history.append_run(run.clone()).await.unwrap();
+
+        let mut history_changes = admission.history.subscribe();
+        let progress = ActiveExecution::new(run).progress();
+        let mut updates = progress.subscribe();
+        let stopping_admission = Arc::clone(&admission);
+        let worker = tokio::spawn(async move {
+            settle_stopped_job(
+                &stopping_admission,
+                &progress,
+                &["arm".into()],
+                ExecutionFailure::Cancellation {
+                    step: 0,
+                    detail: "Client canceled".into(),
+                },
+                Vec::new(),
+            )
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            updates
+                .wait_for(|run| matches!(run.phase, JobRunPhase::Stopping { step: 0 }))
+                .await
+                .unwrap();
+            history_changes.changed().await.unwrap();
+        })
+        .await
+        .unwrap();
+        let restarted_history =
+            JobHistory::open(&directory.path().join("history.sqlite3"), || None).unwrap();
+        let recovered = restarted_history
+            .inspect_run(id, "replacement".into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            recovered.phase,
+            JobRunPhase::Stopped {
+                failure: ExecutionFailure::DispatchNotStarted { step: 0, .. }
+            }
+        ));
+        assert_eq!(recovered.first_unattempted_step(), 0);
+        drop(endpoint);
+        worker.await.unwrap();
         link.close();
     }
 
