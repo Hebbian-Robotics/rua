@@ -10,7 +10,6 @@ import {
 import type { RobotState } from "hebbian-rua";
 import { ArrowUp, ImagePlus, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { z } from "zod";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import {
@@ -18,10 +17,7 @@ import {
   NativeSelectOption,
 } from "@/components/ui/native-select.js";
 import { Tooltip } from "@/components/ui/tooltip.js";
-import {
-  DEFAULT_INFERENCE_MODE,
-  DEFAULT_REASONING_EFFORT,
-} from "../../../../agent/src/providers/types.js";
+import { DEFAULT_INFERENCE_MODE } from "../../../../agent/src/providers/types.js";
 import {
   inferenceModeSchema,
   MAX_RUN_REQUEST_BYTES,
@@ -40,7 +36,11 @@ import {
   runStatusLine,
 } from "../../run-logic.js";
 import type { TraceSpan } from "../../span-time.js";
-import type { AgentModelSelection } from "../settings/preferences.js";
+import {
+  type AgentModelSelection,
+  type AgentRunOptions,
+  cameraModeSchema,
+} from "../settings/preferences.js";
 import {
   JPEG_DATA_URL_PREFIX,
   PROMPT_IMAGE_TYPES,
@@ -49,7 +49,6 @@ import {
 import { TaskThread, taskMessages } from "./task-thread.js";
 import type { useAgentRun } from "./use-agent-run.js";
 
-const cameraModeSchema = z.enum(["required", "optional", "off"]);
 const CUSTOM_MODEL_OPTION = "__custom__";
 
 export function AgentControl({
@@ -64,6 +63,8 @@ export function AgentControl({
   armSelectionLocked = false,
   modelSelection,
   onModelSelectionChange,
+  runOptions,
+  onRunOptionsChange,
   onStopRun,
   stoppingRun,
   runSpans,
@@ -82,6 +83,8 @@ export function AgentControl({
   armSelectionLocked?: boolean;
   modelSelection: AgentModelSelection;
   onModelSelectionChange: (selection: AgentModelSelection) => void;
+  runOptions: AgentRunOptions;
+  onRunOptionsChange: (options: AgentRunOptions) => void;
   onStopRun: () => Promise<void>;
   stoppingRun: boolean;
   runSpans: TraceSpan[];
@@ -98,16 +101,10 @@ export function AgentControl({
   });
   const sendBlockerNotice = useRef<HTMLParagraphElement>(null);
   const lastCompositionEnd = useRef<number | null>(null);
-  const [reasoning, setReasoning] = useState(DEFAULT_REASONING_EFFORT);
+  const { reasoning, preferredInferenceMode, cameras } = runOptions;
   const [preparingImages, setPreparingImages] = useState(0);
   const preparingPromptImage = preparingImages > 0;
   const [promptImageError, setPromptImageError] = useState("");
-  const [preferredInferenceMode, setPreferredInferenceMode] = useState(
-    DEFAULT_INFERENCE_MODE,
-  );
-  const [cameras, setCameras] = useState<
-    Record<string, z.infer<typeof cameraModeSchema>>
-  >({});
   const { run, status, providers, providersError } = agent;
   const usableProviders =
     providers?.filter(
@@ -663,11 +660,12 @@ export function AgentControl({
                       id="agent-reasoning"
                       value={reasoning}
                       onChange={(event) =>
-                        setReasoning(
-                          reasoningEffortSchema.parse(
+                        onRunOptionsChange({
+                          ...runOptions,
+                          reasoning: reasoningEffortSchema.parse(
                             event.currentTarget.value,
                           ),
-                        )
+                        })
                       }
                     >
                       <NativeSelectOption value="low">Low</NativeSelectOption>
@@ -686,9 +684,12 @@ export function AgentControl({
                       id="agent-inference-mode"
                       value={inferenceMode}
                       onChange={(event) =>
-                        setPreferredInferenceMode(
-                          inferenceModeSchema.parse(event.currentTarget.value),
-                        )
+                        onRunOptionsChange({
+                          ...runOptions,
+                          preferredInferenceMode: inferenceModeSchema.parse(
+                            event.currentTarget.value,
+                          ),
+                        })
                       }
                     >
                       {inferenceModes.map(({ value, label }) => (
@@ -718,10 +719,10 @@ export function AgentControl({
                           const mode = cameraModeSchema.parse(
                             event.currentTarget.value,
                           );
-                          setCameras((previous) => ({
-                            ...previous,
-                            [name]: mode,
-                          }));
+                          onRunOptionsChange({
+                            ...runOptions,
+                            cameras: { ...cameras, [name]: mode },
+                          });
                         }}
                       >
                         <NativeSelectOption value="required">

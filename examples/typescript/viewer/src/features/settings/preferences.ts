@@ -1,5 +1,29 @@
 import { z } from "zod";
-import { motionLimitsSchema, providerSchema } from "../../../shared/run-api.js";
+import {
+  DEFAULT_INFERENCE_MODE,
+  DEFAULT_REASONING_EFFORT,
+} from "../../../../agent/src/providers/types.js";
+import {
+  inferenceModeSchema,
+  motionLimitsSchema,
+  providerSchema,
+  reasoningEffortSchema,
+} from "../../../shared/run-api.js";
+
+export const cameraModeSchema = z.enum(["required", "optional", "off"]);
+
+const agentRunOptionsSchema = z.object({
+  reasoning: reasoningEffortSchema
+    .catch(DEFAULT_REASONING_EFFORT)
+    .default(DEFAULT_REASONING_EFFORT),
+  preferredInferenceMode: inferenceModeSchema
+    .catch(DEFAULT_INFERENCE_MODE)
+    .default(DEFAULT_INFERENCE_MODE),
+  cameras: z
+    .record(z.string(), cameraModeSchema.catch("required"))
+    .catch({})
+    .default({}),
+});
 
 const VIEWER_PREFERENCES_KEY = "hebbian-viewer-preferences";
 
@@ -18,11 +42,15 @@ const preferencesSchema = z.object({
     .nullable()
     .catch(null)
     .default(null),
+  agentRunOptions: agentRunOptionsSchema
+    .catch(() => agentRunOptionsSchema.parse({}))
+    .prefault({}),
   motionLimits: motionLimitsSchema.catch({}).default({}),
   recordWithControl: z.boolean().catch(true).default(true),
 });
 
 export type ViewerPreferences = z.output<typeof preferencesSchema>;
+export type AgentRunOptions = ViewerPreferences["agentRunOptions"];
 export type AgentModelSelection = ViewerPreferences["agentModelSelection"];
 export type ViewerColorScheme = Exclude<ViewerPreferences["theme"], "system">;
 

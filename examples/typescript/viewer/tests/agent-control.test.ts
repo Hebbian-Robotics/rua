@@ -100,6 +100,9 @@ function AgentControlWithPreferences({
     modelSelection: preferences.agentModelSelection,
     onModelSelectionChange: (agentModelSelection) =>
       updatePreferences({ ...preferences, agentModelSelection }),
+    runOptions: preferences.agentRunOptions,
+    onRunOptionsChange: (agentRunOptions) =>
+      updatePreferences({ ...preferences, agentRunOptions }),
     onStopRun: async () => {},
     stoppingRun: false,
     showRunActivity: false,

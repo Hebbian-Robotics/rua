@@ -594,6 +594,10 @@ export function WorkspaceApp({
                 onModelSelectionChange={(agentModelSelection) =>
                   updatePreferences({ ...preferences, agentModelSelection })
                 }
+                runOptions={preferences.agentRunOptions}
+                onRunOptionsChange={(agentRunOptions) =>
+                  updatePreferences({ ...preferences, agentRunOptions })
+                }
                 onStopRun={stopRun}
                 stoppingRun={stoppingRun}
                 showRunActivity={
