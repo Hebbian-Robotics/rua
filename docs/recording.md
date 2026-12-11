@@ -199,6 +199,18 @@ supported formats and timing limits. RUA's viewer provides server-specific
 playback; its range reader, video remuxing and shared clock come from the
 [MCAP browser library](https://github.com/Hebbian-Robotics/mcap-tools/tree/main/typescript).
 
+The MP4 export needs an indexed MCAP. A recording that was not finalized, for
+example after a crash, has no summary, and the exporter stops with "camera export
+requires an indexed MCAP file". Repair a copy with the
+[MCAP CLI](https://github.com/foxglove/mcap/releases) and export from the copy:
+
+```sh
+mcap recover recording.mcap -o recording-recovered.mcap
+```
+
+The original file is left unchanged. The command exits with status 3 when it
+discarded data, so check that status before relying on the copy.
+
 For shared-library changes, update the native pin in `livekit-cameras/Cargo.toml`
 and `Cargo.lock`, or the browser pin in `package.json` and `pnpm-lock.yaml`,
 according to the affected integration.
