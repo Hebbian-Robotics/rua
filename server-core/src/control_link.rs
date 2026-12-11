@@ -339,6 +339,12 @@ impl LinkHandle {
                 authority.generation,
                 enqueue,
             )?,
+            CommandAuthority::Disable => self.shared.motion_authority.admit_disable(
+                &self.shared.generation,
+                &self.gate(expected_revision),
+                authority.generation,
+                enqueue,
+            )?,
             CommandAuthority::ApproveRecovery => self
                 .shared
                 .motion_authority
@@ -1060,6 +1066,44 @@ mod tests {
         link.publish_sample(Sample::blank());
         let next = server_state(&links).await.unwrap();
         assert!(next.arms[0].sampled_unix_nano.unwrap() > sampled_at);
+        link.close();
+    }
+
+    #[test]
+    fn disable_sends_a_new_fence_even_without_a_reserved_run() {
+        use crate::arm_requests::{ArmRequest, SingleArmRequest};
+
+        let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let handle = link.handle();
+        let prior = handle.submission_generation();
+        let authority = SubmissionAuthority {
+            reservation: None,
+            generation: std::slice::from_ref(&prior),
+        };
+        let prior_token = handle.fencing_token(std::slice::from_ref(&prior)).unwrap();
+        let refusal = handle
+            .submit_command_async(Command::Disable, authority, None, Some(1))
+            .unwrap_err();
+        assert_eq!(
+            refusal.reason,
+            hebbian_contracts::RejectionReason::StaleRevision
+        );
+        let _reply = handle
+            .submit_command_async(Command::Disable, authority, None, Some(0))
+            .unwrap();
+        let Some(ArmRequest::Single(SingleArmRequest::Submit {
+            command,
+            fencing_token,
+            ..
+        })) = endpoint.inbox.next()
+        else {
+            panic!("Expected an admitted disable");
+        };
+        assert!(matches!(*command, Command::Disable));
+        assert!(fencing_token > prior_token);
+        let current = handle.submission_generation();
+        assert_eq!(handle.fencing_token(&[current]), Some(fencing_token));
         link.close();
     }
 

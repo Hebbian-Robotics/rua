@@ -1078,6 +1078,30 @@ mod tests {
     }
 
     #[test]
+    fn disable_fences_a_delayed_step_before_release_runs() {
+        let mut core = holding_core();
+        let (handle, inbox) = arm_channel();
+        let disable = handle.submit_unawaited(Command::Disable, 2, None).unwrap();
+        apply_single_request(inbox.next().unwrap(), &mut core);
+        let release = disable.recv().unwrap().unwrap();
+
+        let refused = admit_fenced_test_step(
+            BTreeMap::from([("arm", &mut core)]),
+            vec![PreparedArmAction::from_group_move(
+                "move",
+                part("arm", [0.1, 0.0]),
+            )],
+            BTreeMap::from([("arm".into(), 1)]),
+            Now::current(),
+        )
+        .unwrap_err();
+        assert_eq!(refused.reason, RejectionReason::ArmBusy);
+        assert!(
+            matches!(core.next_job(), Some(crate::arm::ArmTask::Release { command_id }) if command_id == release.command_id)
+        );
+    }
+
+    #[test]
     fn stop_fences_all_arms_of_a_delayed_group_step() {
         let guard = so101_collision_guard();
         let mut left = so101_group_arm(guard.clone(), 1.0, 0.5, 0.0);
