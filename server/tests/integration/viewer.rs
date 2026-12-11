@@ -339,7 +339,11 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let (status, recording) = std::thread::scope(|scope| {
         let ensure = || post_json(address, "/recording/ensure", &json!({}));
         let other_caller = scope.spawn(ensure);
-        let response = ensure();
+        let response = post_json(
+            address,
+            "/recording/ensure?run_id=inspection-42",
+            &json!({}),
+        );
         assert_eq!(other_caller.join().unwrap(), response);
         response
     });

@@ -32,6 +32,42 @@ async fn recording_outage_grace_restarts_after_controller_recovery() {
         .expect("a second, sustained outage must end the recording");
 }
 
+#[tokio::test(start_paused = true)]
+async fn partial_group_recovery_does_not_clear_a_recording_outage() {
+    let first_online = Arc::new(AtomicBool::new(false));
+    let second_online = Arc::new(AtomicBool::new(false));
+    let manager = RecordingManager::new(None, String::new(), {
+        let first_online = Arc::clone(&first_online);
+        let second_online = Arc::clone(&second_online);
+        move || first_online.load(Ordering::Acquire) && second_online.load(Ordering::Acquire)
+    });
+
+    first_online.store(true, Ordering::Release);
+    second_online.store(true, Ordering::Release);
+    crate::controller_supervisor::ControllerSupervisor::unmanaged()
+        .attach_recording(manager.clone());
+    assert!(*manager.controller_online.borrow());
+
+    first_online.store(false, Ordering::Release);
+    second_online.store(false, Ordering::Release);
+    manager.refresh_controller_availability();
+    let disconnect = wait_for_controller_outage(manager.controller_online.subscribe());
+    tokio::pin!(disconnect);
+    let brief_outage = CONTROLLER_RECORDING_GRACE.saturating_sub(Duration::from_secs(1));
+    assert!(
+        tokio::time::timeout(brief_outage, &mut disconnect)
+            .await
+            .is_err()
+    );
+
+    first_online.store(true, Ordering::Release);
+    manager.refresh_controller_availability();
+    assert!(!*manager.controller_online.borrow());
+    tokio::time::timeout(Duration::from_secs(2), disconnect)
+        .await
+        .expect("recording must stop while one group remains offline");
+}
+
 #[test]
 fn delayed_stop_only_finishes_the_named_session() {
     let (stop, _stopped) = oneshot::channel();

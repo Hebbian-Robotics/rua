@@ -316,8 +316,6 @@ impl RecordingManager {
     // INVARIANT: Preserve controller loss even when recording stops before telemetry arrives.
     pub fn mark_controller_interruption(&self) {
         let recording_name = {
-            self.controller_online
-                .send_if_modified(|online| std::mem::replace(online, false));
             let mut state = self
                 .state
                 .lock()
@@ -335,9 +333,13 @@ impl RecordingManager {
         }
     }
 
-    pub fn mark_controller_available(&self) {
-        self.controller_online
-            .send_if_modified(|online| !std::mem::replace(online, true));
+    pub fn refresh_controller_availability(&self) {
+        // INVARIANT: Serialize reads and publication so older notifications cannot
+        // overwrite a newer aggregate status.
+        self.controller_online.send_if_modified(|online| {
+            let available = (self.controller_available)();
+            std::mem::replace(online, available) != available
+        });
     }
 
     #[must_use]
@@ -385,7 +387,7 @@ impl RecordingManager {
         self.start(RecordingStart::StartOrJoin, None)
     }
 
-    fn start(&self, request: RecordingStart, run_id: Option<uuid::Uuid>) -> Result<String, String> {
+    fn start(&self, request: RecordingStart, run_id: Option<String>) -> Result<String, String> {
         let mut state = self
             .state
             .lock()
@@ -406,7 +408,8 @@ impl RecordingManager {
             "{started_at_milliseconds}-{}",
             uuid::Uuid::new_v4().simple()
         );
-        let controller_interrupted = !(self.controller_available)();
+        self.refresh_controller_availability();
+        let controller_interrupted = !*self.controller_online.borrow();
         // INVARIANT: An ensure caller can only join a recording whose process has launched.
         let recorder = match self.launch_recorder(&name, controller_interrupted) {
             Ok(process) => process,
@@ -428,7 +431,7 @@ impl RecordingManager {
         };
         self.announce(true);
         drop(state);
-        let source = match (run_id, request) {
+        let source = match (&run_id, request) {
             (Some(_), _) => "agent",
             (None, RecordingStart::New) => "manual_or_unattributed",
             (None, RecordingStart::StartOrJoin) => "ensure",
@@ -665,7 +668,7 @@ async fn recording_status(State(manager): State<RecordingManager>) -> Json<Recor
 
 #[derive(serde::Deserialize)]
 struct RecordingStartQuery {
-    run_id: Option<uuid::Uuid>,
+    run_id: Option<String>,
 }
 
 async fn start_recording(
