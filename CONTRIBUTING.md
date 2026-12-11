@@ -19,6 +19,11 @@ another boundary.
 
 ### Documentation
 
+Keep each procedure in its task guide. Link to the relevant section from
+quickstarts, READMEs, and skills. Keep prerequisites and safety instructions
+where the user needs them, and keep agent-specific decisions in the skill.
+Use command help and generated contracts for flags and wire details.
+
 ```sh
 pnpm lint:doc-links
 ```

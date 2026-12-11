@@ -22,7 +22,7 @@ An arm already calibrated and configured for RUA can follow the steps as written
 ## 1. Install RUA
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), check out
-the examples below, and [build the viewer](install-from-source.md#optional-viewer).
+the examples below, and build the viewer from that checkout.
 See [Windows with WSL2](windows-wsl.md) for Windows setup considerations.
 
 ### Check out the examples
@@ -38,8 +38,8 @@ read -r rua_release
 git switch --detach "$rua_release"
 ```
 
-Use the Node.js and pnpm versions specified by that checkout to build the
-viewer. Its SDK comes from the release workspace.
+[Build the viewer](install-from-source.md#build-the-viewer) from that checkout
+so it uses the matching workspace SDK.
 
 ## 2. Verify manual control
 

@@ -5,8 +5,8 @@ description: Connect to an assigned arm through RUA Cloud or set up a physical S
 
 # Set up a physical arm with RUA
 
-Start with the [RUA Cloud Quickstart](../../../docs/cloud-quickstart.md) if
-the user has an assigned arm. Follow [Getting started](../../../docs/getting-started.md)
+Start with the [RUA Cloud Quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md) if
+the user has an assigned arm. Follow [Getting started](https://github.com/Hebbian-Robotics/rua/blob/main/docs/getting-started.md)
 for a self-managed SO-101. Use the linked guides for calibration, cameras,
 recording, and manual control. Prefer the browser viewer unless the user
 requests the CLI or another supported example.

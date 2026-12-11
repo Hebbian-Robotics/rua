@@ -1,7 +1,7 @@
 # Windows with WSL2
 
 For client commands from PowerShell, use the
-[native Windows x64 client](../cli/README.md#install-and-run-the-cli).
+[native Windows x64 client](../cli/README.md#native-windows-client).
 
 RUA's prebuilt package targets Linux x86-64 with glibc 2.39 or newer. On an
 x86-64 Windows PC, use Ubuntu 24.04 under WSL2 and run the normal
@@ -13,7 +13,8 @@ Installing usbipd and sharing a device require administrator access on Windows;
 attaching it does not. Attach again after unplugging or restarting WSL, or use
 usbipd's auto-attach functionality. An attached device is unavailable to Windows.
 
-Before starting RUA, configure LiveKit with `lk cloud auth` or the [environment variables](cameras.md#connect-a-usb-camera), and [install FFmpeg](recording.md#install-ffmpeg) or use `--no-recording`.
+Follow the [local quickstart’s server setup](getting-started.md#2-verify-manual-control)
+for LiveKit and recording prerequisites.
 
 Also:
 
