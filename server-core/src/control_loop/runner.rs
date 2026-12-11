@@ -38,6 +38,7 @@ const BUS_FAILURE_GRACE_SECONDS: f64 = 0.5;
 pub(super) enum BusRecovery {
     Disabled,
     Reconnecting,
+    InspectingHold,
     VerifyingHold { feedback: Feedback, since: Instant },
     AwaitingApproval(ArmRecoveryIssue),
 }
@@ -188,6 +189,24 @@ pub(super) fn runner_for<'a, P: Plant>(
 }
 
 impl<P: Plant> Runner<'_, P> {
+    pub(super) fn adopt_startup_hold(
+        &mut self,
+        keepalive: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        recovery_positions(self.config, &self.feedback)?;
+        self.plant.start_guard_with_keepalive(keepalive)?;
+        self.state
+            .arm()
+            .bus_lost("Verifying powered startup hold", &[], Now::current());
+        self.recovery = BusRecovery::InspectingHold;
+        // ROBOT-SAFETY: The recovery loop verifies the hold while continuing guard heartbeats.
+        Ok(())
+    }
+
+    pub(super) fn startup_heartbeat(&mut self) -> anyhow::Result<()> {
+        self.plant.heartbeat()
+    }
+
     pub(super) fn pacing(&self) -> Pacing {
         self.plant.pacing()
     }
@@ -253,6 +272,10 @@ impl<P: Plant> Runner<'_, P> {
             return;
         }
         if matches!(self.recovery, BusRecovery::AwaitingApproval(_)) {
+            return;
+        }
+        if matches!(self.recovery, BusRecovery::InspectingHold) {
+            self.inspect_reconnected_arm();
             return;
         }
         match self.plant.reconnect() {
@@ -1104,6 +1127,7 @@ impl<P: Plant> Runner<'_, P> {
             BusRecovery::AwaitingApproval(issue) => Some(issue.clone()),
             BusRecovery::Disabled
             | BusRecovery::Reconnecting
+            | BusRecovery::InspectingHold
             | BusRecovery::VerifyingHold { .. } => None,
         };
         sample.cycle_seconds = interval;

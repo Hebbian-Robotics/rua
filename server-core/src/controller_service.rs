@@ -120,8 +120,10 @@ fn check_feedback_deadlines(
 fn wait_for_controller_ready(
     messages: &Receiver<io::Result<ControllerMessage>>,
     shutdown: &AtomicBool,
+    links: &BTreeMap<String, Arc<Link>>,
+    on_startup_issue: impl Fn(String),
 ) -> io::Result<()> {
-    let startup_deadline = Instant::now() + CONTROLLER_READY_TIMEOUT;
+    let mut startup_deadline = Instant::now() + CONTROLLER_READY_TIMEOUT;
     loop {
         if shutdown.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -132,11 +134,27 @@ fn wait_for_controller_ready(
         if Instant::now() >= startup_deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Controller did not report fresh disabled feedback",
+                "Controller did not report fresh, settled feedback",
             ));
         }
         match messages.recv_timeout(SERVER_POLL) {
             Ok(Ok(ControllerMessage::Ready)) => return Ok(()),
+            Ok(Ok(ControllerMessage::Event(ControllerEvent { arm, event, .. }))) => {
+                let Event::ControllerUnavailable { reason } = *event else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Unexpected controller startup event",
+                    ));
+                };
+                if !links.contains_key(&arm) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Unknown controller startup arm",
+                    ));
+                }
+                on_startup_issue(reason);
+                startup_deadline = Instant::now() + CONTROLLER_READY_TIMEOUT;
+            }
             Ok(Ok(_)) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -238,6 +256,7 @@ impl ReadyController {
 // ROBOT-SAFETY: The controller must exclusively own the bus and complete startup checks before admitting commands. Fence handoffs before invalidating the server motion authority on disconnect.
 #[expect(
     clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
     reason = "This session owns and shuts down the connected socket on return."
 )]
 pub fn serve_server_connection(
@@ -246,13 +265,14 @@ pub fn serve_server_connection(
     session: &mut ServerSession,
     links: &BTreeMap<String, Arc<Link>>,
     shutdown: &AtomicBool,
+    on_startup_issue: impl Fn(String),
     on_ready: impl FnOnce(ReadyController),
     on_unavailable: impl FnOnce(),
 ) -> io::Result<()> {
     socket.set_controller_write_timeout(WRITE_TIMEOUT)?;
     let writer_socket = socket.duplicate()?;
     let messages = read_controller_messages(socket.duplicate()?, instance);
-    if let Err(error) = wait_for_controller_ready(&messages, shutdown)
+    if let Err(error) = wait_for_controller_ready(&messages, shutdown, links, on_startup_issue)
         .and_then(|()| session.activate(instance).map_err(io::Error::other))
     {
         let _ = socket.close();
@@ -377,51 +397,17 @@ fn forward_events(
     client
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The session owns the connected socket."
+)]
 pub fn serve_controller(
     socket: impl ControllerConnection,
     instance: ControllerInstanceId,
     arms: &BTreeMap<String, LinkHandle>,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
-    serve_controller_with_readiness(
-        socket,
-        instance,
-        arms,
-        shutdown_requested,
-        crate::controller_session::ControllerReadiness::Disabled,
-    )
-}
-
-// ROBOT-SAFETY: The existing controller must confirm the stop before using this entry point.
-pub fn serve_controller_reconnect(
-    socket: impl ControllerConnection,
-    instance: ControllerInstanceId,
-    arms: &BTreeMap<String, LinkHandle>,
-    shutdown_requested: &AtomicBool,
-) -> io::Result<()> {
-    serve_controller_with_readiness(
-        socket,
-        instance,
-        arms,
-        shutdown_requested,
-        crate::controller_session::ControllerReadiness::SettledReconnect,
-    )
-}
-
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "The session owns the connected socket."
-)]
-fn serve_controller_with_readiness(
-    socket: impl ControllerConnection,
-    instance: ControllerInstanceId,
-    arms: &BTreeMap<String, LinkHandle>,
-    shutdown_requested: &AtomicBool,
-    readiness: crate::controller_session::ControllerReadiness,
-) -> io::Result<()> {
-    use crate::controller_session::{
-        ControllerEvents, SessionArm, serve_controller_session_with_readiness,
-    };
+    use crate::controller_session::{ControllerEvents, SessionArm, serve_controller_session};
 
     let events = ControllerEvents::new(OUTBOUND_CAPACITY);
     let stopped = Arc::clone(&events.stopped);
@@ -449,14 +435,13 @@ fn serve_controller_with_readiness(
                 },
             );
         }
-        serve_controller_session_with_readiness(
+        serve_controller_session(
             socket.duplicate()?,
             instance,
             session_arms,
             events,
             shutdown_requested,
             MAXIMUM_IN_FLIGHT_REQUESTS,
-            readiness,
         )
     })();
     close_subscriptions(&socket, &stopped, subscriptions);
@@ -489,6 +474,34 @@ mod tests {
                 thread::sleep(Duration::from_millis(10));
             }
         })
+    }
+
+    #[test]
+    fn startup_fault_is_reported_while_waiting_for_readiness() {
+        let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
+        let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let links = BTreeMap::from([("arm".to_owned(), Arc::new(link))]);
+        let (send, messages) = sync_channel(2);
+        let (issues, reported) = sync_channel(1);
+        let startup = thread::spawn(move || {
+            wait_for_controller_ready(&messages, &AtomicBool::new(false), &links, |issue| {
+                issues.send(issue).unwrap();
+            })
+        });
+        send.send(Ok(ControllerMessage::Event(ControllerEvent::new(
+            "arm".to_owned(),
+            Event::ControllerUnavailable {
+                reason: "No motor feedback".to_owned(),
+            },
+        ))))
+        .unwrap();
+        assert_eq!(
+            reported.recv_timeout(Duration::from_secs(1)).unwrap(),
+            "No motor feedback"
+        );
+        assert!(!startup.is_finished());
+        send.send(Ok(ControllerMessage::Ready)).unwrap();
+        startup.join().unwrap().unwrap();
     }
 
     #[test]
@@ -528,48 +541,29 @@ mod tests {
     }
 
     #[test]
-    fn healthy_holding_feedback_is_ready_only_for_a_settled_reconnect() {
-        for reconnect in [false, true] {
-            let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
-            let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
-            let link = Arc::new(link);
-            let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
-            let (server_socket, controller_socket) = UnixStream::pair().unwrap();
-            server_socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let instance = ControllerInstanceId([17; 16]);
-            let service = thread::spawn(move || {
-                if reconnect {
-                    serve_controller_reconnect(
-                        controller_socket,
-                        instance,
-                        &arms,
-                        &AtomicBool::new(false),
-                    )
-                } else {
-                    serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
-                }
-            });
-            let publishing = Arc::new(AtomicBool::new(false));
-            let publisher =
-                publish_feedback(Arc::clone(&link), Arc::clone(&publishing), ArmMode::Holding);
-            let mut server = ControllerTransport::new(server_socket, instance);
-            let first = server.receive();
-            if reconnect {
-                assert!(matches!(first, Ok(ControllerMessage::Ready)), "{first:?}");
-            } else {
-                assert!(
-                    first.as_ref().is_err_and(controller_connection_closed),
-                    "{first:?}"
-                );
-            }
-            publishing.store(true, Ordering::Release);
-            publisher.join().unwrap();
-            drop(server);
-            assert!(service.join().unwrap().is_err());
-            Arc::try_unwrap(link).ok().unwrap().close();
-        }
+    fn settled_holding_feedback_is_ready() {
+        let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
+        let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let link = Arc::new(link);
+        let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
+        let (server_socket, controller_socket) = UnixStream::pair().unwrap();
+        server_socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let instance = ControllerInstanceId([17; 16]);
+        let service = thread::spawn(move || {
+            serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
+        });
+        let publishing = Arc::new(AtomicBool::new(false));
+        let publisher =
+            publish_feedback(Arc::clone(&link), Arc::clone(&publishing), ArmMode::Holding);
+        let mut server = ControllerTransport::new(server_socket, instance);
+        assert!(matches!(server.receive(), Ok(ControllerMessage::Ready)));
+        publishing.store(true, Ordering::Release);
+        publisher.join().unwrap();
+        drop(server);
+        assert!(service.join().unwrap().is_err());
+        Arc::try_unwrap(link).ok().unwrap().close();
     }
 
     #[test]
@@ -760,6 +754,7 @@ mod tests {
                 &mut session,
                 &server_links,
                 &AtomicBool::new(false),
+                |_| panic!("unexpected startup fault"),
                 |ready| {
                     ready.restore_motion_authority(&callback_motion_authority);
                     notify_ready.send(()).unwrap();

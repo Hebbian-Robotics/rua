@@ -33,6 +33,9 @@ const CONTROLLER_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 enum ControllerPhase {
     Unmanaged,
     Starting,
+    StartingWithIssue {
+        reason: String,
+    },
     AwaitingInitialRemote,
     AwaitingRemote {
         reason: String,
@@ -92,7 +95,7 @@ impl ControllerPhase {
             }
             Self::Unmanaged => Err("The server does not supervise a controller"),
             Self::Stopping => Err("The controller is stopping"),
-            Self::Starting | Self::WaitingForGuard { .. } => {
+            Self::Starting | Self::StartingWithIssue { .. } | Self::WaitingForGuard { .. } => {
                 Err("Controller startup or recovery is already in progress")
             }
         }
@@ -127,6 +130,7 @@ impl ControllerPhase {
                 LaunchDecision::Start
             }
             Self::Online { .. }
+            | Self::StartingWithIssue { .. }
             | Self::Stopping
             | Self::Unmanaged
             | Self::AwaitingInitialRemote
@@ -137,7 +141,10 @@ impl ControllerPhase {
     fn status(&self) -> ControllerStatus {
         match self {
             Self::Unmanaged => ControllerStatus::Unmanaged,
-            Self::Starting => ControllerStatus::Starting,
+            Self::Starting => ControllerStatus::Starting { reason: None },
+            Self::StartingWithIssue { reason } => ControllerStatus::Starting {
+                reason: Some(reason.clone()),
+            },
             Self::Online { .. } => ControllerStatus::Online,
             Self::AwaitingInitialRemote => ControllerStatus::Unavailable {
                 reason: WAITING_FOR_ASSIGNED_CONTROLLER.into(),
@@ -551,6 +558,7 @@ fn serve_connected_controller(
         session,
         links,
         shutdown,
+        |reason| supervisor.set_phase(ControllerPhase::StartingWithIssue { reason }),
         |ready| {
             if let Some(group) = supervisor.group.as_deref() {
                 ready.restore_group_motion_authority(motion_authority, group);
@@ -847,7 +855,7 @@ mod tests {
             })),
             LaunchDecision::Start
         );
-        assert!(matches!(phase.status(), ControllerStatus::Starting));
+        assert!(matches!(phase.status(), ControllerStatus::Starting { .. }));
     }
 
     #[test]

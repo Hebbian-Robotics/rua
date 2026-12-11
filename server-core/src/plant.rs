@@ -127,6 +127,10 @@ pub enum Reconnection {
 // allows; one that cannot be released keeps holding its last goal. A simulator
 // that is gone ends the loop; a bus can reconnect and verify its hold.
 pub trait Plant {
+    fn inspect_startup(&mut self) -> anyhow::Result<RecoveryObservation> {
+        self.observe_recovery()
+    }
+
     fn observe_recovery(&mut self) -> anyhow::Result<RecoveryObservation> {
         anyhow::bail!("Recovery inspection is not supported by this plant")
     }
@@ -182,6 +186,13 @@ pub trait Plant {
     // ROBOT-SAFETY: Start the guard before enabling torque so it can take over if this process stops.
     fn start_guard(&mut self) -> anyhow::Result<()> {
         Ok(())
+    }
+
+    fn start_guard_with_keepalive(
+        &mut self,
+        _keepalive: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.start_guard()
     }
 
     // ROBOT-SAFETY: An enabled arm requires a heartbeat every cycle; losing the guard leaves it unwatched.
@@ -244,6 +255,10 @@ impl Plant for ObservationOnlyPlant {
 }
 
 impl<P: Plant + ?Sized> Plant for Box<P> {
+    fn inspect_startup(&mut self) -> anyhow::Result<RecoveryObservation> {
+        (**self).inspect_startup()
+    }
+
     fn observe_recovery(&mut self) -> anyhow::Result<RecoveryObservation> {
         (**self).observe_recovery()
     }
@@ -307,6 +322,13 @@ impl<P: Plant + ?Sized> Plant for Box<P> {
 
     fn start_guard(&mut self) -> anyhow::Result<()> {
         (**self).start_guard()
+    }
+
+    fn start_guard_with_keepalive(
+        &mut self,
+        keepalive: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        (**self).start_guard_with_keepalive(keepalive)
     }
 
     fn heartbeat(&mut self) -> anyhow::Result<()> {

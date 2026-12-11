@@ -504,6 +504,25 @@ fn a_lost_bus_recovers_a_verified_hold_without_releasing_torque() {
 }
 
 #[test]
+fn powered_startup_verifies_the_hold_before_accepting_motion() {
+    let calls = Calls::default();
+    let config = config("powered-startup");
+    let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &calls);
+    let link = test_link(&config);
+    let mut runner = runner(&mut plant, &config, &link);
+    runner.adopt_startup_hold(&mut || Ok(())).unwrap();
+    runner.begin_cycle(Duration::from_millis(10), None);
+    assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+    assert_eq!(count(&calls.guard_start), 1);
+    assert_eq!(count(&calls.recovery_hold), 1);
+    std::thread::sleep(Duration::from_millis(120));
+    runner.begin_cycle(Duration::from_millis(10), None);
+    assert_eq!(runner.state.arm().mode(), ArmMode::Holding);
+    assert_eq!(count(&calls.release), 0);
+    assert_eq!(count(&calls.enable), 0);
+}
+
+#[test]
 fn another_communication_failure_during_recovery_retries_the_full_hold_check() {
     let calls = Calls::default();
     let config = config("recovery-disconnect");

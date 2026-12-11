@@ -460,6 +460,7 @@ class ControllerStatus2(BaseModel):
         frozen=True,
     )
     phase: Literal["starting"] = "starting"
+    reason: str | None = None
 
 
 class ControllerStatus3(BaseModel):

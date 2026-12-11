@@ -118,19 +118,6 @@ fn recycle_feedback(message: ControllerMessage, arms: &BTreeMap<String, SessionA
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum ControllerReadiness {
-    Disabled,
-    SettledReconnect,
-}
-
-impl ControllerReadiness {
-    fn accepts(self, mode: hebbian_contracts::ArmMode) -> bool {
-        mode == hebbian_contracts::ArmMode::Disabled
-            || matches!(self, Self::SettledReconnect) && mode == hebbian_contracts::ArmMode::Holding
-    }
-}
-
 fn write_controller_messages(
     mut transport: impl ControllerConnection,
     instance: ControllerInstanceId,
@@ -138,7 +125,6 @@ fn write_controller_messages(
     arms: &BTreeMap<String, SessionArm>,
     ready_to_accept: &AtomicBool,
     startup_event_limit: usize,
-    readiness: ControllerReadiness,
 ) -> io::Result<()> {
     let mut awaiting: BTreeSet<String> = arms.keys().cloned().collect();
     let mut first_samples = BTreeMap::new();
@@ -155,8 +141,26 @@ fn write_controller_messages(
                 ref arm, ref event, ..
             }) => match **event {
                 Event::State(ref sample) => {
-                    if !readiness.accepts(sample.mode)
-                        || sample.fault.is_some()
+                    // ROBOT-SAFETY: Wait for automatic hold verification before opening admission.
+                    if sample.mode == hebbian_contracts::ArmMode::Disconnected
+                        && sample.recovery_issue.is_none()
+                    {
+                        awaiting.insert(arm.clone());
+                        if let Some((_, previous)) = first_samples.remove(arm) {
+                            recycle_feedback(previous, arms);
+                        }
+                        recycle_feedback(message, arms);
+                        continue;
+                    }
+                    let needs_recovery_approval = sample.mode
+                        == hebbian_contracts::ArmMode::Disconnected
+                        && sample.recovery_issue.is_some();
+                    if !needs_recovery_approval
+                        && (!matches!(
+                            sample.mode,
+                            hebbian_contracts::ArmMode::Disabled
+                                | hebbian_contracts::ArmMode::Holding
+                        ) || sample.fault.is_some())
                         || sample.positions.is_empty()
                         || sample
                             .positions
@@ -222,6 +226,12 @@ fn write_controller_messages(
     Ok(())
 }
 
+// ROBOT-SAFETY: Stop the control loop when the controller transport returns, including on protocol failure.
+#[expect(
+    clippy::needless_pass_by_value,
+    clippy::too_many_lines,
+    reason = "This function owns the connected controller lifecycle and its cleanup."
+)]
 pub fn serve_controller_session(
     socket: impl ControllerConnection,
     instance: ControllerInstanceId,
@@ -229,32 +239,6 @@ pub fn serve_controller_session(
     events: ControllerEvents,
     shutdown_requested: &AtomicBool,
     maximum_in_flight: usize,
-) -> io::Result<()> {
-    serve_controller_session_with_readiness(
-        socket,
-        instance,
-        arms,
-        events,
-        shutdown_requested,
-        maximum_in_flight,
-        ControllerReadiness::Disabled,
-    )
-}
-
-// ROBOT-SAFETY: Stop the control loop when the controller transport returns, including on protocol failure.
-#[expect(
-    clippy::needless_pass_by_value,
-    clippy::too_many_lines,
-    reason = "This function owns the connected controller lifecycle and its cleanup."
-)]
-pub(crate) fn serve_controller_session_with_readiness(
-    socket: impl ControllerConnection,
-    instance: ControllerInstanceId,
-    arms: BTreeMap<String, SessionArm>,
-    events: ControllerEvents,
-    shutdown_requested: &AtomicBool,
-    maximum_in_flight: usize,
-    readiness: ControllerReadiness,
 ) -> io::Result<()> {
     socket.set_controller_write_timeout(WRITE_TIMEOUT)?;
     let ControllerEvents {
@@ -283,7 +267,6 @@ pub(crate) fn serve_controller_session_with_readiness(
             &writer_arms,
             &writer_ready,
             capacity,
-            readiness,
         ) {
             tracing::error!(%error, "Controller output failed");
             close_connection(&writer_failure_socket, &writer_stop);

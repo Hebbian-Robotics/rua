@@ -427,7 +427,7 @@ impl GuardProcess {
         })
     }
 
-    fn attach(&mut self) -> anyhow::Result<()> {
+    fn attach(&mut self, keepalive: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<()> {
         let pipe = self
             .child
             .stdin
@@ -446,17 +446,24 @@ impl GuardProcess {
                 std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut line);
             let _ = ready.send(result.map(|_| line));
         });
-        match hearing.recv_timeout(SUPERVISOR_START) {
-            Ok(Ok(line)) if line.trim() == "ready" => {}
-            Ok(Ok(_)) => bail!("The safety guard did not report readiness; check the logs"),
-            Ok(Err(error)) => {
-                return Err(error).context("Cannot read the safety guard readiness report");
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                bail!("The safety guard did not start within 10 seconds; try enabling again")
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                bail!("The safety guard readiness reader stopped")
+        let deadline = Instant::now() + SUPERVISOR_START;
+        loop {
+            keepalive()?;
+            match hearing.recv_timeout(
+                Duration::from_millis(20).min(deadline.saturating_duration_since(Instant::now())),
+            ) {
+                Ok(Ok(line)) if line.trim() == "ready" => break,
+                Ok(Ok(_)) => bail!("The safety guard did not report readiness; check the logs"),
+                Ok(Err(error)) => {
+                    return Err(error).context("Cannot read the safety guard readiness report");
+                }
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    bail!("The safety guard did not start within 10 seconds; try enabling again")
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    bail!("The safety guard readiness reader stopped")
+                }
             }
         }
         self.check_child()?;
@@ -566,10 +573,14 @@ impl<P: Plant> GuardedPlant<P> {
     pub fn inner(&self) -> &P {
         &self.inner
     }
-    fn attach_spawned_guard(&mut self, guard: GuardProcess) -> anyhow::Result<()> {
+    fn attach_spawned_guard(
+        &mut self,
+        guard: GuardProcess,
+        keepalive: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         // ROBOT-SAFETY: Keep ownership on readiness or first-heartbeat failure. The enable
         // failure path releases torque before detaching any guard that may be live.
-        self.guard.insert(guard).attach()
+        self.guard.insert(guard).attach(keepalive)
     }
     fn detach_guard_after_release(&mut self, released: anyhow::Result<()>) -> anyhow::Result<()> {
         // INVARIANT: A guard is let go only once the motors are off; after a failed
@@ -614,6 +625,10 @@ impl<P: Plant> Plant for GuardedPlant<P> {
         self.inner.reconnect()
     }
 
+    fn inspect_startup(&mut self) -> anyhow::Result<crate::plant::RecoveryObservation> {
+        self.inner.inspect_startup()
+    }
+
     fn observe_recovery(&mut self) -> anyhow::Result<crate::plant::RecoveryObservation> {
         self.inner.observe_recovery()
     }
@@ -639,6 +654,13 @@ impl<P: Plant> Plant for GuardedPlant<P> {
     }
 
     fn start_guard(&mut self) -> anyhow::Result<()> {
+        self.start_guard_with_keepalive(&mut || Ok(()))
+    }
+
+    fn start_guard_with_keepalive(
+        &mut self,
+        keepalive: &mut dyn FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         if let Some(previous) = &mut self.guard {
             if matches!(previous.attachment, GuardAttachment::Attached(_)) {
                 return previous.heartbeat();
@@ -650,7 +672,7 @@ impl<P: Plant> Plant for GuardedPlant<P> {
             self.guard = None;
         }
         if let Some(config_path) = &self.config_path {
-            self.attach_spawned_guard(GuardProcess::spawn(config_path)?)?;
+            self.attach_spawned_guard(GuardProcess::spawn(config_path)?, keepalive)?;
         }
         Ok(())
     }
@@ -914,7 +936,7 @@ mod tests {
             },
             None,
         );
-        assert!(plant.attach_spawned_guard(guard).is_err());
+        assert!(plant.attach_spawned_guard(guard, &mut || Ok(())).is_err());
         assert!(
             plant.start_guard().is_err(),
             "a failed attachment cannot authorize enable"
