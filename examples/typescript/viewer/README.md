@@ -7,12 +7,10 @@ For an assigned arm, start with the
 and sign in to the viewer.
 
 The example Node server hosts the React viewer and agent loop. For a local
-server, run `pnpm build` and
-`pnpm start:viewer`, then open <http://127.0.0.1:8793/viewer/>. Set
+server, [build and start the viewer](../../../docs/install-from-source.md#optional-viewer),
+then open <http://127.0.0.1:8793/viewer/>. Set
 `HEBBIAN_RUA_SERVER_URL` to connect to a server other than the local default.
-The server URL can include a path prefix such as `/rua`. Follow the
-[viewer build instructions](../../../docs/install-from-source.md#optional-viewer)
-and start a [server from the same checkout](../../../docs/install-from-source.md#start-the-server)
+The server URL can include a path prefix such as `/rua`. Start a [server from the same checkout](../../../docs/install-from-source.md#start-the-server)
 whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware.
 The viewer and reference agent use the TypeScript SDK from this workspace.

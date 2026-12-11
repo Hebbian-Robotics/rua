@@ -56,6 +56,8 @@ checks and commands for the components included in your checkout.
 
 ## Optional viewer
 
+### Build the viewer
+
 To build the TypeScript viewer, use the Node.js version in `.nvmrc` and the
 pnpm version pinned in `package.json`. From the repository root:
 
@@ -64,7 +66,10 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-Run `pnpm start:viewer` to serve
+### Run the viewer locally
+
+For an assigned arm, follow the [cloud viewer setup](cloud-quickstart.md#open-the-viewer).
+For a self-managed arm, run `pnpm start:viewer` to serve
 the built viewer and run the example agent backend. See the
 [viewer setup](../examples/typescript/viewer/README.md).
 The viewer and TypeScript agent use the

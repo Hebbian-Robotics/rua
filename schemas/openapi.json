@@ -3181,7 +3181,7 @@
         ]
       },
       "Interlock": {
-        "description": "A condition on an arm that refuses motion until it clears. `stop`,\n`disable`, `approve_recovery` and `clear_fault` are still accepted.",
+        "description": "A condition on an arm that refuses motion until it clears.",
         "oneOf": [
           {
             "description": "The bus stopped answering. Clears when the arm reconnects and holds.",
@@ -3216,6 +3216,20 @@
               "motors"
             ],
             "title": "RecoveryApprovalRequiredInterlock",
+            "type": "object"
+          },
+          {
+            "description": "The server cannot safely record new control request IDs.",
+            "properties": {
+              "kind": {
+                "const": "control_ledger_unavailable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "ControlLedgerUnavailableInterlock",
             "type": "object"
           }
         ]

@@ -155,7 +155,7 @@ replaces any unused code for that group.
 rua pairing-code --file /path/to/private/left-controller.pairing
 ```
 
-A hosted gateway can issue the same code for a group with a single arm.
+A hosted gateway can issue the same code for a controller group, including a group with multiple arms.
 Set `pairing_issuer_credential_env` in the remote deployment to the name
 of an environment variable containing a separate random version 4 UUID.
 The gateway uses this secret as the bearer credential for

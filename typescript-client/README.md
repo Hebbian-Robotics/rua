@@ -170,6 +170,9 @@ awaited state and every HTTP request. The server defaults to `http://127.0.0.1:8
 
 ### Connect through an authenticated gateway
 
+For RUA Cloud, get the controller URL and token from the
+[Cloud Quickstart](../docs/cloud-quickstart.md#run-a-terminal-agent).
+
 Use the gateway's HTTPS URL and pass its token as `bearerToken`. The SDK
 sends it to the server's origin on HTTP requests and event-stream reconnects.
 Requests carrying the token reject redirects.

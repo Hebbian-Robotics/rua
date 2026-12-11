@@ -748,8 +748,7 @@ export const fixedJointOriginSchema = z
 export type FixedJointOriginSchemaType = z.infer<typeof fixedJointOriginSchema>;
 
 /**
- * A condition on an arm that refuses motion until it clears. `stop`,
- * `disable`, `approve_recovery` and `clear_fault` are still accepted.
+ * A condition on an arm that refuses motion until it clears.
  */
 export const interlockSchema = z
   .discriminatedUnion("kind", [
@@ -760,10 +759,11 @@ export const interlockSchema = z
       kind: z.enum(["recovery_approval_required"]),
       motors: z.array(z.string()),
     }),
+    z.object({
+      kind: z.enum(["control_ledger_unavailable"]),
+    }),
   ])
-  .describe(
-    "A condition on an arm that refuses motion until it clears. `stop`,\n`disable`, `approve_recovery` and `clear_fault` are still accepted.",
-  );
+  .describe("A condition on an arm that refuses motion until it clears.");
 
 export type InterlockSchemaType = z.infer<typeof interlockSchema>;
 

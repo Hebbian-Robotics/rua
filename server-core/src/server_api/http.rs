@@ -661,6 +661,10 @@ fn submission_failure_response(failure: SubmissionFailure) -> (StatusCode, Strin
             StatusCode::SERVICE_UNAVAILABLE,
             "Too many command submissions are still in flight",
         ),
+        SubmissionFailure::LedgerUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Control request history is unavailable",
+        ),
         SubmissionFailure::OutcomeLost => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Command outcome is unknown",

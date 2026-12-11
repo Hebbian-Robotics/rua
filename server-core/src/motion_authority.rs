@@ -48,6 +48,7 @@ impl GenerationTicket {
 
 pub(crate) enum CommandAuthority {
     Interrupt,
+    Disable,
     ApproveRecovery,
     Admit(ArmAdmission),
 }
@@ -57,7 +58,7 @@ impl CommandAuthority {
         match command {
             Command::Stop | Command::Shutdown => Self::Interrupt,
             Command::ApproveRecovery => Self::ApproveRecovery,
-            Command::Disable => Self::Admit(ArmAdmission::Disable),
+            Command::Disable => Self::Disable,
             Command::ClearFault => Self::Admit(ArmAdmission::ClearFault),
             Command::Enable
             | Command::Move { .. }
@@ -323,10 +324,7 @@ impl MotionAuthority {
     // INVARIANT: Invalidate prior submissions for this arm and queue its stop atomically.
     pub(crate) fn interrupt<T>(&self, generation: &AtomicU64, enqueue: impl FnOnce(u64) -> T) -> T {
         let _authority = self.authority.lock_unpoisoned();
-        let token = generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let result = enqueue(token);
-        self.authority_changes.send_replace(());
-        result
+        self.fence_and_enqueue(generation, enqueue)
     }
 
     pub(crate) fn interrupt_if_current<T>(
@@ -337,10 +335,31 @@ impl MotionAuthority {
     ) -> Result<T, Rejection> {
         let authority = self.authority.lock_unpoisoned();
         Self::check_controller_generation(authority.controller, generations)?;
-        let token = arm_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok(self.fence_and_enqueue(arm_generation, enqueue))
+    }
+
+    pub(crate) fn admit_disable<T>(
+        &self,
+        arm_generation: &AtomicU64,
+        gate: &ArmGate,
+        generations: &[GenerationTicket],
+        enqueue: impl FnOnce(u64) -> T,
+    ) -> Result<T, Rejection> {
+        self.admit_generation(
+            None,
+            std::slice::from_ref(gate),
+            generations,
+            ArmAdmission::Disable,
+            || self.fence_and_enqueue(arm_generation, enqueue),
+        )
+    }
+
+    // INVARIANT: The caller holds the authority lock across the fence and enqueue.
+    fn fence_and_enqueue<T>(&self, generation: &AtomicU64, enqueue: impl FnOnce(u64) -> T) -> T {
+        let token = generation.fetch_add(1, Ordering::AcqRel) + 1;
         let result = enqueue(token);
         self.authority_changes.send_replace(());
-        Ok(result)
+        result
     }
 
     fn check_controller_generation(
@@ -429,18 +448,6 @@ impl MotionAuthority {
                 RejectionReason::ArmBusy,
                 "An arm is reserved by a running job",
             ));
-        }
-        if matches!(admission, ArmAdmission::Disable) {
-            let mut fenced_run = false;
-            for ticket in generations {
-                if authority.reserved_for_run(&ticket.generation) {
-                    ticket.generation.fetch_add(1, Ordering::AcqRel);
-                    fenced_run = true;
-                }
-            }
-            if fenced_run {
-                self.authority_changes.send_replace(());
-            }
         }
         Ok(act())
     }

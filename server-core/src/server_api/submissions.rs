@@ -7,7 +7,7 @@ use hebbian_contracts::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-const MAX_RETAINED_SUBMISSIONS: usize = 10_000;
+pub(super) const MAX_RETAINED_SUBMISSIONS: usize = 10_000;
 const MAX_EARLY_JOB_CANCELLATIONS: usize = 1024;
 
 type RequestOutcome<Reply, Failure> = Result<Reply, Failure>;
@@ -205,6 +205,99 @@ impl OperationId {
 }
 
 pub(super) type Admission = Result<CommandAnswer, CommandOutcomeUnknown>;
+pub(super) type AdmissionResponse = Result<CommandAnswer, AdmissionFailure>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AdmissionFailure {
+    Expired,
+    LedgerUnavailable,
+    OutcomeUnknown(CommandOutcomeUnknown),
+}
+
+#[derive(Default)]
+pub(super) struct ControlIdLedger(Mutex<ControlIdLedgerState>);
+
+#[derive(Default)]
+struct ControlIdLedgerState {
+    database: Option<ControlIdDatabase>,
+    unavailable: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ControlIdLedgerHealth {
+    Recovered,
+    Failed,
+}
+
+struct ControlIdDatabase {
+    connection: rusqlite::Connection,
+    _directory: tempfile::TempDir,
+}
+
+impl ControlIdDatabase {
+    fn open() -> anyhow::Result<Self> {
+        // WHY: Server instance IDs reject requests from earlier processes, so the ledger
+        // can be deleted with the instance while preserving IDs through cache eviction.
+        let directory = tempfile::tempdir()?;
+        let connection = rusqlite::Connection::open(directory.path().join("controls.sqlite3"))?;
+        connection.execute_batch(
+            "PRAGMA synchronous = FULL;
+             CREATE TABLE consumed_controls (id BLOB PRIMARY KEY NOT NULL) WITHOUT ROWID;",
+        )?;
+        Ok(Self {
+            connection,
+            _directory: directory,
+        })
+    }
+}
+
+impl ControlIdLedger {
+    pub(super) fn claim(
+        &self,
+        id: OperationId,
+        health_changed: impl FnOnce(ControlIdLedgerHealth),
+    ) -> anyhow::Result<bool> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = state.claim(id);
+        // INVARIANT: Apply health transitions in database order before another claim starts.
+        if result.is_err() && !state.unavailable {
+            state.unavailable = true;
+            health_changed(ControlIdLedgerHealth::Failed);
+        } else if matches!(result, Ok(true)) && state.unavailable {
+            state.unavailable = false;
+            health_changed(ControlIdLedgerHealth::Recovered);
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_read_only(&self, read_only: bool) {
+        let mut state = self.0.lock().unwrap();
+        let database = state
+            .database
+            .get_or_insert_with(|| ControlIdDatabase::open().unwrap());
+        database
+            .connection
+            .pragma_update(None, "query_only", read_only)
+            .unwrap();
+    }
+}
+
+impl ControlIdLedgerState {
+    fn claim(&mut self, id: OperationId) -> anyhow::Result<bool> {
+        let database = match &mut self.database {
+            Some(database) => database,
+            empty @ None => empty.insert(ControlIdDatabase::open()?),
+        };
+        Ok(database.connection.execute(
+            "INSERT INTO consumed_controls (id) VALUES (?1) ON CONFLICT(id) DO NOTHING",
+            [id.0.as_bytes().as_slice()],
+        )? == 1)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CommandOutcomeUnknown {
@@ -268,7 +361,7 @@ enum OperationState {
 
 struct Operation {
     request: SubmissionRequest,
-    admission: watch::Sender<Option<Admission>>,
+    admission: watch::Sender<Option<AdmissionResponse>>,
     completion: watch::Sender<Option<TerminalMotion>>,
     state: OperationState,
 }
@@ -306,6 +399,12 @@ pub(super) struct PendingAdmission {
 }
 
 impl PendingAdmission {
+    pub(super) fn reject_claim(mut self, failure: AdmissionFailure) {
+        if let Some(id) = self.id.take() {
+            self.operations.reject_claim(id, failure);
+        }
+    }
+
     pub(super) fn complete(mut self, answer: Admission) -> Vec<ArmRecord> {
         self.id
             .take()
@@ -325,15 +424,26 @@ impl Drop for PendingAdmission {
 pub(super) enum SubmissionReservation {
     New {
         pending: PendingAdmission,
-        response: watch::Receiver<Option<Admission>>,
+        response: watch::Receiver<Option<AdmissionResponse>>,
     },
-    Existing(watch::Receiver<Option<Admission>>),
+    Existing(watch::Receiver<Option<AdmissionResponse>>),
     Conflict,
     Expired,
     Full,
 }
 
 impl Operations {
+    fn reject_claim(&self, id: OperationId, failure: AdmissionFailure) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(Submission::Operation(operation)) = entries.retained.remove(&id) {
+            entries.retention_order.retain(|retained| *retained != id);
+            operation.admission.send_replace(Some(Err(failure)));
+        }
+    }
+
     fn record_admission(&self, id: OperationId, answer: Admission) -> Vec<ArmRecord> {
         let mut entries = self
             .entries
@@ -361,7 +471,9 @@ impl Operations {
             }
             Err(detail) => operation.finish(TerminalMotion::OutcomeUnknown(detail.clone())),
         };
-        operation.admission.send_replace(Some(answer));
+        operation
+            .admission
+            .send_replace(Some(answer.map_err(AdmissionFailure::OutcomeUnknown)));
         unfinished
     }
 
@@ -683,6 +795,7 @@ mod tests {
         };
         let failure = super::CommandOutcomeUnknown::AdmissionWorker;
         assert_eq!(detail, failure.to_string());
+        let failure = super::AdmissionFailure::OutcomeUnknown(failure);
         assert_eq!(*response.borrow(), Some(Err(failure.clone())));
         assert_eq!(*retry.borrow(), Some(Err(failure)));
     }

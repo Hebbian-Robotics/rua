@@ -6,7 +6,7 @@ organizer.
 
 ## Connect with the CLI
 
-1. Install the [standalone RUA CLI](../README.md#install-the-rua-cli).
+1. Install the [RUA CLI](../cli/README.md#install-and-run-the-cli).
 2. If you are new to RUA Cloud, open the dashboard from your organizer, accept
    the Beta Terms when prompted, and verify your email. The CLI sign-in page
    requires an existing account. Accept your workspace invite with the same
@@ -19,7 +19,9 @@ organizer.
    rua auth login --api-url "$RUA_API_URL" --auth-url 'AUTH_URL' --client-id 'CLIENT_ID'
    ```
 
-   Approve CLI access in the browser.
+   Approve CLI access in the browser. You can also set `RUA_AUTH_URL` and
+   `RUA_OAUTH_CLIENT_ID` to supply the auth URL and client ID. Run
+   `rua auth logout` to remove the saved session from this computer.
 4. Back in the terminal, find your arm and controller:
 
    ```sh
@@ -34,8 +36,10 @@ organizer.
    rua client --server "$RUA_API_URL/v1/controllers/CONTROLLER_ID" state
    ```
 
-Your saved sign-in is sufficient for interactive use. Workspace administrators
-can create [arm-scoped API keys](../README.md#install-the-rua-cli) for automation.
+Your saved sign-in is sufficient for interactive use. To list arms with an
+explicit account access token, set `HEBBIAN_RUA_BEARER_TOKEN` and supply the
+API origin to `rua arms list`. Workspace administrators
+can create [arm-scoped API keys](#manage-arm-scoped-api-keys) for automation.
 
 ## Run a terminal agent
 
@@ -56,20 +60,19 @@ If token retrieval fails, check that `jq --version` works and that you are
 signed in before starting the example. The token
 expires at the `expires_at` timestamp returned by `rua auth token`. Request a
 fresh token before each run. The examples use the exported token for the
-duration of a run, so use a [control-scoped API key](../README.md#install-the-rua-cli)
+duration of a run, so use a [control-scoped API key](#manage-arm-scoped-api-keys)
 for unattended automation that needs longer-lived access.
+
+With the connection configured, run the [Python agent example](../examples/python/README.md#run-an-agent)
+or the [TypeScript agent example](../examples/typescript/agent/README.md). To
+build your own, see [Write your own loop](write-your-own-loop.md).
 
 ## Open the viewer
 
 1. Under **My Arms**, download **Viewer launcher**. It includes the dashboard's
    public cloud settings.
-2. Install Node.js 24. Prepare a [RUA source checkout](install-from-source.md)
-   and build the viewer from its root:
-
-   ```sh
-   pnpm install --frozen-lockfile
-   pnpm build
-   ```
+2. [Build the viewer](install-from-source.md#build-the-viewer) from a RUA
+   checkout. The launcher starts the viewer using your cloud connection.
 
 3. From the directory with the launcher, start the viewer:
 
@@ -96,6 +99,21 @@ Open http://127.0.0.1:8764/ in your browser, sign in, and choose your arm.
 Start by checking that the viewer shows current arm feedback. A model provider
 key in **Settings** is needed only if you want to run an agent. Already
 published camera feeds use the workspace's LiveKit project automatically.
+
+## Manage arm-scoped API keys
+
+Workspace administrators can manage arm-scoped keys from the same account
+session. Use the workspace ID returned by `rua arms list` and the assigned
+arm ID.
+
+```sh
+rua auth keys list --workspace WORKSPACE_ID
+rua auth keys create --workspace WORKSPACE_ID --arm ARM_ID --label "Automation"
+rua auth keys revoke --workspace WORKSPACE_ID KEY_ID
+```
+
+Creation prints the token once. The default scope is read. Pass
+`--scope control` for scripts that need to send robot commands.
 
 ## If something is missing
 

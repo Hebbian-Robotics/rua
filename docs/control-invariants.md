@@ -26,6 +26,11 @@ steps check every token before committing any arm, including after the
 clearance worker finishes. The controller continues to check numeric limits,
 trajectory structure, and live measured state at admission.
 
+The server records new control request IDs before forwarding their commands.
+If a ledger write fails, the server interlocks all arms and queues an
+independent stop. A successful write for a new request clears the interlock.
+Interrupted jobs still require explicit continuation.
+
 ## Geometry guards
 
 Collision checks, including the table surface guard, are best effort. They

@@ -93,6 +93,9 @@ against the simulated SO-101.
 
 ## Connect through an authenticated gateway
 
+For RUA Cloud, get the controller URL and token from the
+[Cloud Quickstart](../docs/cloud-quickstart.md#run-a-terminal-agent).
+
 Pass the token to `RuaClient::connect_with_token` and use the gateway's HTTPS URL. The SDK
 sends the token with HTTP and event-stream requests to the server origin,
 including reconnects. Requests carrying the token reject redirects.

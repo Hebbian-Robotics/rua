@@ -19,8 +19,8 @@ installed RUA with `uv tool install hebbian-rua`, run `rua update`.
 
 For source checkouts, download the `so101` archive from
 [GitHub Releases](https://github.com/Hebbian-Robotics/so101/releases), put it on
-your PATH, and run `so101 setup`. RUA 0.1.7 and older releases use a different
-arm configuration directory; consult the documentation for that release.
+your PATH, and run `so101 setup`. If you use an older RUA release, consult
+the documentation at its release tag for the arm configuration directory.
 
 New arms default to the soft gripper with wrist camera; add
 `--model-variant stock` for stock gripper geometry. Existing entries retain

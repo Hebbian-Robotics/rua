@@ -19,6 +19,11 @@ the MuJoCo simulator. Then use an example or SDK to build your own agent loop.
 - [Use an existing LeRobot calibration](hardware.md): configure an explicit
   profile with your arm's calibration ID.
 
+The [RUA setup skill](../.agents/skills/rua-setup/SKILL.md) helps a coding agent
+choose the right setup path. Use the [CLI guide](../cli/README.md) for
+terminal access and the [CLI skill](../.agents/skills/rua-cli/SKILL.md) for
+coding-agent assistance with those commands.
+
 ## Build an agent
 
 Start with an example agent. The SDK supplies observations and robot tools.
@@ -35,6 +40,8 @@ what happened for the model’s next turn.
   Connect to a server and use its typed API and model tools.
 - [Model output](model-output.md): defaults, raw results and custom presentation.
 - [Examples](../examples/README.md): runnable client, agent and simulator examples.
+- [RUA SDK skill](../.agents/skills/rua-sdk/SKILL.md) for coding-agent help
+  with the language guides and API behavior.
 
 ## Add capabilities
 

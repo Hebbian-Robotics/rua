@@ -4,6 +4,10 @@ export function describeInterlock(interlock: Interlock): string {
   return match(interlock)
     .with({ kind: "arm_disconnected" }, () => "arm disconnected")
     .with(
+      { kind: "control_ledger_unavailable" },
+      () => "control request history unavailable",
+    )
+    .with(
       { kind: "recovery_approval_required" },
       ({ motors }) =>
         `recovery approval required${motors.length ? ` (motors ${motors.join(", ")} without torque)` : ""}`,
