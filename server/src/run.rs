@@ -863,16 +863,27 @@ impl ConnectedController {
     }
 
     fn reconnect_while_holding(&self) -> anyhow::Result<()> {
-        let mut arms = self.arms.values();
-        let arm = arms
-            .next()
-            .filter(|_| arms.next().is_none())
-            .context("Powered reconnect requires a single arm")?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        ensure!(
-            arm.settle_for_controller_reconnect(deadline),
-            "Arm did not settle for reconnect"
-        );
+        std::thread::scope(|scope| {
+            // Stop all arms before waiting for any one arm to settle.
+            let settling: Vec<_> = self
+                .arms
+                .iter()
+                .map(|(name, arm)| {
+                    (
+                        name,
+                        scope.spawn(move || arm.settle_for_controller_reconnect(deadline)),
+                    )
+                })
+                .collect();
+            for (name, readiness) in settling {
+                ensure!(
+                    matches!(readiness.join(), Ok(true)),
+                    "Arm {name} did not settle for reconnect"
+                );
+            }
+            Ok::<_, anyhow::Error>(())
+        })?;
         let reconnect_instance = ControllerInstanceId(*Uuid::new_v4().as_bytes());
         let socket = self.runtime.block_on(async {
             tokio::time::timeout(
