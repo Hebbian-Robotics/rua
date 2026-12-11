@@ -65,13 +65,15 @@ export function ControllerConnectionStatus({
       <div
         key={group}
         role="status"
-        title={"reason" in status ? status.reason : undefined}
+        title={"reason" in status ? (status.reason ?? undefined) : undefined}
       >
         <Badge
           variant={status.phase === "unavailable" ? "destructive" : "outline"}
         >
           {managedGroups.length > 1 ? group : "Controller"}{" "}
-          {controllerPhaseLabel[status.phase]}
+          {status.phase === "starting" && status.reason
+            ? "connected"
+            : controllerPhaseLabel[status.phase]}
         </Badge>
       </div>
     ),
@@ -130,7 +132,7 @@ function ControllerGroupRecovery({
   if (status.phase === "starting") {
     return (
       <Alert className="mx-6 mb-3 w-auto" role="status">
-        Checking feedback and faults for {group}…
+        {status.reason ?? `Checking feedback and faults for ${group}…`}
       </Alert>
     );
   }

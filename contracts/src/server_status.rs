@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum ControllerStatus {
     Unmanaged,
-    Starting,
+    Starting {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     Online,
     Stopping,
     Unavailable {

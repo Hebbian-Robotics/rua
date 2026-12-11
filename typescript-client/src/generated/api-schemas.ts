@@ -1707,6 +1707,7 @@ export const controllerStatusSchema = z.discriminatedUnion("phase", [
   }),
   z.object({
     phase: z.enum(["starting"]),
+    reason: z.string().nullish(),
   }),
   z.object({
     phase: z.enum(["online"]),

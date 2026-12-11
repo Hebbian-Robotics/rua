@@ -934,25 +934,15 @@ fn run_connected(
     target: &ControllerTarget,
     configuration_id: Uuid,
     managed: bool,
+    connection: (tokio::runtime::Runtime, ControllerSocket),
     shutdown_requested: &Arc<AtomicBool>,
 ) -> anyhow::Result<Vec<(String, Report)>> {
+    let (runtime, socket) = connection;
     let arms: BTreeMap<String, LinkHandle> = setups
         .iter()
         .zip(links)
         .map(|(setup, link)| (setup.name.clone(), link.handle()))
         .collect();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()?;
-    let instance = target.instance;
-    let socket = runtime.block_on(connect_controller(
-        target.endpoint.clone(),
-        &target.credential,
-        instance,
-        arms.keys().cloned().collect(),
-        configuration_id,
-    ))?;
     let stop_socket = Arc::new(Mutex::new(socket.duplicate()?));
     let shutting_down = Arc::new(AtomicBool::new(false));
     let session = ConnectedController {
@@ -1017,6 +1007,61 @@ fn run_connected(
     Ok(reports)
 }
 
+fn connect_for_startup(
+    target: &ControllerTarget,
+    arms: &[ConfiguredArm],
+    configuration_id: Uuid,
+) -> anyhow::Result<(tokio::runtime::Runtime, ControllerSocket)> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let socket = runtime.block_on(connect_controller(
+        target.endpoint.clone(),
+        &target.credential,
+        target.instance,
+        arms.iter()
+            .map(|arm| arm.name.as_str().to_owned())
+            .collect(),
+        configuration_id,
+    ))?;
+    Ok((runtime, socket))
+}
+
+fn wait_for_hardware(
+    arms: &[ConfiguredArm],
+    control: &Arc<MotionAuthority>,
+    target: &ControllerTarget,
+    socket: &mut ControllerSocket,
+    managed: bool,
+    shutdown: &AtomicBool,
+) -> anyhow::Result<Option<Vec<(ControllerArm, Link)>>> {
+    use hebbian_rua_core::controller_transport::{ControllerEvent, ControllerMessage};
+    while !shutdown.load(Ordering::Acquire) {
+        match hardware_setups(arms, control) {
+            Ok(setups) => return Ok(Some(setups)),
+            Err(error)
+                if managed && error.is::<hebbian_rua_core::plant::CommunicationFailure>() =>
+            {
+                let event = hebbian_contracts::Event::ControllerUnavailable {
+                    reason: format!("Waiting for motor feedback: {error:#}"),
+                };
+                // CONSTRAINT: The startup report describes the group and is routed through one assigned arm.
+                socket.send_message(
+                    target.instance,
+                    &ControllerMessage::Event(ControllerEvent::new(
+                        arms[0].name.as_str().to_owned(),
+                        event,
+                    )),
+                )?;
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
 fn run_configured(
     arm_arguments: &[(String, PathBuf)],
     target: &ControllerTarget,
@@ -1068,7 +1113,7 @@ fn run_configured(
     validate_group_frequency(arms.iter().map(|arm| (arm.name.as_str(), &arm.config)))?;
     let control = Arc::new(MotionAuthority::new());
     let uses_simulator = |arm: &ConfiguredArm| arm.config.simulator_timeouts().is_some();
-    let setups_and_links = if arms.iter().any(uses_simulator) {
+    let (setups_and_links, connection) = if arms.iter().any(uses_simulator) {
         ensure!(
             !hardware && arms.iter().all(uses_simulator),
             "Arms with a sim_plant section cannot share a controller with arms on other plants"
@@ -1079,7 +1124,7 @@ fn run_configured(
         }))?;
         let directory = socket_directory
             .context("Arms on a simulator need --socket-directory for their plant sockets")?;
-        simulator_setups(
+        let setups = simulator_setups(
             arms,
             &directory,
             || {
@@ -1087,11 +1132,27 @@ fn run_configured(
                     || server_pid.is_some_and(|pid| std::os::unix::process::parent_id() != pid)
             },
             &control,
-        )?
+        )?;
+        (setups, connect_for_startup(target, arms, configuration_id)?)
     } else if hardware {
-        hardware_setups(arms, &control)?
+        let mut transport = connect_for_startup(target, arms, configuration_id)?;
+        let Some(setups) = wait_for_hardware(
+            arms,
+            &control,
+            target,
+            &mut transport.1,
+            managed,
+            &shutdown_requested,
+        )?
+        else {
+            return Ok(());
+        };
+        (setups, transport)
     } else {
-        no_physics_setups(arms, plant_lag_seconds, &control)?
+        (
+            no_physics_setups(arms, plant_lag_seconds, &control)?,
+            connect_for_startup(target, arms, configuration_id)?,
+        )
     };
 
     let (mut setups, links): (Vec<_>, Vec<_>) = setups_and_links.into_iter().unzip();
@@ -1106,11 +1167,20 @@ fn run_configured(
         target,
         configuration_id,
         managed,
+        connection,
         &shutdown_requested,
     )?;
-    for ((setup, link), (name, report)) in setups.into_iter().zip(links).zip(&reports) {
+    report_controller_shutdown(setups, links, &reports);
+    Ok(())
+}
+
+fn report_controller_shutdown(
+    setups: Vec<ControllerArm>,
+    links: Vec<Link>,
+    reports: &[(String, Report)],
+) {
+    for ((setup, link), (name, report)) in setups.into_iter().zip(links).zip(reports) {
         print_timing(name, report, setup.plant().bus_timing());
         link.close();
     }
-    Ok(())
 }
