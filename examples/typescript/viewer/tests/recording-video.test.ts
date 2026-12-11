@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { RecordingClock } from "@hebbian/mcap-tools/playback-clock";
 import type { IReadable } from "@mcap/core";
 import {
   ALL_FORMATS,
@@ -6,10 +7,11 @@ import {
   EncodedPacketSink,
   Input,
 } from "mediabunny";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   groupRecordingClips,
   loadRecording,
+  recordingBounds,
 } from "../src/recording-timeline.js";
 
 // CONSTRAINT: Migrated from the recorder's production output: camera "chest", three segments
@@ -30,7 +32,7 @@ test("segment markers become clips with their capture times and picture sizes", 
       clip.cameraName,
       clip.width,
       clip.height,
-      Math.round(clip.durationSeconds * 1e6),
+      Math.round(Number(clip.endNanoseconds - clip.startNanoseconds) / 1000),
     ]),
   ).toEqual([
     ["chest", 16, 8, 175_111],
@@ -60,6 +62,62 @@ test("a clip's packets become an MP4 with the recorded timestamps", async () => 
   expect(timestamps).toHaveLength(3);
   for (const [index, time] of timestamps.entries())
     expect(Math.abs(time * 1e6 - (expected[index] ?? 0))).toBeLessThan(20);
+});
+
+test.each([1, 2])("shows the recorded frame in segment %i", async (index) => {
+  const recording = await loadRecording(readable);
+  const clip = recording.timeline.clips[index];
+  if (!clip) throw new Error("no clip");
+  expect(clip.endNanoseconds).toBe(clip.startNanoseconds);
+
+  const input = new Input({
+    source: new BufferSource(await recording.clipVideo(clip)),
+    formats: ALL_FORMATS,
+  });
+  const track = await input.getPrimaryVideoTrack();
+  if (!track) throw new Error("no video track");
+  const durations: number[] = [];
+  for await (const packet of new EncodedPacketSink(track).packets())
+    durations.push(packet.duration);
+  expect(durations).toHaveLength(1);
+  const [duration] = durations;
+  if (duration === undefined) throw new Error("no frame duration");
+  expect(duration).toBeGreaterThan(0);
+
+  vi.stubGlobal(
+    "requestAnimationFrame",
+    vi.fn(() => 1),
+  );
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const video = {
+    currentTime: 0,
+    paused: true,
+    playbackRate: 1,
+    readyState: 4,
+    seeking: false,
+  } as HTMLVideoElement;
+  const { start, end } = recordingBounds(recording.timeline);
+  const setIdle = vi.fn();
+  const clock = new RecordingClock(start, end, [
+    {
+      video,
+      startTime: clip.startTime,
+      durationSeconds: clip.durationSeconds,
+      failed: false,
+      setIdle,
+      cacheLocally: vi.fn(async () => {}),
+    },
+  ]);
+  try {
+    clock.seek(clip.startTime);
+    expect(setIdle).toHaveBeenLastCalledWith(false);
+    clock.seek(clip.startTime + duration / 2);
+    expect(setIdle).toHaveBeenLastCalledWith(false);
+    expect(clip.durationSeconds).toBeCloseTo(duration, 5);
+  } finally {
+    clock.destroy();
+    vi.unstubAllGlobals();
+  }
 });
 
 test("successive segments are grouped into one camera without discarding frames", async () => {

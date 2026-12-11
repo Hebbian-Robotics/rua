@@ -111,6 +111,88 @@ test("a recording cut off mid-write keeps what was read before the cut", async (
   );
 });
 
+test("single-frame display time stops at the next segment of the same camera", async () => {
+  const recording = new TempBuffer();
+  const writer = new McapWriter({ writable: recording });
+  const encoder = new TextEncoder();
+  const origin = 1_700_000_000_000_000_000n;
+  await writer.start();
+
+  const segments = [
+    {
+      camera: "ended-only",
+      name: "ended-only",
+      offset: -10_000_000n,
+      markers: ["ended_unix_nano"],
+    },
+    {
+      camera: "pending",
+      name: "pending",
+      offset: -5_000_000n,
+      markers: ["started_unix_nano"],
+    },
+    {
+      camera: "front",
+      name: "first",
+      offset: 0n,
+      markers: ["started_unix_nano", "ended_unix_nano"],
+    },
+    {
+      camera: "side",
+      name: "side",
+      offset: 5_000_000n,
+      markers: ["started_unix_nano", "ended_unix_nano"],
+    },
+    {
+      camera: "front",
+      name: "second",
+      offset: 10_000_000n,
+      markers: ["started_unix_nano", "ended_unix_nano"],
+    },
+  ];
+  const channels = new Map<string, number>();
+  for (const segment of segments) {
+    const { camera, name, offset, markers } = segment;
+    let channelId = channels.get(camera);
+    if (channelId === undefined) {
+      channelId = await writer.registerChannel({
+        topic: `/cameras/${camera}/segments`,
+        schemaId: 0,
+        messageEncoding: "json",
+        metadata: new Map(),
+      });
+      channels.set(camera, channelId);
+    }
+    const logTime = origin + offset;
+    for (const [sequence, time] of markers.entries()) {
+      await writer.addMessage({
+        channelId,
+        sequence,
+        logTime,
+        publishTime: logTime,
+        data: encoder.encode(
+          JSON.stringify({ camera, segment: name, [time]: String(logTime) }),
+        ),
+      });
+    }
+  }
+  await writer.end();
+
+  const { timeline } = await loadRecording(recording);
+  const [endedOnly, pending, first, side, second] = timeline.clips;
+  if (!endedOnly || !pending || !first || !side || !second)
+    throw new Error("missing clips");
+  expect(timeline.truncated).toBe(false);
+  expect(endedOnly.durationSeconds).toBe(0);
+  expect(pending.durationSeconds).toBe(0);
+  expect(first.durationSeconds).toBe(second.startTime - first.startTime);
+  expect(side.durationSeconds).toBeCloseTo(1 / 30);
+  expect(second.durationSeconds).toBeCloseTo(1 / 30);
+  expect(recordingBounds(timeline).end).toBe(
+    second.startTime + second.durationSeconds,
+  );
+});
+
 test("playback bounds exclude replayed events and support many camera segments", () => {
   const timeline: RecordingTimeline = {
     clips: [],
