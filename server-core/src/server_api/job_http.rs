@@ -106,11 +106,11 @@ pub(crate) async fn import_compiled_job(
     State(server_state): State<Arc<ServerHttpState>>,
     Json(artifact): Json<serde_json::Value>,
 ) -> Result<Response, HttpFailure> {
-    if artifact
-        .get("schema_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(COMPILATION_SCHEMA_VERSION))
-    {
+    if !super::compiled_jobs::supports_compilation_schema(
+        artifact
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64),
+    ) {
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
             format!(

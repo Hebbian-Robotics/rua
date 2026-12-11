@@ -580,7 +580,9 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     let CompilationOutcome::Compiled { artifact } = client.compile_job(&source).await? else {
         return Err("valid source failed compilation".into());
     };
+    let current_schema_version = artifact.schema_version;
     let mut exported = *artifact;
+    exported.schema_version = 6;
     exported.compiler_version = "previous-compiler".into();
     exported.server_instance_id = "another-server".into();
     exported.compiled.steps.clear();
@@ -604,7 +606,7 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
             },
         }
     );
-    assert_eq!(exported.schema_version, 6);
+    assert_eq!(imported.schema_version, current_schema_version);
     Ok(())
 }
 

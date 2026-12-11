@@ -555,11 +555,11 @@ fn decode_saved_event<Event: serde::de::DeserializeOwned>(
         "compiled" => {
             // WHY: Older artifacts lack the target limits. Keep their original event in storage
             // and allow the run, submission and recordings to be read independently.
-            if payload
-                .get("schema_version")
-                .and_then(serde_json::Value::as_u64)
-                != Some(u64::from(super::compiled_jobs::COMPILATION_SCHEMA_VERSION))
-            {
+            if !super::compiled_jobs::supports_compilation_schema(
+                payload
+                    .get("schema_version")
+                    .and_then(serde_json::Value::as_u64),
+            ) {
                 return Ok(None);
             }
         }

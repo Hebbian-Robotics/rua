@@ -534,18 +534,7 @@ async fn verify_grouped_server_job(
     assert!(trace.run.is_none(), "invalid job acquired a run: {trace:?}");
     assert!(trace.compilation.is_none() && trace.rejection.is_some());
 
-    let mut oversized_job = job.clone();
-    oversized_job
-        .steps
-        .resize(1025, oversized_job.steps[0].clone());
-    let diagnostics = compile_job_diagnostics(http, address, &oversized_job).await?;
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].step, None);
-    assert_eq!(diagnostics[0].arm, None);
-    assert_eq!(
-        diagnostics[0].detail,
-        "A job may contain at most 1024 steps"
-    );
+    verify_oversized_job_rejection(http, address, &job).await?;
 
     let run = client
         .start_job_execution_with(
@@ -563,6 +552,34 @@ async fn verify_grouped_server_job(
     assert_eq!(run.steps[0][0].arm, "left");
     assert_eq!(run.steps[1][0].arm, "right");
     client.disable("left").await?;
+    Ok(())
+}
+
+async fn verify_oversized_job_rejection(
+    http: &reqwest::Client,
+    address: &str,
+    job: &hebbian_contracts::Job,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut oversized_job = job.clone();
+    oversized_job
+        .steps
+        .resize(1025, oversized_job.steps[0].clone());
+    let right_action = job.steps[1].arms["right"].clone();
+    oversized_job.steps[1024]
+        .arms
+        .insert("right".into(), right_action);
+    let diagnostics = compile_job_diagnostics(http, address, &oversized_job).await?;
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic.step.is_none()
+            && diagnostic.arm.is_none()
+            && diagnostic.detail == "A job may contain at most 1024 steps"
+    }));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic.step == Some(1024)
+            && diagnostic
+                .detail
+                .contains("must use arms on one controller")
+    }));
     Ok(())
 }
 
