@@ -424,13 +424,10 @@ impl RecordingManager {
             let RecordingState::Recording { session, .. } = &*state else {
                 return None;
             };
-            let Some(agent) = session
+            let agent = session
                 .agent
                 .as_ref()
-                .filter(|owner| owner.task_id == task_id)
-            else {
-                return None;
-            };
+                .filter(|owner| owner.task_id == task_id)?;
             match activity {
                 AgentTaskActivity::Progress => {
                     agent.activity.send_replace(());
