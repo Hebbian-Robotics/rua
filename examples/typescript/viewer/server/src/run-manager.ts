@@ -1,4 +1,8 @@
-import type { BearerToken } from "hebbian-rua";
+import {
+  type BearerToken,
+  createRecordingClient,
+  RuaHttpError,
+} from "hebbian-rua";
 import { type ActorRefFrom, createActor } from "xstate";
 import {
   type AgentOutcome,
@@ -196,8 +200,27 @@ export class RunManager {
   ): Promise<void> {
     const { provider, model, reasoningEffort, inferenceMode } =
       request.settings;
+    const recording = createRecordingClient(
+      this.options.serverUrl,
+      this.options,
+    );
+    let ownedRecording: string | undefined;
     let outcome: AgentOutcome;
     try {
+      if (request.autoRecord) {
+        try {
+          ownedRecording = await recording.start();
+        } catch (error) {
+          if (
+            !(
+              error instanceof RuaHttpError &&
+              error.status === 409 &&
+              (await recording.status()).state === "recording"
+            )
+          )
+            throw error;
+        }
+      }
       outcome = await runAgent(
         {
           runId: entry.run.id,
@@ -241,6 +264,17 @@ export class RunManager {
         reason: error instanceof Error ? error.message : String(error),
         cause: error,
       };
+    } finally {
+      if (ownedRecording !== undefined) {
+        try {
+          await recording.stop(ownedRecording);
+        } catch (error) {
+          this.appendLine(
+            entry,
+            `Recording stop failed: ${ownedRecording}: ${String(error)}`,
+          );
+        }
+      }
     }
     if (outcome.kind !== "failed") {
       entry.run = { ...entry.run, usage: outcome.usage };

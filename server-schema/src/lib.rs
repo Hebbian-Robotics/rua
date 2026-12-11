@@ -604,9 +604,15 @@ pub fn openapi_json(server_version: &str) -> String {
             "x-sdk": route.sdk,
             "x-server": "server",
         });
-        let parameters = path_parameters(route.path);
+        let mut parameters = path_parameters(route.path);
+        if route.operation == "stop_recording" {
+            parameters.push(json!({
+                "name": "name", "in": "query", "required": false, "schema": {"type": "string"},
+                "description": "Stop only this recording. A different active recording continues."
+            }));
+        }
         if !parameters.is_empty() {
-            operation["parameters"] = Value::Array(parameters);
+            operation["parameters"] = Value::Array(parameters.clone());
         }
         if let Some(request) = route.request {
             operation["requestBody"] = json!({
@@ -630,7 +636,7 @@ pub fn openapi_json(server_version: &str) -> String {
             // WHY: A controller-scoped SDK client uses the same methods with a scoped base URL.
             scoped_operation["x-sdk"] = json!(false);
             let mut scoped_parameters = path_parameters("/{controller_id}");
-            scoped_parameters.extend(path_parameters(route.path));
+            scoped_parameters.extend(parameters);
             scoped_operation["parameters"] = Value::Array(scoped_parameters);
             paths
                 .entry(format!("/v1/controllers/{{controller_id}}{}", route.path))

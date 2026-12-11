@@ -138,7 +138,7 @@ server separately.
 Use `pnpm check` and `pnpm test:viewer` to check changes.
 
 - [`src/app/`](src/app/) contains the page entry points and workspace. The full
-  viewer entry point adds recording controls and auto-record callbacks to the
+  viewer entry point adds recording controls and the auto-record preference to the
   live workspace. Playback has its own entry point.
 - [`src/features/`](src/features/) contains the controls, cameras, scene,
   recordings, and settings.

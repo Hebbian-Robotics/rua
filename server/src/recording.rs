@@ -2,7 +2,7 @@ use crate::child_process_group::{ChildProcessGroup, ProcessExit};
 use crate::web_types::Refusal;
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Query, State},
     http::StatusCode,
     routing::{get, post},
 };
@@ -188,7 +188,12 @@ impl RecordingState {
         }
     }
 
-    fn stop(&mut self) -> Option<oneshot::Sender<()>> {
+    fn stop(&mut self, expected_name: Option<&str>) -> Option<oneshot::Sender<()>> {
+        if let Some(expected) = expected_name
+            && self.active_session()?.name != expected
+        {
+            return None;
+        }
         match std::mem::replace(self, Self::Idle) {
             Self::Recording { session, stop } => {
                 *self = Self::Stopping(session);
@@ -500,11 +505,15 @@ impl RecordingManager {
     }
 
     pub fn stop_recording(&self) {
+        self.stop_matching_recording(None);
+    }
+
+    fn stop_matching_recording(&self, expected_name: Option<&str>) {
         let signal = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stop();
+            .stop(expected_name);
         if let Some(stop) = signal {
             let _ = stop.send(());
         }
@@ -620,8 +629,16 @@ async fn ensure_recording(
     manager.ensure_recording().map(Json).map_err(conflict)
 }
 
-async fn stop_recording(State(manager): State<RecordingManager>) -> Json<()> {
-    manager.stop_recording();
+#[derive(serde::Deserialize)]
+struct StopRecordingQuery {
+    name: Option<String>,
+}
+
+async fn stop_recording(
+    State(manager): State<RecordingManager>,
+    Query(query): Query<StopRecordingQuery>,
+) -> Json<()> {
+    manager.stop_matching_recording(query.name.as_deref());
     Json(())
 }
 

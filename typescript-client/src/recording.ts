@@ -1,5 +1,10 @@
 import { createServerEffectApi } from "./generated/http-routes.js";
-import { type BearerToken, createServerTransport } from "./server-request.js";
+import {
+  type BearerToken,
+  createServerTransport,
+  serverRouteUrl,
+  serverVoidEffect,
+} from "./server-request.js";
 
 export function createRecordingClient(
   serverUrl: string,
@@ -13,7 +18,19 @@ export function createRecordingClient(
   return {
     start: () => runServerEffect(api.startRecording()),
     status: () => runServerEffect(api.recordingStatus()),
-    stop: () => runServerEffect(api.stopRecording()),
+    stop: (name?: string) =>
+      runServerEffect(
+        name === undefined
+          ? api.stopRecording()
+          : serverVoidEffect(
+              () =>
+                serverRouteUrl(
+                  serverUrl,
+                  `/recording/stop?name=${encodeURIComponent(name)}`,
+                ),
+              "POST",
+            ),
+      ),
     ensure: () => runServerEffect(api.ensureRecording()),
   };
 }
