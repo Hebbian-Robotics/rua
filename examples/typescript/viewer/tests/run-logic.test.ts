@@ -68,8 +68,13 @@ test("a described task on a known arm may start, with a trimmed request", () => 
   });
 });
 
-test("a coordinated task includes the full selected arm group in one run", () => {
-  const decision = decideStart({ ...form, arms }, null, arms, false);
+test("a coordinated task includes only the selected arms in one run", () => {
+  const decision = decideStart(
+    { ...form, arms },
+    null,
+    [...arms, "spare"],
+    false,
+  );
   expect(decision).toMatchObject({ kind: "allowed", request: { arms } });
   expect(decideStart({ ...form, arms }, null, ["follower"], false)).toEqual({
     kind: "blocked",

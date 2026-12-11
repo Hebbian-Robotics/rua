@@ -126,19 +126,17 @@ export function AgentControl({
   )
     ? preferredInferenceMode
     : DEFAULT_INFERENCE_MODE;
-  const [useAllArms, setUseAllArms] = useState(false);
+  const [selectedRunArms, setSelectedRunArms] = useState<string[] | null>(null);
   const armNames = serverState?.arms.map((arm) => arm.arm) ?? [];
-  const runArms = useAllArms && armNames.length > 1 ? armNames : undefined;
+  const hasArmPicker = armNames.length > 1 || selectedRunArms !== null;
+  const runArms = selectedRunArms ?? (armName ? [armName] : []);
   const unavailableArm = serverState?.arms.find(
-    (arm) =>
-      (runArms?.includes(arm.arm) ?? arm.arm === armName) &&
-      arm.mode !== "holding",
+    (arm) => runArms.includes(arm.arm) && arm.mode !== "holding",
   );
-  const selectedArmState = serverState?.arms.find((arm) => arm.arm === armName);
   const form: RunFormValues = {
     task,
-    arm: armName,
-    ...(runArms ? { arms: runArms } : {}),
+    arm: runArms[0] ?? "",
+    ...(runArms.length > 1 ? { arms: runArms } : {}),
     cameras: cameraNames
       .filter((name) => (cameras[name] ?? "required") === "required")
       .join(","),
@@ -166,8 +164,8 @@ export function AgentControl({
     unavailable = `Could not load model providers: ${providersError}`;
   } else if (providers === null) {
     unavailable = "Checking model providers…";
-  } else if (unavailableArm || !selectedArmState) {
-    const label = runArms && unavailableArm ? unavailableArm.arm : "the arm";
+  } else if (unavailableArm) {
+    const label = hasArmPicker ? unavailableArm.arm : "the arm";
     unavailable = armNeedsEnable
       ? `Enable ${label} to start a task.`
       : `Wait for ${label} to hold before starting a task.`;
@@ -325,18 +323,30 @@ export function AgentControl({
             aria-label="Run a task"
             className="grid gap-3"
           >
-            {armNames.length > 1 && (
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={useAllArms}
-                  disabled={settingsLocked}
-                  onChange={(event) =>
-                    setUseAllArms(event.currentTarget.checked)
-                  }
-                />
-                Use all arms in this run
-              </label>
+            {hasArmPicker && (
+              <fieldset
+                className="flex flex-wrap gap-x-4 gap-y-2 text-sm"
+                disabled={settingsLocked}
+              >
+                <legend className="mb-1 font-medium">Arms for this run</legend>
+                {serverState?.arms.map(({ arm }) => (
+                  <label key={arm} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={runArms.includes(arm)}
+                      onChange={(event) => {
+                        const checked = event.currentTarget.checked;
+                        setSelectedRunArms(
+                          checked
+                            ? [...runArms, arm]
+                            : runArms.filter((name) => name !== arm),
+                        );
+                      }}
+                    />
+                    {arm}
+                  </label>
+                ))}
+              </fieldset>
             )}
             <label className="sr-only" htmlFor="agent-task">
               Task

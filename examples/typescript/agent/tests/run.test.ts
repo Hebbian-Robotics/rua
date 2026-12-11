@@ -91,13 +91,20 @@ test("a task with no arm name on a multi-arm server requires selection", async (
 });
 
 test("one viewer agent task submits both named arms in a coordinated step", async () => {
-  server.armNames = ["left", "right"];
+  server.armNames = ["left", "right", "spare"];
   const outcome = await server.run(
     runAgent(
       { ...config, arm: "left", arms: ["left", "right"] },
       {
         openConversation: () =>
           new ScriptedConversation([
+            turn([
+              "run_job",
+              {
+                purpose: "Try an unselected arm",
+                steps: [{ arms: { spare: { gripper_opening: 0.4 } } }],
+              },
+            ]),
             turn([
               "run_job",
               {
