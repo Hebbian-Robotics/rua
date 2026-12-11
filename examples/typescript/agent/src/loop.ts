@@ -148,6 +148,17 @@ async function resolveSoleArm(connection: RuaClient): Promise<string> {
   return soleArm.arm;
 }
 
+export function unsupportedRunMotionLimits({
+  arms,
+  motionLimits,
+}: Pick<LoopConfig, "arms" | "motionLimits">): string | null {
+  return (arms?.length ?? 0) > 1 &&
+    (motionLimits?.max_joint_acceleration != null ||
+      motionLimits?.max_joint_jerk != null)
+    ? "Coordinated moves do not support joint acceleration or jerk limits. Select one arm to run with the saved limits."
+    : null;
+}
+
 export async function drive(
   requested: LoopConfig,
   endpoints: ServerEndpoints,
@@ -155,6 +166,8 @@ export async function drive(
 ): Promise<DriveResult> {
   if (requested.maxModelTurns !== undefined)
     requirePositiveModelTurnLimit(requested.maxModelTurns);
+  const motionSettingsProblem = unsupportedRunMotionLimits(requested);
+  if (motionSettingsProblem !== null) throw new Error(motionSettingsProblem);
   const print = options.print ?? ((line: string) => console.log(line));
   return runAgentTask(
     endpoints.connection,
@@ -389,6 +402,20 @@ function armRevisionChangedSinceObservation(
   );
 }
 
+function selectedArmProblem(
+  state: Awaited<ReturnType<RuaClient["state"]>>,
+  arms: readonly string[],
+): string | null {
+  for (const arm of arms) {
+    const snapshot = state.arms.find((candidate) => candidate.arm === arm);
+    if (snapshot === undefined) return `Arm ${arm} is no longer available.`;
+    if (snapshot.mode === "faulted")
+      return `Arm fault; loop stopped: ${arm}: ${snapshot.fault}`;
+    if (snapshot.mode === "disabled") return `Arm ${arm} was disabled.`;
+  }
+  return null;
+}
+
 function unavailableRunArms(
   state: Awaited<ReturnType<RuaClient["state"]>>,
   arms: readonly string[],
@@ -481,13 +508,8 @@ async function runTurns(
   ) {
     throwIfInterrupted(signal);
     const stateBeforeTurn = await connection.state();
-    if (arms.length > 1) {
-      const unavailable = unavailableRunArms(stateBeforeTurn, arms);
-      if (unavailable.length)
-        return incompleteEnding(
-          `Arm feedback changed; loop stopped: ${unavailable.join(", ")}`,
-        );
-    }
+    const beforeTurnProblem = selectedArmProblem(stateBeforeTurn, arms);
+    if (beforeTurnProblem !== null) return incompleteEnding(beforeTurnProblem);
     if (
       armRevisionChangedSinceObservation(stateBeforeTurn, arms, lastObservation)
     ) {
@@ -498,13 +520,6 @@ async function runTurns(
       conversation.addObservation(lastObservation.observation);
       continue;
     }
-    const faultedArms = stateBeforeTurn.arms.filter(
-      (snapshot) => snapshot.mode === "faulted",
-    );
-    if (faultedArms.length > 0)
-      return incompleteEnding(
-        `Arm fault; loop stopped: ${faultedArms.map((snapshot) => `${snapshot.arm}: ${snapshot.fault}`).join("; ")}`,
-      );
     modelTurns += 1;
     const turnId = newOperationId();
     const turn = await withSpan(
@@ -571,13 +586,8 @@ async function runTurns(
       continue;
     }
     const stateAfterTurn = await connection.state();
-    if (arms.length > 1) {
-      const unavailable = unavailableRunArms(stateAfterTurn, arms);
-      if (unavailable.length)
-        return incompleteEnding(
-          `Arm feedback changed; loop stopped: ${unavailable.join(", ")}`,
-        );
-    }
+    const afterTurnProblem = selectedArmProblem(stateAfterTurn, arms);
+    if (afterTurnProblem !== null) return incompleteEnding(afterTurnProblem);
     const armDisconnected = stateAfterTurn.arms.some(
       (snapshot) =>
         arms.includes(snapshot.arm) &&

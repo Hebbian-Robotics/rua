@@ -15,6 +15,7 @@ import {
   RunConflictError,
   RunManager,
   type RunManagerOptions,
+  RunSettingsError,
 } from "../src/run-manager.js";
 
 const request = runRequestSchema.parse({
@@ -73,6 +74,21 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+test.each(["max_joint_acceleration", "max_joint_jerk"] as const)(
+  "rejects a coordinated run with a saved %s limit before creating it",
+  (limit) => {
+    const runs = manager();
+    expect(() =>
+      runs.start({
+        ...request,
+        arms: ["follower", "second"],
+        motionLimits: { [limit]: 0.5 },
+      }),
+    ).toThrow(RunSettingsError);
+    expect(runs.current()).toBeNull();
+  },
+);
 
 test("attached references reach the model and the live summary keeps their filenames", async () => {
   const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);

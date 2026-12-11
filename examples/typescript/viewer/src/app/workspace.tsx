@@ -199,6 +199,7 @@ export function WorkspaceApp({
   const [clearedActivityRunId, setClearedActivityRunId] = useState<
     string | null
   >(null);
+  const [rehomingArm, setRehomingArm] = useState(false);
   const [changingArmPower, setChangingArmPower] = useState(false);
   const [stoppingRun, setStoppingRun] = useState(false);
   const { preferences, updatePreferences, colorScheme } = viewerPreferences;
@@ -270,6 +271,7 @@ export function WorkspaceApp({
   }, [connected, setProjection]);
 
   function selectArm(name: string): void {
+    if (changingArmPower || rehomingArm) return;
     setTarget(null);
     setProjection(null);
     setSelectedArm(name);
@@ -371,6 +373,7 @@ export function WorkspaceApp({
           onSelectArm={selectArm}
           runActive={startingRun || runActive}
           onPowerTransition={setChangingArmPower}
+          onRehomeTransition={setRehomingArm}
           stopRehomeRef={stopRehomeRef}
         />
       )}
@@ -586,6 +589,7 @@ export function WorkspaceApp({
                 runError={runError}
                 armName={armName}
                 onRequestEnable={selectArm}
+                armSelectionLocked={changingArmPower || rehomingArm}
                 modelSelection={preferences.agentModelSelection}
                 onModelSelectionChange={(agentModelSelection) =>
                   updatePreferences({ ...preferences, agentModelSelection })

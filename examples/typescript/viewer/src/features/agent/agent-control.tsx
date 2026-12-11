@@ -61,6 +61,7 @@ export function AgentControl({
   runError,
   armName,
   onRequestEnable,
+  armSelectionLocked = false,
   modelSelection,
   onModelSelectionChange,
   onStopRun,
@@ -78,6 +79,7 @@ export function AgentControl({
   runError: string;
   armName: string;
   onRequestEnable: (arm: string) => void;
+  armSelectionLocked?: boolean;
   modelSelection: AgentModelSelection;
   onModelSelectionChange: (selection: AgentModelSelection) => void;
   onStopRun: () => Promise<void>;
@@ -360,7 +362,7 @@ export function AgentControl({
                         aria-label={
                           canEnable ? `Enable ${arm} before selecting it` : arm
                         }
-                        disabled={!canEnable}
+                        disabled={!canEnable || armSelectionLocked}
                         data-reveal-enable-arm={canEnable ? "" : undefined}
                         className="flex items-center gap-2 disabled:opacity-50"
                         onClick={() => onRequestEnable(arm)}
