@@ -8,7 +8,7 @@ use crate::arm::{
     ShortOfTarget,
 };
 use crate::arm_requests::{CommandReply, GroupRequest, SingleArmRequest, loop_not_running};
-use hebbian_contracts::{ArmRecord, RejectionReason, TraceContext};
+use hebbian_contracts::{ArmRecord, Command, RejectionReason, TraceContext};
 
 // INVARIANT: The control loop owns ArmCore mutation and applies requests from the inbox.
 pub(super) fn apply_arm_request(request: SingleArmRequest, arm: &mut ArmCore) {
@@ -22,10 +22,25 @@ pub(super) fn apply_arm_request(request: SingleArmRequest, arm: &mut ArmCore) {
         }
         SingleArmRequest::Submit {
             command,
+            fencing_token,
             trace_context,
             now,
             reply,
         } => {
+            match command.as_ref() {
+                Command::Stop | Command::Disable | Command::Shutdown => {
+                    arm.highest_fencing_token = arm.highest_fencing_token.max(fencing_token);
+                }
+                Command::Enable
+                | Command::ApproveRecovery
+                | Command::ClearFault
+                | Command::Move { .. }
+                | Command::StreamJoints { .. }
+                | Command::FinishStream { .. }
+                | Command::StreamPose { .. }
+                | Command::ReachPose { .. }
+                | Command::SetGripper { .. } => {}
+            }
             arm.set_trace_context(trace_context);
             let answer = arm.submit(*command, now);
             arm.set_trace_context(None);
@@ -38,6 +53,7 @@ type GroupReply = CommandReply<Result<Vec<ArmRecord>, Rejection>>;
 
 struct ClearanceWork {
     actions: Vec<PreparedArmAction>,
+    fencing_tokens: BTreeMap<String, u64>,
     members: Vec<ClearanceMember>,
     trace_context: Option<TraceContext>,
     reply: GroupReply,
@@ -72,6 +88,7 @@ impl GroupClearanceWorker {
     pub(super) fn apply(&mut self, request: GroupRequest, mut cores: BTreeMap<&str, &mut ArmCore>) {
         let GroupRequest::ActionStep {
             actions,
+            fencing_tokens,
             trace_context,
             now,
             reply,
@@ -83,6 +100,7 @@ impl GroupClearanceWorker {
             reply.send(admit_action_step(
                 cores,
                 actions,
+                &fencing_tokens,
                 now,
                 trace_context.as_ref(),
                 None,
@@ -96,9 +114,10 @@ impl GroupClearanceWorker {
             )));
             return;
         }
-        let members = match prepare_action_step(&mut cores, actions.clone()).and_then(|actions| {
-            clearance_members(&actions).map_err(|error| invalid_step(format!("{error:#}")))
-        }) {
+        let members = match prepare_action_step(&mut cores, actions.clone(), &fencing_tokens)
+            .and_then(|actions| {
+                clearance_members(&actions).map_err(|error| invalid_step(format!("{error:#}")))
+            }) {
             Ok(members) => members,
             Err(error) => {
                 reply.send(Err(error));
@@ -111,6 +130,7 @@ impl GroupClearanceWorker {
             .collect();
         match self.work.try_send(ClearanceWork {
             actions,
+            fencing_tokens,
             members,
             trace_context,
             reply,
@@ -163,6 +183,7 @@ impl GroupClearanceWorker {
                 admit_action_step(
                     cores(),
                     work.actions,
+                    &work.fencing_tokens,
                     Now::current(),
                     work.trace_context.as_ref(),
                     Some(&work.members),
@@ -193,6 +214,7 @@ enum AdmittedMovement {
 struct AdmittedArmAction<'arm> {
     arm: String,
     core: &'arm mut ArmCore,
+    fencing_token: u64,
     movement: Option<AdmittedMovement>,
     gripper: Option<GripperTarget>,
 }
@@ -201,8 +223,15 @@ struct AdmittedArmAction<'arm> {
 fn prepare_arm_action(
     core: &mut ArmCore,
     action: PreparedArmAction,
+    fencing_token: u64,
     motion_scope: MotionScope,
 ) -> Result<AdmittedArmAction<'_>, Rejection> {
+    if fencing_token < core.highest_fencing_token {
+        return Err(crate::arm::rejection(
+            RejectionReason::ArmBusy,
+            "Motion was superseded by an earlier controller fence",
+        ));
+    }
     let (arm, movement, gripper) = action.into_parts();
     let movement = movement
         .map(|movement| -> Result<_, Rejection> {
@@ -238,6 +267,7 @@ fn prepare_arm_action(
     Ok(AdmittedArmAction {
         arm,
         core,
+        fencing_token,
         movement,
         gripper,
     })
@@ -369,6 +399,7 @@ fn invalid_step(detail: String) -> Rejection {
 fn prepare_action_step<'a>(
     cores: &mut BTreeMap<&str, &'a mut ArmCore>,
     actions: Vec<PreparedArmAction>,
+    fencing_tokens: &BTreeMap<String, u64>,
 ) -> Result<Vec<AdmittedArmAction<'a>>, Rejection> {
     if actions.is_empty() {
         return Err(invalid_step("An action step needs at least one arm".into()));
@@ -380,6 +411,11 @@ fn prepare_action_step<'a>(
     names.sort_unstable();
     if let Some([duplicate, _]) = names.windows(2).find(|pair| pair[0] == pair[1]) {
         return Err(invalid_step(format!("Arm {duplicate} appears twice")));
+    }
+    if fencing_tokens.len() != actions.len() {
+        return Err(invalid_step(
+            "An action step needs one fencing token per arm".into(),
+        ));
     }
     let scope = if actions.len() == 1 {
         MotionScope::Individual
@@ -393,7 +429,10 @@ fn prepare_action_step<'a>(
                 .remove(action.arm())
                 .ok_or_else(|| invalid_step(format!("No arm {}", action.arm())))?;
             let arm = action.arm().to_owned();
-            prepare_arm_action(core, action, scope).map_err(|refused| Rejection {
+            let fencing_token = *fencing_tokens
+                .get(&arm)
+                .ok_or_else(|| invalid_step(format!("No fencing token for arm {arm}")))?;
+            prepare_arm_action(core, action, fencing_token, scope).map_err(|refused| Rejection {
                 reason: refused.reason,
                 detail: format!("{arm}: {}", refused.detail),
             })
@@ -405,11 +444,12 @@ fn prepare_action_step<'a>(
 fn admit_action_step(
     mut cores: BTreeMap<&str, &mut ArmCore>,
     actions: Vec<PreparedArmAction>,
+    fencing_tokens: &BTreeMap<String, u64>,
     now: Now,
     trace_context: Option<&TraceContext>,
     checked: Option<&[ClearanceMember]>,
 ) -> Result<Vec<ArmRecord>, Rejection> {
-    let actions = prepare_action_step(&mut cores, actions)?;
+    let actions = prepare_action_step(&mut cores, actions, fencing_tokens)?;
     let grouped = actions.len() > 1;
     if grouped {
         let members =
@@ -472,9 +512,11 @@ impl AdmittedArmAction<'_> {
         let Self {
             arm,
             core,
+            fencing_token,
             movement,
             gripper,
         } = self;
+        core.highest_fencing_token = core.highest_fencing_token.max(fencing_token);
         core.set_trace_context(trace_context.cloned());
         let mut jaw_motion_owner = None;
         if let Some(movement) = movement {
@@ -527,17 +569,31 @@ mod tests {
 
     use crate::arm::Limits;
     use crate::arm_requests::arm_channel;
-    use hebbian_contracts::{ArmMove, Command, CommandRecord, CornerPlan, Segment};
+    use hebbian_contracts::{ArmMove, CommandRecord, CornerPlan, Segment};
 
     fn admit_test_action_step(
+        cores: BTreeMap<&str, &mut ArmCore>,
+        actions: Vec<PreparedArmAction>,
+        now: Now,
+    ) -> Result<Vec<ArmRecord>, Rejection> {
+        let fencing_tokens = actions
+            .iter()
+            .map(|action| (action.arm().to_owned(), 0))
+            .collect();
+        admit_fenced_test_step(cores, actions, fencing_tokens, now)
+    }
+
+    fn admit_fenced_test_step(
         mut cores: BTreeMap<&str, &mut ArmCore>,
         actions: Vec<PreparedArmAction>,
+        fencing_tokens: BTreeMap<String, u64>,
         now: Now,
     ) -> Result<Vec<ArmRecord>, Rejection> {
         let mut worker = GroupClearanceWorker::new();
         let (reply, answer) = channel();
         worker.apply(
             GroupRequest::ActionStep {
+                fencing_tokens,
                 actions,
                 trace_context: None,
                 now,
@@ -632,7 +688,7 @@ mod tests {
         let (handle, inbox) = arm_channel();
         assert!(inbox.next().is_none(), "an empty inbox does not wait");
 
-        let answer = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let answer = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         assert!(answer.try_recv().is_err());
         let request = loop {
             if let Some(request) = inbox.next() {
@@ -654,7 +710,7 @@ mod tests {
     #[test]
     fn a_refusal_reaches_the_reader_as_it_came_from_the_core() {
         let (handle, inbox) = arm_channel();
-        let answer = handle.submit_unawaited(Command::Disable, None).unwrap();
+        let answer = handle.submit_unawaited(Command::Disable, 0, None).unwrap();
         let mut owned = core();
         apply_single_request(inbox.next().unwrap(), &mut owned);
         let refused = answer.recv().unwrap().unwrap_err();
@@ -664,12 +720,12 @@ mod tests {
     #[test]
     fn a_reader_is_refused_not_stranded_when_the_loop_is_gone() {
         let (handle, inbox) = arm_channel();
-        let waiting = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let waiting = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         drop(inbox);
         assert!(waiting.recv().is_err(), "the unanswered request is dropped");
         assert_eq!(
             handle
-                .submit_unawaited(Command::Enable, None)
+                .submit_unawaited(Command::Enable, 0, None)
                 .unwrap_err()
                 .detail,
             "The control loop is not running"
@@ -679,8 +735,8 @@ mod tests {
     #[test]
     fn requests_are_applied_in_the_order_they_were_sent() {
         let (handle, inbox) = arm_channel();
-        let first = handle.submit_unawaited(Command::Enable, None).unwrap();
-        let second = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let first = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
+        let second = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         let mut owned = core();
         while let Some(request) = inbox.next() {
             apply_single_request(request, &mut owned);
@@ -816,7 +872,7 @@ mod tests {
             let mut left = so101_group_arm(guard.clone(), 1.0, start, jaw);
             let mut right = so101_group_arm(guard.clone(), -1.0, start, jaw);
             let cores = BTreeMap::from([("left", &mut left), ("right", &mut right)]);
-            let actions = [
+            let actions: Vec<_> = [
                 so101_group_move("right", -1.0, start, target),
                 so101_group_move("left", 1.0, start, target),
             ]
@@ -844,7 +900,7 @@ mod tests {
         let guard = so101_collision_guard();
         let mut left = so101_group_arm(guard.clone(), 1.0, 0.5, 0.0);
         let mut right = so101_group_arm(guard, -1.0, 0.5, 0.0);
-        let actions = [
+        let actions: Vec<_> = [
             so101_group_move("left", 1.0, 0.5, 0.8),
             so101_group_move("right", -1.0, 0.5, 0.8),
         ]
@@ -855,6 +911,10 @@ mod tests {
         let mut worker = GroupClearanceWorker::new();
         worker.apply(
             GroupRequest::ActionStep {
+                fencing_tokens: actions
+                    .iter()
+                    .map(|action| (action.arm().to_owned(), 0))
+                    .collect(),
                 actions,
                 trace_context: None,
                 now: Now::current(),
@@ -944,6 +1004,77 @@ mod tests {
             "Arm only appears twice"
         );
         assert_eq!(detail(vec![part("gone", [0.1, 0.0])]), "No arm gone");
+    }
+
+    fn accept_stop_fence(core: &mut ArmCore, token: u64) -> CommandRecord {
+        let (handle, inbox) = arm_channel();
+        let stop = handle.submit_unawaited(Command::Stop, token, None).unwrap();
+        apply_single_request(inbox.next().unwrap(), core);
+        stop.recv().unwrap().unwrap()
+    }
+
+    #[test]
+    fn stop_fences_a_delayed_single_arm_step() {
+        let mut core = holding_core();
+        let now = Now::current();
+        let stop = accept_stop_fence(&mut core, 2);
+        let action = PreparedArmAction::from_group_move("move", part("arm", [0.1, 0.0]));
+        let refused = admit_fenced_test_step(
+            BTreeMap::from([("arm", &mut core)]),
+            vec![action.clone()],
+            BTreeMap::from([("arm".into(), 1)]),
+            now,
+        )
+        .unwrap_err();
+        assert_eq!(refused.reason, RejectionReason::ArmBusy);
+        assert_eq!(core.last_finished(), Some(&stop));
+        assert!(core.next_job().is_none());
+        let admitted = admit_fenced_test_step(
+            BTreeMap::from([("arm", &mut core)]),
+            vec![action],
+            BTreeMap::from([("arm".into(), 3)]),
+            now,
+        )
+        .unwrap();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(core.highest_fencing_token, 3);
+    }
+
+    #[test]
+    fn stop_fences_all_arms_of_a_delayed_group_step() {
+        let guard = so101_collision_guard();
+        let mut left = so101_group_arm(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_group_arm(guard, -1.0, 0.5, 0.0);
+        let stop = accept_stop_fence(&mut right, 2);
+        let actions = [
+            so101_group_move("left", 1.0, 0.5, 0.8),
+            so101_group_move("right", -1.0, 0.5, 0.8),
+        ]
+        .into_iter()
+        .map(|movement| PreparedArmAction::from_group_move("group", movement))
+        .collect::<Vec<_>>();
+        let refused = admit_fenced_test_step(
+            BTreeMap::from([("left", &mut left), ("right", &mut right)]),
+            actions.clone(),
+            BTreeMap::from([("left".into(), 1), ("right".into(), 1)]),
+            Now::current(),
+        )
+        .unwrap_err();
+        assert_eq!(refused.reason, RejectionReason::ArmBusy);
+        assert!(refused.detail.starts_with("right:"));
+        assert_eq!(left.highest_fencing_token, 0);
+        assert_eq!(right.last_finished(), Some(&stop));
+        assert!(left.next_job().is_none() && right.next_job().is_none());
+        let admitted = admit_fenced_test_step(
+            BTreeMap::from([("left", &mut left), ("right", &mut right)]),
+            actions,
+            BTreeMap::from([("left".into(), 3), ("right".into(), 3)]),
+            Now::current(),
+        )
+        .unwrap();
+        assert_eq!(admitted.len(), 2);
+        assert_eq!(left.highest_fencing_token, 3);
+        assert_eq!(right.highest_fencing_token, 3);
     }
 
     #[test]

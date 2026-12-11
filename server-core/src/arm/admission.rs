@@ -1,7 +1,7 @@
 use super::motion_admission::{
     AdmittedPlan, MotionScope, MoveDecision, MoveDisposition, gripper_target,
 };
-use super::state::{ArmCore, CommandState, Job, new_identifier};
+use super::state::{ArmCore, ArmTask, CommandState, new_identifier};
 use super::types::{
     GripperCommand, GripperTarget, GroupMembership, HeldStreamGoal, Now, PowerState, ReachGoal,
     Rejection, ShortOfTarget, ShutdownState, StreamGoal, rejection,
@@ -324,7 +324,7 @@ impl ArmCore {
         }
     }
 
-    pub(super) fn enqueue(&mut self, record: &CommandRecord, job: Job, replacing: bool) {
+    pub(super) fn enqueue(&mut self, record: &CommandRecord, job: ArmTask, replacing: bool) {
         self.command_state = if replacing {
             CommandState::Superseding(Some(job))
         } else {
@@ -356,7 +356,7 @@ impl ArmCore {
         );
         self.enqueue(
             &record,
-            Job::Enable {
+            ArmTask::Enable {
                 command_id: record.command_id.clone(),
             },
             false,
@@ -380,7 +380,7 @@ impl ArmCore {
         );
         self.enqueue(
             &record,
-            Job::ApproveRecovery {
+            ArmTask::ApproveRecovery {
                 command_id: record.command_id.clone(),
             },
             false,
@@ -401,7 +401,7 @@ impl ArmCore {
         );
         self.enqueue(
             &record,
-            Job::Release {
+            ArmTask::Release {
                 command_id: record.command_id.clone(),
             },
             false,
@@ -679,7 +679,7 @@ impl ArmCore {
             },
             now,
         );
-        let job = Job::Move {
+        let job = ArmTask::Move {
             command_id: record.command_id.clone(),
             plan,
             group,
@@ -742,7 +742,7 @@ impl ArmCore {
             },
             now,
         );
-        let job = Job::Reach {
+        let job = ArmTask::Reach {
             command_id: record.command_id.clone(),
             goal,
         };
@@ -827,7 +827,7 @@ impl ArmCore {
             last_goal_at: now.instant,
             finish_requested: false,
         });
-        let job = Job::Stream {
+        let job = ArmTask::Stream {
             command_id: record.command_id.clone(),
         };
         self.enqueue(&record, job, false);

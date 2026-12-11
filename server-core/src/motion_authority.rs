@@ -321,10 +321,10 @@ impl MotionAuthority {
     }
 
     // INVARIANT: Invalidate prior submissions for this arm and queue its stop atomically.
-    pub(crate) fn interrupt<T>(&self, generation: &AtomicU64, enqueue: impl FnOnce() -> T) -> T {
+    pub(crate) fn interrupt<T>(&self, generation: &AtomicU64, enqueue: impl FnOnce(u64) -> T) -> T {
         let _authority = self.authority.lock_unpoisoned();
-        generation.fetch_add(1, Ordering::AcqRel);
-        let result = enqueue();
+        let token = generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let result = enqueue(token);
         self.authority_changes.send_replace(());
         result
     }
@@ -333,12 +333,12 @@ impl MotionAuthority {
         &self,
         arm_generation: &AtomicU64,
         generations: &[GenerationTicket],
-        enqueue: impl FnOnce() -> T,
+        enqueue: impl FnOnce(u64) -> T,
     ) -> Result<T, Rejection> {
         let authority = self.authority.lock_unpoisoned();
         Self::check_controller_generation(authority.controller, generations)?;
-        arm_generation.fetch_add(1, Ordering::AcqRel);
-        let result = enqueue();
+        let token = arm_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let result = enqueue(token);
         self.authority_changes.send_replace(());
         Ok(result)
     }
@@ -502,7 +502,7 @@ mod tests {
                 .is_err()
         );
 
-        motion_authority.interrupt(&generation, || ());
+        motion_authority.interrupt(&generation, |_| ());
         assert!(!motion_authority.run_authorized(&run, &[]));
         motion_authority.release_run(&run);
         let next = [GenerationTicket::capture(&generation)];
@@ -528,7 +528,7 @@ mod tests {
         );
         assert!(
             motion_authority
-                .interrupt_if_current(&generation, &captured, || ())
+                .interrupt_if_current(&generation, &captured, |_| ())
                 .is_err()
         );
         let fresh = vec![GenerationTicket::capture(&generation)];
@@ -539,7 +539,7 @@ mod tests {
         );
         assert!(
             motion_authority
-                .interrupt_if_current(&generation, &fresh, || ())
+                .interrupt_if_current(&generation, &fresh, |_| ())
                 .is_ok()
         );
     }
@@ -552,7 +552,7 @@ mod tests {
         let first_submission = [GenerationTicket::capture(&first_generation)];
         let second_submission = [GenerationTicket::capture(&second_generation)];
 
-        motion_authority.interrupt(&first_generation, || ());
+        motion_authority.interrupt(&first_generation, |_| ());
 
         assert!(
             motion_authority

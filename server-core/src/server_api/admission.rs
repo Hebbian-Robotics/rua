@@ -175,3 +175,90 @@ impl AdmissionOwner {
         result.await.map_err(|_| AdmissionClosed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hebbian_contracts::{
+        Job, JobProgram, JobRunPhase, JobSubmissionRecord, RecordedJobRequest,
+    };
+
+    #[tokio::test]
+    async fn continuation_finds_a_parent_evicted_from_the_live_registry() {
+        let server = super::super::http_state::ServerHttpState::new(
+            &tokio::runtime::Handle::current(),
+            Arc::default(),
+            vec![],
+            Arc::new(super::super::telemetry::DiscardTelemetry),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let history = super::super::job_history::JobHistory::open(
+            &directory.path().join("history.sqlite3"),
+            || None,
+        )
+        .unwrap();
+        let parent_id = uuid::Uuid::new_v4().to_string();
+        let parent = JobRun {
+            id: parent_id.clone(),
+            continuation: None,
+            compilation_id: "compilation".into(),
+            arms: vec!["arm".into()],
+            requested_steps: vec![],
+            phase: JobRunPhase::Completed,
+            steps: vec![],
+        };
+        assert!(
+            history
+                .reserve(
+                    OperationId::parse(&parent_id).unwrap(),
+                    server.instance_id.clone(),
+                    JobSubmissionRecord {
+                        request_fingerprint: None,
+                        purpose: Some("Parent job".into()),
+                        request: RecordedJobRequest {
+                            program: JobProgram::Source {
+                                job: Job { steps: vec![] }
+                            },
+                            expected_revisions: std::collections::BTreeMap::new(),
+                            await_first_admission: false,
+                            capture_cameras: vec![],
+                            required_cameras: vec![],
+                        },
+                        operator: None,
+                        demonstration_label: None,
+                        trace_context: None,
+                    },
+                )
+                .await
+                .unwrap()
+        );
+        history.append_run(parent.clone()).await.unwrap();
+        assert!(server.job_history.set(history).is_ok());
+        let retained_parent = parent.clone();
+        server
+            .admission
+            .decide(move |state| {
+                use super::super::executions::ActiveExecution;
+                state
+                    .executions
+                    .install(ActiveExecution::new(retained_parent.clone()));
+                for index in 0..100 {
+                    let mut recent = retained_parent.clone();
+                    recent.id = index.to_string();
+                    state.executions.install(ActiveExecution::new(recent));
+                }
+            })
+            .await
+            .unwrap();
+        assert!(
+            server
+                .admission
+                .find_job_run(parent_id.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let recovered = super::super::job_http::find_prior_job(&server, parent_id).await;
+        assert!(matches!(recovered, Ok(ref run) if *run == parent));
+    }
+}

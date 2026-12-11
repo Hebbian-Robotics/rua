@@ -68,8 +68,8 @@ try {
                   {
                     goal: {
                       joints_degrees: [57, -29, 29, 0, 0],
-                      max_joint_speed_degrees_per_second: 3,
                     },
+                    max_joint_speed_degrees_per_second: 3,
                   },
                 ],
               },

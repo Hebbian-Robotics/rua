@@ -33,6 +33,7 @@ impl PreparedArmAction {
         }
     }
 
+    #[cfg(any(test, feature = "host"))]
     pub(crate) fn gripper(arm: String, gripper: PreparedGripper) -> Self {
         Self {
             arm,

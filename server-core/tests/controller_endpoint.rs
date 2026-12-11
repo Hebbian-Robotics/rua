@@ -79,7 +79,8 @@ fn wait_for_event(events: &Receiver<Event>, mut matches: impl FnMut(&Event) -> b
 fn submit(arm: &LoopArm, command: Command) {
     let answer = arm
         .submit(ControllerRequest::Submit {
-            command,
+            command: Box::new(command),
+            fencing_token: 0,
             trace_context: None,
         })
         .unwrap()

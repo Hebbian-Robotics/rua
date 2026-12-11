@@ -117,6 +117,7 @@ async fn recorder_marks_controller_loss_even_if_telemetry_was_not_received()
 fn start_scoped_recording_server(
     directory: &std::path::Path,
     handle: hebbian_rua_core::control_link::LinkHandle,
+    authority: Arc<MotionAuthority>,
 ) -> Result<(HttpListener, web::Mounted), Box<dyn std::error::Error>> {
     let executable = directory.join("start-recorder");
     symlink(

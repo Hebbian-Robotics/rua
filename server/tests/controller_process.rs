@@ -115,7 +115,8 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
                 request_id: ControllerRequestId(0),
                 arm: "arm".into(),
                 request: ControllerRequest::Submit {
-                    command: ArmCommand::Enable,
+                    command: Box::new(ArmCommand::Enable),
+                    fencing_token: 0,
                     trace_context: None,
                 },
             },

@@ -186,6 +186,7 @@ async fn admit_prepared_step(
             step: source_step,
             detail: "A prepared step needs an arm".into(),
         })?;
+    let mut fencing_tokens = BTreeMap::new();
     for action in &actions {
         let link = admission
             .links
@@ -194,13 +195,13 @@ async fn admit_prepared_step(
                 step: source_step,
                 detail: format!("No arm named {}", action.arm()),
             })?;
-        first
-            .require_controller_group([link.controller_group()])
-            .map_err(|error| ExecutionFailure::Admission {
+        let token = link.fencing_token(&admission.reservation).ok_or_else(|| {
+            ExecutionFailure::Authority {
                 step: source_step,
-                reason: error.reason,
-                detail: error.detail,
-            })?;
+                detail: format!("Missing arm reservation for {}", action.arm()),
+            }
+        })?;
+        fencing_tokens.insert(action.arm().to_owned(), token);
     }
     let first = first.clone();
     let owner = admission.owner.clone();
@@ -210,6 +211,7 @@ async fn admit_prepared_step(
             first
                 .action_step_async(
                     actions,
+                    fencing_tokens,
                     crate::control_link::SubmissionAuthority {
                         reservation: Some(&admission.reservation),
                         generation: &admission.reservation,

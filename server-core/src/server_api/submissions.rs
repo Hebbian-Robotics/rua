@@ -112,7 +112,9 @@ pub(super) enum JobReservation {
 
 struct SubmissionHistory<T, Id = Uuid> {
     retained: HashMap<Id, T>,
-    seen: HashSet<Id>,
+    retention_order: VecDeque<Id>,
+    expired: HashSet<Id>,
+    expiration_order: VecDeque<Id>,
     early_job_cancellations: VecDeque<Id>,
 }
 
@@ -120,7 +122,9 @@ impl<T, Id> Default for SubmissionHistory<T, Id> {
     fn default() -> Self {
         Self {
             retained: HashMap::new(),
-            seen: HashSet::new(),
+            retention_order: VecDeque::new(),
+            expired: HashSet::new(),
+            expiration_order: VecDeque::new(),
             early_job_cancellations: VecDeque::new(),
         }
     }
@@ -137,12 +141,11 @@ impl<T, Id: Copy + Eq + std::hash::Hash> SubmissionHistory<T, Id> {
         id: Id,
         completed: impl Fn(&T) -> bool,
     ) -> Result<Option<&T>, ReservationUnavailable> {
-        if self.seen.contains(&id) {
-            return self
-                .retained
-                .get(&id)
-                .map(Some)
-                .ok_or(ReservationUnavailable::Expired);
+        if self.retained.contains_key(&id) {
+            return Ok(self.retained.get(&id));
+        }
+        if self.expired.contains(&id) {
+            return Err(ReservationUnavailable::Expired);
         }
         if !self.make_room(completed) {
             return Err(ReservationUnavailable::Full);
@@ -154,20 +157,29 @@ impl<T, Id: Copy + Eq + std::hash::Hash> SubmissionHistory<T, Id> {
         if self.retained.len() < MAX_RETAINED_SUBMISSIONS {
             return true;
         }
-        let completed_id = self
-            .retained
+        let Some(index) = self
+            .retention_order
             .iter()
-            .find_map(|(id, submission)| completed(submission).then_some(*id));
-        if let Some(id) = completed_id {
-            self.retained.remove(&id);
-            true
-        } else {
-            false
+            .position(|id| self.retained.get(id).is_some_and(&completed))
+        else {
+            return false;
+        };
+        let Some(id) = self.retention_order.remove(index) else {
+            return false;
+        };
+        self.retained.remove(&id);
+        if self.expiration_order.len() == MAX_RETAINED_SUBMISSIONS
+            && let Some(expired) = self.expiration_order.pop_front()
+        {
+            self.expired.remove(&expired);
         }
+        self.expiration_order.push_back(id);
+        self.expired.insert(id);
+        true
     }
 
     fn insert(&mut self, id: Id, submission: T) {
-        self.seen.insert(id);
+        self.retention_order.push_back(id);
         self.retained.insert(id, submission);
     }
 }
@@ -526,7 +538,8 @@ impl Operations {
             }
             Some(Submission::Operation(_)) => false,
             None => {
-                if !entries.seen.contains(&id) && !entries.early_job_cancellations.contains(&id) {
+                if !entries.expired.contains(&id) && !entries.early_job_cancellations.contains(&id)
+                {
                     if entries.early_job_cancellations.len() == MAX_EARLY_JOB_CANCELLATIONS {
                         entries.early_job_cancellations.pop_front();
                     }
@@ -699,9 +712,13 @@ mod tests {
             pending.complete(Err(super::CommandOutcomeUnknown::AdmissionWorker));
             requests.push((id, request));
         }
-        assert!(requests.into_iter().any(|(id, request)| matches!(
-            submissions.reserve(super::OperationId(id), SubmissionRequest::Single(request)),
+        let (oldest, request) = requests.remove(0);
+        assert!(matches!(
+            submissions.reserve(
+                super::OperationId(oldest),
+                SubmissionRequest::Single(request)
+            ),
             SubmissionReservation::Expired
-        )));
+        ));
     }
 }

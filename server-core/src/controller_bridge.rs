@@ -49,24 +49,28 @@ impl ServerArm {
             ),
             ArmRequest::Single(SingleArmRequest::Submit {
                 command,
+                fencing_token,
                 trace_context,
                 reply,
                 ..
             }) => (
                 ControllerRequest::Submit {
-                    command: *command,
+                    command,
+                    fencing_token,
                     trace_context,
                 },
                 PendingServerAnswer(PendingServerAnswerKind::Submit(reply)),
             ),
             ArmRequest::Group(GroupRequest::ActionStep {
                 actions,
+                fencing_tokens,
                 trace_context,
                 reply,
                 ..
             }) => (
                 ControllerRequest::ActionStep {
                     actions,
+                    fencing_tokens,
                     trace_context,
                 },
                 PendingServerAnswer(PendingServerAnswerKind::ActionStep(reply)),
@@ -322,17 +326,19 @@ impl LoopArm {
                 .map(PendingLoopAnswerKind::CancelCommand),
             ControllerRequest::Submit {
                 command,
+                fencing_token,
                 trace_context,
             } => self
                 .handle
-                .submit_unawaited(command, trace_context)
+                .submit_unawaited(*command, fencing_token, trace_context)
                 .map(PendingLoopAnswerKind::Submit),
             ControllerRequest::ActionStep {
                 actions,
+                fencing_tokens,
                 trace_context,
             } => self
                 .handle
-                .action_step_unawaited(actions, trace_context)
+                .action_step_unawaited(actions, fencing_tokens, trace_context)
                 .map(PendingLoopAnswerKind::ActionStep),
         };
         pending
@@ -407,7 +413,7 @@ mod tests {
         );
         let server_arm = ServerArm::new(server_inbox);
         let waiting = server_handle
-            .submit_unawaited(Command::Enable, None)
+            .submit_unawaited(Command::Enable, 0, None)
             .unwrap();
         let (request, server_answer) = server_arm.next_request().unwrap();
         let loop_answer = loop_arm.submit(request).unwrap();
@@ -423,7 +429,7 @@ mod tests {
         let (server_handle, server_inbox) = arm_channel();
         let server_arm = ServerArm::new(server_inbox);
         let waiting = server_handle
-            .submit_unawaited(Command::Enable, None)
+            .submit_unawaited(Command::Enable, 0, None)
             .unwrap();
         let (_, pending_answer) = server_arm.next_request().unwrap();
         drop(pending_answer);
@@ -435,20 +441,20 @@ mod tests {
         let (server_handle, server_inbox) = arm_channel();
         let server_arm = ServerArm::new(server_inbox);
         let queued = server_handle
-            .submit_unawaited(Command::Enable, None)
+            .submit_unawaited(Command::Enable, 0, None)
             .unwrap();
         server_arm.suspend();
         assert!(queued.recv().unwrap().is_err());
         assert!(
             server_handle
-                .submit_unawaited(Command::Enable, None)
+                .submit_unawaited(Command::Enable, 0, None)
                 .is_err()
         );
         server_arm.resume();
         assert!(server_arm.next_request().is_none());
         assert!(
             server_handle
-                .submit_unawaited(Command::Enable, None)
+                .submit_unawaited(Command::Enable, 0, None)
                 .is_ok()
         );
     }
@@ -469,6 +475,7 @@ mod tests {
                         joint_speed: None,
                     },
                 )],
+                BTreeMap::from([("arm".into(), 0)]),
                 None,
             )
             .unwrap();
@@ -505,11 +512,11 @@ mod tests {
         let first = ControllerInstanceId([1; 16]);
         let second = ControllerInstanceId([2; 16]);
         session.activate(first).unwrap();
-        let sent = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let sent = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         let ControllerMessage::Request { request_id, .. } = session.next_message().unwrap() else {
             panic!("expected a request")
         };
-        let unsent = handle.submit_unawaited(Command::Disable, None).unwrap();
+        let unsent = handle.submit_unawaited(Command::Disable, 0, None).unwrap();
         session.disconnect();
         assert!(sent.recv().is_err());
         assert!(
@@ -520,10 +527,10 @@ mod tests {
                 .detail
                 .contains("not sent")
         );
-        assert!(handle.submit_unawaited(Command::Enable, None).is_err());
+        assert!(handle.submit_unawaited(Command::Enable, 0, None).is_err());
         assert!(session.activate(first).is_err());
         session.activate(second).unwrap();
-        let next = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let next = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         let ControllerMessage::Request {
             request_id: next_id,
             ..
@@ -550,7 +557,7 @@ mod tests {
             ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();
-        let waiting = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let waiting = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         let ControllerMessage::Request { request_id, .. } = session.next_message().unwrap() else {
             panic!("expected a request");
         };

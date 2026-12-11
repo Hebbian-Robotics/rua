@@ -48,7 +48,8 @@ impl LinkClient {
 
     pub fn command(&self, command: Command) -> CommandRecord {
         match self.submit(ControllerRequest::Submit {
-            command,
+            command: Box::new(command),
+            fencing_token: 0,
             trace_context: None,
         }) {
             ControllerAnswer::Submitted(record) => *record,

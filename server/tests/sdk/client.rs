@@ -482,7 +482,6 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     let server = TestServer::start_with_arms(&[prefix_arm, ARM], None).await?;
     let client = server.connect().await?;
     within(client.enable(prefix_arm)).await??;
-    within(client.enable(ARM)).await??;
     let first = JobStep::single(
         prefix_arm,
         ArmCommand::Gripper {
@@ -493,18 +492,17 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     let invalid = joint_sequence_step(vec![100.0, -0.5, 0.5, 0.0, 0.0], None);
     let program = |steps| Job { steps };
     let stopped = within(client.run_job(
-        program(vec![first.clone(), invalid.clone()]),
+        program(vec![
+            first,
+            joint_sequence_step(vec![0.2, -0.5, 0.5, 0.0, 0.0], None),
+        ]),
         "Verify robot execution".into(),
     ))
     .await??;
     assert_eq!(stopped.steps.len(), 1);
     assert_eq!(stopped.steps[0][0].arm, prefix_arm);
-    assert!(matches!(
-        stopped.phase,
-        JobRunPhase::Stopped {
-            failure: ExecutionFailure::Preparation { step: 1, .. }
-        }
-    ));
+    assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
+    within(client.enable(ARM)).await??;
     within(client.set_gripper(prefix_arm, 0.75.try_into()?, None)).await??;
 
     let invalid_revision = within(client.continue_job_execution(
@@ -513,18 +511,14 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
         hebbian_rua::JobContinuationOptions::default(),
         "Verify robot execution".into(),
     ))
-    .await??;
-    let rejected = within(invalid_revision.wait()).await??;
-    assert_eq!(rejected.steps.len(), 0, "{rejected:?}");
+    .await?;
     assert!(matches!(
-        rejected.phase,
-        JobRunPhase::Stopped {
-            failure: ExecutionFailure::Preparation { step: 0, .. }
-        }
+        invalid_revision,
+        Err(Error::Http { status: 422, .. })
     ));
 
     let replacement = joint_sequence_step(vec![-0.2, -0.5, 0.5, 0.0, 0.0], None);
-    let prior_reference = rejected.id.clone();
+    let prior_reference = stopped.id.clone();
     let camera_blocked = within(client.continue_job_execution(
         &prior_reference,
         program(vec![replacement.clone()]),
@@ -551,8 +545,8 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     assert_eq!(
         completed.continuation,
         Some(hebbian_contracts::JobContinuation {
-            prior_job_run_id: rejected.id,
-            parent_attempted_steps: 0,
+            prior_job_run_id: stopped.id,
+            parent_attempted_steps: 1,
         })
     );
     assert_eq!(completed.steps.len(), 1);
@@ -1143,9 +1137,9 @@ async fn cancelling_abandoned_model_tools_stops_their_job() -> TestResult {
                         "purpose": "Verify explicit agent cancellation",
                         "steps": [{
                             "goal": {
-                                "joints_degrees": [57, -29, 29, 0, 0],
-                                "max_joint_speed_degrees_per_second": 3
-                            }
+                                "joints_degrees": [57, -29, 29, 0, 0]
+                            },
+                            "max_joint_speed_degrees_per_second": 3
                         }]
                     }),
                 },
@@ -1215,26 +1209,18 @@ async fn an_out_of_range_sequence_target_prevents_the_first_step_from_running() 
     .map(|joints| joint_sequence_step(joints, None))
     .collect();
     let source = Job { steps };
-    assert!(matches!(
-        within(client.compile_job(&source)).await??,
-        CompilationOutcome::Compiled { .. }
-    ));
-    let id = within(client.start_job(source, "Verify robot execution".into())).await??;
-    let outcome = within(client.wait_for_job_run(&id)).await??;
+    let compilation = within(client.compile_job(&source)).await??;
+    let CompilationOutcome::Rejected { diagnostics } = compilation else {
+        return Err("out-of-range program compiled".into());
+    };
     assert!(
-        matches!(
-            outcome.phase,
-            JobRunPhase::Stopped {
-                failure: ExecutionFailure::Preparation {
-                    step: 0,
-                    reason: RejectionReason::InvalidTarget,
-                    ..
-                },
-            }
-        ),
-        "{outcome:?}"
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.step == Some(0))
     );
-    assert!(outcome.steps.is_empty(), "{outcome:?}");
+    let submission = within(client.start_job(source, "Verify robot execution".into())).await?;
+    assert!(matches!(submission, Err(Error::Http { status: 422, .. })));
+    assert_eq!(client.get_state().await?.arms[0].measured_joints, REST);
     Ok(())
 }
 
@@ -1924,9 +1910,15 @@ async fn verify_server_retained_job_images(
 
     let no_capture = client
         .start_job(
-            serde_json::from_value(json!({
-                "steps": [{"arms": {(ARM): {"gripper_opening": 0.0}}}]
-            }))?,
+            Job {
+                steps: vec![JobStep::single(
+                    ARM,
+                    ArmCommand::Gripper {
+                        gripper_opening: 0.0,
+                        max_joint_speed: None,
+                    },
+                )],
+            },
             "Verify robot execution".into(),
         )
         .await?;

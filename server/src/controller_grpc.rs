@@ -806,7 +806,8 @@ mod tests {
                     request_id,
                     arm: "arm".into(),
                     request: ControllerRequest::Submit {
-                        command: Command::Enable,
+                        command: Box::new(Command::Enable),
+                        fencing_token: 0,
                         trace_context: None,
                     },
                 },

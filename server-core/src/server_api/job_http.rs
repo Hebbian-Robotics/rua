@@ -320,7 +320,7 @@ async fn saved_submission(
     else {
         return Ok(None);
     };
-    let fingerprint = super::submissions::job_request_fingerprint(&request)
+    let fingerprint = super::submissions::job_request_fingerprint(request)
         .map_err(|error| JobSubmissionError::Internal(error.to_string()))?;
     if trace
         .submission
@@ -411,7 +411,7 @@ async fn execute_submission(
     Ok(operation_id.canonical_string())
 }
 
-async fn find_prior_job(
+pub(super) async fn find_prior_job(
     server: &ServerHttpState,
     id: String,
 ) -> Result<hebbian_contracts::JobRun, JobSubmissionError> {

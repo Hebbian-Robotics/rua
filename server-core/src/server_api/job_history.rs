@@ -753,7 +753,7 @@ mod tests {
                     compilation_id: "compiled".into(),
                     continuation: None,
                 },
-                expected_revisions: Default::default(),
+                expected_revisions: std::collections::BTreeMap::new(),
                 await_first_admission: false,
                 capture_cameras: vec![],
                 required_cameras: vec![],
