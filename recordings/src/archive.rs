@@ -26,6 +26,7 @@ pub struct RecordingArchive {
     prefix: ObjectPath,
     listing: ListingCache<Recording>,
     trace_listing: ListingCache<hebbian_contracts::TraceFile>,
+    request_timeout: Duration,
 }
 
 type ListingCache<Entry> = Arc<tokio::sync::Mutex<Option<ArchiveListing<Entry>>>>;
@@ -76,7 +77,7 @@ impl TraceArchive {
 
     pub async fn files(&self) -> Result<Vec<hebbian_contracts::TraceFile>, Error> {
         tokio::time::timeout(
-            ARCHIVE_READ_TIMEOUT,
+            ARCHIVE_REQUEST_TIMEOUT,
             cached_listing(&self.listing, async {
                 let mut objects = self.store.list(Some(&self.prefix));
                 let mut files = Vec::new();
@@ -120,7 +121,7 @@ impl TraceArchive {
             .and_then(|value| value.rsplit_once('-'))
             .ok_or(Error::NotFound)?;
         let key = self.key(arm, digest)?;
-        tokio::time::timeout(ARCHIVE_READ_TIMEOUT, self.store.get(&key))
+        tokio::time::timeout(ARCHIVE_REQUEST_TIMEOUT, self.store.get(&key))
             .await
             .map_err(|_| Error::ArchiveReadTimedOut)?
             .map_err(map_store_error)
@@ -157,14 +158,15 @@ impl TraceArchive {
     }
 }
 
-pub(crate) const ARCHIVE_READ_TIMEOUT: Duration = Duration::from_secs(3);
+const ARCHIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const ARCHIVE_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn archive_read_stream(
     result: GetResult,
 ) -> impl Stream<Item = std::io::Result<Bytes>> + Send + Unpin {
     Box::pin(stream::unfold(Some(result.into_stream()), |input| async {
         let mut input = input?;
-        match tokio::time::timeout(ARCHIVE_READ_TIMEOUT, input.next()).await {
+        match tokio::time::timeout(ARCHIVE_STREAM_IDLE_TIMEOUT, input.next()).await {
             Ok(Some(chunk)) => Some((chunk.map_err(std::io::Error::other), Some(input))),
             Ok(None) => None,
             Err(error) => Some((
@@ -208,7 +210,14 @@ impl RecordingArchive {
             prefix: ObjectPath::from_iter(namespace.split('/')),
             listing: Arc::default(),
             trace_listing: Arc::default(),
+            request_timeout: ARCHIVE_REQUEST_TIMEOUT,
         })
+    }
+
+    #[must_use]
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
+        self
     }
 
     fn key(&self, name: &str) -> Result<ObjectPath, Error> {
@@ -263,7 +272,12 @@ impl RecordingArchive {
     }
 
     pub async fn recordings(&self) -> Result<Vec<Recording>, Error> {
-        cached_listing(&self.listing, self.list_recordings()).await
+        tokio::time::timeout(
+            self.request_timeout,
+            cached_listing(&self.listing, self.list_recordings()),
+        )
+        .await
+        .map_err(|_| Error::ArchiveReadTimedOut)?
     }
 
     async fn list_recordings(&self) -> Result<Vec<Recording>, Error> {
@@ -291,7 +305,7 @@ impl RecordingArchive {
 
     pub async fn get(&self, name: &str, options: GetOptions) -> Result<GetResult, Error> {
         let key = self.key(name)?;
-        tokio::time::timeout(ARCHIVE_READ_TIMEOUT, self.store.get_opts(&key, options))
+        tokio::time::timeout(self.request_timeout, self.store.get_opts(&key, options))
             .await
             .map_err(|_| Error::ArchiveReadTimedOut)?
             .map_err(map_store_error)

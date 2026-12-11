@@ -35,7 +35,7 @@ Runtime. Set `ORT_DYLIB_PATH` to a compatible runtime and place the private
 checkpoint at `.cache/so101-policy-assets/policy.onnx`, then run:
 
 ```sh
-cargo test --locked -p hebbian-rua-core --test preview -- --include-ignored
+cargo test --locked -p hebbian-rua-core --test integration -- preview:: --include-ignored
 ```
 
 ### CI and local feedback

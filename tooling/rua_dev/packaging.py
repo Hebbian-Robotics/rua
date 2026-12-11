@@ -5,7 +5,9 @@ import subprocess
 import tempfile
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from enum import StrEnum
+from pathlib import Path, PurePosixPath
+from zipfile import ZipFile
 
 from rua_dev.licenses.rust import collect_rust_licenses
 from rua_dev.licenses.webrtc import collect_webrtc_license
@@ -101,21 +103,83 @@ def stage_robot_assets(repository_directory: Path, asset_directory: Path) -> Non
         shutil.copy2(source, destination)
 
 
+class ContainerNotice(StrEnum):
+    LICENSE = "notices/LICENSE"
+    THIRD_PARTY = "notices/THIRD_PARTY_NOTICES.md"
+    MEDIA = "notices/licenses/media-notices.md"
+    RECORDING_SCHEMA = "notices/licenses/recording-schema"
+    SERVER_DEPENDENCIES = "notices/licenses/server"
+    MEDIA_DEPENDENCIES = "notices/licenses/media"
+    WEBRTC = "notices/licenses/webrtc"
+
+
 def stage_container_notices(
-    repository: Path, destination: Path, build_messages: Path
+    repository: Path, image_context: Path, build_messages: Path
 ) -> None:
-    licenses = destination / "licenses"
-    licenses.mkdir(parents=True)
-    for filename in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
-        shutil.copy2(repository / filename, destination / filename)
-    shutil.copy2(repository / "licenses/media-notices.md", licenses)
+    (image_context / ContainerNotice.MEDIA).parent.mkdir(parents=True)
+    shutil.copy2(repository / "LICENSE", image_context / ContainerNotice.LICENSE)
+    shutil.copy2(
+        repository / "THIRD_PARTY_NOTICES.md",
+        image_context / ContainerNotice.THIRD_PARTY,
+    )
+    shutil.copy2(
+        repository / "licenses/media-notices.md", image_context / ContainerNotice.MEDIA
+    )
     shutil.copytree(
-        repository / "licenses/recording-schema", licenses / "recording-schema"
+        repository / "licenses/recording-schema",
+        image_context / ContainerNotice.RECORDING_SCHEMA,
     )
     target = host_target()
-    collect_rust_licenses(repository, "hebbian-rua-server", licenses / "server", target)
-    collect_rust_licenses(repository, "livekit-cameras", licenses / "media", target)
-    collect_webrtc_license(build_messages, licenses / "webrtc")
+    collect_rust_licenses(
+        repository,
+        "hebbian-rua-server",
+        image_context / ContainerNotice.SERVER_DEPENDENCIES,
+        target,
+    )
+    collect_rust_licenses(
+        repository,
+        "livekit-cameras",
+        image_context / ContainerNotice.MEDIA_DEPENDENCIES,
+        target,
+    )
+    collect_webrtc_license(build_messages, image_context / ContainerNotice.WEBRTC)
+
+
+def stage_container_from_wheel(wheel: Path, destination: Path) -> None:
+    # CONSTRAINT: Use the original wheel before auditwheel rewrites its native executables.
+    mappings = {
+        "scripts/hebbian-rua-server": "hebbian-rua-server",
+        "scripts/hebbian-rua-media": "hebbian-rua-media",
+        "data/share/hebbian-rua/robots": "robots",
+        "data/share/hebbian-rua/LICENSE": ContainerNotice.LICENSE,
+        "data/share/hebbian-rua/THIRD_PARTY_NOTICES.md": ContainerNotice.THIRD_PARTY,
+        "data/share/hebbian-rua/licenses/rust": ContainerNotice.SERVER_DEPENDENCIES,
+        "data/share/hebbian-rua-media/THIRD_PARTY_NOTICES.md": ContainerNotice.MEDIA,
+        "data/share/hebbian-rua-media/licenses/rust": ContainerNotice.MEDIA_DEPENDENCIES,
+        "data/share/hebbian-rua-media/licenses/recording-schema": ContainerNotice.RECORDING_SCHEMA,
+        "data/share/hebbian-rua-media/licenses/webrtc": ContainerNotice.WEBRTC,
+    }
+    matched: set[str] = set()
+    with ZipFile(wheel) as source:
+        for entry in source.infolist():
+            path = PurePosixPath(entry.filename)
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError(f"Invalid wheel path: {entry.filename}")
+            if entry.is_dir() or not path.parts[0].endswith(".data"):
+                continue
+            relative_path = PurePosixPath(*path.parts[1:])
+            for prefix, target in mappings.items():
+                if relative_path.is_relative_to(prefix):
+                    output = destination / target / relative_path.relative_to(prefix)
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    with source.open(entry) as reader, output.open("wb") as writer:
+                        shutil.copyfileobj(reader, writer)
+                    matched.add(prefix)
+                    break
+    if missing := mappings.keys() - matched:
+        raise ValueError(
+            f"Wheel is missing container files: {', '.join(sorted(missing))}"
+        )
 
 
 @contextmanager

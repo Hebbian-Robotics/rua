@@ -88,7 +88,7 @@ fn stalled_snapshots_shed_load_and_leave_control_responsive() {
     let forwarding = server(media_address, false);
     let base = format!("http://{}", forwarding.local_address());
     let config = ControllerConfig::parse(include_str!(
-        "../../server-core/tests/support/two_joint_config.json"
+        "../../../server-core/tests/support/two_joint_config.json"
     ))
     .unwrap();
     let authority = Arc::new(MotionAuthority::new());

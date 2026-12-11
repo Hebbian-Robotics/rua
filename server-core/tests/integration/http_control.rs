@@ -1,4 +1,3 @@
-#![cfg(feature = "host")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -24,10 +23,9 @@ use hebbian_rua_core::server_api::HttpServer;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-mod support;
-use support::{LinkClient, RunningArms};
+use super::support::{LinkClient, RunningArms};
 
-const CONFIG: &str = include_str!("support/two_joint_config.json");
+const CONFIG: &str = include_str!("../support/two_joint_config.json");
 
 fn request(address: SocketAddr, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
     let body = body.map(Value::to_string).unwrap_or_default();

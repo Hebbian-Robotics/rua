@@ -94,7 +94,7 @@ fn check_status(
         },
     )?;
     let config = ControllerConfig::parse(include_str!(
-        "../../server-core/tests/support/two_joint_config.json"
+        "../../../server-core/tests/support/two_joint_config.json"
     ))?;
     let authority = Arc::new(MotionAuthority::new());
     let (link, endpoint) = Link::new(&config, Arc::clone(&authority))?;

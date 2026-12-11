@@ -5,7 +5,6 @@
     clippy::unreachable,
     reason = "This integration-test target may abort on failed setup or unexpected outcomes."
 )]
-#![allow(dead_code, reason = "each test crate uses part of this")]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,14 +72,6 @@ impl LinkClient {
                 Err(TryRecvError::Disconnected) => panic!("the controller dropped the client"),
             }
         }
-    }
-
-    pub fn drain_events(&mut self) -> Vec<Event> {
-        let mut events = Vec::new();
-        while let Ok(frame) = self.frames.try_recv() {
-            events.push(frame.event);
-        }
-        events
     }
 
     pub fn read_until(&mut self, mut done: impl FnMut(&Event) -> bool) -> Event {

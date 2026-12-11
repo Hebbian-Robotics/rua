@@ -25,7 +25,7 @@ use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::web::{self, WebSettings};
 use serde_json::{Value, json};
 
-const CONFIG: &str = include_str!("../../server-core/tests/support/two_joint_config.json");
+const CONFIG: &str = include_str!("../../../server-core/tests/support/two_joint_config.json");
 
 struct FailingPlant {
     inner: NoPhysicsStandIn,
@@ -203,17 +203,6 @@ fn submit_command(address: SocketAddr, command: &Value, expected_revision: Optio
 #[test]
 #[allow(clippy::too_many_lines)]
 fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
-    // SAFETY: this is the only test in this binary, so nothing else reads the
-    // environment while it is set.
-    unsafe {
-        std::env::set_var("LIVEKIT_URL", "wss://10.255.255.1:7880");
-        std::env::set_var("LIVEKIT_API_KEY", "devkey");
-        std::env::set_var(
-            "LIVEKIT_API_SECRET",
-            "a-secret-of-at-least-thirty-two-bytes",
-        );
-    }
-
     let mut config = ControllerConfig::parse(CONFIG).unwrap().into_input();
     config.urdf = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -253,7 +242,14 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         live_run.clone(),
         Arc::default(),
         |runtime, bound| {
-            let capabilities = web::MediaCapabilities::resolve(&settings)?;
+            let capabilities = web::MediaCapabilities::LiveKit {
+                credentials: server_access::Credentials::from_values([
+                    Some("wss://10.255.255.1:7880".into()),
+                    Some("devkey".into()),
+                    Some("a-secret-of-at-least-thirty-two-bytes".into()),
+                ])?,
+                recording: true,
+            };
             let (routes, opened) = web::mount(runtime, bound, settings, capabilities, || true);
             mounted = Some(opened);
             Ok(routes.merge(hebbian_rua_server::run_telemetry::routes(live_run)))

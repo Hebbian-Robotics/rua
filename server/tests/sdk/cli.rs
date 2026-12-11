@@ -900,3 +900,75 @@ async fn installed_key_cli_retains_non_json_http_failure_status() -> TestResult 
     server.abort();
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn traces_pull_same_named_files_by_id_and_without_a_selection() -> TestResult {
+    use std::collections::BTreeSet;
+    use std::io::Read;
+
+    let _ = cli_binary();
+    let scratch = tempfile::tempdir()?;
+    let trace_name = "shared.jsonl";
+    let traces = [
+        ("left", "{\"arm\":\"left\"}\n"),
+        ("right", "{\"arm\":\"right\"}\n"),
+    ];
+    let server = SimulatedServer::start(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"),
+        &traces.map(|(arm, _)| arm),
+        || NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(0.0),
+        axum::Router::new(),
+        None,
+    )
+    .await?;
+    for (arm, payload) in traces {
+        let directory = server.trace_directory.join(arm);
+        std::fs::create_dir_all(&directory)?;
+        std::fs::write(directory.join(trace_name), payload)?;
+    }
+
+    let listing = cli(&server.url, &["traces", "list"]).await;
+    assert_eq!(listing.code(), Some(0), "{:?}", listing.output);
+    let listed: Vec<hebbian_rua::contracts::TraceFile> =
+        serde_json::from_slice(&listing.output.stdout)?;
+    let trace_ids: Vec<_> = listed
+        .iter()
+        .filter(|trace| trace.name == trace_name)
+        .map(|trace| trace.id.as_str())
+        .collect();
+    assert_eq!(trace_ids.len(), 2);
+    assert_ne!(trace_ids[0], trace_ids[1]);
+
+    for (mode, selection) in [("explicit", trace_ids.as_slice()), ("all", &[])] {
+        let destination = scratch.path().join(mode);
+        let mut arguments = vec!["traces", "pull"];
+        arguments.extend_from_slice(selection);
+        arguments.extend(["--output", destination.to_str().unwrap()]);
+        let pull = cli(&server.url, &arguments).await;
+        assert_eq!(pull.code(), Some(0), "{:?}", pull.output);
+        let reported: Vec<PathBuf> = serde_json::from_slice(&pull.output.stdout)?;
+        let expected: BTreeSet<_> = listed
+            .iter()
+            .filter(|trace| selection.is_empty() || selection.contains(&trace.id.as_str()))
+            .map(|trace| destination.join(format!("{}.jsonl.gz", trace.id)))
+            .collect();
+        assert_eq!(reported.len(), expected.len());
+        assert_eq!(reported.into_iter().collect::<BTreeSet<_>>(), expected);
+        let mut payloads = BTreeSet::new();
+        for trace_id in &trace_ids {
+            let path = destination.join(format!("{trace_id}.jsonl.gz"));
+            let mut payload = String::new();
+            flate2::read::GzDecoder::new(std::fs::File::open(path)?)
+                .read_to_string(&mut payload)?;
+            payloads.insert(payload);
+        }
+        assert_eq!(
+            payloads,
+            traces
+                .into_iter()
+                .map(|(_, payload)| payload.to_owned())
+                .collect()
+        );
+    }
+    Ok(())
+}
