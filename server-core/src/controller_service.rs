@@ -132,7 +132,7 @@ fn wait_for_controller_ready(
         if Instant::now() >= startup_deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Controller did not report fresh disabled feedback",
+                "Controller did not report fresh, settled feedback",
             ));
         }
         match messages.recv_timeout(SERVER_POLL) {

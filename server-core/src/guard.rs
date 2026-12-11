@@ -614,6 +614,10 @@ impl<P: Plant> Plant for GuardedPlant<P> {
         self.inner.reconnect()
     }
 
+    fn inspect_startup(&mut self) -> anyhow::Result<crate::plant::RecoveryObservation> {
+        self.inner.inspect_startup()
+    }
+
     fn observe_recovery(&mut self) -> anyhow::Result<crate::plant::RecoveryObservation> {
         self.inner.observe_recovery()
     }

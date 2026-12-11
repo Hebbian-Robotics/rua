@@ -155,6 +155,18 @@ fn write_controller_messages(
                 ref arm, ref event, ..
             }) => match **event {
                 Event::State(ref sample) => {
+                    // An energized startup verifies the hold in the control loop before accepting commands.
+                    if matches!(readiness, ControllerReadiness::SettledReconnect)
+                        && sample.mode == hebbian_contracts::ArmMode::Disconnected
+                        && sample.recovery_issue.is_none()
+                    {
+                        awaiting.insert(arm.clone());
+                        if let Some((_, previous)) = first_samples.remove(arm) {
+                            recycle_feedback(previous, arms);
+                        }
+                        recycle_feedback(message, arms);
+                        continue;
+                    }
                     if !readiness.accepts(sample.mode)
                         || sample.fault.is_some()
                         || sample.positions.is_empty()

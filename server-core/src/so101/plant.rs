@@ -68,6 +68,12 @@ impl<B: ServoBus> Plant for Servos<B> {
         result
     }
 
+    fn inspect_startup(&mut self) -> anyhow::Result<RecoveryObservation> {
+        Servos::inspect_startup(self)
+            .map(Into::into)
+            .map_err(server_error)
+    }
+
     fn observe_recovery(&mut self) -> anyhow::Result<RecoveryObservation> {
         Servos::observe_recovery(self)
             .map(Into::into)

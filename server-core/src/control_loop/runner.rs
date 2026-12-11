@@ -188,6 +188,18 @@ pub(super) fn runner_for<'a, P: Plant>(
 }
 
 impl<P: Plant> Runner<'_, P> {
+    pub(super) fn adopt_startup_hold(&mut self) -> anyhow::Result<()> {
+        recovery_positions(self.config, &self.feedback)?;
+        self.plant.start_guard()?;
+        self.state
+            .arm()
+            .bus_lost("Verifying powered startup hold", &[], Now::current());
+        self.recovery = BusRecovery::Reconnecting;
+        // The regular recovery loop verifies the measured hold while continuing guard heartbeats.
+        self.inspect_reconnected_arm();
+        Ok(())
+    }
+
     pub(super) fn pacing(&self) -> Pacing {
         self.plant.pacing()
     }

@@ -154,6 +154,7 @@ pub struct ArmSetup<P: Plant> {
     plant: P,
     trajectory_tracking: TrajectoryTracking,
     endpoint: Option<ControllerEndpoint>,
+    powered_at_start: bool,
 }
 
 impl<P: Plant> ArmSetup<P> {
@@ -169,6 +170,7 @@ impl<P: Plant> ArmSetup<P> {
             plant,
             trajectory_tracking: TrajectoryTracking::default(),
             endpoint: Some(endpoint),
+            powered_at_start: false,
         }
     }
 
@@ -182,21 +184,24 @@ impl<P: Plant> ArmSetup<P> {
         &self.plant
     }
 
-    pub fn verify_disabled(&mut self, verify_torque: bool) -> anyhow::Result<()> {
-        self.plant
-            .preflight()
-            .with_context(|| format!("{}: preflight failed", self.name))?;
+    pub fn inspect_startup(&mut self, verify_torque: bool) -> anyhow::Result<()> {
         let feedback = if verify_torque {
             let observation = self
                 .plant
-                .observe_recovery()
+                .inspect_startup()
                 .with_context(|| format!("{}: cannot confirm torque", self.name))?;
             let expected_motors =
                 self.config.joint_count + usize::from(self.config.gripper.is_some());
             ensure!(
-                observation.motor_torque.len() == expected_motors
-                    && observation.motor_torque.iter().all(|(_, enabled)| !enabled),
-                "{}: motor torque is not confirmed off",
+                observation.motor_torque.len() == expected_motors,
+                "{}: cannot read torque from every motor",
+                self.name
+            );
+            self.powered_at_start = observation.motor_torque.iter().any(|(_, enabled)| *enabled);
+            ensure!(
+                !self.powered_at_start
+                    || observation.motor_torque.iter().all(|(_, enabled)| *enabled),
+                "{}: some motors have torque and others do not",
                 self.name
             );
             if let Some(issue) = observation.health_issue {
@@ -204,6 +209,9 @@ impl<P: Plant> ArmSetup<P> {
             }
             observation.feedback
         } else {
+            self.plant
+                .preflight()
+                .with_context(|| format!("{}: preflight failed", self.name))?;
             self.plant
                 .read_feedback()
                 .with_context(|| format!("{}: cannot read feedback", self.name))?
@@ -290,7 +298,17 @@ pub fn run_arms<P: Plant>(
             Some(&trace_directory),
             arm.trajectory_tracking,
         ) {
-            Ok(runner) => runners.push(runner),
+            Ok(mut runner) => {
+                if arm.powered_at_start
+                    && let Err(error) = runner.adopt_startup_hold()
+                {
+                    return failed(format!(
+                        "Arm {} could not verify its powered hold: {error:#}",
+                        arm.name
+                    ));
+                }
+                runners.push(runner);
+            }
             Err(report) => {
                 return failed(
                     report

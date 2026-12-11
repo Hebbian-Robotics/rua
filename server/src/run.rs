@@ -94,7 +94,7 @@ fn arm_setup(
         endpoint,
     )
     .with_trajectory_tracking(tracking);
-    setup.verify_disabled(verify_torque)?;
+    setup.inspect_startup(verify_torque)?;
     Ok((setup, link))
 }
 
@@ -840,7 +840,7 @@ impl ConnectedController {
     }
 
     fn serve(self, socket: ControllerSocket) {
-        let result = hebbian_rua_core::controller_service::serve_controller(
+        let result = hebbian_rua_core::controller_service::serve_controller_reconnect(
             socket,
             self.target.instance,
             &self.arms,
