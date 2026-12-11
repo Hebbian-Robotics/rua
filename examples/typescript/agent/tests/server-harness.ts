@@ -100,6 +100,7 @@ export class ScriptedServer {
   }
 
   activeRecording: string | null = null;
+  recordingStopping = false;
 
   private route(url: URL, init?: RequestInit): Response {
     const method = init?.method ?? "GET";
@@ -244,6 +245,11 @@ export class ScriptedServer {
       return new Response(null, { status: 204 });
     }
     if (path === "/recording/start") {
+      if (this.recordingStopping)
+        return Response.json(
+          { detail: "A recording is stopping" },
+          { status: 409 },
+        );
       if (this.activeRecording)
         return Response.json({ detail: "Already recording" }, { status: 409 });
       this.activeRecording = "task-recording";

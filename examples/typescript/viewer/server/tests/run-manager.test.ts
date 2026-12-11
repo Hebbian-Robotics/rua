@@ -374,3 +374,22 @@ test("an incomplete run stops its recording without stopping a manual replacemen
   expect(server.requests).toContain("POST /recording/stop");
   expect(server.activeRecording).toBe("manual-replacement");
 });
+
+test("a new task runs while the previous recording is stopping", async () => {
+  server.recordingStopping = true;
+  conversations.push(
+    new ScriptedConversation([
+      turn(["finish", { outcome: "succeeded", reason: "done" }]),
+    ]),
+  );
+  const runs = manager();
+  const ended = await untilEnded(
+    runs,
+    runs.start({ ...request, autoRecord: true }).id,
+  );
+  expect(ended.phase).toMatchObject({ outcome: { kind: "completed" } });
+  expect(ended.output).toContainEqual(
+    expect.stringContaining("A recording is stopping"),
+  );
+  expect(server.requests).not.toContain("POST /recording/stop");
+});

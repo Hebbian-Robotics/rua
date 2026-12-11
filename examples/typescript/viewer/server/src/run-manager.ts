@@ -1,8 +1,4 @@
-import {
-  type BearerToken,
-  createRecordingClient,
-  RuaHttpError,
-} from "hebbian-rua";
+import { type BearerToken, createRecordingClient } from "hebbian-rua";
 import { type ActorRefFrom, createActor } from "xstate";
 import {
   type AgentOutcome,
@@ -211,14 +207,7 @@ export class RunManager {
         try {
           ownedRecording = await recording.start();
         } catch (error) {
-          if (
-            !(
-              error instanceof RuaHttpError &&
-              error.status === 409 &&
-              (await recording.status()).state === "recording"
-            )
-          )
-            throw error;
+          this.appendLine(entry, `Recording start failed: ${String(error)}`);
         }
       }
       outcome = await runAgent(
