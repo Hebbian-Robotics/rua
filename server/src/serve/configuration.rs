@@ -356,16 +356,7 @@ impl ServerConfiguration {
                 !group.arms.is_empty(),
                 "Controller {controller} has no arms"
             );
-            if let DeploymentConfiguration::Remote {
-                usb_serials,
-                pairing_issuer_credential_env,
-                ..
-            } = &group.deployment
-            {
-                ensure!(
-                    pairing_issuer_credential_env.is_none() || group.arms.len() == 1,
-                    "Controller {controller} needs exactly one arm for hosted enrollment"
-                );
+            if let DeploymentConfiguration::Remote { usb_serials, .. } = &group.deployment {
                 let mut serials = BTreeSet::new();
                 for (arm, serial) in usb_serials {
                     ensure!(
@@ -1080,6 +1071,28 @@ mod tests {
                 "right": {"arms": ["right"], "deployment": deployment(second)},
             },
         }))?)
+    }
+
+    #[test]
+    fn hosted_enrollment_accepts_multiple_arms_in_one_controller_group() -> anyhow::Result<()> {
+        let configuration: ServerConfiguration = serde_json::from_value(serde_json::json!({
+            "arms": {"left": {}, "right": {}},
+            "controllers": {
+                "pair": {
+                    "arms": ["left", "right"],
+                    "deployment": {
+                        "mode": "remote",
+                        "address": "127.0.0.1:8793",
+                        "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+                        "tls_certificate": "unused.pem",
+                        "tls_key": "unused-key.pem",
+                        "pairing_code_file": "pair.pairing",
+                        "pairing_issuer_credential_env": "RUA_PAIR_ISSUER"
+                    }
+                }
+            }
+        }))?;
+        configuration.validate_assignments()
     }
 
     #[test]
