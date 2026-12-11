@@ -840,7 +840,7 @@ impl ConnectedController {
     }
 
     fn serve(self, socket: ControllerSocket) {
-        let result = hebbian_rua_core::controller_service::serve_controller_reconnect(
+        let result = hebbian_rua_core::controller_service::serve_controller(
             socket,
             self.target.instance,
             &self.arms,
@@ -909,7 +909,7 @@ impl ConnectedController {
             }
             *stop_socket = socket.duplicate()?;
         }
-        hebbian_rua_core::controller_service::serve_controller_reconnect(
+        hebbian_rua_core::controller_service::serve_controller(
             socket,
             reconnect_instance,
             &self.arms,

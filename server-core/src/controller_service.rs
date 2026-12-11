@@ -377,51 +377,17 @@ fn forward_events(
     client
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The session owns the connected socket."
+)]
 pub fn serve_controller(
     socket: impl ControllerConnection,
     instance: ControllerInstanceId,
     arms: &BTreeMap<String, LinkHandle>,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
-    serve_controller_with_readiness(
-        socket,
-        instance,
-        arms,
-        shutdown_requested,
-        crate::controller_session::ControllerReadiness::Disabled,
-    )
-}
-
-// ROBOT-SAFETY: The existing controller must confirm the stop before using this entry point.
-pub fn serve_controller_reconnect(
-    socket: impl ControllerConnection,
-    instance: ControllerInstanceId,
-    arms: &BTreeMap<String, LinkHandle>,
-    shutdown_requested: &AtomicBool,
-) -> io::Result<()> {
-    serve_controller_with_readiness(
-        socket,
-        instance,
-        arms,
-        shutdown_requested,
-        crate::controller_session::ControllerReadiness::SettledReconnect,
-    )
-}
-
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "The session owns the connected socket."
-)]
-fn serve_controller_with_readiness(
-    socket: impl ControllerConnection,
-    instance: ControllerInstanceId,
-    arms: &BTreeMap<String, LinkHandle>,
-    shutdown_requested: &AtomicBool,
-    readiness: crate::controller_session::ControllerReadiness,
-) -> io::Result<()> {
-    use crate::controller_session::{
-        ControllerEvents, SessionArm, serve_controller_session_with_readiness,
-    };
+    use crate::controller_session::{ControllerEvents, SessionArm, serve_controller_session};
 
     let events = ControllerEvents::new(OUTBOUND_CAPACITY);
     let stopped = Arc::clone(&events.stopped);
@@ -449,14 +415,13 @@ fn serve_controller_with_readiness(
                 },
             );
         }
-        serve_controller_session_with_readiness(
+        serve_controller_session(
             socket.duplicate()?,
             instance,
             session_arms,
             events,
             shutdown_requested,
             MAXIMUM_IN_FLIGHT_REQUESTS,
-            readiness,
         )
     })();
     close_subscriptions(&socket, &stopped, subscriptions);
@@ -528,48 +493,29 @@ mod tests {
     }
 
     #[test]
-    fn healthy_holding_feedback_is_ready_only_for_a_settled_reconnect() {
-        for reconnect in [false, true] {
-            let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
-            let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
-            let link = Arc::new(link);
-            let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
-            let (server_socket, controller_socket) = UnixStream::pair().unwrap();
-            server_socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let instance = ControllerInstanceId([17; 16]);
-            let service = thread::spawn(move || {
-                if reconnect {
-                    serve_controller_reconnect(
-                        controller_socket,
-                        instance,
-                        &arms,
-                        &AtomicBool::new(false),
-                    )
-                } else {
-                    serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
-                }
-            });
-            let publishing = Arc::new(AtomicBool::new(false));
-            let publisher =
-                publish_feedback(Arc::clone(&link), Arc::clone(&publishing), ArmMode::Holding);
-            let mut server = ControllerTransport::new(server_socket, instance);
-            let first = server.receive();
-            if reconnect {
-                assert!(matches!(first, Ok(ControllerMessage::Ready)), "{first:?}");
-            } else {
-                assert!(
-                    first.as_ref().is_err_and(controller_connection_closed),
-                    "{first:?}"
-                );
-            }
-            publishing.store(true, Ordering::Release);
-            publisher.join().unwrap();
-            drop(server);
-            assert!(service.join().unwrap().is_err());
-            Arc::try_unwrap(link).ok().unwrap().close();
-        }
+    fn settled_holding_feedback_is_ready() {
+        let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
+        let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let link = Arc::new(link);
+        let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
+        let (server_socket, controller_socket) = UnixStream::pair().unwrap();
+        server_socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let instance = ControllerInstanceId([17; 16]);
+        let service = thread::spawn(move || {
+            serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
+        });
+        let publishing = Arc::new(AtomicBool::new(false));
+        let publisher =
+            publish_feedback(Arc::clone(&link), Arc::clone(&publishing), ArmMode::Holding);
+        let mut server = ControllerTransport::new(server_socket, instance);
+        assert!(matches!(server.receive(), Ok(ControllerMessage::Ready)));
+        publishing.store(true, Ordering::Release);
+        publisher.join().unwrap();
+        drop(server);
+        assert!(service.join().unwrap().is_err());
+        Arc::try_unwrap(link).ok().unwrap().close();
     }
 
     #[test]
