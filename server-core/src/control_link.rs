@@ -1,6 +1,6 @@
 // INVARIANT: The control loop hands output to one writer thread. Samples may be dropped under backpressure, but log events retain sequence order; slow clients disconnect and resume from the retained log.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -120,38 +120,16 @@ impl LinkHandle {
             .interrupt_if_current(
                 &self.shared.generation,
                 std::slice::from_ref(ticket),
-                || {
-                    self.shared
-                        .arm
-                        .submit_async(hebbian_contracts::Command::Stop, None)
+                |fencing_token| {
+                    self.shared.arm.submit_async(
+                        hebbian_contracts::Command::Stop,
+                        fencing_token,
+                        None,
+                    )
                 },
             )
             .ok()?
             .ok()
-    }
-
-    pub(crate) fn reserve_run<E>(
-        &self,
-        generations: &[GenerationTicket],
-        reserve: impl FnOnce() -> Result<Arc<[GenerationTicket]>, E>,
-    ) -> Result<Result<Arc<[GenerationTicket]>, E>, crate::arm::Rejection> {
-        self.shared
-            .motion_authority
-            .reserve_run(generations, reserve)
-    }
-
-    pub(crate) fn release_run(&self, generations: &Arc<[GenerationTicket]>) {
-        self.shared.motion_authority.release_run(generations);
-    }
-
-    pub(crate) fn run_authorized(
-        &self,
-        generations: &Arc<[GenerationTicket]>,
-        gates: &[ArmGate],
-    ) -> bool {
-        self.shared
-            .motion_authority
-            .run_authorized(generations, gates)
     }
 
     pub(crate) async fn wait_for_execution_stop(&self) -> bool {
@@ -213,22 +191,6 @@ impl LinkHandle {
 
     pub(crate) fn controller_group(&self) -> Option<&str> {
         self.shared.controller_group.as_deref()
-    }
-
-    pub(crate) fn require_controller_group<'a>(
-        &self,
-        groups: impl IntoIterator<Item = Option<&'a str>>,
-    ) -> Result<(), crate::arm::Rejection> {
-        if groups
-            .into_iter()
-            .any(|group| group != self.controller_group())
-        {
-            return Err(crate::arm::Rejection {
-                reason: hebbian_contracts::RejectionReason::InvalidTarget,
-                detail: "A synchronized step must use arms on one controller".into(),
-            });
-        }
-        Ok(())
     }
 
     pub(crate) fn gate(&self, expected_revision: Option<u64>) -> ArmGate {
@@ -345,6 +307,12 @@ impl LinkHandle {
         GenerationTicket::capture(&self.shared.generation)
     }
 
+    pub(crate) fn fencing_token(&self, tickets: &[GenerationTicket]) -> Option<u64> {
+        tickets
+            .iter()
+            .find_map(|ticket| ticket.expected_for(&self.shared.generation))
+    }
+
     pub(crate) fn fence_prior_submissions(&self) -> GenerationTicket {
         GenerationTicket::fence(&self.shared.generation)
     }
@@ -360,17 +328,27 @@ impl LinkHandle {
         crate::arm::Rejection,
     > {
         let command_authority = CommandAuthority::for_command(&command);
-        let enqueue = || self.shared.arm.submit_async(command, trace_context);
+        let enqueue = |fencing_token| {
+            self.shared
+                .arm
+                .submit_async(command, fencing_token, trace_context)
+        };
         match command_authority {
             CommandAuthority::Interrupt => self.shared.motion_authority.interrupt_if_current(
                 &self.shared.generation,
                 authority.generation,
                 enqueue,
             )?,
+            CommandAuthority::Disable => self.shared.motion_authority.admit_disable(
+                &self.shared.generation,
+                &self.gate(expected_revision),
+                authority.generation,
+                enqueue,
+            )?,
             CommandAuthority::ApproveRecovery => self
                 .shared
                 .motion_authority
-                .admit_recovery_approval(authority.generation, enqueue)?,
+                .admit_recovery_approval(authority.generation, || enqueue(0))?,
             CommandAuthority::Admit(admission) => {
                 let gate = self.gate(expected_revision);
                 enqueue_with_lease(
@@ -378,7 +356,7 @@ impl LinkHandle {
                     authority,
                     admission,
                     std::slice::from_ref(&gate),
-                    enqueue,
+                    || enqueue(0),
                 )
             }
         }
@@ -387,6 +365,7 @@ impl LinkHandle {
     pub(crate) fn action_step_async(
         &self,
         actions: Vec<crate::action_step::PreparedArmAction>,
+        fencing_tokens: BTreeMap<String, u64>,
         authority: SubmissionAuthority<'_>,
         gates: &[ArmGate],
         trace_context: Option<hebbian_contracts::TraceContext>,
@@ -407,7 +386,9 @@ impl LinkHandle {
                     detail: "Motion submission canceled".into(),
                 });
             }
-            self.shared.arm.action_step_async(actions, trace_context)
+            self.shared
+                .arm
+                .action_step_async(actions, fencing_tokens, trace_context)
         })
     }
 
@@ -420,10 +401,12 @@ impl LinkHandle {
     > {
         self.shared
             .motion_authority
-            .interrupt(&self.shared.generation, || {
-                self.shared
-                    .arm
-                    .submit_async(hebbian_contracts::Command::Stop, trace_context)
+            .interrupt(&self.shared.generation, |fencing_token| {
+                self.shared.arm.submit_async(
+                    hebbian_contracts::Command::Stop,
+                    fencing_token,
+                    trace_context,
+                )
             })
     }
 
@@ -433,10 +416,12 @@ impl LinkHandle {
     ) -> Result<Receiver<Result<CommandRecord, crate::arm::Rejection>>, crate::arm::Rejection> {
         self.shared
             .motion_authority
-            .interrupt(&self.shared.generation, || {
-                self.shared
-                    .arm
-                    .submit_unawaited(hebbian_contracts::Command::Stop, trace_context)
+            .interrupt(&self.shared.generation, |fencing_token| {
+                self.shared.arm.submit_unawaited(
+                    hebbian_contracts::Command::Stop,
+                    fencing_token,
+                    trace_context,
+                )
             })
     }
 
@@ -1081,6 +1066,44 @@ mod tests {
         link.publish_sample(Sample::blank());
         let next = server_state(&links).await.unwrap();
         assert!(next.arms[0].sampled_unix_nano.unwrap() > sampled_at);
+        link.close();
+    }
+
+    #[test]
+    fn disable_sends_a_new_fence_even_without_a_reserved_run() {
+        use crate::arm_requests::{ArmRequest, SingleArmRequest};
+
+        let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let handle = link.handle();
+        let prior = handle.submission_generation();
+        let authority = SubmissionAuthority {
+            reservation: None,
+            generation: std::slice::from_ref(&prior),
+        };
+        let prior_token = handle.fencing_token(std::slice::from_ref(&prior)).unwrap();
+        let refusal = handle
+            .submit_command_async(Command::Disable, authority, None, Some(1))
+            .unwrap_err();
+        assert_eq!(
+            refusal.reason,
+            hebbian_contracts::RejectionReason::StaleRevision
+        );
+        let _reply = handle
+            .submit_command_async(Command::Disable, authority, None, Some(0))
+            .unwrap();
+        let Some(ArmRequest::Single(SingleArmRequest::Submit {
+            command,
+            fencing_token,
+            ..
+        })) = endpoint.inbox.next()
+        else {
+            panic!("Expected an admitted disable");
+        };
+        assert!(matches!(*command, Command::Disable));
+        assert!(fencing_token > prior_token);
+        let current = handle.submission_generation();
+        assert_eq!(handle.fencing_token(&[current]), Some(fencing_token));
         link.close();
     }
 

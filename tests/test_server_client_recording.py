@@ -1,6 +1,5 @@
 import asyncio
 import os
-import shutil
 import subprocess
 from collections.abc import Generator
 from pathlib import Path
@@ -121,12 +120,15 @@ async def recording_has_stopped(client: RuaClient) -> bool:
 def server(
     tmp_path_factory: pytest.TempPathFactory, server_binary: Path
 ) -> Generator[RunningServer]:
-    if shutil.which("ffmpeg") is None:
-        pytest.skip("ffmpeg is required to enable recording")
-    recorder = tmp_path_factory.mktemp("recorder") / "recorder"
+    directory = tmp_path_factory.mktemp("recorder")
+    ffmpeg = directory / "ffmpeg"
+    ffmpeg.write_text("#!/bin/sh\nexit 0\n")
+    ffmpeg.chmod(0o755)
+    recorder = directory / "recorder"
     recorder.write_text("#!/bin/sh\nexec sleep 30\n")
     recorder.chmod(0o755)
     with pytest.MonkeyPatch.context() as environment:
+        environment.setenv("PATH", str(directory), prepend=os.pathsep)
         for name, value in LIVEKIT_CREDENTIALS.items():
             environment.setenv(name, value)
         with server_process(

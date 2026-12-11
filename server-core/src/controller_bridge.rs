@@ -3,7 +3,6 @@ use std::sync::mpsc::{Receiver, RecvError, Sender};
 
 use hebbian_contracts::{ArmRecord, CommandRecord, RejectionReason};
 
-use crate::action_step::{PreparedArmAction, SingleCommandRoute};
 use crate::arm::Rejection;
 use crate::arm_requests::{ArmHandle, ArmInbox, ArmRequest, GroupRequest, SingleArmRequest};
 use crate::controller_transport::{
@@ -50,24 +49,28 @@ impl ServerArm {
             ),
             ArmRequest::Single(SingleArmRequest::Submit {
                 command,
+                fencing_token,
                 trace_context,
                 reply,
                 ..
             }) => (
                 ControllerRequest::Submit {
-                    command: *command,
+                    command,
+                    fencing_token,
                     trace_context,
                 },
                 PendingServerAnswer(PendingServerAnswerKind::Submit(reply)),
             ),
             ArmRequest::Group(GroupRequest::ActionStep {
                 actions,
+                fencing_tokens,
                 trace_context,
                 reply,
                 ..
             }) => (
                 ControllerRequest::ActionStep {
                     actions,
+                    fencing_tokens,
                     trace_context,
                 },
                 PendingServerAnswer(PendingServerAnswerKind::ActionStep(reply)),
@@ -144,31 +147,6 @@ impl ServerSession {
             .arms
             .iter()
             .find_map(|(name, arm)| arm.next_request().map(|request| (name, request)))?;
-        let (request, answer) = match (request, answer.0) {
-            (
-                ControllerRequest::Submit {
-                    command,
-                    trace_context,
-                },
-                PendingServerAnswerKind::Submit(reply),
-            ) => match PreparedArmAction::from_single_command(arm.clone(), command) {
-                SingleCommandRoute::Prepared(action) => (
-                    ControllerRequest::ActionStep {
-                        actions: vec![action],
-                        trace_context,
-                    },
-                    PendingServerAnswerKind::SingleAction(reply),
-                ),
-                SingleCommandRoute::Direct(command) => (
-                    ControllerRequest::Submit {
-                        command,
-                        trace_context,
-                    },
-                    PendingServerAnswerKind::Submit(reply),
-                ),
-            },
-            (request, answer) => (request, answer),
-        };
         let request_id = ControllerRequestId(active.next_request);
         active.next_request = active
             .next_request
@@ -189,7 +167,7 @@ impl ServerSession {
             request_id,
             PendingRequest {
                 arms: record_arms,
-                answer: PendingServerAnswer(answer),
+                answer,
             },
         );
         Some(ControllerMessage::Request {
@@ -220,14 +198,12 @@ impl ServerSession {
             {
                 remember_record(&waiter.arms[0], record);
             }
-            (
-                PendingServerAnswerKind::ActionStep(_) | PendingServerAnswerKind::SingleAction(_),
-                ControllerAnswer::ActionStep(records),
-            ) if records.len() == waiter.arms.len()
-                && records
-                    .iter()
-                    .zip(&waiter.arms)
-                    .all(|(record, arm)| &record.arm == arm) =>
+            (PendingServerAnswerKind::ActionStep(_), ControllerAnswer::ActionStep(records))
+                if records.len() == waiter.arms.len()
+                    && records
+                        .iter()
+                        .zip(&waiter.arms)
+                        .all(|(record, arm)| &record.arm == arm) =>
             {
                 for record in records {
                     remember_record(&record.arm, &record.record);
@@ -270,7 +246,6 @@ enum PendingServerAnswerKind {
     Readiness(Sender<Result<bool, Rejection>>),
     CancelCommand(Sender<Result<(), Rejection>>),
     Submit(crate::arm_requests::CommandReply<Result<CommandRecord, Rejection>>),
-    SingleAction(crate::arm_requests::CommandReply<Result<CommandRecord, Rejection>>),
     ActionStep(crate::arm_requests::CommandReply<Result<Vec<ArmRecord>, Rejection>>),
 }
 
@@ -295,20 +270,6 @@ impl PendingServerAnswer {
             (PendingServerAnswerKind::ActionStep(reply), ControllerAnswer::ActionStep(records)) => {
                 reply.send(Ok(records));
             }
-            (
-                PendingServerAnswerKind::SingleAction(reply),
-                ControllerAnswer::ActionStep(records),
-            ) => {
-                let mut records = records.into_iter();
-                let record = match (records.next(), records.next()) {
-                    (Some(record), None) => Ok(record.record),
-                    _ => Err(refusal(
-                        RejectionReason::Malformed,
-                        "Expected one command record".into(),
-                    )),
-                };
-                reply.send(record);
-            }
             (pending, ControllerAnswer::Refused { reason, detail }) => {
                 pending.refuse(refusal(reason, detail));
             }
@@ -329,7 +290,7 @@ impl PendingServerAnswerKind {
             Self::CancelCommand(reply) => {
                 let _ = reply.send(Err(refusal));
             }
-            Self::Submit(reply) | Self::SingleAction(reply) => {
+            Self::Submit(reply) => {
                 reply.send(Err(refusal));
             }
             Self::ActionStep(reply) => {
@@ -365,17 +326,19 @@ impl LoopArm {
                 .map(PendingLoopAnswerKind::CancelCommand),
             ControllerRequest::Submit {
                 command,
+                fencing_token,
                 trace_context,
             } => self
                 .handle
-                .submit_unawaited(command, trace_context)
+                .submit_unawaited(*command, fencing_token, trace_context)
                 .map(PendingLoopAnswerKind::Submit),
             ControllerRequest::ActionStep {
                 actions,
+                fencing_tokens,
                 trace_context,
             } => self
                 .handle
-                .action_step_unawaited(actions, trace_context)
+                .action_step_unawaited(actions, fencing_tokens, trace_context)
                 .map(PendingLoopAnswerKind::ActionStep),
         };
         pending
@@ -450,7 +413,7 @@ mod tests {
         );
         let server_arm = ServerArm::new(server_inbox);
         let waiting = server_handle
-            .submit_unawaited(Command::Enable, None)
+            .submit_unawaited(Command::Enable, 0, None)
             .unwrap();
         let (request, server_answer) = server_arm.next_request().unwrap();
         let loop_answer = loop_arm.submit(request).unwrap();
@@ -466,7 +429,7 @@ mod tests {
         let (server_handle, server_inbox) = arm_channel();
         let server_arm = ServerArm::new(server_inbox);
         let waiting = server_handle
-            .submit_unawaited(Command::Enable, None)
+            .submit_unawaited(Command::Enable, 0, None)
             .unwrap();
         let (_, pending_answer) = server_arm.next_request().unwrap();
         drop(pending_answer);
@@ -478,37 +441,41 @@ mod tests {
         let (server_handle, server_inbox) = arm_channel();
         let server_arm = ServerArm::new(server_inbox);
         let queued = server_handle
-            .submit_unawaited(Command::Enable, None)
+            .submit_unawaited(Command::Enable, 0, None)
             .unwrap();
         server_arm.suspend();
         assert!(queued.recv().unwrap().is_err());
         assert!(
             server_handle
-                .submit_unawaited(Command::Enable, None)
+                .submit_unawaited(Command::Enable, 0, None)
                 .is_err()
         );
         server_arm.resume();
         assert!(server_arm.next_request().is_none());
         assert!(
             server_handle
-                .submit_unawaited(Command::Enable, None)
+                .submit_unawaited(Command::Enable, 0, None)
                 .is_ok()
         );
     }
 
     #[test]
-    fn a_single_gripper_target_crosses_the_controller_boundary_as_an_action_step() {
+    fn a_single_arm_step_delivers_the_controller_refusal_to_its_waiter() {
         let (handle, inbox) = arm_channel();
         let mut session =
             ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();
         let reply = handle
-            .submit_unawaited(
-                Command::SetGripper {
-                    angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
-                    joint_speed: None,
-                },
+            .action_step_unawaited(
+                vec![crate::action_step::PreparedArmAction::gripper(
+                    "arm".into(),
+                    crate::action_step::PreparedGripper {
+                        angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
+                        joint_speed: None,
+                    },
+                )],
+                BTreeMap::from([("arm".into(), 0)]),
                 None,
             )
             .unwrap();
@@ -545,11 +512,11 @@ mod tests {
         let first = ControllerInstanceId([1; 16]);
         let second = ControllerInstanceId([2; 16]);
         session.activate(first).unwrap();
-        let sent = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let sent = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         let ControllerMessage::Request { request_id, .. } = session.next_message().unwrap() else {
             panic!("expected a request")
         };
-        let unsent = handle.submit_unawaited(Command::Disable, None).unwrap();
+        let unsent = handle.submit_unawaited(Command::Disable, 0, None).unwrap();
         session.disconnect();
         assert!(sent.recv().is_err());
         assert!(
@@ -560,10 +527,10 @@ mod tests {
                 .detail
                 .contains("not sent")
         );
-        assert!(handle.submit_unawaited(Command::Enable, None).is_err());
+        assert!(handle.submit_unawaited(Command::Enable, 0, None).is_err());
         assert!(session.activate(first).is_err());
         session.activate(second).unwrap();
-        let next = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let next = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         let ControllerMessage::Request {
             request_id: next_id,
             ..
@@ -590,7 +557,7 @@ mod tests {
             ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();
-        let waiting = handle.submit_unawaited(Command::Enable, None).unwrap();
+        let waiting = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         let ControllerMessage::Request { request_id, .. } = session.next_message().unwrap() else {
             panic!("expected a request");
         };

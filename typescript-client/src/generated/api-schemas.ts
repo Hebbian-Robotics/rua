@@ -191,10 +191,6 @@ export const approachSchema = z
 
 export type ApproachSchemaType = z.infer<typeof approachSchema>;
 
-export const rehomeKindSchema = z.enum(["rehome"]);
-
-export type RehomeKindSchemaType = z.infer<typeof rehomeKindSchema>;
-
 /**
  * A tool orientation as a client gives it.
  */
@@ -219,16 +215,14 @@ export type PoseOrientationSchemaType = z.infer<typeof poseOrientationSchema>;
 /**
  * The final pose or joint configuration where this move settles.
  */
-export const jobMoveGoalSchema = z
+export const moveGoalSchema = z
   .discriminatedUnion("kind", [
     z.strictObject({
       joints: z.array(z.number()),
       kind: z.enum(["joints"]),
-      max_joint_speed: z.number().nullish(),
     }),
     z.strictObject({
       kind: z.enum(["pose"]),
-      max_joint_speed: z.number().nullish(),
       orientation: poseOrientationSchema.describe(
         "A tool orientation as a client gives it.",
       ),
@@ -237,30 +231,16 @@ export const jobMoveGoalSchema = z
   ])
   .describe("The final pose or joint configuration where this move settles.");
 
-export type JobMoveGoalSchemaType = z.infer<typeof jobMoveGoalSchema>;
-
-export const compiledGoalSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    joints: z.array(z.number()),
-    kind: z.enum(["joints"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["pose"]),
-    orientation: poseOrientationSchema.describe(
-      "A tool orientation as a client gives it.",
-    ),
-    position: z.array(z.number()).min(3).max(3),
-  }),
-]);
-
-export type CompiledGoalSchemaType = z.infer<typeof compiledGoalSchema>;
+export type MoveGoalSchemaType = z.infer<typeof moveGoalSchema>;
 
 /**
  * An intermediate configuration along one continuous move.
  */
 export const jobWaypointSchema = z
   .strictObject({
-    at: compiledGoalSchema,
+    at: moveGoalSchema.describe(
+      "The final pose or joint configuration where this move settles.",
+    ),
     at_seconds: z
       .number()
       .min(0)
@@ -285,9 +265,9 @@ export type JobWaypointSchemaType = z.infer<typeof jobWaypointSchema>;
  * The compiler validates the opening and motion limits with step and arm context.
  */
 export const armCommandSchema = z
-  .union([
+  .discriminatedUnion("kind", [
     z.strictObject({
-      kind: rehomeKindSchema,
+      kind: z.enum(["rehome"]),
     }),
     z.strictObject({
       at_seconds: z
@@ -297,10 +277,11 @@ export const armCommandSchema = z
         .describe(
           "Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
         ),
-      goal: jobMoveGoalSchema.describe(
+      goal: moveGoalSchema.describe(
         "The final pose or joint configuration where this move settles.",
       ),
       gripper_opening: z.number().min(0).max(1).nullish(),
+      kind: z.enum(["move"]),
       max_joint_acceleration: z
         .number()
         .gt(0)
@@ -317,7 +298,7 @@ export const armCommandSchema = z
         .number()
         .nullish()
         .describe(
-          "Speed for both resources in rad/s; overrides the goal speed when provided.",
+          "Speed in rad/s for planned arm motion and gripper motion.\nLearned arm motion follows the policy profile.",
         ),
       waypoints: z
         .array(jobWaypointSchema)
@@ -329,6 +310,7 @@ export const armCommandSchema = z
     }),
     z.strictObject({
       gripper_opening: z.number().min(0).max(1),
+      kind: z.enum(["gripper"]),
       max_joint_speed: z.number().nullish().describe("Gripper speed in rad/s."),
     }),
   ])
@@ -337,6 +319,14 @@ export const armCommandSchema = z
   );
 
 export type ArmCommandSchemaType = z.infer<typeof armCommandSchema>;
+
+export const armControlModeSchema = z.enum([
+  "planned_ik",
+  "learned_policy",
+  "observation_only",
+]);
+
+export type ArmControlModeSchemaType = z.infer<typeof armControlModeSchema>;
 
 /**
  * A configured arm and the controller that owns it.
@@ -758,8 +748,7 @@ export const fixedJointOriginSchema = z
 export type FixedJointOriginSchemaType = z.infer<typeof fixedJointOriginSchema>;
 
 /**
- * A condition on an arm that refuses motion until it clears. `stop`,
- * `disable`, `approve_recovery` and `clear_fault` are still accepted.
+ * A condition on an arm that refuses motion until it clears.
  */
 export const interlockSchema = z
   .discriminatedUnion("kind", [
@@ -770,10 +759,11 @@ export const interlockSchema = z
       kind: z.enum(["recovery_approval_required"]),
       motors: z.array(z.string()),
     }),
+    z.object({
+      kind: z.enum(["control_ledger_unavailable"]),
+    }),
   ])
-  .describe(
-    "A condition on an arm that refuses motion until it clears. `stop`,\n`disable`, `approve_recovery` and `clear_fault` are still accepted.",
-  );
+  .describe("A condition on an arm that refuses motion until it clears.");
 
 export type InterlockSchemaType = z.infer<typeof interlockSchema>;
 
@@ -1422,13 +1412,38 @@ export const commandOutcomeSchema = z
 export type CommandOutcomeSchemaType = z.infer<typeof commandOutcomeSchema>;
 
 /**
+ * An immediate control for one arm.
+ */
+export const controlCommandSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["enable"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["approve_recovery"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["disable"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["stop"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["clear_fault"]),
+    }),
+  ])
+  .describe("An immediate control for one arm.");
+
+export type ControlCommandSchemaType = z.infer<typeof controlCommandSchema>;
+
+/**
  * Submit one arm command with a client-generated operation identifier.
  * The server uses the identifier to recognize retries of the same submission.
  */
 export const commandSubmissionRequestSchema = z
   .strictObject({
     arm: z.string(),
-    command: robotCommandSchema.describe("A command for one arm."),
+    command: controlCommandSchema.describe("An immediate control for one arm."),
     expected_revision: z.int().min(0).nullish(),
     operation_id: z
       .string()
@@ -1465,12 +1480,21 @@ export type CompilationDiagnosticSchemaType = z.infer<
   typeof compilationDiagnosticSchema
 >;
 
+export const trajectoryLimitsSchema = z.strictObject({
+  acceleration_limit: z.number(),
+  jerk_limit: z.number(),
+});
+
+export type TrajectoryLimitsSchemaType = z.infer<typeof trajectoryLimitsSchema>;
+
 /**
  * A pass-through configuration with the lower bound for the section ending there.
  */
 export const compiledWaypointSchema = z
   .strictObject({
-    at: compiledGoalSchema,
+    at: moveGoalSchema.describe(
+      "The final pose or joint configuration where this move settles.",
+    ),
     gripper_opening: z.number().min(0).max(1).nullish(),
     minimum_duration_seconds: z.number().min(0).nullish(),
   })
@@ -1480,72 +1504,99 @@ export const compiledWaypointSchema = z
 
 export type CompiledWaypointSchemaType = z.infer<typeof compiledWaypointSchema>;
 
-export const compiledArmCommandSchema = z.discriminatedUnion("kind", [
+export const compiledSingleArmOpSchema = z.discriminatedUnion("kind", [
   z.strictObject({
-    kind: z.enum(["rehome"]),
+    goal: moveGoalSchema.describe(
+      "The final pose or joint configuration where this move settles.",
+    ),
+    gripper_opening: z.number().min(0).max(1).nullish(),
+    kind: z.enum(["direct_move"]),
+    max_joint_speed: z.number().gt(0).nullish(),
+    minimum_duration_seconds: z.number().min(0).nullish(),
+    trajectory_limits: z
+      .union([trajectoryLimitsSchema, z.null().nullable()])
+      .optional(),
   }),
   z.strictObject({
-    goal: compiledGoalSchema,
+    goal: moveGoalSchema.describe(
+      "The final pose or joint configuration where this move settles.",
+    ),
     gripper_opening: z.number().min(0).max(1).nullish(),
-    kind: z.enum(["move"]),
-    max_joint_acceleration: z
-      .number()
-      .gt(0)
-      .nullish()
-      .describe(
-        "Joint acceleration cap in rad/s²; defaults to the arm profile.",
-      ),
-    max_joint_jerk: z
-      .number()
-      .gt(0)
-      .nullish()
-      .describe("Joint jerk cap in rad/s³; defaults to the arm profile."),
+    kind: z.enum(["continuous_move"]),
     max_joint_speed: z.number().gt(0).nullish(),
-    minimum_duration_seconds: z
-      .number()
-      .min(0)
-      .nullish()
-      .describe(
-        "Lower bound for the final section, from the preceding configuration to the goal.",
-      ),
-    waypoints: z
-      .array(compiledWaypointSchema)
-      .optional()
-      .default([])
-      .describe(
-        "Pass through these intermediate configurations before settling at the goal.",
-      ),
+    minimum_duration_seconds: z.number().min(0).nullish(),
+    trajectory_limits: z
+      .union([trajectoryLimitsSchema, z.null().nullable()])
+      .optional(),
+    waypoints: z.array(compiledWaypointSchema).min(1),
+  }),
+  z.strictObject({
+    gripper_joint_speed: z.number().gt(0).nullish(),
+    gripper_opening: z.number().min(0).max(1).nullish(),
+    kind: z.enum(["policy_reach"]),
+    orientation: poseOrientationSchema.describe(
+      "A tool orientation as a client gives it.",
+    ),
+    position: z.array(z.number()).min(3).max(3),
   }),
   z.strictObject({
     kind: z.enum(["gripper"]),
     max_joint_speed: z.number().gt(0).nullish(),
     opening: z.number().min(0).max(1),
   }),
+  z.strictObject({
+    kind: z.enum(["rehome"]),
+  }),
 ]);
 
-export type CompiledArmCommandSchemaType = z.infer<
-  typeof compiledArmCommandSchema
+export type CompiledSingleArmOpSchemaType = z.infer<
+  typeof compiledSingleArmOpSchema
 >;
 
-/**
- * A source identity remains stable while this step, arm and requested action are unchanged.
- */
-export const compiledOperationSchema = z
-  .object({
-    action: compiledArmCommandSchema,
-    source_operation_id: z.string(),
-  })
-  .describe(
-    "A source identity remains stable while this step, arm and requested action are unchanged.",
-  );
+export const compiledGroupArmMoveSchema = z.strictObject({
+  goal: moveGoalSchema.describe(
+    "The final pose or joint configuration where this move settles.",
+  ),
+  max_joint_speed: z.number().gt(0).nullish(),
+});
 
-export type CompiledOperationSchemaType = z.infer<
-  typeof compiledOperationSchema
+export type CompiledGroupArmMoveSchemaType = z.infer<
+  typeof compiledGroupArmMoveSchema
 >;
+
+export const compiledStepSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    arm: z.string(),
+    controller_group: z.string().nullish(),
+    kind: z.enum(["single_arm"]),
+    op: compiledSingleArmOpSchema,
+  }),
+  z.strictObject({
+    controller_group: z.string().nullish(),
+    kind: z.enum(["synchronized_group"]),
+    moves: z.pipe(
+      z
+        .unknown()
+        .check(
+          z.refine(
+            (value) =>
+              typeof value !== "object" ||
+              value === null ||
+              Array.isArray(value) ||
+              Object.keys(value).length >= 2,
+            { message: "Object must have at least 2 properties" },
+          ),
+        ),
+      z.record(z.string(), compiledGroupArmMoveSchema),
+    ),
+  }),
+]);
+
+export type CompiledStepSchemaType = z.infer<typeof compiledStepSchema>;
 
 export const compiledJobPlanSchema = z.object({
   arms: z.array(z.string()),
-  steps: z.array(z.record(z.string(), compiledOperationSchema)),
+  steps: z.array(compiledStepSchema),
 });
 
 export type CompiledJobPlanSchemaType = z.infer<typeof compiledJobPlanSchema>;
@@ -1561,14 +1612,17 @@ export type JawClosingAxisSchemaType = z.infer<typeof jawClosingAxisSchema>;
 
 export const compilationTargetSchema = z.object({
   configuration_identity: z.string(),
+  control_mode: armControlModeSchema,
   controller_group: z.string().nullish(),
   has_gripper: z.boolean(),
   jaw_closing_axis: jawClosingAxisSchema.describe(
     "The tool-frame axis the gripper's jaws close along.",
   ),
   joint_count: z.int().min(0),
-  supports_joints: z.boolean(),
-  supports_pose: z.boolean(),
+  joint_limits: z.array(z.array(z.number()).min(2).max(2)),
+  max_joint_speed: z.number(),
+  supports_grouped_clearance: z.boolean(),
+  trajectory_limits: trajectoryLimitsSchema,
 });
 
 export type CompilationTargetSchemaType = z.infer<
@@ -1584,7 +1638,6 @@ export const compiledJobSchema = z
     compiled: compiledJobPlanSchema,
     compiler_version: z.string(),
     diagnostics: z.array(compilationDiagnosticSchema),
-    reused_operations: z.int().min(0),
     schema_version: z.uint32().min(0),
     server_instance_id: z.string(),
     source: jobSchema.describe(
@@ -1619,55 +1672,6 @@ export const compilationOutcomeSchema = z
 
 export type CompilationOutcomeSchemaType = z.infer<
   typeof compilationOutcomeSchema
->;
-
-/**
- * Context supplied by the harness alongside a job dispatch.
- */
-export const jobTraceContextSchema = z
-  .strictObject({
-    task_id: z.string().nullish(),
-    tool_call_id: z.string().nullish(),
-    trace: z.union([traceContextSchema, z.null().nullable()]).optional(),
-    turn_id: z.string().nullish(),
-  })
-  .describe("Context supplied by the harness alongside a job dispatch.");
-
-export type JobTraceContextSchemaType = z.infer<typeof jobTraceContextSchema>;
-
-/**
- * Submit new work linked to a retained terminal execution.
- */
-export const continueJobRequestSchema = z
-  .strictObject({
-    capture_cameras: z
-      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe(
-        "Best-effort image capture for this execution. Empty disables capture.",
-      ),
-    expected_revisions: z
-      .record(z.string(), z.int().min(0))
-      .optional()
-      .default({}),
-    prior_job_run_id: z.string(),
-    purpose: z
-      .string()
-      .describe("A short description of what this job should accomplish."),
-    remaining: jobSchema.describe("The complete source for the new run."),
-    request_id: z.string(),
-    required_cameras: z
-      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe("Cameras the server must verify before and during this run."),
-    trace_context: z
-      .union([jobTraceContextSchema, z.null().nullable()])
-      .optional(),
-  })
-  .describe("Submit new work linked to a retained terminal execution.");
-
-export type ContinueJobRequestSchemaType = z.infer<
-  typeof continueJobRequestSchema
 >;
 
 /**
@@ -2009,6 +2013,10 @@ export const jobRunPhaseSchema = z
       step: z.int().min(0),
     }),
     z.object({
+      state: z.enum(["stopping"]),
+      step: z.int().min(0),
+    }),
+    z.object({
       dispatch_started: z.boolean().default(true),
       state: z.enum(["canceling"]),
       step: z.int().min(0),
@@ -2080,10 +2088,6 @@ export type JobOperatorSchemaType = z.infer<typeof jobOperatorSchema>;
 export const recordedJobRequestSchema = z
   .discriminatedUnion("kind", [
     z.object({
-      expected_revisions: z
-        .record(z.string(), z.int().min(0))
-        .optional()
-        .default({}),
       job: jobSchema.describe(
         "An ordered set of steps to execute as a server-owned job.",
       ),
@@ -2091,27 +2095,53 @@ export const recordedJobRequestSchema = z
     }),
     z.object({
       compilation_id: z.string(),
-      expected_revisions: z.record(z.string(), z.int().min(0)),
+      continuation: z
+        .union([jobContinuationSchema, z.null().nullable()])
+        .optional(),
       kind: z.enum(["compiled"]),
-      prior_job_run_id: z.string().nullish(),
     }),
     z.object({
-      expected_revisions: z
-        .record(z.string(), z.int().min(0))
-        .optional()
-        .default({}),
-      kind: z.enum(["continuation"]),
+      kind: z.enum(["continue"]),
       prior_job_run_id: z.string(),
       remaining: jobSchema.describe(
         "An ordered set of steps to execute as a server-owned job.",
       ),
     }),
   ])
+  .and(
+    z.object({
+      await_first_admission: z.boolean().optional().default(false),
+      capture_cameras: z
+        .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
+        .optional(),
+      expected_revisions: z
+        .record(z.string(), z.int().min(0))
+        .optional()
+        .default({}),
+      required_cameras: z
+        .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
+        .optional(),
+    }),
+  )
   .describe("Submission fields retained in job history.");
 
 export type RecordedJobRequestSchemaType = z.infer<
   typeof recordedJobRequestSchema
 >;
+
+/**
+ * Context supplied by the harness alongside a job dispatch.
+ */
+export const jobTraceContextSchema = z
+  .strictObject({
+    task_id: z.string().nullish(),
+    tool_call_id: z.string().nullish(),
+    trace: z.union([traceContextSchema, z.null().nullable()]).optional(),
+    turn_id: z.string().nullish(),
+  })
+  .describe("Context supplied by the harness alongside a job dispatch.");
+
+export type JobTraceContextSchemaType = z.infer<typeof jobTraceContextSchema>;
 
 export const jobSubmissionRecordSchema = z.object({
   demonstration_label: z.string().nullish(),
@@ -2296,6 +2326,31 @@ export const jobCameraHistorySchema = z
   );
 
 export type JobCameraHistorySchemaType = z.infer<typeof jobCameraHistorySchema>;
+
+export const jobProgramSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    job: jobSchema.describe(
+      "An ordered set of steps to execute as a server-owned job.",
+    ),
+    kind: z.enum(["source"]),
+  }),
+  z.strictObject({
+    compilation_id: z.string(),
+    continuation: z
+      .union([jobContinuationSchema, z.null().nullable()])
+      .optional(),
+    kind: z.enum(["compiled"]),
+  }),
+  z.strictObject({
+    kind: z.enum(["continue"]),
+    prior_job_run_id: z.string(),
+    remaining: jobSchema.describe(
+      "An ordered set of steps to execute as a server-owned job.",
+    ),
+  }),
+]);
+
+export type JobProgramSchemaType = z.infer<typeof jobProgramSchema>;
 
 /**
  * What the model keeps in mind: its task, its plan and its notes.
@@ -2505,10 +2560,6 @@ export const operationStatusSchema = z
     z.object({
       records: z.array(armRecordSchema),
       state: z.enum(["active"]),
-    }),
-    z.object({
-      records: z.array(armRecordSchema),
-      state: z.enum(["cancelling"]),
     }),
     z.object({
       records: z.array(armRecordSchema),
@@ -2876,37 +2927,6 @@ export const roomAccessSchema = z.object({
 export type RoomAccessSchemaType = z.infer<typeof roomAccessSchema>;
 
 /**
- * Submit a server-owned compilation under current execution authority.
- */
-export const runCompiledJobRequestSchema = z
-  .strictObject({
-    compilation_id: z.string(),
-    expected_revisions: z
-      .record(z.string(), z.int().min(0))
-      .optional()
-      .default({}),
-    prior_job_run_id: z.string().nullish(),
-    purpose: z
-      .string()
-      .describe("A short description of what this job should accomplish."),
-    request_id: z.string(),
-    required_cameras: z
-      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe("Cameras the server must verify before and during this run."),
-    trace_context: z
-      .union([jobTraceContextSchema, z.null().nullable()])
-      .optional(),
-  })
-  .describe(
-    "Submit a server-owned compilation under current execution authority.",
-  );
-
-export type RunCompiledJobRequestSchemaType = z.infer<
-  typeof runCompiledJobRequestSchema
->;
-
-/**
  * A set of model-loop trace span updates.
  */
 export const runSpansRequestSchema = z
@@ -3019,48 +3039,38 @@ export const serverMessageSchema = z
 export type ServerMessageSchemaType = z.infer<typeof serverMessageSchema>;
 
 /**
- * Start a job with a server-owned arm reservation.
+ * Submit a source or retained program under the current server instance.
  */
-export const startJobRequestSchema = z
+export const submitJobRunRequestSchema = z
   .strictObject({
+    await_first_admission: z.boolean().optional().default(false),
     capture_cameras: z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe(
-        "Best-effort image capture for this execution. Empty disables capture.",
-      ),
-    demonstration_label: z
-      .string()
-      .nullish()
-      .describe(
-        "Explicit label for a human demonstration submitted by an operator.",
-      ),
+      .optional(),
+    demonstration_label: z.string().nullish(),
     expected_revisions: z
       .record(z.string(), z.int().min(0))
       .optional()
       .default({}),
-    job: jobSchema.describe(
-      "An ordered set of steps to execute as a server-owned job.",
-    ),
-    operator: z
-      .union([jobOperatorSchema, z.null().nullable()])
-      .optional()
-      .describe("Operator attribution recorded with the run."),
-    purpose: z
-      .string()
-      .describe("A short description of what this job should accomplish."),
+    operator: z.union([jobOperatorSchema, z.null().nullable()]).optional(),
+    program: jobProgramSchema,
+    purpose: z.string(),
     request_id: z.string(),
     required_cameras: z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe("Cameras the server must verify before and during this run."),
+      .optional(),
+    server_instance_id: z.string(),
     trace_context: z
       .union([jobTraceContextSchema, z.null().nullable()])
       .optional(),
   })
-  .describe("Start a job with a server-owned arm reservation.");
+  .describe(
+    "Submit a source or retained program under the current server instance.",
+  );
 
-export type StartJobRequestSchemaType = z.infer<typeof startJobRequestSchema>;
+export type SubmitJobRunRequestSchemaType = z.infer<
+  typeof submitJobRunRequestSchema
+>;
 
 /**
  * One trace file, as `GET /traces` lists it.

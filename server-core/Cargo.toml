@@ -18,11 +18,13 @@ host = [
     "dep:nix",
     "dep:ort",
     "dep:serialport",
+    "dep:sha2",
     "dep:tokio-stream",
     "dep:tokio-util",
     "dep:toml",
     "dep:uuid",
     "dep:rusqlite",
+    "dep:tempfile",
     "dep:sqlx-core",
     "dep:sqlx-postgres",
     "dep:tokio",
@@ -51,7 +53,7 @@ serde = { version = "1", features = ["derive"] }
 # WHY: Motion targets must retain their exact joint-limit values across JSON boundaries.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serialport = { optional = true, version = "4.10.1", default-features = false }
-sha2 = "0.10.9"
+sha2 = { optional = true, version = "0.10.9" }
 tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
 tokio-stream = { version = "0.1.19", optional = true }
 tokio-util = { optional = true, version = "0.7.20", features = ["io"] }
@@ -64,6 +66,8 @@ rusqlite = { optional = true, version = "0.43.0", default-features = false, feat
 # the rustls backend enabled on sqlx-core below.
 sqlx-core = { optional = true, version = "0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
 sqlx-postgres = { optional = true, version = "0.8.6", default-features = false, features = ["json", "uuid"] }
+
+tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

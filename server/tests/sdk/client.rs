@@ -5,9 +5,8 @@ use std::time::Duration;
 
 use hebbian_rua::contracts::{
     ArmCommand, CommandOutcome, CompilationOutcome, ExecutionFailure, GripperResult, Job,
-    JobMoveGoal, JobRunPhase, JobStep, PoseOrientation, PosePreviewBatchRequest,
-    PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent,
-    TraceContext,
+    JobRunPhase, JobStep, MoveGoal, PoseOrientation, PosePreviewBatchRequest, PosePreviewCandidate,
+    PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent, TraceContext,
 };
 use hebbian_rua::{
     CommandOptions, ConnectOptions, Error, HistoryTool, RobotToolCall, RobotToolOutcome,
@@ -34,9 +33,8 @@ async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
                     max_joint_speed: None,
                     max_joint_acceleration: None,
                     max_joint_jerk: None,
-                    goal: JobMoveGoal::Joints {
+                    goal: MoveGoal::Joints {
                         joints: REST.to_vec(),
-                        max_joint_speed: None,
                     },
                     waypoints: Vec::new(),
                     gripper_opening: None,
@@ -306,10 +304,7 @@ fn joint_sequence_step(joints: Vec<f64>, at_seconds: Option<f64>) -> JobStep {
             max_joint_acceleration: None,
             max_joint_jerk: None,
             waypoints: vec![],
-            goal: JobMoveGoal::Joints {
-                joints,
-                max_joint_speed: None,
-            },
+            goal: MoveGoal::Joints { joints },
             gripper_opening: None,
             max_joint_speed: None,
         },
@@ -442,12 +437,7 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
     within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
     let rehomed = within(client.run_job(
         Job {
-            steps: vec![JobStep::single(
-                ARM,
-                ArmCommand::Rehome {
-                    kind: hebbian_rua::contracts::RehomeKind::Rehome,
-                },
-            )],
+            steps: vec![JobStep::single(ARM, ArmCommand::Rehome)],
         },
         "Verify robot execution".into(),
     ))
@@ -492,7 +482,6 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     let server = TestServer::start_with_arms(&[prefix_arm, ARM], None).await?;
     let client = server.connect().await?;
     within(client.enable(prefix_arm)).await??;
-    within(client.enable(ARM)).await??;
     let first = JobStep::single(
         prefix_arm,
         ArmCommand::Gripper {
@@ -503,18 +492,17 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     let invalid = joint_sequence_step(vec![100.0, -0.5, 0.5, 0.0, 0.0], None);
     let program = |steps| Job { steps };
     let stopped = within(client.run_job(
-        program(vec![first.clone(), invalid.clone()]),
+        program(vec![
+            first,
+            joint_sequence_step(vec![0.2, -0.5, 0.5, 0.0, 0.0], None),
+        ]),
         "Verify robot execution".into(),
     ))
     .await??;
     assert_eq!(stopped.steps.len(), 1);
     assert_eq!(stopped.steps[0][0].arm, prefix_arm);
-    assert!(matches!(
-        stopped.phase,
-        JobRunPhase::Stopped {
-            failure: ExecutionFailure::Preparation { step: 1, .. }
-        }
-    ));
+    assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
+    within(client.enable(ARM)).await??;
     within(client.set_gripper(prefix_arm, 0.75.try_into()?, None)).await??;
 
     let invalid_revision = within(client.continue_job_execution(
@@ -523,18 +511,14 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
         hebbian_rua::JobContinuationOptions::default(),
         "Verify robot execution".into(),
     ))
-    .await??;
-    let rejected = within(invalid_revision.wait()).await??;
-    assert_eq!(rejected.steps.len(), 0, "{rejected:?}");
+    .await?;
     assert!(matches!(
-        rejected.phase,
-        JobRunPhase::Stopped {
-            failure: ExecutionFailure::Preparation { step: 0, .. }
-        }
+        invalid_revision,
+        Err(Error::Http { status: 422, .. })
     ));
 
     let replacement = joint_sequence_step(vec![-0.2, -0.5, 0.5, 0.0, 0.0], None);
-    let prior_reference = rejected.id.clone();
+    let prior_reference = stopped.id.clone();
     let camera_blocked = within(client.continue_job_execution(
         &prior_reference,
         program(vec![replacement.clone()]),
@@ -561,8 +545,8 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     assert_eq!(
         completed.continuation,
         Some(hebbian_contracts::JobContinuation {
-            prior_job_run_id: rejected.id,
-            parent_attempted_steps: 0,
+            prior_job_run_id: stopped.id,
+            parent_attempted_steps: 1,
         })
     );
     assert_eq!(completed.steps.len(), 1);
@@ -596,7 +580,9 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     let CompilationOutcome::Compiled { artifact } = client.compile_job(&source).await? else {
         return Err("valid source failed compilation".into());
     };
+    let current_schema_version = artifact.schema_version;
     let mut exported = *artifact;
+    exported.schema_version = 6;
     exported.compiler_version = "previous-compiler".into();
     exported.server_instance_id = "another-server".into();
     exported.compiled.steps.clear();
@@ -606,17 +592,21 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     else {
         return Err("valid exported source failed import".into());
     };
-    assert_ne!(imported.compilation_id, exported.compilation_id);
+    assert_eq!(imported.compilation_id, exported.compilation_id);
     assert_eq!(imported.source, source);
     assert_eq!(imported.compiled.steps.len(), 1);
     assert_eq!(
-        imported.compiled.steps[0][ARM].action,
-        hebbian_rua::contracts::CompiledArmCommand::Gripper {
-            opening: 0.8.try_into().unwrap(),
-            max_joint_speed: None,
+        imported.compiled.steps[0],
+        hebbian_rua::contracts::CompiledStep::SingleArm {
+            arm: ARM.into(),
+            controller_group: imported.targets[ARM].controller_group.clone(),
+            op: hebbian_rua::contracts::CompiledSingleArmOp::Gripper {
+                opening: 0.8.try_into().unwrap(),
+                max_joint_speed: None,
+            },
         }
     );
-    assert_eq!(exported.schema_version, 4);
+    assert_eq!(imported.schema_version, current_schema_version);
     Ok(())
 }
 
@@ -639,18 +629,25 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     within(client.enable(ARM)).await??;
     let transport = reqwest::Client::new();
     let instance = client.get_server_instance().await?;
-    let submission = hebbian_rua::contracts::RunCompiledJobRequest {
+    let submission = hebbian_rua::contracts::SubmitJobRunRequest {
         required_cameras: Vec::new(),
         purpose: "Verify robot execution".into(),
         trace_context: None,
-        prior_job_run_id: None,
         request_id: uuid::Uuid::new_v4().to_string(),
-        compilation_id: artifact.compilation_id,
+        program: hebbian_contracts::JobProgram::Compiled {
+            compilation_id: artifact.compilation_id,
+            continuation: None,
+        },
+        server_instance_id: instance.id.clone(),
+        await_first_admission: false,
+        capture_cameras: vec![],
+        demonstration_label: None,
+        operator: None,
         expected_revisions: BTreeMap::new(),
     };
     let submit = || {
         transport
-            .post(format!("{}/jobs/compiled/run", server.url))
+            .post(format!("{}/job-runs", server.url))
             .json(&submission)
             .send()
     };
@@ -684,19 +681,20 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     assert_cancelled_program_cannot_start(&transport, &server.url, &client, &submission).await?;
 
     let mut conflicting = submission;
-    conflicting.compilation_id = uuid::Uuid::new_v4().to_string();
+    let conflicting_id = uuid::Uuid::new_v4().to_string();
+    conflicting.program = hebbian_contracts::JobProgram::Compiled {
+        compilation_id: conflicting_id.clone(),
+        continuation: None,
+    };
     let refused = transport
-        .post(format!("{}/jobs/compiled/run", server.url))
+        .post(format!("{}/job-runs", server.url))
         .json(&conflicting)
         .send()
         .await?;
     assert_eq!(refused.status(), reqwest::StatusCode::CONFLICT);
     assert!(refused.text().await?.contains("different work"));
     let missing = transport
-        .get(format!(
-            "{}/jobs/compiled/{}",
-            server.url, conflicting.compilation_id
-        ))
+        .get(format!("{}/jobs/compiled/{}", server.url, conflicting_id))
         .send()
         .await?;
     assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
@@ -707,7 +705,7 @@ async fn assert_cancelled_program_cannot_start(
     transport: &reqwest::Client,
     server_url: &str,
     client: &RuaClient,
-    submission: &hebbian_rua::contracts::RunCompiledJobRequest,
+    submission: &hebbian_rua::contracts::SubmitJobRunRequest,
 ) -> TestResult {
     let mut cancelled = submission.clone();
     cancelled.request_id = uuid::Uuid::new_v4().to_string();
@@ -720,7 +718,7 @@ async fn assert_cancelled_program_cannot_start(
         .await?;
     assert_eq!(cancellation.status(), reqwest::StatusCode::NO_CONTENT);
     let cancelled_submission = transport
-        .post(format!("{server_url}/jobs/compiled/run"))
+        .post(format!("{server_url}/job-runs"))
         .json(&cancelled)
         .send()
         .await?;
@@ -1088,12 +1086,11 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
                     max_joint_acceleration: None,
                     max_joint_jerk: None,
                     waypoints: vec![],
-                    goal: JobMoveGoal::Joints {
+                    goal: MoveGoal::Joints {
                         joints: vec![1.0, -0.5, 0.5, 0.0, 0.0],
-                        max_joint_speed: Some(0.05),
                     },
                     gripper_opening: None,
-                    max_joint_speed: None,
+                    max_joint_speed: Some(0.05),
                 },
             )],
         },
@@ -1110,6 +1107,17 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
     }))
     .await??;
     drop(published);
+    let next_id = within(client.start_job(
+        Job {
+            steps: vec![joint_sequence_step(REST.to_vec(), None)],
+        },
+        "Verify the arm is available after cancellation".into(),
+    ))
+    .await??;
+    let next_run = within(client.wait_for_job_run(&next_id)).await??;
+    assert_eq!(next_run.phase, JobRunPhase::Completed);
+    let retained = within(client.wait_for_job_run(&id)).await??;
+    assert_eq!(retained.phase, ended.phase);
     Ok(())
 }
 
@@ -1131,9 +1139,9 @@ async fn cancelling_abandoned_model_tools_stops_their_job() -> TestResult {
                         "purpose": "Verify explicit agent cancellation",
                         "steps": [{
                             "goal": {
-                                "joints_degrees": [57, -29, 29, 0, 0],
-                                "max_joint_speed_degrees_per_second": 3
-                            }
+                                "joints_degrees": [57, -29, 29, 0, 0]
+                            },
+                            "max_joint_speed_degrees_per_second": 3
                         }]
                     }),
                 },
@@ -1203,26 +1211,18 @@ async fn an_out_of_range_sequence_target_prevents_the_first_step_from_running() 
     .map(|joints| joint_sequence_step(joints, None))
     .collect();
     let source = Job { steps };
-    assert!(matches!(
-        within(client.compile_job(&source)).await??,
-        CompilationOutcome::Compiled { .. }
-    ));
-    let id = within(client.start_job(source, "Verify robot execution".into())).await??;
-    let outcome = within(client.wait_for_job_run(&id)).await??;
+    let compilation = within(client.compile_job(&source)).await??;
+    let CompilationOutcome::Rejected { diagnostics } = compilation else {
+        return Err("out-of-range program compiled".into());
+    };
     assert!(
-        matches!(
-            outcome.phase,
-            JobRunPhase::Stopped {
-                failure: ExecutionFailure::Preparation {
-                    step: 0,
-                    reason: RejectionReason::InvalidTarget,
-                    ..
-                },
-            }
-        ),
-        "{outcome:?}"
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.step == Some(0))
     );
-    assert!(outcome.steps.is_empty(), "{outcome:?}");
+    let submission = within(client.start_job(source, "Verify robot execution".into())).await?;
+    assert!(matches!(submission, Err(Error::Http { status: 422, .. })));
+    assert_eq!(client.get_state().await?.arms[0].measured_joints, REST);
     Ok(())
 }
 
@@ -1808,9 +1808,8 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
         max_joint_acceleration: None,
         max_joint_jerk: None,
         waypoints: vec![],
-        goal: JobMoveGoal::Joints {
+        goal: MoveGoal::Joints {
             joints: vec![pan, -0.5, 0.5, 0.0, 0.0],
-            max_joint_speed: None,
         },
         gripper_opening,
         max_joint_speed: None,
@@ -1913,9 +1912,15 @@ async fn verify_server_retained_job_images(
 
     let no_capture = client
         .start_job(
-            serde_json::from_value(json!({
-                "steps": [{"arms": {(ARM): {"gripper_opening": 0.0}}}]
-            }))?,
+            Job {
+                steps: vec![JobStep::single(
+                    ARM,
+                    ArmCommand::Gripper {
+                        gripper_opening: 0.0,
+                        max_joint_speed: None,
+                    },
+                )],
+            },
             "Verify robot execution".into(),
         )
         .await?;
@@ -2044,13 +2049,12 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
                         at_seconds: Some(3.0),
                         max_joint_acceleration: None,
                         max_joint_jerk: None,
-                        goal: JobMoveGoal::Joints {
+                        goal: MoveGoal::Joints {
                             joints: goal.clone(),
-                            max_joint_speed: None,
                         },
                         waypoints: vec![hebbian_contracts::JobWaypoint {
                             at_seconds: Some(1.5),
-                            at: hebbian_contracts::CompiledGoal::Joints { joints: waypoint },
+                            at: hebbian_contracts::MoveGoal::Joints { joints: waypoint },
                             gripper_opening: Some(0.35.try_into()?),
                         }],
                         gripper_opening: None,
@@ -2110,7 +2114,8 @@ async fn cancelling_before_a_waypoint_leaves_the_gripper_closed() -> TestResult 
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     let source: Job = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
-        "goal":{"kind":"joints","joints":[0.4,-0.5,0.5,0.0,0.0]},
+        "kind": "move",
+        "goal": {"kind":"joints","joints":[0.4,-0.5,0.5,0.0,0.0]},
         "waypoints":[{"at":{"kind":"joints","joints":[0.22,-0.5,0.5,0.0,0.0]},"gripper_opening":1.0}]
     }}}]}))?;
     let execution = within(client.start_job(source, "Verify robot execution".into())).await??;
@@ -2135,7 +2140,8 @@ async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult 
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     let source = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
-        "goal":{"kind":"joints","joints":[0.02,-0.5,0.5,0.0,0.0]},
+        "kind": "move",
+        "goal": {"kind":"joints","joints":[0.02,-0.5,0.5,0.0,0.0]},
         "gripper_opening":1.0,
         "max_joint_speed":0.15,
         "waypoints":[{"at":{"kind":"joints","joints":[0.01,-0.5,0.5,0.0,0.0]},"gripper_opening":0.0}]

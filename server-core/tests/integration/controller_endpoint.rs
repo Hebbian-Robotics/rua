@@ -79,7 +79,8 @@ fn wait_for_event(events: &Receiver<Event>, mut matches: impl FnMut(&Event) -> b
 fn submit(arm: &LoopArm, command: Command) {
     let answer = arm
         .submit(ControllerRequest::Submit {
-            command,
+            command: Box::new(command),
+            fencing_token: 0,
             trace_context: None,
         })
         .unwrap()
@@ -94,7 +95,7 @@ fn submit(arm: &LoopArm, command: Command) {
 #[test]
 fn the_controller_endpoint_drives_motion_and_reports_a_persistent_fault_until_shutdown() {
     let trace_directory = tempfile::tempdir().unwrap();
-    let mut input = ControllerConfig::parse(include_str!("support/two_joint_config.json"))
+    let mut input = ControllerConfig::parse(include_str!("../support/two_joint_config.json"))
         .unwrap()
         .into_input();
     input.trace_directory = trace_directory.path().to_str().unwrap().to_owned();

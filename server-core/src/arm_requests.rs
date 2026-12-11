@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -41,6 +42,7 @@ pub(crate) enum SingleArmRequest {
     },
     Submit {
         command: Box<Command>,
+        fencing_token: u64,
         trace_context: Option<TraceContext>,
         now: Now,
         reply: CommandReply<Result<CommandRecord, Rejection>>,
@@ -50,6 +52,7 @@ pub(crate) enum SingleArmRequest {
 pub(crate) enum GroupRequest {
     ActionStep {
         actions: Vec<PreparedArmAction>,
+        fencing_tokens: BTreeMap<String, u64>,
         trace_context: Option<TraceContext>,
         now: Now,
         reply: CommandReply<Result<Vec<ArmRecord>, Rejection>>,
@@ -124,11 +127,13 @@ impl ArmHandle {
     pub(crate) fn submit_unawaited(
         &self,
         command: Command,
+        fencing_token: u64,
         trace_context: Option<TraceContext>,
     ) -> Result<Receiver<Result<CommandRecord, Rejection>>, Rejection> {
         let (reply, answer) = channel();
         self.enqueue(ArmRequest::Single(SingleArmRequest::Submit {
             command: Box::new(command),
+            fencing_token,
             trace_context,
             now: Now::current(),
             reply: CommandReply::Blocking(reply),
@@ -140,11 +145,13 @@ impl ArmHandle {
     pub(crate) fn submit_async(
         &self,
         command: Command,
+        fencing_token: u64,
         trace_context: Option<TraceContext>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<CommandRecord, Rejection>>, Rejection> {
         let (reply, answer) = tokio::sync::oneshot::channel();
         self.enqueue(ArmRequest::Single(SingleArmRequest::Submit {
             command: Box::new(command),
+            fencing_token,
             trace_context,
             now: Now::current(),
             reply: CommandReply::Async(reply),
@@ -156,11 +163,13 @@ impl ArmHandle {
     pub(crate) fn action_step_async(
         &self,
         actions: Vec<PreparedArmAction>,
+        fencing_tokens: BTreeMap<String, u64>,
         trace_context: Option<TraceContext>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Vec<ArmRecord>, Rejection>>, Rejection> {
         let (reply, answer) = tokio::sync::oneshot::channel();
         self.enqueue(ArmRequest::Group(GroupRequest::ActionStep {
             actions,
+            fencing_tokens,
             trace_context,
             now: Now::current(),
             reply: CommandReply::Async(reply),
@@ -171,11 +180,13 @@ impl ArmHandle {
     pub(crate) fn action_step_unawaited(
         &self,
         actions: Vec<PreparedArmAction>,
+        fencing_tokens: BTreeMap<String, u64>,
         trace_context: Option<TraceContext>,
     ) -> Result<Receiver<Result<Vec<ArmRecord>, Rejection>>, Rejection> {
         let (reply, answer) = channel();
         self.enqueue(ArmRequest::Group(GroupRequest::ActionStep {
             actions,
+            fencing_tokens,
             trace_context,
             now: Now::current(),
             reply: CommandReply::Blocking(reply),

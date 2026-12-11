@@ -99,14 +99,15 @@ async fn an_unresponsive_archive_leaves_local_recordings_listed()
         .with_allow_http(true)
         .with_bearer_token_authorization("test")
         .build()?;
-    let archive = RecordingArchive::new(Arc::new(store), "staging/groups/left")?;
+    let archive = RecordingArchive::new(Arc::new(store), "staging/groups/left")?
+        .with_request_timeout(std::time::Duration::from_millis(25));
     let spool = tempfile::tempdir()?;
     let local_recording = spool.path().join("local");
     std::fs::create_dir(&local_recording)?;
     std::fs::write(local_recording.join("recording.mcap"), b"local data")?;
     let recording_routes = router(RecordingLibrary::new(spool.path()).with_archive(Some(archive)));
     let response = tokio::time::timeout(
-        std::time::Duration::from_secs(6),
+        std::time::Duration::from_millis(500),
         recording_routes
             .clone()
             .oneshot(Request::builder().uri("/recordings").body(Body::empty())?),

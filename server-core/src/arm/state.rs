@@ -12,7 +12,7 @@ use super::types::{
 use hebbian_contracts::{ArmMode, CommandRecord, LoggedEvent, RejectionReason, TraceContext};
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Job {
+pub(crate) enum ArmTask {
     Enable {
         command_id: hebbian_contracts::CommandId,
     },
@@ -36,7 +36,7 @@ pub(crate) enum Job {
     },
 }
 
-impl Job {
+impl ArmTask {
     #[must_use]
     pub(crate) fn command_id(&self) -> &hebbian_contracts::CommandId {
         match self {
@@ -53,10 +53,10 @@ impl Job {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum CommandState {
     Idle,
-    Queued(Job),
+    Queued(ArmTask),
     // INVARIANT: The previous motion has been superseded, but the loop still owns it.
     // The replacement can be cancelled before the loop lets go.
-    Superseding(Option<Job>),
+    Superseding(Option<ArmTask>),
     Starting(hebbian_contracts::CommandId),
     Executing {
         command_id: hebbian_contracts::CommandId,
@@ -66,6 +66,7 @@ pub(super) enum CommandState {
 }
 
 pub struct ArmCore {
+    pub(crate) highest_fencing_token: u64,
     pub(crate) group_collision: Option<crate::self_collision::GroupCollisionArm>,
     pub(super) limits: Limits,
     pub(super) publish: Box<dyn Fn(LoggedEvent) + Send>,
@@ -101,6 +102,7 @@ impl ArmCore {
     #[must_use]
     pub fn new(limits: Limits, publish: impl Fn(LoggedEvent) + Send + 'static) -> Self {
         Self {
+            highest_fencing_token: 0,
             motion_origin: Vec::with_capacity(limits.joint_bounds.lower().len()),
             motion_advanced: false,
             group_collision: None,

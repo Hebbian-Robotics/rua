@@ -65,8 +65,8 @@ def test_cancelling_python_agent_task_stops_its_running_job(
                                         {
                                             "goal": {
                                                 "joints_degrees": [57, -29, 29, 0, 0],
-                                                "max_joint_speed_degrees_per_second": 3,
                                             },
+                                            "max_joint_speed_degrees_per_second": 3,
                                         }
                                     ],
                                 },

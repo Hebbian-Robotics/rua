@@ -94,10 +94,11 @@ fn check_status(
         },
     )?;
     let config = ControllerConfig::parse(include_str!(
-        "../../server-core/tests/support/two_joint_config.json"
+        "../../../server-core/tests/support/two_joint_config.json"
     ))?;
-    let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new()))?;
-    server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]));
+    let authority = Arc::new(MotionAuthority::new());
+    let (link, endpoint) = Link::new(&config, Arc::clone(&authority))?;
+    server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
     let shutdown = Arc::new(AtomicBool::new(false));
     let controller_shutdown = shutdown.clone();
     let controller = std::thread::spawn(move || {

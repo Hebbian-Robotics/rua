@@ -1,4 +1,4 @@
-use crate::{Error, RecordingArchive, RecordingLibrary, archive::ARCHIVE_READ_TIMEOUT};
+use crate::{Error, RecordingArchive, RecordingLibrary};
 use axum::{
     Json, Router,
     body::Body,
@@ -41,14 +41,10 @@ async fn list(State(library): State<RecordingLibrary>) -> Result<impl IntoRespon
     let archive = library.archive.clone();
     let mut listed = tokio::task::spawn_blocking(move || library.recordings()).await??;
     if let Some(archive) = archive {
-        let remote = match tokio::time::timeout(ARCHIVE_READ_TIMEOUT, archive.recordings()).await {
-            Ok(Ok(recordings)) => recordings,
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "Cannot list archived recordings");
-                return Ok(Json(listed));
-            }
+        let remote = match archive.recordings().await {
+            Ok(recordings) => recordings,
             Err(error) => {
-                tracing::warn!(%error, "Listing archived recordings timed out");
+                tracing::warn!(%error, "Cannot list archived recordings");
                 return Ok(Json(listed));
             }
         };

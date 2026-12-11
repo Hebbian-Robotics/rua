@@ -12,6 +12,7 @@ ALL_LANES = {
     "typescript",
     "rust",
     "rust_sdk",
+    "windows_client",
     "server",
     "viewer",
     "contracts",
@@ -33,6 +34,7 @@ RUST_CONFIG = {
     "clippy.toml",
     "rust-toolchain.toml",
 }
+WINDOWS_CLIENT_LANE = {"windows_client"}
 RUST_CONFIGURATION_LANES = {
     "comments",
     "rust",
@@ -55,6 +57,7 @@ FILE_LANES = {
     ".github/actionlint.yaml": {"release_workflow"},
     ".github/workflows/publish.yml": {"release_workflow", "wheel"},
     "tooling/build-native-executable.sh": {"release_workflow"},
+    "deploy/container/build-image.sh": {"release_workflow"},
     "THIRD_PARTY_NOTICES.md": {"documentation", "wheel"},
     "licenses/media-notices.md": {"documentation", "wheel"},
     "server/Cargo.toml": SERVER_LANES | {"contracts"},
@@ -72,13 +75,13 @@ FILE_LANES = {
 
 # CONSTRAINT: Configure specialized subtrees before their enclosing directories.
 DIRECTORY_LANES = (
-    (".cargo", RUST_CONFIGURATION_LANES),
-    ("contracts", WIRE_CONTRACT_LANES),
+    (".cargo", RUST_CONFIGURATION_LANES | WINDOWS_CLIENT_LANE),
+    ("contracts", WIRE_CONTRACT_LANES | WINDOWS_CLIENT_LANE),
     ("schemas", WIRE_CONTRACT_LANES),
     ("server-schema", {"comments", "rust", "contracts", "wheel"}),
-    ("sdk/src/generated", SDK_LANES | {"contracts"}),
-    ("sdk/tests", SDK_TEST_LANES),
-    ("sdk", SDK_LANES),
+    ("sdk/src/generated", SDK_LANES | WINDOWS_CLIENT_LANE | {"contracts"}),
+    ("sdk/tests", SDK_TEST_LANES | WINDOWS_CLIENT_LANE),
+    ("sdk", SDK_LANES | WINDOWS_CLIENT_LANE),
     ("python-bindings", SDK_LANES),
     ("livekit-cameras/tests", RUST_TEST_LANES),
     ("livekit-cameras", {"comments", "rust", "wheel"}),
@@ -117,7 +120,7 @@ def file_lanes(filename: str) -> set[str]:
     if filename in TYPESCRIPT_CONFIG:
         return TYPESCRIPT_SDK_LANES | {"documentation", "contracts"}
     if filename in RUST_CONFIG:
-        return RUST_CONFIGURATION_LANES
+        return RUST_CONFIGURATION_LANES | WINDOWS_CLIENT_LANE
     for directory, lanes in DIRECTORY_LANES:
         if path.is_relative_to(directory):
             return lanes

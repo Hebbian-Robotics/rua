@@ -1,4 +1,3 @@
-#![cfg(feature = "host")]
 #![allow(
     clippy::disallowed_methods,
     reason = "Preview tests command only local simulated plants."
@@ -25,9 +24,8 @@ use hebbian_rua_core::preview::{Preview, PreviewOutcome, PreviewRequest};
 use hebbian_rua_core::robot::Robot;
 use serde_json::{Value, json};
 
-mod support;
+use super::support::LinkClient;
 use hebbian_contracts::{ArmMode, CommandOutcome, Event, ProjectionOutcome};
-use support::LinkClient;
 
 const JOINTS: [&str; 6] = [
     "shoulder_pan",

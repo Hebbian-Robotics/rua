@@ -1,24 +1,27 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
-use hebbian_contracts::{CompilationDiagnostic, CompiledJob, Job};
+use hebbian_contracts::{ArmControlMode, CompilationDiagnostic, CompiledJob, Job};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::compiler::{CompilationTarget, RobotUseCompiler, VerifiedJobPlan};
+use crate::compiler::{self, CompilationTarget};
 use crate::control_link::LinkHandle;
 
-pub(super) const COMPILATION_SCHEMA_VERSION: u32 = 4;
+pub(super) const COMPILATION_SCHEMA_VERSION: u32 = 7;
+
+pub(super) fn supports_compilation_schema(version: Option<u64>) -> bool {
+    version.is_some_and(|version| (6..=u64::from(COMPILATION_SCHEMA_VERSION)).contains(&version))
+}
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
 
 pub(crate) struct RetainedJobArtifact {
     pub compilation: CompiledJob,
-    pub(super) plan: VerifiedJobPlan,
-    files: Option<ArtifactFiles>,
+    files: OnceLock<ArtifactFiles>,
 }
 
 struct ArtifactFiles {
@@ -42,12 +45,11 @@ pub(crate) struct CompiledJobStore {
 struct JobStoreState {
     execution_compilations: VecDeque<Arc<RetainedJobArtifact>>,
     inspection_compilations: VecDeque<Arc<RetainedJobArtifact>>,
-    compiler: RobotUseCompiler,
 }
 
 pub(crate) enum JobCompilation {
     Ready(Arc<RetainedJobArtifact>),
-    Rejected(CompilationDiagnostic),
+    Rejected(Vec<CompilationDiagnostic>),
 }
 
 pub(crate) enum ArtifactLookup {
@@ -70,8 +72,24 @@ pub(crate) fn server_targets(
                     configuration_identity: format!("{:x}", Sha256::digest(configuration)),
                     joint_count: link.config().joint_count,
                     jaw_closing_axis: link.config().jaw_closing_axis,
-                    supports_joints: !link.has_policy() && link.planner().is_some(),
-                    supports_pose: link.has_policy() || link.planner().is_some(),
+                    control_mode: if link.has_policy() {
+                        ArmControlMode::LearnedPolicy
+                    } else if link.planner().is_some() {
+                        ArmControlMode::PlannedIk
+                    } else {
+                        ArmControlMode::ObservationOnly
+                    },
+                    joint_limits: link
+                        .config()
+                        .lower_limits
+                        .iter()
+                        .zip(&link.config().upper_limits)
+                        .map(|(&lower, &upper)| [lower, upper])
+                        .collect(),
+                    max_joint_speed: link.config().max_joint_speed,
+                    trajectory_limits: link.config().motion.trajectory_limits(),
+                    supports_grouped_clearance: link.config().base_pose.is_some()
+                        && link.config().self_collision.is_some(),
                     has_gripper: link.gripper().is_some(),
                 },
             ))
@@ -87,75 +105,86 @@ impl CompiledJobStore {
         source: Job,
         retention: CompilationRetention,
     ) -> anyhow::Result<JobCompilation> {
-        let (job, structural_compilation_seconds) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let started = std::time::Instant::now();
-            let job = match state.compiler.compile(&source, targets) {
-                Ok(job) => job,
-                Err(diagnostic) => return Ok(JobCompilation::Rejected(diagnostic)),
-            };
-            (job, started.elapsed().as_secs_f64())
+        let started = std::time::Instant::now();
+        let compiled = match compiler::compile(&source, targets) {
+            Ok(compiled) => compiled,
+            Err(diagnostics) => return Ok(JobCompilation::Rejected(diagnostics)),
         };
-        let id = uuid::Uuid::new_v4().to_string();
-        // INVARIANT: Serialize explicit writes and cleanup under a lock used only by inspection.
-        let mut workspace = match retention {
-            CompilationRetention::InMemory => None,
-            CompilationRetention::WithInspectionFiles => Some(
-                self.inspection_workspace
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            ),
-        };
-        let files = if let Some(workspace) = workspace.as_deref_mut() {
-            if workspace.is_none() {
-                *workspace = Some(Arc::new(
-                    super::artifact_workspace::ArtifactWorkspace::open(instance_id)?,
-                ));
-            }
-            workspace.as_ref().map(|workspace| ArtifactFiles {
-                directory: workspace.directory().join(&id),
-                _workspace: Arc::clone(workspace),
-            })
-        } else {
-            None
-        };
-        let inspection_view = job.plan.inspection_view();
-        let artifact = Arc::new(RetainedJobArtifact {
-            plan: job.plan,
-            compilation: CompiledJob {
-                schema_version: COMPILATION_SCHEMA_VERSION,
-                compiler_version: env!("CARGO_PKG_VERSION").into(),
-                structural_compilation_seconds,
-                compilation_id: id,
-                server_instance_id: instance_id.to_owned(),
-                targets: targets.clone(),
-                source,
-                compiled: inspection_view,
-                reused_operations: job.reused_operations,
-                diagnostics: Vec::new(),
-            },
-            files,
-        });
-        if let Some(directory) = artifact.directory() {
-            let contents = serde_json::to_vec(&artifact.compilation)?;
-            std::fs::create_dir(directory)
-                .context("Cannot create compilation artifact directory in the locked workspace")?;
-            // INVARIANT: A failed write cannot evict a retained compilation.
-            if let Err(error) = std::fs::write(directory.join("compilation.json"), contents) {
-                let _ = std::fs::remove_dir_all(directory);
-                return Err(error).context("Cannot save compilation artifact");
-            }
+        let structural_compilation_seconds = started.elapsed().as_secs_f64();
+        let targets: BTreeMap<_, _> = compiled
+            .arms
+            .iter()
+            .map(|arm| (arm.clone(), targets[arm].clone()))
+            .collect();
+        let compiler_version = env!("CARGO_PKG_VERSION");
+        let identity = serde_json::to_vec(&(
+            COMPILATION_SCHEMA_VERSION,
+            compiler_version,
+            &targets,
+            &source,
+        ))?;
+        let id = format!("{:x}", Sha256::digest(identity));
+        // INVARIANT: The same lock governs deduplication, promotion and file eviction.
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(artifact) = state
+            .inspection_compilations
+            .iter()
+            .find(|artifact| artifact.compilation.compilation_id == id)
+        {
+            return Ok(JobCompilation::Ready(Arc::clone(artifact)));
         }
-        let expired = match self.retain(Arc::clone(&artifact)) {
-            Ok(expired) => expired,
-            Err(error) => {
-                if let Some(directory) = artifact.directory() {
-                    let _ = std::fs::remove_dir_all(directory);
+        let existing = state
+            .execution_compilations
+            .iter()
+            .position(|artifact| artifact.compilation.compilation_id == id);
+        let artifact = existing.map_or_else(
+            || {
+                Arc::new(RetainedJobArtifact {
+                    compilation: CompiledJob {
+                        schema_version: COMPILATION_SCHEMA_VERSION,
+                        compiler_version: compiler_version.into(),
+                        structural_compilation_seconds,
+                        compilation_id: id.clone(),
+                        server_instance_id: instance_id.to_owned(),
+                        targets,
+                        source,
+                        compiled,
+                        diagnostics: Vec::new(),
+                    },
+                    files: OnceLock::new(),
+                })
+            },
+            |index| Arc::clone(&state.execution_compilations[index]),
+        );
+        let expired = match retention {
+            CompilationRetention::InMemory => {
+                if existing.is_some() {
+                    return Ok(JobCompilation::Ready(artifact));
                 }
-                return Err(error);
+                let artifacts = &mut state.execution_compilations;
+                let expired = eviction_index(artifacts, MAXIMUM_RETAINED_EXECUTION_COMPILATIONS)?
+                    .and_then(|index| artifacts.remove(index));
+                artifacts.push_back(Arc::clone(&artifact));
+                expired
+            }
+            CompilationRetention::WithInspectionFiles => {
+                let eviction = eviction_index(
+                    &state.inspection_compilations,
+                    MAXIMUM_RETAINED_INSPECTION_COMPILATIONS,
+                )?;
+                self.save_compilation(instance_id, &artifact)?;
+                if let Some(index) = existing {
+                    state.execution_compilations.remove(index);
+                }
+                let expired =
+                    eviction.and_then(|index| state.inspection_compilations.remove(index));
+                state
+                    .inspection_compilations
+                    .push_back(Arc::clone(&artifact));
+                expired
             }
         };
         if let Some(directory) = expired.as_ref().and_then(|artifact| artifact.directory())
@@ -167,36 +196,43 @@ impl CompiledJobStore {
         Ok(JobCompilation::Ready(artifact))
     }
 
-    fn retain(
+    fn save_compilation(
         &self,
-        artifact: Arc<RetainedJobArtifact>,
-    ) -> anyhow::Result<Option<Arc<RetainedJobArtifact>>> {
-        let mut state = self
-            .state
+        instance_id: &str,
+        artifact: &RetainedJobArtifact,
+    ) -> anyhow::Result<()> {
+        let mut workspace = self
+            .inspection_workspace
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (artifacts, capacity) = if artifact.files.is_some() {
-            (
-                &mut state.inspection_compilations,
-                MAXIMUM_RETAINED_INSPECTION_COMPILATIONS,
-            )
-        } else {
-            (
-                &mut state.execution_compilations,
-                MAXIMUM_RETAINED_EXECUTION_COMPILATIONS,
-            )
-        };
-        let expired = if artifacts.len() >= capacity {
-            let index = artifacts
-                .iter()
-                .position(|artifact| Arc::strong_count(artifact) == 1)
-                .context("All retained compilation artifacts are in use")?;
-            artifacts.remove(index)
-        } else {
-            None
-        };
-        artifacts.push_back(artifact);
-        Ok(expired)
+        if workspace.is_none() {
+            *workspace = Some(Arc::new(
+                super::artifact_workspace::ArtifactWorkspace::open(instance_id)?,
+            ));
+        }
+        let workspace = workspace
+            .as_ref()
+            .context("Missing compilation workspace")?;
+        let directory = workspace
+            .directory()
+            .join(&artifact.compilation.compilation_id);
+        let contents = serde_json::to_vec(&artifact.compilation)?;
+        std::fs::create_dir(&directory)
+            .context("Cannot create compilation artifact directory in the locked workspace")?;
+        if let Err(error) = std::fs::write(directory.join("compilation.json"), contents) {
+            let _ = std::fs::remove_dir_all(&directory);
+            return Err(error).context("Cannot save compilation artifact");
+        }
+        assert!(
+            artifact
+                .files
+                .set(ArtifactFiles {
+                    directory,
+                    _workspace: Arc::clone(workspace)
+                })
+                .is_ok()
+        );
+        Ok(())
     }
 
     pub fn lookup(
@@ -220,8 +256,10 @@ impl CompiledJobStore {
             return ArtifactLookup::Missing;
         };
         if !artifact
-            .plan
-            .matches_targets(&artifact.compilation.targets, targets)
+            .compilation
+            .targets
+            .iter()
+            .all(|(arm, target)| targets.get(arm) == Some(target))
         {
             return ArtifactLookup::Incompatible;
         }
@@ -229,16 +267,30 @@ impl CompiledJobStore {
     }
 }
 
+fn eviction_index(
+    artifacts: &VecDeque<Arc<RetainedJobArtifact>>,
+    capacity: usize,
+) -> anyhow::Result<Option<usize>> {
+    if artifacts.len() < capacity {
+        return Ok(None);
+    }
+    artifacts
+        .iter()
+        .position(|artifact| Arc::strong_count(artifact) == 1)
+        .map(Some)
+        .context("All retained compilation artifacts are in use")
+}
+
 impl RetainedJobArtifact {
     pub(super) fn directory(&self) -> Option<&std::path::Path> {
-        self.files.as_ref().map(|files| files.directory.as_path())
+        self.files.get().map(|files| files.directory.as_path())
     }
 
     pub fn persist_execution_updates(
         self: &Arc<Self>,
         mut updates: tokio::sync::watch::Receiver<hebbian_contracts::JobRun>,
     ) {
-        if self.files.is_none() {
+        if self.files.get().is_none() {
             return;
         }
         let artifact = Arc::clone(self);
@@ -266,7 +318,6 @@ impl RetainedJobArtifact {
         self: &Arc<Self>,
         job_run_id: &str,
         source_step: usize,
-        source_operations: &BTreeMap<&str, &str>,
         actions: &[crate::action_step::PreparedArmAction],
     ) -> anyhow::Result<()> {
         #[derive(Serialize)]
@@ -275,7 +326,6 @@ impl RetainedJobArtifact {
             compilation_id: &'a str,
             job_run_id: &'a str,
             source_step: usize,
-            source_operations: &'a BTreeMap<&'a str, &'a str>,
             prepared_actions: &'a [crate::action_step::PreparedArmAction],
         }
         let contents = serde_json::to_vec(&PreparedStepSnapshot {
@@ -283,7 +333,6 @@ impl RetainedJobArtifact {
             compilation_id: &self.compilation.compilation_id,
             job_run_id,
             source_step,
-            source_operations,
             prepared_actions: actions,
         })?;
         self.persist_step_file(
@@ -396,12 +445,65 @@ mod tests {
                     configuration_identity: "configuration-a".into(),
                     joint_count: 1,
                     jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-                    supports_joints: false,
-                    supports_pose: false,
+                    control_mode: ArmControlMode::ObservationOnly,
+                    joint_limits: vec![[-1.0, 1.0]],
+                    max_joint_speed: 1.0,
+                    trajectory_limits: hebbian_contracts::TrajectoryLimits {
+                        acceleration_limit: 1.0,
+                        jerk_limit: 1.0,
+                    },
+                    supports_grouped_clearance: false,
                     has_gripper: true,
                 },
             )]),
         )
+    }
+
+    #[test]
+    fn identical_content_reuses_the_artifact_and_ignores_unreferenced_targets() {
+        let instance = uuid::Uuid::new_v4().to_string();
+        let store = CompiledJobStore::default();
+        let (source, mut targets) = inputs();
+        let compile =
+            |store: &CompiledJobStore, targets: &BTreeMap<String, CompilationTarget>, retention| {
+                let JobCompilation::Ready(artifact) = store
+                    .compile(&instance, targets, source.clone(), retention)
+                    .unwrap()
+                else {
+                    panic!("valid source must compile");
+                };
+                artifact
+            };
+        let original = compile(&store, &targets, CompilationRetention::InMemory);
+        targets.insert("other".into(), targets["left"].clone());
+        let promoted = compile(&store, &targets, CompilationRetention::WithInspectionFiles);
+        assert!(Arc::ptr_eq(&original, &promoted));
+        assert_eq!(promoted.compilation.targets.len(), 1);
+        let manifest = promoted.directory().unwrap().join("compilation.json");
+        let original_bytes = std::fs::read(&manifest).unwrap();
+        let modified = std::fs::metadata(&manifest).unwrap().modified().unwrap();
+        let repeated = compile(&store, &targets, CompilationRetention::WithInspectionFiles);
+        assert!(Arc::ptr_eq(&original, &repeated));
+        assert_eq!(std::fs::read(&manifest).unwrap(), original_bytes);
+        assert_eq!(
+            std::fs::metadata(&manifest).unwrap().modified().unwrap(),
+            modified
+        );
+        let independent = compile(
+            &CompiledJobStore::default(),
+            &targets,
+            CompilationRetention::InMemory,
+        );
+        assert_eq!(
+            independent.compilation.compilation_id,
+            original.compilation.compilation_id
+        );
+        targets.get_mut("left").unwrap().configuration_identity = "changed".into();
+        let changed = compile(&store, &targets, CompilationRetention::InMemory);
+        assert_ne!(
+            changed.compilation.compilation_id,
+            original.compilation.compilation_id
+        );
     }
 
     #[tokio::test]
@@ -455,12 +557,6 @@ mod tests {
             .record_prepared_step(
                 &execution.id,
                 0,
-                &BTreeMap::from([(
-                    "left",
-                    artifact.compilation.compiled.steps[0]["left"]
-                        .source_operation_id
-                        .as_str(),
-                )]),
                 &[crate::action_step::PreparedArmAction::gripper(
                     "left".into(),
                     crate::action_step::PreparedGripper {
@@ -509,31 +605,39 @@ mod tests {
         let instance = uuid::Uuid::new_v4().to_string();
         let store = CompiledJobStore::default();
         let (source, targets) = inputs();
-        let compile_with_files = || {
+        let compile_with_files = |opening| {
+            let mut source = source.clone();
+            source.steps[0].arms.insert(
+                "left".into(),
+                ArmCommand::Gripper {
+                    gripper_opening: opening,
+                    max_joint_speed: None,
+                },
+            );
             store.compile(
                 &instance,
                 &targets,
-                source.clone(),
+                source,
                 CompilationRetention::WithInspectionFiles,
             )
         };
-        let JobCompilation::Ready(active) = compile_with_files().unwrap() else {
+        let JobCompilation::Ready(active) = compile_with_files(0.1).unwrap() else {
             panic!("valid source must compile");
         };
-        let JobCompilation::Ready(expiring) = compile_with_files().unwrap() else {
+        let JobCompilation::Ready(expiring) = compile_with_files(0.2).unwrap() else {
             panic!("valid source must compile");
         };
         let expired = expiring.directory().unwrap().to_owned();
         let expired_id = expiring.compilation.compilation_id.clone();
         drop(expiring);
         std::fs::remove_dir_all(&expired).unwrap();
-        let JobCompilation::Ready(oldest_retained) = compile_with_files().unwrap() else {
+        let JobCompilation::Ready(oldest_retained) = compile_with_files(0.3).unwrap() else {
             panic!("valid source must compile");
         };
         let oldest_retained_id = oldest_retained.compilation.compilation_id.clone();
         drop(oldest_retained);
-        for _ in 0..126 {
-            compile_with_files().unwrap();
+        for index in 0..126 {
+            compile_with_files(0.4 + f64::from(index) * 0.001).unwrap();
         }
         assert!(
             active
@@ -555,7 +659,7 @@ mod tests {
         let workspace = active.directory().unwrap().parent().unwrap();
         let displaced_workspace = workspace.with_extension("moved");
         std::fs::rename(workspace, &displaced_workspace).unwrap();
-        assert!(compile_with_files().is_err());
+        assert!(compile_with_files(0.7).is_err());
         assert!(matches!(
             store.lookup(&oldest_retained_id, &targets),
             ArtifactLookup::Found(_)

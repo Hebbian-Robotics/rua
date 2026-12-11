@@ -10,13 +10,26 @@ use super::{
 };
 
 pub(super) struct AdmissionState {
-    pub executions: ExecutionRegistry,
-    pub operations: Operations,
+    executions: ExecutionRegistry,
+    operations: Operations,
     events: Arc<EventJournal>,
 }
 
 impl AdmissionState {
-    pub fn publish_execution(&self, record: JobRun) {
+    pub(super) fn start_job(
+        &mut self,
+        owner: AdmissionOwner,
+        links: &std::collections::BTreeMap<String, crate::control_link::LinkHandle>,
+        start: super::runtime::JobStart,
+    ) -> Result<super::runtime::StartedJob, super::executions::ExecutionRefusal> {
+        let operation_id = start.operation_id;
+        let started = super::runtime::run_compiled_job(owner, &mut self.executions, links, start)?;
+        self.operations.track_job(operation_id, &started.progress);
+        self.publish_execution(started.progress.subscribe().borrow().clone());
+        Ok(started)
+    }
+
+    fn publish_execution(&self, record: JobRun) {
         self.events.publish(ServerMessage::JobRunState {
             job_run: Some(record),
         });
@@ -71,6 +84,60 @@ impl AdmissionOwner {
             .await
     }
 
+    pub(super) async fn with_operations<T: Send + 'static>(
+        &self,
+        apply: impl FnOnce(&mut Operations) -> T + Send + 'static,
+    ) -> Result<T, AdmissionClosed> {
+        self.decide(move |state| apply(&mut state.operations)).await
+    }
+
+    pub(super) async fn begin_stopping(
+        &self,
+        progress: super::executions::ExecutionProgress,
+        step: usize,
+    ) -> Result<Option<JobRun>, AdmissionClosed> {
+        self.decide(move |state| {
+            let mut checkpoint = progress.subscribe().borrow().clone();
+            if !checkpoint.phase.is_active() {
+                return None;
+            }
+            checkpoint.phase = hebbian_contracts::JobRunPhase::Stopping { step };
+            progress.update(|snapshot| *snapshot = checkpoint.clone());
+            state.publish_execution(checkpoint.clone());
+            Some(checkpoint)
+        })
+        .await
+    }
+
+    pub(super) async fn finalize_run(
+        &self,
+        progress: super::executions::ExecutionProgress,
+        checkpoint: JobRun,
+        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
+        reservation: Arc<[crate::motion_authority::GenerationTicket]>,
+    ) -> Result<(), AdmissionClosed> {
+        self.decide(move |state| {
+            if progress.subscribe().borrow().phase.is_active() {
+                motion_authority.release_run(&reservation);
+                progress.update(|snapshot| *snapshot = checkpoint.clone());
+                state.publish_execution(checkpoint);
+            }
+        })
+        .await
+    }
+
+    pub(super) async fn publish_run_checkpoint(
+        &self,
+        progress: super::executions::ExecutionProgress,
+        checkpoint: JobRun,
+    ) -> Result<(), AdmissionClosed> {
+        self.decide(move |state| {
+            progress.update(|record| *record = checkpoint.clone());
+            state.publish_execution(checkpoint);
+        })
+        .await
+    }
+
     pub async fn operation_status(
         &self,
         id: OperationId,
@@ -106,5 +173,92 @@ impl AdmissionOwner {
             .await
             .map_err(|_| AdmissionClosed)?;
         result.await.map_err(|_| AdmissionClosed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hebbian_contracts::{
+        Job, JobProgram, JobRunPhase, JobSubmissionRecord, RecordedJobRequest,
+    };
+
+    #[tokio::test]
+    async fn continuation_finds_a_parent_evicted_from_the_live_registry() {
+        let server = super::super::http_state::ServerHttpState::new(
+            &tokio::runtime::Handle::current(),
+            Arc::default(),
+            vec![],
+            Arc::new(super::super::telemetry::DiscardTelemetry),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let history = super::super::job_history::JobHistory::open(
+            &directory.path().join("history.sqlite3"),
+            || None,
+        )
+        .unwrap();
+        let parent_id = uuid::Uuid::new_v4().to_string();
+        let parent = JobRun {
+            id: parent_id.clone(),
+            continuation: None,
+            compilation_id: "compilation".into(),
+            arms: vec!["arm".into()],
+            requested_steps: vec![],
+            phase: JobRunPhase::Completed,
+            steps: vec![],
+        };
+        assert!(
+            history
+                .reserve(
+                    OperationId::parse(&parent_id).unwrap(),
+                    server.instance_id.clone(),
+                    JobSubmissionRecord {
+                        request_fingerprint: None,
+                        purpose: Some("Parent job".into()),
+                        request: RecordedJobRequest {
+                            program: JobProgram::Source {
+                                job: Job { steps: vec![] }
+                            },
+                            expected_revisions: std::collections::BTreeMap::new(),
+                            await_first_admission: false,
+                            capture_cameras: vec![],
+                            required_cameras: vec![],
+                        },
+                        operator: None,
+                        demonstration_label: None,
+                        trace_context: None,
+                    },
+                )
+                .await
+                .unwrap()
+        );
+        history.append_run(parent.clone()).await.unwrap();
+        assert!(server.job_history.set(history).is_ok());
+        let retained_parent = parent.clone();
+        server
+            .admission
+            .decide(move |state| {
+                use super::super::executions::ActiveExecution;
+                state
+                    .executions
+                    .install(ActiveExecution::new(retained_parent.clone()));
+                for index in 0..100 {
+                    let mut recent = retained_parent.clone();
+                    recent.id = index.to_string();
+                    state.executions.install(ActiveExecution::new(recent));
+                }
+            })
+            .await
+            .unwrap();
+        assert!(
+            server
+                .admission
+                .find_job_run(parent_id.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let recovered = super::super::job_http::find_prior_job(&server, parent_id).await;
+        assert!(matches!(recovered, Ok(ref run) if *run == parent));
     }
 }

@@ -435,7 +435,7 @@ fn inspect_sqlite_run(
         .optional()?;
     saved
         .map(|(payload, recorded_instance, checkpoint_at)| {
-            let run = serde_json::from_str(&payload).context("Invalid saved job run")?;
+            let run = decode_saved_run(serde_json::from_str(&payload)?)?;
             Ok(resolve_interrupted_run(
                 run,
                 &recorded_instance,
@@ -471,10 +471,47 @@ fn event_payload(event: JobEvent) -> Result<(&'static str, serde_json::Value)> {
     })
 }
 
+fn normalize_archived_steps(steps: &mut serde_json::Value) {
+    hebbian_contracts::tag_job_actions(steps);
+    let Some(steps) = steps.as_array_mut() else {
+        return;
+    };
+    for step in steps {
+        let Some(arms) = step
+            .get_mut("arms")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        for action in arms.values_mut() {
+            let Some(fields) = action.as_object_mut() else {
+                continue;
+            };
+            if let Some(legacy_speed) = fields
+                .get_mut("goal")
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|goal| goal.remove("max_joint_speed"))
+                && fields
+                    .get("max_joint_speed")
+                    .is_none_or(serde_json::Value::is_null)
+            {
+                fields.insert("max_joint_speed".into(), legacy_speed);
+            }
+        }
+    }
+}
+
+fn decode_saved_run(mut payload: serde_json::Value) -> Result<JobRun> {
+    if let Some(steps) = payload.get_mut("requested_steps") {
+        normalize_archived_steps(steps);
+    }
+    serde_json::from_value(payload).context("Invalid saved job run")
+}
+
 fn decode_saved_event<Event: serde::de::DeserializeOwned>(
     kind: &str,
     mut payload: serde_json::Value,
-) -> serde_json::Result<Event> {
+) -> serde_json::Result<Option<Event>> {
     // WHY: Archived requests and inspection views predate the split between program
     // data and execution inputs. Normalize them only at the storage boundary.
     match kind {
@@ -483,7 +520,28 @@ fn decode_saved_event<Event: serde::de::DeserializeOwned>(
                 .get_mut("request")
                 .and_then(serde_json::Value::as_object_mut)
             {
+                if request.get("kind").and_then(serde_json::Value::as_str) == Some("continuation") {
+                    request.insert("kind".into(), "continue".into());
+                }
+                if request.get("kind").and_then(serde_json::Value::as_str) == Some("compiled")
+                    && let Some(prior_job_run_id) = request
+                        .remove("prior_job_run_id")
+                        .filter(|id| !id.is_null())
+                {
+                    request.insert(
+                        "continuation".into(),
+                        serde_json::json!({
+                            "prior_job_run_id": prior_job_run_id, "parent_attempted_steps": 0
+                        }),
+                    );
+                }
                 for program_field in ["job", "remaining"] {
+                    if let Some(steps) = request
+                        .get_mut(program_field)
+                        .and_then(|program| program.get_mut("steps"))
+                    {
+                        normalize_archived_steps(steps);
+                    }
                     if let Some(revisions) = request
                         .get_mut(program_field)
                         .and_then(serde_json::Value::as_object_mut)
@@ -495,27 +553,19 @@ fn decode_saved_event<Event: serde::de::DeserializeOwned>(
             }
         }
         "compiled" => {
-            if let Some(compilation) = payload.as_object_mut() {
-                if let Some(source) = compilation
-                    .get_mut("source")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    source.remove("expected_revisions");
-                }
-                if let Some(reused_operations) = compilation
-                    .get_mut("compiled")
-                    .and_then(serde_json::Value::as_object_mut)
-                    .and_then(|plan| plan.remove("reused_operations"))
-                {
-                    compilation
-                        .entry("reused_operations")
-                        .or_insert(reused_operations);
-                }
+            // WHY: Older artifacts lack the target limits. Keep their original event in storage
+            // and allow the run, submission and recordings to be read independently.
+            if !super::compiled_jobs::supports_compilation_schema(
+                payload
+                    .get("schema_version")
+                    .and_then(serde_json::Value::as_u64),
+            ) {
+                return Ok(None);
             }
         }
         _ => {}
     }
-    serde_json::from_value(payload)
+    serde_json::from_value(payload).map(Some)
 }
 
 fn latest_event<Value: serde::de::DeserializeOwned>(
@@ -528,9 +578,10 @@ fn latest_event<Value: serde::de::DeserializeOwned>(
         [id, kind],
         |row| row.get(0),
     ).optional()?;
-    payload
-        .map(|payload| Ok(decode_saved_event(kind, serde_json::from_str(&payload)?)?))
-        .transpose()
+    let Some(payload) = payload else {
+        return Ok(None);
+    };
+    Ok(decode_saved_event(kind, serde_json::from_str(&payload)?)?)
 }
 
 fn resolve_interrupted_run(
@@ -586,7 +637,7 @@ fn resolve_interrupted_phase(
                 },
             }
         }
-        JobRunPhase::DispatchIntent { step } | JobRunPhase::Running { step } | JobRunPhase::Canceling { step, dispatch_started: true } => {
+        JobRunPhase::DispatchIntent { step } | JobRunPhase::Running { step } | JobRunPhase::Stopping { step } | JobRunPhase::Canceling { step, dispatch_started: true } => {
             JobRunPhase::Stopped {
                 failure: ExecutionFailure::AdmissionUnknown {
                     step,
@@ -684,15 +735,11 @@ mod tests {
                 }
             }
         });
-        let saved: JobSubmissionRecord = super::decode_saved_event("submitted", archived)?;
-        let RecordedJobRequest::Source {
-            job,
-            expected_revisions,
-        } = saved.request
-        else {
+        let saved: JobSubmissionRecord = super::decode_saved_event("submitted", archived)?.unwrap();
+        let hebbian_contracts::JobProgram::Source { job } = saved.request.program else {
             anyhow::bail!("archive did not contain a source job");
         };
-        assert_eq!(expected_revisions.get("arm"), Some(&12));
+        assert_eq!(saved.request.expected_revisions.get("arm"), Some(&12));
         assert_eq!(job.steps.len(), 1);
         Ok(())
     }
@@ -701,10 +748,15 @@ mod tests {
         JobSubmissionRecord {
             request_fingerprint: None,
             purpose: None,
-            request: RecordedJobRequest::Compiled {
-                compilation_id: "compiled".into(),
+            request: RecordedJobRequest {
+                program: hebbian_contracts::JobProgram::Compiled {
+                    compilation_id: "compiled".into(),
+                    continuation: None,
+                },
                 expected_revisions: std::collections::BTreeMap::new(),
-                prior_job_run_id: None,
+                await_first_admission: false,
+                capture_cameras: vec![],
+                required_cameras: vec![],
             },
             operator: None,
             demonstration_label: None,

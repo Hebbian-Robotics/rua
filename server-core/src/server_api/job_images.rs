@@ -239,6 +239,7 @@ fn running_step(record: &JobRun) -> Option<usize> {
         JobRunPhase::Preparing { step }
         | JobRunPhase::DispatchIntent { step }
         | JobRunPhase::Running { step }
+        | JobRunPhase::Stopping { step }
         | JobRunPhase::Canceling { step, .. } => Some(step),
         JobRunPhase::Completed | JobRunPhase::Canceled { .. } | JobRunPhase::Stopped { .. } => None,
     }

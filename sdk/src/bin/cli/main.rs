@@ -483,6 +483,7 @@ fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
         JobRunPhase::Preparing { .. }
         | JobRunPhase::DispatchIntent { .. }
         | JobRunPhase::Running { .. }
+        | JobRunPhase::Stopping { .. }
         | JobRunPhase::Canceling { .. }
         | JobRunPhase::Completed => Ok(()),
     }

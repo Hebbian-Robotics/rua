@@ -228,6 +228,7 @@ export function parseRobotToolCall(
                     const raw = argumentsObject.parse(rawAction);
                     const action = armCommandSchema.parse({
                       ...raw,
+                      kind: raw["kind"] ?? ("goal" in raw ? "move" : "gripper"),
                       ...(Array.isArray(raw["waypoints"])
                         ? {
                             waypoints: raw["waypoints"].map(
@@ -245,7 +246,7 @@ export function parseRobotToolCall(
                         ? { goal: addMovementKind(raw["goal"]) }
                         : {}),
                     });
-                    if ("kind" in action)
+                    if (action.kind === "rehome")
                       throw new Error(
                         "Use the dedicated rehome tool to restore the saved pose",
                       );

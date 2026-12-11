@@ -561,7 +561,11 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
             steps: [
               {
                 arms: {
-                  follower: { gripper_opening: 0.5, max_joint_speed: null },
+                  follower: {
+                    kind: "gripper" as const,
+                    gripper_opening: 0.5,
+                    max_joint_speed: null,
+                  },
                 },
               },
             ],

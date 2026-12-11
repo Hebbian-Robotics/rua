@@ -26,6 +26,27 @@ pub struct ControllerPairingCode {
     pub code: String,
 }
 
+/// An immediate control for one arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ControlCommand {
+    /// Preflight, then power the motors holding their present pose.
+    #[schemars(title = "EnableControl")]
+    Enable,
+    /// Approve recovery after inspecting and supporting the arm.
+    #[schemars(title = "ApproveRecoveryControl")]
+    ApproveRecovery,
+    /// Turn torque off where the arm is; an unsupported arm will fall.
+    #[schemars(title = "DisableControl")]
+    Disable,
+    /// End the active motion with outcome stopped and hold where the arm is.
+    #[schemars(title = "StopControl")]
+    Stop,
+    /// Acknowledge a fault; the arm is already disabled.
+    #[schemars(title = "ClearFaultControl")]
+    ClearFault,
+}
+
 /// A command for one arm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -118,59 +139,52 @@ pub struct CommandSubmissionRequest {
     /// The server instance the caller observed when creating this request.
     pub server_instance_id: String,
     pub arm: String,
-    pub command: RobotCommand,
+    pub command: ControlCommand,
     #[serde(default)]
     pub expected_revision: Option<u64>,
     #[serde(default)]
     pub trace_context: Option<crate::TraceContext>,
 }
 
-/// Start a job with a server-owned arm reservation.
+/// Submit a source or retained program under the current server instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct StartJobRequest {
-    /// A short description of what this job should accomplish.
-    pub purpose: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace_context: Option<crate::JobTraceContext>,
+pub struct SubmitJobRunRequest {
     pub request_id: String,
-    pub job: Job,
+    pub server_instance_id: String,
+    pub purpose: String,
+    pub program: JobProgram,
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
-    /// Operator attribution recorded with the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<crate::JobOperator>,
-    /// Explicit label for a human demonstration submitted by an operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demonstration_label: Option<String>,
-    /// Best-effort image capture for this execution. Empty disables capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_context: Option<crate::JobTraceContext>,
+    #[serde(default)]
+    pub await_first_admission: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,
-    /// Cameras the server must verify before and during this run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_cameras: Vec<crate::SnapshotName>,
 }
 
-/// Submit new work linked to a retained terminal execution.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ContinueJobRequest {
-    /// A short description of what this job should accomplish.
-    pub purpose: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace_context: Option<crate::JobTraceContext>,
-    pub request_id: String,
-    pub prior_job_run_id: String,
-    /// The complete source for the new run.
-    pub remaining: Job,
-    #[serde(default)]
-    pub expected_revisions: BTreeMap<String, u64>,
-    /// Best-effort image capture for this execution. Empty disables capture.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capture_cameras: Vec<crate::SnapshotName>,
-    /// Cameras the server must verify before and during this run.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_cameras: Vec<crate::SnapshotName>,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobProgram {
+    Source {
+        job: Job,
+    },
+    Compiled {
+        compilation_id: String,
+        #[serde(default)]
+        continuation: Option<crate::JobContinuation>,
+    },
+    Continue {
+        prior_job_run_id: String,
+        remaining: Job,
+    },
 }
 
 /// Why a best-effort job image was requested.
@@ -211,25 +225,6 @@ pub struct JobCameraHistory {
     pub images: Vec<JobCameraImage>,
     pub missed_samples: usize,
     pub truncated: bool,
-}
-
-/// Submit a server-owned compilation under current execution authority.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RunCompiledJobRequest {
-    /// A short description of what this job should accomplish.
-    pub purpose: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace_context: Option<crate::JobTraceContext>,
-    pub request_id: String,
-    pub compilation_id: String,
-    #[serde(default)]
-    pub prior_job_run_id: Option<String>,
-    #[serde(default)]
-    pub expected_revisions: BTreeMap<String, u64>,
-    /// Cameras the server must verify before and during this run.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_cameras: Vec<crate::SnapshotName>,
 }
 
 /// Move several arms together: every target is planned before any arm moves,
@@ -327,9 +322,6 @@ pub enum OperationStatus {
     Active {
         records: Vec<ArmRecord>,
     },
-    Cancelling {
-        records: Vec<ArmRecord>,
-    },
     Finished {
         records: Vec<ArmRecord>,
     },
@@ -425,6 +417,21 @@ pub enum PreviewAnswer {
 #[cfg(test)]
 mod motion_value_tests {
     use super::*;
+
+    #[test]
+    fn command_submission_accepts_controls_and_rejects_motion() {
+        let mut submission = serde_json::json!({
+            "operation_id": "operation",
+            "server_instance_id": "server",
+            "arm": "arm",
+            "command": {"kind": "stop"},
+        });
+        let request =
+            serde_json::from_value::<CommandSubmissionRequest>(submission.clone()).unwrap();
+        assert_eq!(request.command, ControlCommand::Stop);
+        submission["command"] = serde_json::json!({"kind": "move_to_joints", "joints": [0.0]});
+        assert!(serde_json::from_value::<CommandSubmissionRequest>(submission).is_err());
+    }
 
     #[test]
     fn a_command_rejects_a_nonpositive_speed_at_the_wire_boundary() {

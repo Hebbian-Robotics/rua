@@ -3,16 +3,17 @@ import { expect, expectTypeOf, test } from "vitest";
 import {
   armMotionCommands,
   type armPowerCommands,
+  type ControlCommand,
   type RobotCommand,
 } from "../src/index.js";
 
-test("the arm helpers send the public RobotCommand type", () => {
+test("the arm helpers distinguish controls from motion", () => {
   expectTypeOf<
     Parameters<Parameters<typeof armMotionCommands<void>>[0]>[0]
-  >().toEqualTypeOf<RobotCommand>();
+  >().toEqualTypeOf<Exclude<RobotCommand, ControlCommand>>();
   expectTypeOf<
     Parameters<Parameters<typeof armPowerCommands<void>>[0]>[0]
-  >().toEqualTypeOf<RobotCommand>();
+  >().toEqualTypeOf<ControlCommand>();
 });
 
 test("a command method sends its command, with absent options as null", () => {

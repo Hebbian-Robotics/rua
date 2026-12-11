@@ -150,7 +150,7 @@ fn a_move_is_queued_with_its_target_and_refused_while_another_is_active() {
         RejectionReason::ArmBusy
     );
     let job = core.next_job().unwrap();
-    assert!(matches!(job, Job::Move { .. }));
+    assert!(matches!(job, ArmTask::Move { .. }));
     core.begin_moving();
     assert_eq!(core.mode(), ArmMode::Moving);
     assert_eq!(core.active_command_id(), Some(record.command_id.as_str()));
@@ -160,7 +160,7 @@ fn a_move_is_queued_with_its_target_and_refused_while_another_is_active() {
 fn a_plan_from_another_pose_starts_from_where_the_arm_holds() {
     let (mut core, _) = enabled_core();
     core.submit(mv([0.3, 1e-7], [0.5, 0.0]), at(2.0)).unwrap();
-    let Some(Job::Move { plan, .. }) = core.next_job() else {
+    let Some(ArmTask::Move { plan, .. }) = core.next_job() else {
         panic!("no move queued");
     };
     assert_eq!(
@@ -581,7 +581,7 @@ fn a_move_replaces_a_settling_one_from_the_measured_joints_and_reports_it_supers
     assert!((joint_errors[0] - 0.05).abs() < 1e-12 && joint_errors[1] == 0.0);
     assert!(core.take_supersede());
     core.superseded_motion_ended(&[0.45, 0.0]);
-    let Some(Job::Move { plan, .. }) = core.next_job() else {
+    let Some(ArmTask::Move { plan, .. }) = core.next_job() else {
         panic!("the replacement is queued");
     };
     assert_eq!(plan.segments[0].corners[0], vec![0.45, 0.0]);
@@ -783,10 +783,10 @@ proptest::proptest! {
                     _ => {
                         if let Some(job) = core.next_job() {
                             match job {
-                                Job::Enable { .. } => core.enabled(&[0.0, 0.0], None, now),
-                                Job::Release { .. } => core.released(&[], now),
-                                Job::Move { .. } | Job::Reach { .. } | Job::Stream { .. } => core.begin_moving(),
-                                Job::ApproveRecovery { .. } => core.failed("not awaiting approval", now),
+                                ArmTask::Enable { .. } => core.enabled(&[0.0, 0.0], None, now),
+                                ArmTask::Release { .. } => core.released(&[], now),
+                                ArmTask::Move { .. } | ArmTask::Reach { .. } | ArmTask::Stream { .. } => core.begin_moving(),
+                                ArmTask::ApproveRecovery { .. } => core.failed("not awaiting approval", now),
                             }
                         }
                     }
@@ -836,7 +836,7 @@ fn only_the_measured_start_may_use_the_joint_recovery_tolerance() {
     let (mut core, _) = enabled_core();
     core.set_hold(&[2.02, 0.0]);
     assert!(core.submit(mv([0.0, 0.0], [1.5, 0.0]), at(2.0)).is_ok());
-    let Some(Job::Move { plan, .. }) = core.next_job() else {
+    let Some(ArmTask::Move { plan, .. }) = core.next_job() else {
         panic!("An inward recovery move was admitted");
     };
     assert_eq!(plan.initial_corner(), &[2.02, 0.0]);

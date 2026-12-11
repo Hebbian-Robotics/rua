@@ -88,12 +88,16 @@ fn stalled_snapshots_shed_load_and_leave_control_responsive() {
     let forwarding = server(media_address, false);
     let base = format!("http://{}", forwarding.local_address());
     let config = ControllerConfig::parse(include_str!(
-        "../../server-core/tests/support/two_joint_config.json"
+        "../../../server-core/tests/support/two_joint_config.json"
     ))
     .unwrap();
-    let (link, link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+    let authority = Arc::new(MotionAuthority::new());
+    let (link, link_endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
     let mut link_endpoint = Some(link_endpoint);
-    forwarding.attach_arms(BTreeMap::from([("follower".into(), link.handle())]));
+    forwarding.attach_arms(
+        BTreeMap::from([("follower".into(), link.handle())]),
+        authority,
+    );
     let shutdown = Arc::new(AtomicBool::new(false));
     let controller_shutdown = shutdown.clone();
     let controller = std::thread::spawn(move || {

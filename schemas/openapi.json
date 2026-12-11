@@ -299,12 +299,14 @@
         "description": "The direction the jaws point along: a named one, or a nonzero world direction."
       },
       "ArmCommand": {
-        "anyOf": [
+        "description": "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context.",
+        "oneOf": [
           {
             "additionalProperties": false,
             "properties": {
               "kind": {
-                "$ref": "#/components/schemas/RehomeKind"
+                "const": "rehome",
+                "type": "string"
               }
             },
             "required": [
@@ -327,7 +329,7 @@
                 "x-omit-when-none": true
               },
               "goal": {
-                "$ref": "#/components/schemas/JobMoveGoal"
+                "$ref": "#/components/schemas/MoveGoal"
               },
               "gripper_opening": {
                 "default": null,
@@ -338,6 +340,10 @@
                   "number",
                   "null"
                 ]
+              },
+              "kind": {
+                "const": "move",
+                "type": "string"
               },
               "max_joint_acceleration": {
                 "description": "Joint acceleration cap in rad/s²; defaults to the arm profile.",
@@ -361,7 +367,7 @@
               },
               "max_joint_speed": {
                 "default": null,
-                "description": "Speed for both resources in rad/s; overrides the goal speed when provided.",
+                "description": "Speed in rad/s for planned arm motion and gripper motion.\nLearned arm motion follows the policy profile.",
                 "format": "double",
                 "type": [
                   "number",
@@ -378,6 +384,7 @@
               }
             },
             "required": [
+              "kind",
               "goal"
             ],
             "title": "JobMove",
@@ -392,6 +399,10 @@
                 "minimum": 0.0,
                 "type": "number"
               },
+              "kind": {
+                "const": "gripper",
+                "type": "string"
+              },
               "max_joint_speed": {
                 "default": null,
                 "description": "Gripper speed in rad/s.",
@@ -403,13 +414,21 @@
               }
             },
             "required": [
+              "kind",
               "gripper_opening"
             ],
             "title": "JobGripper",
             "type": "object"
           }
+        ]
+      },
+      "ArmControlMode": {
+        "enum": [
+          "planned_ik",
+          "learned_policy",
+          "observation_only"
         ],
-        "description": "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context."
+        "type": "string"
       },
       "ArmDescriptor": {
         "description": "A configured arm and the controller that owns it.",
@@ -1512,7 +1531,7 @@
             "type": "string"
           },
           "command": {
-            "$ref": "#/components/schemas/RobotCommand"
+            "$ref": "#/components/schemas/ControlCommand"
           },
           "expected_revision": {
             "default": null,
@@ -1624,6 +1643,9 @@
           "configuration_identity": {
             "type": "string"
           },
+          "control_mode": {
+            "$ref": "#/components/schemas/ArmControlMode"
+          },
           "controller_group": {
             "type": [
               "string",
@@ -1641,43 +1663,143 @@
             "minimum": 0,
             "type": "integer"
           },
-          "supports_joints": {
+          "joint_limits": {
+            "items": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "max_joint_speed": {
+            "format": "double",
+            "type": "number"
+          },
+          "supports_grouped_clearance": {
             "type": "boolean"
           },
-          "supports_pose": {
-            "type": "boolean"
+          "trajectory_limits": {
+            "$ref": "#/components/schemas/TrajectoryLimits"
           }
         },
         "required": [
           "configuration_identity",
           "joint_count",
           "jaw_closing_axis",
-          "supports_joints",
-          "supports_pose",
+          "control_mode",
+          "joint_limits",
+          "max_joint_speed",
+          "trajectory_limits",
+          "supports_grouped_clearance",
           "has_gripper"
         ],
         "type": "object"
       },
-      "CompiledArmCommand": {
+      "CompiledGroupArmMove": {
+        "additionalProperties": false,
+        "properties": {
+          "goal": {
+            "$ref": "#/components/schemas/MoveGoal"
+          },
+          "max_joint_speed": {
+            "exclusiveMinimum": 0.0,
+            "title": "JointSpeed",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "goal"
+        ],
+        "type": "object"
+      },
+      "CompiledJob": {
+        "description": "Structural operations still require preparation from live measured state.",
+        "properties": {
+          "compilation_id": {
+            "type": "string"
+          },
+          "compiled": {
+            "$ref": "#/components/schemas/CompiledJobPlan"
+          },
+          "compiler_version": {
+            "type": "string"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/CompilationDiagnostic"
+            },
+            "type": "array"
+          },
+          "schema_version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "server_instance_id": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Job"
+          },
+          "structural_compilation_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "targets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CompilationTarget"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "schema_version",
+          "compiler_version",
+          "structural_compilation_seconds",
+          "compilation_id",
+          "server_instance_id",
+          "targets",
+          "source",
+          "compiled",
+          "diagnostics"
+        ],
+        "type": "object"
+      },
+      "CompiledJobPlan": {
+        "properties": {
+          "arms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/CompiledStep"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "steps",
+          "arms"
+        ],
+        "type": "object"
+      },
+      "CompiledSingleArmOp": {
         "oneOf": [
           {
             "additionalProperties": false,
             "properties": {
-              "kind": {
-                "const": "rehome",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
               "goal": {
-                "$ref": "#/components/schemas/CompiledGoal"
+                "$ref": "#/components/schemas/MoveGoal"
               },
               "gripper_opening": {
                 "maximum": 1.0,
@@ -1689,28 +1811,8 @@
                 ]
               },
               "kind": {
-                "const": "move",
+                "const": "direct_move",
                 "type": "string"
-              },
-              "max_joint_acceleration": {
-                "description": "Joint acceleration cap in rad/s²; defaults to the arm profile.",
-                "exclusiveMinimum": 0.0,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "x-omit-when-none": true
-              },
-              "max_joint_jerk": {
-                "description": "Joint jerk cap in rad/s³; defaults to the arm profile.",
-                "exclusiveMinimum": 0.0,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "x-omit-when-none": true
               },
               "max_joint_speed": {
                 "exclusiveMinimum": 0.0,
@@ -1721,26 +1823,130 @@
                 ]
               },
               "minimum_duration_seconds": {
-                "description": "Lower bound for the final section, from the preceding configuration to the goal.",
                 "minimum": 0.0,
                 "type": [
                   "number",
                   "null"
-                ],
-                "x-omit-when-none": true
+                ]
               },
-              "waypoints": {
-                "default": [],
-                "description": "Pass through these intermediate configurations before settling at the goal.",
-                "items": {
-                  "$ref": "#/components/schemas/CompiledWaypoint"
-                },
-                "type": "array"
+              "trajectory_limits": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TrajectoryLimits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
               "kind",
               "goal"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "goal": {
+                "$ref": "#/components/schemas/MoveGoal"
+              },
+              "gripper_opening": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "continuous_move",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "minimum_duration_seconds": {
+                "minimum": 0.0,
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trajectory_limits": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TrajectoryLimits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "waypoints": {
+                "items": {
+                  "$ref": "#/components/schemas/CompiledWaypoint"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "waypoints",
+              "goal"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "gripper_joint_speed": {
+                "default": null,
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "gripper_opening": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "policy_reach",
+                "type": "string"
+              },
+              "orientation": {
+                "$ref": "#/components/schemas/PoseOrientation"
+              },
+              "position": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "position",
+              "orientation"
             ],
             "type": "object"
           },
@@ -1771,166 +1977,86 @@
               "opening"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "rehome",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
-      "CompiledGoal": {
+      "CompiledStep": {
         "oneOf": [
           {
             "additionalProperties": false,
             "properties": {
-              "joints": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "type": "array"
+              "arm": {
+                "type": "string"
+              },
+              "controller_group": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "kind": {
-                "const": "joints",
+                "const": "single_arm",
                 "type": "string"
+              },
+              "op": {
+                "$ref": "#/components/schemas/CompiledSingleArmOp"
               }
             },
             "required": [
               "kind",
-              "joints"
+              "arm",
+              "op"
             ],
             "type": "object"
           },
           {
             "additionalProperties": false,
             "properties": {
+              "controller_group": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
-                "const": "pose",
+                "const": "synchronized_group",
                 "type": "string"
               },
-              "orientation": {
-                "$ref": "#/components/schemas/PoseOrientation"
-              },
-              "position": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
+              "moves": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/CompiledGroupArmMove"
                 },
-                "maxItems": 3,
-                "minItems": 3,
-                "type": "array"
+                "minProperties": 2,
+                "type": "object"
               }
             },
             "required": [
               "kind",
-              "position",
-              "orientation"
+              "moves"
             ],
             "type": "object"
           }
         ]
-      },
-      "CompiledJob": {
-        "description": "Structural operations still require preparation from live measured state.",
-        "properties": {
-          "compilation_id": {
-            "type": "string"
-          },
-          "compiled": {
-            "$ref": "#/components/schemas/CompiledJobPlan"
-          },
-          "compiler_version": {
-            "type": "string"
-          },
-          "diagnostics": {
-            "items": {
-              "$ref": "#/components/schemas/CompilationDiagnostic"
-            },
-            "type": "array"
-          },
-          "reused_operations": {
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "schema_version": {
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "server_instance_id": {
-            "type": "string"
-          },
-          "source": {
-            "$ref": "#/components/schemas/Job"
-          },
-          "structural_compilation_seconds": {
-            "format": "double",
-            "type": "number"
-          },
-          "targets": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/CompilationTarget"
-            },
-            "type": "object"
-          }
-        },
-        "required": [
-          "schema_version",
-          "compiler_version",
-          "structural_compilation_seconds",
-          "reused_operations",
-          "compilation_id",
-          "server_instance_id",
-          "targets",
-          "source",
-          "compiled",
-          "diagnostics"
-        ],
-        "type": "object"
-      },
-      "CompiledJobPlan": {
-        "properties": {
-          "arms": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "steps": {
-            "items": {
-              "additionalProperties": {
-                "$ref": "#/components/schemas/CompiledOperation"
-              },
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "steps",
-          "arms"
-        ],
-        "type": "object"
-      },
-      "CompiledOperation": {
-        "description": "A source identity remains stable while this step, arm and requested action are unchanged.",
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/CompiledArmCommand"
-          },
-          "source_operation_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "source_operation_id",
-          "action"
-        ],
-        "type": "object"
       },
       "CompiledWaypoint": {
         "additionalProperties": false,
         "description": "A pass-through configuration with the lower bound for the section ending there.",
         "properties": {
           "at": {
-            "$ref": "#/components/schemas/CompiledGoal"
+            "$ref": "#/components/schemas/MoveGoal"
           },
           "gripper_opening": {
             "maximum": 1.0,
@@ -1956,74 +2082,6 @@
         ],
         "type": "object"
       },
-      "ContinueJobRequest": {
-        "additionalProperties": false,
-        "description": "Submit new work linked to a retained terminal execution.",
-        "properties": {
-          "capture_cameras": {
-            "description": "Best-effort image capture for this execution. Empty disables capture.",
-            "items": {
-              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "expected_revisions": {
-            "additionalProperties": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "default": {},
-            "type": "object"
-          },
-          "prior_job_run_id": {
-            "type": "string"
-          },
-          "purpose": {
-            "description": "A short description of what this job should accomplish.",
-            "type": "string"
-          },
-          "remaining": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Job"
-              }
-            ],
-            "description": "The complete source for the new run."
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "required_cameras": {
-            "description": "Cameras the server must verify before and during this run.",
-            "items": {
-              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "trace_context": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobTraceContext"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "purpose",
-          "request_id",
-          "prior_job_run_id",
-          "remaining"
-        ],
-        "type": "object"
-      },
       "ControlAction": {
         "description": "State-changing commands with no position target.",
         "enum": [
@@ -2035,6 +2093,86 @@
           "shutdown"
         ],
         "type": "string"
+      },
+      "ControlCommand": {
+        "description": "An immediate control for one arm.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Preflight, then power the motors holding their present pose.",
+            "properties": {
+              "kind": {
+                "const": "enable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "EnableControl",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Approve recovery after inspecting and supporting the arm.",
+            "properties": {
+              "kind": {
+                "const": "approve_recovery",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "ApproveRecoveryControl",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Turn torque off where the arm is; an unsupported arm will fall.",
+            "properties": {
+              "kind": {
+                "const": "disable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "DisableControl",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "End the active motion with outcome stopped and hold where the arm is.",
+            "properties": {
+              "kind": {
+                "const": "stop",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "StopControl",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Acknowledge a fault; the arm is already disabled.",
+            "properties": {
+              "kind": {
+                "const": "clear_fault",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "ClearFaultControl",
+            "type": "object"
+          }
+        ]
       },
       "ControllerDescriptor": {
         "description": "A configured controller and its coordinated set of arms.",
@@ -3043,7 +3181,7 @@
         ]
       },
       "Interlock": {
-        "description": "A condition on an arm that refuses motion until it clears. `stop`,\n`disable`, `approve_recovery` and `clear_fault` are still accepted.",
+        "description": "A condition on an arm that refuses motion until it clears.",
         "oneOf": [
           {
             "description": "The bus stopped answering. Clears when the arm reconnects and holds.",
@@ -3078,6 +3216,20 @@
               "motors"
             ],
             "title": "RecoveryApprovalRequiredInterlock",
+            "type": "object"
+          },
+          {
+            "description": "The server cannot safely record new control request IDs.",
+            "properties": {
+              "kind": {
+                "const": "control_ledger_unavailable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "ControlLedgerUnavailableInterlock",
             "type": "object"
           }
         ]
@@ -3236,77 +3388,6 @@
         ],
         "type": "string"
       },
-      "JobMoveGoal": {
-        "description": "The final pose or joint configuration where this move settles.",
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "joints": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "const": "joints",
-                "type": "string"
-              },
-              "max_joint_speed": {
-                "default": null,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "joints"
-            ],
-            "title": "JobJointsGoal",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "const": "pose",
-                "type": "string"
-              },
-              "max_joint_speed": {
-                "default": null,
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "orientation": {
-                "$ref": "#/components/schemas/PoseOrientation"
-              },
-              "position": {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "maxItems": 3,
-                "minItems": 3,
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "position",
-              "orientation"
-            ],
-            "title": "JobPoseGoal",
-            "type": "object"
-          }
-        ]
-      },
       "JobOperator": {
         "properties": {
           "holder": {
@@ -3321,6 +3402,76 @@
           "label"
         ],
         "type": "object"
+      },
+      "JobProgram": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "job": {
+                "$ref": "#/components/schemas/Job"
+              },
+              "kind": {
+                "const": "source",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "job"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "compilation_id": {
+                "type": "string"
+              },
+              "continuation": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/JobContinuation"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "kind": {
+                "const": "compiled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "compilation_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "continue",
+                "type": "string"
+              },
+              "prior_job_run_id": {
+                "type": "string"
+              },
+              "remaining": {
+                "$ref": "#/components/schemas/Job"
+              }
+            },
+            "required": [
+              "kind",
+              "prior_job_run_id",
+              "remaining"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "JobRecordingReference": {
         "description": "A reference to the recording active when a run entered a saved state.",
@@ -3453,6 +3604,25 @@
               "step"
             ],
             "title": "JobRunRunning",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "const": "stopping",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "step"
+            ],
+            "title": "JobRunStopping",
             "type": "object"
           },
           {
@@ -3637,7 +3807,7 @@
         "description": "An intermediate configuration along one continuous move.",
         "properties": {
           "at": {
-            "$ref": "#/components/schemas/CompiledGoal"
+            "$ref": "#/components/schemas/MoveGoal"
           },
           "at_seconds": {
             "description": "Earliest reference crossing in seconds from the start of this move.",
@@ -3895,6 +4065,61 @@
           "goals"
         ],
         "type": "object"
+      },
+      "MoveGoal": {
+        "description": "The final pose or joint configuration where this move settles.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "joints": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "joints",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "joints"
+            ],
+            "title": "JobJointsGoal",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "pose",
+                "type": "string"
+              },
+              "orientation": {
+                "$ref": "#/components/schemas/PoseOrientation"
+              },
+              "position": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "position",
+              "orientation"
+            ],
+            "title": "JobPoseGoal",
+            "type": "object"
+          }
+        ]
       },
       "NamedApproach": {
         "description": "A named approach direction.",
@@ -4171,25 +4396,6 @@
               },
               "state": {
                 "const": "active",
-                "type": "string"
-              }
-            },
-            "required": [
-              "state",
-              "records"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "records": {
-                "items": {
-                  "$ref": "#/components/schemas/ArmRecord"
-                },
-                "type": "array"
-              },
-              "state": {
-                "const": "cancelling",
                 "type": "string"
               }
             },
@@ -5112,15 +5318,6 @@
         "oneOf": [
           {
             "properties": {
-              "expected_revisions": {
-                "additionalProperties": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "default": {},
-                "type": "object"
-              },
               "job": {
                 "$ref": "#/components/schemas/Job"
               },
@@ -5140,45 +5337,32 @@
               "compilation_id": {
                 "type": "string"
               },
-              "expected_revisions": {
-                "additionalProperties": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": "object"
+              "continuation": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/JobContinuation"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "kind": {
                 "const": "compiled",
                 "type": "string"
-              },
-              "prior_job_run_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
               }
             },
             "required": [
               "kind",
-              "compilation_id",
-              "expected_revisions"
+              "compilation_id"
             ],
             "type": "object"
           },
           {
             "properties": {
-              "expected_revisions": {
-                "additionalProperties": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "default": {},
-                "type": "object"
-              },
               "kind": {
-                "const": "continuation",
+                "const": "continue",
                 "type": "string"
               },
               "prior_job_run_id": {
@@ -5195,7 +5379,39 @@
             ],
             "type": "object"
           }
-        ]
+        ],
+        "properties": {
+          "await_first_admission": {
+            "default": false,
+            "type": "boolean"
+          },
+          "capture_cameras": {
+            "items": {
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expected_revisions": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "required_cameras": {
+            "items": {
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
       },
       "Recording": {
         "description": "One recording directory. Its data, video included, is `recording.mcap`.",
@@ -5341,12 +5557,6 @@
           "recordings"
         ],
         "type": "object"
-      },
-      "RehomeKind": {
-        "enum": [
-          "rehome"
-        ],
-        "type": "string"
       },
       "RejectionReason": {
         "description": "Why a command was not accepted.",
@@ -5774,63 +5984,6 @@
         "required": [
           "server_url",
           "token"
-        ],
-        "type": "object"
-      },
-      "RunCompiledJobRequest": {
-        "additionalProperties": false,
-        "description": "Submit a server-owned compilation under current execution authority.",
-        "properties": {
-          "compilation_id": {
-            "type": "string"
-          },
-          "expected_revisions": {
-            "additionalProperties": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "default": {},
-            "type": "object"
-          },
-          "prior_job_run_id": {
-            "default": null,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "purpose": {
-            "description": "A short description of what this job should accomplish.",
-            "type": "string"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "required_cameras": {
-            "description": "Cameras the server must verify before and during this run.",
-            "items": {
-              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "trace_context": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobTraceContext"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "purpose",
-          "request_id",
-          "compilation_id"
         ],
         "type": "object"
       },
@@ -6445,12 +6598,15 @@
         ],
         "type": "string"
       },
-      "StartJobRequest": {
+      "SubmitJobRunRequest": {
         "additionalProperties": false,
-        "description": "Start a job with a server-owned arm reservation.",
+        "description": "Submit a source or retained program under the current server instance.",
         "properties": {
+          "await_first_admission": {
+            "default": false,
+            "type": "boolean"
+          },
           "capture_cameras": {
-            "description": "Best-effort image capture for this execution. Empty disables capture.",
             "items": {
               "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
@@ -6459,7 +6615,6 @@
             "type": "array"
           },
           "demonstration_label": {
-            "description": "Explicit label for a human demonstration submitted by an operator.",
             "type": [
               "string",
               "null"
@@ -6474,9 +6629,6 @@
             "default": {},
             "type": "object"
           },
-          "job": {
-            "$ref": "#/components/schemas/Job"
-          },
           "operator": {
             "anyOf": [
               {
@@ -6485,24 +6637,27 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Operator attribution recorded with the run."
+            ]
+          },
+          "program": {
+            "$ref": "#/components/schemas/JobProgram"
           },
           "purpose": {
-            "description": "A short description of what this job should accomplish.",
             "type": "string"
           },
           "request_id": {
             "type": "string"
           },
           "required_cameras": {
-            "description": "Cameras the server must verify before and during this run.",
             "items": {
               "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
               "type": "string"
             },
             "type": "array"
+          },
+          "server_instance_id": {
+            "type": "string"
           },
           "trace_context": {
             "anyOf": [
@@ -6516,9 +6671,10 @@
           }
         },
         "required": [
-          "purpose",
           "request_id",
-          "job"
+          "server_instance_id",
+          "purpose",
+          "program"
         ],
         "type": "object"
       },
@@ -6670,6 +6826,24 @@
           "name",
           "start_time_unix_nano",
           "end_time_unix_nano"
+        ],
+        "type": "object"
+      },
+      "TrajectoryLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "acceleration_limit": {
+            "format": "double",
+            "type": "number"
+          },
+          "jerk_limit": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "acceleration_limit",
+          "jerk_limit"
         ],
         "type": "object"
       },
@@ -7375,6 +7549,54 @@
         "x-server": "server"
       }
     },
+    "/job-runs": {
+      "post": {
+        "operationId": "submit_job_run_http",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitJobRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Submit a source, compiled, or continuation program.",
+        "x-sdk": true,
+        "x-server": "server"
+      }
+    },
     "/job-runs/latest": {
       "get": {
         "operationId": "get_latest_job_run",
@@ -7667,54 +7889,6 @@
         "x-server": "server"
       }
     },
-    "/jobs": {
-      "post": {
-        "operationId": "start_job_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StartJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start a job with a server-owned arm reservation.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
     "/jobs/compile": {
       "post": {
         "operationId": "compile_job",
@@ -7811,54 +7985,6 @@
         "x-server": "server"
       }
     },
-    "/jobs/compiled/run": {
-      "post": {
-        "operationId": "run_compiled_job_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RunCompiledJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Run a retained compilation as a server-owned job.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
     "/jobs/compiled/{id}": {
       "get": {
         "operationId": "inspect_compiled_job",
@@ -7903,54 +8029,6 @@
           }
         },
         "summary": "Inspect a retained server-owned compilation.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/jobs/continue": {
-      "post": {
-        "operationId": "continue_job_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ContinueJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start new work linked to a retained terminal execution.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -9709,6 +9787,64 @@
         "x-server": "server"
       }
     },
+    "/v1/controllers/{controller_id}/job-runs": {
+      "post": {
+        "operationId": "controller_submit_job_run_http",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitJobRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Submit a source, compiled, or continuation program.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
     "/v1/controllers/{controller_id}/job-runs/latest": {
       "get": {
         "operationId": "controller_get_latest_job_run",
@@ -10051,64 +10187,6 @@
         "x-server": "server"
       }
     },
-    "/v1/controllers/{controller_id}/jobs": {
-      "post": {
-        "operationId": "controller_start_job_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StartJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start a job with a server-owned arm reservation.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
     "/v1/controllers/{controller_id}/jobs/compile": {
       "post": {
         "operationId": "controller_compile_job",
@@ -10225,64 +10303,6 @@
         "x-server": "server"
       }
     },
-    "/v1/controllers/{controller_id}/jobs/compiled/run": {
-      "post": {
-        "operationId": "controller_run_compiled_job_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RunCompiledJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Run a retained compilation as a server-owned job.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
     "/v1/controllers/{controller_id}/jobs/compiled/{id}": {
       "get": {
         "operationId": "controller_inspect_compiled_job",
@@ -10335,64 +10355,6 @@
           }
         },
         "summary": "Inspect a retained server-owned compilation.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/jobs/continue": {
-      "post": {
-        "operationId": "controller_continue_job_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ContinueJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start new work linked to a retained terminal execution.",
         "x-sdk": false,
         "x-server": "server"
       }

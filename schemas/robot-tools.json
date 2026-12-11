@@ -59,18 +59,6 @@
                           "type": "number"
                         },
                         "type": "array"
-                      },
-                      "max_joint_speed_degrees_per_second": {
-                        "anyOf": [
-                          {
-                            "type": "number"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ],
-                        "default": null,
-                        "description": "Peak speed in degrees per second; clamped to the profile maximum."
                       }
                     },
                     "required": [
@@ -82,18 +70,6 @@
                   {
                     "additionalProperties": false,
                     "properties": {
-                      "max_joint_speed_degrees_per_second": {
-                        "anyOf": [
-                          {
-                            "type": "number"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ],
-                        "default": null,
-                        "description": "Peak speed in degrees per second; clamped to the profile maximum."
-                      },
                       "orientation": {
                         "description": "A tool orientation as a client gives it.",
                         "oneOf": [
@@ -244,6 +220,7 @@
                           "required": [
                             "joints_degrees"
                           ],
+                          "title": "JobJointsGoal",
                           "type": "object"
                         },
                         {
@@ -331,6 +308,7 @@
                             "position_mm",
                             "orientation"
                           ],
+                          "title": "JobPoseGoal",
                           "type": "object"
                         }
                       ]

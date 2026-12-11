@@ -7,7 +7,7 @@ use hebbian_contracts::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-const MAX_RETAINED_SUBMISSIONS: usize = 10_000;
+pub(super) const MAX_RETAINED_SUBMISSIONS: usize = 10_000;
 const MAX_EARLY_JOB_CANCELLATIONS: usize = 1024;
 
 type RequestOutcome<Reply, Failure> = Result<Reply, Failure>;
@@ -61,64 +61,17 @@ pub(super) async fn wait_for_outcome<Reply: Clone, Failure: Clone>(
     }
 }
 
-#[derive(Clone, PartialEq, serde::Serialize)]
-pub(crate) enum JobSubmissionRequest {
-    Source(hebbian_contracts::StartJobRequest),
-    Continue(hebbian_contracts::ContinueJobRequest),
-    Compiled(hebbian_contracts::RunCompiledJobRequest),
-}
+pub(crate) use hebbian_contracts::SubmitJobRunRequest as JobSubmissionRequest;
 
-impl JobSubmissionRequest {
-    pub(super) fn purpose(&self) -> &str {
-        match self {
-            Self::Source(request) => &request.purpose,
-            Self::Continue(request) => &request.purpose,
-            Self::Compiled(request) => &request.purpose,
-        }
-    }
+pub(super) fn job_request_fingerprint(
+    request: &JobSubmissionRequest,
+) -> serde_json::Result<String> {
+    use sha2::{Digest, Sha256};
 
-    pub(super) fn trace_context(&self) -> Option<hebbian_contracts::JobTraceContext> {
-        match self {
-            Self::Source(request) => request.trace_context.clone(),
-            Self::Continue(request) => request.trace_context.clone(),
-            Self::Compiled(request) => request.trace_context.clone(),
-        }
-    }
-
-    pub(super) fn request_id(&self) -> &str {
-        match self {
-            Self::Source(request) => &request.request_id,
-            Self::Continue(request) => &request.request_id,
-            Self::Compiled(request) => &request.request_id,
-        }
-    }
-
-    pub(super) fn fingerprint(&self) -> serde_json::Result<String> {
-        use sha2::{Digest, Sha256};
-
-        let canonical = serde_json::to_vec(self)?;
-        Ok(format!("{:x}", Sha256::digest(canonical)))
-    }
-
-    pub(super) fn saved_request(&self) -> hebbian_contracts::RecordedJobRequest {
-        use hebbian_contracts::RecordedJobRequest;
-        match self {
-            Self::Source(request) => RecordedJobRequest::Source {
-                job: request.job.clone(),
-                expected_revisions: request.expected_revisions.clone(),
-            },
-            Self::Compiled(request) => RecordedJobRequest::Compiled {
-                compilation_id: request.compilation_id.clone(),
-                expected_revisions: request.expected_revisions.clone(),
-                prior_job_run_id: request.prior_job_run_id.clone(),
-            },
-            Self::Continue(request) => RecordedJobRequest::Continuation {
-                prior_job_run_id: request.prior_job_run_id.clone(),
-                remaining: request.remaining.clone(),
-                expected_revisions: request.expected_revisions.clone(),
-            },
-        }
-    }
+    let mut canonical_request = request.clone();
+    canonical_request.server_instance_id.clear();
+    let canonical = serde_json::to_vec(&canonical_request)?;
+    Ok(format!("{:x}", Sha256::digest(canonical)))
 }
 
 #[derive(Clone)]
@@ -132,7 +85,7 @@ pub(crate) enum JobSubmissionError {
     MissingCompilation,
     IncompatibleCompilation,
     ExecutionRefused(super::executions::ExecutionRefusal),
-    CompilationRejected(hebbian_contracts::CompilationDiagnostic),
+    CompilationRejected(Vec<hebbian_contracts::CompilationDiagnostic>),
     Internal(String),
 }
 
@@ -159,7 +112,9 @@ pub(super) enum JobReservation {
 
 struct SubmissionHistory<T, Id = Uuid> {
     retained: HashMap<Id, T>,
-    seen: HashSet<Id>,
+    retention_order: VecDeque<Id>,
+    expired: HashSet<Id>,
+    expiration_order: VecDeque<Id>,
     early_job_cancellations: VecDeque<Id>,
 }
 
@@ -167,7 +122,9 @@ impl<T, Id> Default for SubmissionHistory<T, Id> {
     fn default() -> Self {
         Self {
             retained: HashMap::new(),
-            seen: HashSet::new(),
+            retention_order: VecDeque::new(),
+            expired: HashSet::new(),
+            expiration_order: VecDeque::new(),
             early_job_cancellations: VecDeque::new(),
         }
     }
@@ -184,12 +141,11 @@ impl<T, Id: Copy + Eq + std::hash::Hash> SubmissionHistory<T, Id> {
         id: Id,
         completed: impl Fn(&T) -> bool,
     ) -> Result<Option<&T>, ReservationUnavailable> {
-        if self.seen.contains(&id) {
-            return self
-                .retained
-                .get(&id)
-                .map(Some)
-                .ok_or(ReservationUnavailable::Expired);
+        if self.retained.contains_key(&id) {
+            return Ok(self.retained.get(&id));
+        }
+        if self.expired.contains(&id) {
+            return Err(ReservationUnavailable::Expired);
         }
         if !self.make_room(completed) {
             return Err(ReservationUnavailable::Full);
@@ -201,20 +157,29 @@ impl<T, Id: Copy + Eq + std::hash::Hash> SubmissionHistory<T, Id> {
         if self.retained.len() < MAX_RETAINED_SUBMISSIONS {
             return true;
         }
-        let completed_id = self
-            .retained
+        let Some(index) = self
+            .retention_order
             .iter()
-            .find_map(|(id, submission)| completed(submission).then_some(*id));
-        if let Some(id) = completed_id {
-            self.retained.remove(&id);
-            true
-        } else {
-            false
+            .position(|id| self.retained.get(id).is_some_and(&completed))
+        else {
+            return false;
+        };
+        let Some(id) = self.retention_order.remove(index) else {
+            return false;
+        };
+        self.retained.remove(&id);
+        if self.expiration_order.len() == MAX_RETAINED_SUBMISSIONS
+            && let Some(expired) = self.expiration_order.pop_front()
+        {
+            self.expired.remove(&expired);
         }
+        self.expiration_order.push_back(id);
+        self.expired.insert(id);
+        true
     }
 
     fn insert(&mut self, id: Id, submission: T) {
-        self.seen.insert(id);
+        self.retention_order.push_back(id);
         self.retained.insert(id, submission);
     }
 }
@@ -240,6 +205,99 @@ impl OperationId {
 }
 
 pub(super) type Admission = Result<CommandAnswer, CommandOutcomeUnknown>;
+pub(super) type AdmissionResponse = Result<CommandAnswer, AdmissionFailure>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AdmissionFailure {
+    Expired,
+    LedgerUnavailable,
+    OutcomeUnknown(CommandOutcomeUnknown),
+}
+
+#[derive(Default)]
+pub(super) struct ControlIdLedger(Mutex<ControlIdLedgerState>);
+
+#[derive(Default)]
+struct ControlIdLedgerState {
+    database: Option<ControlIdDatabase>,
+    unavailable: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ControlIdLedgerHealth {
+    Recovered,
+    Failed,
+}
+
+struct ControlIdDatabase {
+    connection: rusqlite::Connection,
+    _directory: tempfile::TempDir,
+}
+
+impl ControlIdDatabase {
+    fn open() -> anyhow::Result<Self> {
+        // WHY: Server instance IDs reject requests from earlier processes, so the ledger
+        // can be deleted with the instance while preserving IDs through cache eviction.
+        let directory = tempfile::tempdir()?;
+        let connection = rusqlite::Connection::open(directory.path().join("controls.sqlite3"))?;
+        connection.execute_batch(
+            "PRAGMA synchronous = FULL;
+             CREATE TABLE consumed_controls (id BLOB PRIMARY KEY NOT NULL) WITHOUT ROWID;",
+        )?;
+        Ok(Self {
+            connection,
+            _directory: directory,
+        })
+    }
+}
+
+impl ControlIdLedger {
+    pub(super) fn claim(
+        &self,
+        id: OperationId,
+        health_changed: impl FnOnce(ControlIdLedgerHealth),
+    ) -> anyhow::Result<bool> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = state.claim(id);
+        // INVARIANT: Apply health transitions in database order before another claim starts.
+        if result.is_err() && !state.unavailable {
+            state.unavailable = true;
+            health_changed(ControlIdLedgerHealth::Failed);
+        } else if matches!(result, Ok(true)) && state.unavailable {
+            state.unavailable = false;
+            health_changed(ControlIdLedgerHealth::Recovered);
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_read_only(&self, read_only: bool) {
+        let mut state = self.0.lock().unwrap();
+        let database = state
+            .database
+            .get_or_insert_with(|| ControlIdDatabase::open().unwrap());
+        database
+            .connection
+            .pragma_update(None, "query_only", read_only)
+            .unwrap();
+    }
+}
+
+impl ControlIdLedgerState {
+    fn claim(&mut self, id: OperationId) -> anyhow::Result<bool> {
+        let database = match &mut self.database {
+            Some(database) => database,
+            empty @ None => empty.insert(ControlIdDatabase::open()?),
+        };
+        Ok(database.connection.execute(
+            "INSERT INTO consumed_controls (id) VALUES (?1) ON CONFLICT(id) DO NOTHING",
+            [id.0.as_bytes().as_slice()],
+        )? == 1)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CommandOutcomeUnknown {
@@ -303,7 +361,7 @@ enum OperationState {
 
 struct Operation {
     request: SubmissionRequest,
-    admission: watch::Sender<Option<Admission>>,
+    admission: watch::Sender<Option<AdmissionResponse>>,
     completion: watch::Sender<Option<TerminalMotion>>,
     state: OperationState,
 }
@@ -341,6 +399,12 @@ pub(super) struct PendingAdmission {
 }
 
 impl PendingAdmission {
+    pub(super) fn reject_claim(mut self, failure: AdmissionFailure) {
+        if let Some(id) = self.id.take() {
+            self.operations.reject_claim(id, failure);
+        }
+    }
+
     pub(super) fn complete(mut self, answer: Admission) -> Vec<ArmRecord> {
         self.id
             .take()
@@ -360,15 +424,26 @@ impl Drop for PendingAdmission {
 pub(super) enum SubmissionReservation {
     New {
         pending: PendingAdmission,
-        response: watch::Receiver<Option<Admission>>,
+        response: watch::Receiver<Option<AdmissionResponse>>,
     },
-    Existing(watch::Receiver<Option<Admission>>),
+    Existing(watch::Receiver<Option<AdmissionResponse>>),
     Conflict,
     Expired,
     Full,
 }
 
 impl Operations {
+    fn reject_claim(&self, id: OperationId, failure: AdmissionFailure) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(Submission::Operation(operation)) = entries.retained.remove(&id) {
+            entries.retention_order.retain(|retained| *retained != id);
+            operation.admission.send_replace(Some(Err(failure)));
+        }
+    }
+
     fn record_admission(&self, id: OperationId, answer: Admission) -> Vec<ArmRecord> {
         let mut entries = self
             .entries
@@ -396,7 +471,9 @@ impl Operations {
             }
             Err(detail) => operation.finish(TerminalMotion::OutcomeUnknown(detail.clone())),
         };
-        operation.admission.send_replace(Some(answer));
+        operation
+            .admission
+            .send_replace(Some(answer.map_err(AdmissionFailure::OutcomeUnknown)));
         unfinished
     }
 
@@ -573,7 +650,8 @@ impl Operations {
             }
             Some(Submission::Operation(_)) => false,
             None => {
-                if !entries.seen.contains(&id) && !entries.early_job_cancellations.contains(&id) {
+                if !entries.expired.contains(&id) && !entries.early_job_cancellations.contains(&id)
+                {
                     if entries.early_job_cancellations.len() == MAX_EARLY_JOB_CANCELLATIONS {
                         entries.early_job_cancellations.pop_front();
                     }
@@ -589,7 +667,7 @@ impl Operations {
 mod tests {
     use super::{Operations, SubmissionRequest, SubmissionReservation};
     use hebbian_contracts::{
-        CommandAnswer, CommandSubmissionRequest, RejectionReason, RobotCommand,
+        CommandAnswer, CommandSubmissionRequest, ControlCommand, RejectionReason,
     };
     use uuid::Uuid;
 
@@ -599,14 +677,13 @@ mod tests {
 
         let submissions = Operations::default();
         let request_id = super::OperationId(Uuid::new_v4());
-        let request = JobSubmissionRequest::Source(
-            serde_json::from_value(serde_json::json!({
-                "request_id": request_id.canonical_string(),
-                "purpose": "Preserve the result of failed admission",
-                "job": {"steps": []}
-            }))
-            .unwrap(),
-        );
+        let request: JobSubmissionRequest = serde_json::from_value(serde_json::json!({
+            "request_id": request_id.canonical_string(),
+            "server_instance_id": "instance",
+            "purpose": "Preserve the result of failed admission",
+            "program": {"kind": "source", "job": {"steps": []}}
+        }))
+        .unwrap();
         let JobReservation::New { outcome, .. } =
             submissions.reserve_job(request_id, request.clone())
         else {
@@ -651,7 +728,7 @@ mod tests {
             operation_id: id.to_string(),
             server_instance_id: "22222222-2222-4222-8222-222222222222".into(),
             arm: "left".into(),
-            command: RobotCommand::Stop,
+            command: ControlCommand::Stop,
             expected_revision: None,
             trace_context: None,
         };
@@ -697,7 +774,7 @@ mod tests {
             operation_id: id.to_string(),
             server_instance_id: Uuid::new_v4().to_string(),
             arm: "left".into(),
-            command: RobotCommand::Enable,
+            command: ControlCommand::Enable,
             expected_revision: None,
             trace_context: None,
         });
@@ -718,6 +795,7 @@ mod tests {
         };
         let failure = super::CommandOutcomeUnknown::AdmissionWorker;
         assert_eq!(detail, failure.to_string());
+        let failure = super::AdmissionFailure::OutcomeUnknown(failure);
         assert_eq!(*response.borrow(), Some(Err(failure.clone())));
         assert_eq!(*retry.borrow(), Some(Err(failure)));
     }
@@ -732,7 +810,7 @@ mod tests {
                 operation_id: id.to_string(),
                 server_instance_id: Uuid::nil().to_string(),
                 arm: "left".into(),
-                command: RobotCommand::Stop,
+                command: ControlCommand::Stop,
                 expected_revision: None,
                 trace_context: None,
             };
@@ -747,9 +825,13 @@ mod tests {
             pending.complete(Err(super::CommandOutcomeUnknown::AdmissionWorker));
             requests.push((id, request));
         }
-        assert!(requests.into_iter().any(|(id, request)| matches!(
-            submissions.reserve(super::OperationId(id), SubmissionRequest::Single(request)),
+        let (oldest, request) = requests.remove(0);
+        assert!(matches!(
+            submissions.reserve(
+                super::OperationId(oldest),
+                SubmissionRequest::Single(request)
+            ),
             SubmissionReservation::Expired
-        )));
+        ));
     }
 }

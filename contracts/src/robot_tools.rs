@@ -516,7 +516,10 @@ fn adapt(value: &mut Value) {
             if let Some(Value::Object(properties)) = object.get_mut("properties")
                 && let Some(Value::Object(kind)) = properties.get_mut("kind")
                 && let Some(tag) = kind.get("const").and_then(Value::as_str)
-                && matches!(tag, "grasp" | "quaternion" | "joints" | "pose")
+                && matches!(
+                    tag,
+                    "grasp" | "quaternion" | "joints" | "pose" | "move" | "gripper"
+                )
             {
                 properties.remove("kind");
                 if let Some(Value::Array(required)) = object.get_mut("required") {
@@ -778,7 +781,7 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
     configuration.validate()?;
     let source = model_arguments::<ArmCommand>();
     let variants = inline_schema(&source, &source["$defs"]);
-    let mut action = variants["anyOf"]
+    let mut action = variants["oneOf"]
         .as_array()
         .ok_or("arm action variants")?
         .iter()
@@ -859,11 +862,14 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
 /// # Errors
 /// The arguments use an unavailable arm/action, omit an action, or are malformed.
 pub fn parse_job_tool_arguments(
-    arguments: Value,
+    mut arguments: Value,
     configuration: &JobToolConfiguration,
     selected_arm: &str,
 ) -> Result<JobArguments, String> {
     configuration.validate()?;
+    if let Some(steps) = arguments.get_mut("steps") {
+        crate::tag_job_actions(steps);
+    }
     let job = match &configuration.scope {
         JobScope::SingleArm => {
             let arguments = serde_json::from_value::<SingleArmJobArguments>(arguments)
@@ -898,14 +904,14 @@ pub fn parse_job_tool_arguments(
             {
                 return Err(format!("Arm {arm} is not available in this job"));
             }
-            if matches!(action, crate::ArmCommand::Rehome { .. }) {
+            if matches!(action, crate::ArmCommand::Rehome) {
                 return Err("Use the dedicated rehome tool to restore the saved pose".into());
             }
             if let crate::ArmCommand::Move { waypoints, .. } = action {
                 for point in waypoints {
                     let capability = match point.at {
-                        crate::CompiledGoal::Joints { .. } => JobAction::Joints,
-                        crate::CompiledGoal::Pose { .. } => JobAction::Pose,
+                        crate::MoveGoal::Joints { .. } => JobAction::Joints,
+                        crate::MoveGoal::Pose { .. } => JobAction::Pose,
                     };
                     if !configuration.actions.contains(&capability)
                         || (point.gripper_opening.is_some()
@@ -918,8 +924,8 @@ pub fn parse_job_tool_arguments(
                 }
             }
             let movement_capability = action.goal().map(|goal| match goal {
-                crate::JobMoveGoal::Pose { .. } => JobAction::Pose,
-                crate::JobMoveGoal::Joints { .. } => JobAction::Joints,
+                crate::MoveGoal::Pose { .. } => JobAction::Pose,
+                crate::MoveGoal::Joints { .. } => JobAction::Joints,
             });
             if movement_capability
                 .is_some_and(|capability| !configuration.actions.contains(&capability))
@@ -981,7 +987,12 @@ mod sequence_configuration_tests {
         ] {
             assert!(serde_json::from_value::<ArmCommand>(action).is_err());
         }
-        assert!(serde_json::from_value::<ArmCommand>(json!({"gripper_opening": 0.5})).is_ok());
+        assert!(
+            serde_json::from_value::<ArmCommand>(
+                json!({"kind": "gripper", "gripper_opening": 0.5})
+            )
+            .is_ok()
+        );
     }
 
     #[test]

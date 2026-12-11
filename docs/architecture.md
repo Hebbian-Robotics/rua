@@ -19,14 +19,14 @@ flowchart TB
     SDK -->|"HTTP requests"| API
 
     subgraph Server["Server process"]
-        API["Server API"] -->|"Job"| Compiler["Robot Use Compiler"]
+        API["Server API"] -->|"Source job"| Compiler["Job compiler"]
         Compiler --> Artifact["Compiled job"]
-        Artifact --> Runtime["Robot Use Runtime"]
+        Artifact --> Runtime["Job runtime"]
         Runtime -->|"Prepared step"| Admission["Command admission"]
-        API -->|"Prepared command"| Admission
+        API -->|"Immediate control"| Admission
     end
 
-    Admission --> Controller["Motor controller process"]
+    Admission -->|"Prepared step and fencing tokens"| Controller["Motor controller process"]
     Controller --> Robot["Robot"]
     Controller -.->|"Arm feedback"| Runtime
     Controller -.->|"State and command outcomes"| API
@@ -35,23 +35,21 @@ flowchart TB
     SDK -.->|"Observations and tool results"| Agent
 ```
 
-1. The [job API](../server-core/src/server_api/job_http.rs) accepts source jobs
-   and compiles them automatically. Clients can also compile first and start
-   an execution from a retained compilation ID. The compiler checks structure
-   and configured capabilities, including whether the arms in a coordinated
-   step share a controller. A server-owned verified plan supplies the runtime
-   steps and determines which arms to reserve. Revision fences and camera
-   requirements belong to the execution request.
-2. The [runtime](../server-core/src/server_api/runtime.rs) owns each execution.
-   It reserves the job’s arms, prepares each step from live feedback, submits
-   the step for coordinated admission, and waits for command outcomes before
-   advancing. A cancellation, failed action, or interruption can end the run
-   after earlier steps have already moved the robot.
+1. The [job API](../server-core/src/server_api/job_http.rs) accepts source,
+   compiled, and continuation programs at `POST /job-runs`. The pure compiler
+   validates static constraints against referenced arm targets and lowers
+   valid source into single-arm and synchronized-group steps. The artifact ID
+   hashes the source, referenced targets, compiler version, and schema version.
+2. The [runtime](../server-core/src/server_api/runtime.rs) reserves the
+   program’s arms through the shared motion authority. Each step uses one
+   feedback snapshot per arm for planning. The runtime waits on controller
+   completions, cancellation, authority changes, and required-camera loss.
 3. The [admission task](../server-core/src/server_api/admission.rs) serializes
-   reservations, controller handoff, and outcome publication. Jobs and direct
-   commands share the planner and operation registry so retries reuse the
-   original reservation. Preparation and controller waits run outside the
-   admission task so it remains available for cancellation and state changes.
+   reservations, controller handoff, and outcome publication. It publishes
+   `stopping` before stop and settlement. An execution worker that exits
+   unexpectedly triggers cleanup, retains an uncertain outcome, and releases
+   its arm reservation. The controller uses fencing tokens to refuse delayed
+   steps superseded by an interrupt.
 4. Clients use the job run ID to track or cancel an execution. The
    [job history store](../server-core/src/server_api/job_history.rs) persists
    execution progress and outcomes. Before controller handoff, the runtime

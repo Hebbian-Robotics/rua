@@ -78,12 +78,16 @@ async def check_compiler(server: RuaClient, joints: list[float]) -> None:
     outcome = await server.compile_job(source)
     if not isinstance(outcome, JobCompiled):
         raise RuntimeError(f"Installed compiler rejected valid source: {outcome}")
-    exported = CompiledJob.model_validate_json(outcome.artifact.model_dump_json())
+    exported_payload = outcome.artifact.model_dump(mode="json")
+    exported_payload["compilation_id"] = "0" * 64
+    exported = CompiledJob.model_validate(exported_payload)
     imported = await server.import_compiled_job(exported)
     if not isinstance(imported, JobCompiled):
         raise RuntimeError(f"Installed compiler rejected its export: {imported}")
-    if imported.artifact.compilation_id == exported.compilation_id:
-        raise RuntimeError("Imported source reused a foreign compilation identity")
+    if imported.artifact.compilation_id != outcome.artifact.compilation_id:
+        raise RuntimeError(
+            "Imported source did not reproduce its content-addressed identity"
+        )
     handle = await server.start_compiled_job_execution(
         imported.artifact.compilation_id, purpose="Verify job execution"
     )

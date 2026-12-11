@@ -774,7 +774,7 @@ fn the_loop_answers_a_bounded_number_of_requests_each_cycle_and_the_rest_next_cy
     runner.inbox = inbox;
     let excess = 6;
     let answers: Vec<_> = (0..crate::control_loop::MAXIMUM_REQUESTS_PER_CYCLE + excess)
-        .map(|_| handle.submit_unawaited(Command::Stop, None).unwrap())
+        .map(|_| handle.submit_unawaited(Command::Stop, 0, None).unwrap())
         .collect();
     let answered = |answers: &[std::sync::mpsc::Receiver<_>]| {
         answers

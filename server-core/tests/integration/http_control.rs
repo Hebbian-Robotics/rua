@@ -1,4 +1,3 @@
-#![cfg(feature = "host")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -24,10 +23,9 @@ use hebbian_rua_core::server_api::HttpServer;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-mod support;
-use support::{LinkClient, RunningArms};
+use super::support::{LinkClient, RunningArms};
 
-const CONFIG: &str = include_str!("support/two_joint_config.json");
+const CONFIG: &str = include_str!("../support/two_joint_config.json");
 
 fn request(address: SocketAddr, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
     let body = body.map(Value::to_string).unwrap_or_default();
@@ -135,7 +133,8 @@ impl Plant for OverloadedPlant {
 #[test]
 fn server_state_reports_and_clears_a_non_hardware_protective_trip() {
     let config = ControllerConfig::parse(CONFIG).unwrap();
-    let (link, link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+    let authority = Arc::new(MotionAuthority::new());
+    let (link, link_endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
     let mut link_endpoint = Some(link_endpoint);
     let handle = link.handle();
     let mut client = LinkClient::connect(&handle);
@@ -147,7 +146,7 @@ fn server_state_reports_and_clears_a_non_hardware_protective_trip() {
         |_, _| Ok(axum::Router::new()),
     )
     .unwrap();
-    server.attach_arms(BTreeMap::from([("arm".into(), handle)]));
+    server.attach_arms(BTreeMap::from([("arm".into(), handle)]), authority);
     let overloaded = Arc::new(AtomicBool::new(false));
     let _arms = RunningArms::start(vec![(
         ArmSetup::new(
@@ -203,12 +202,15 @@ fn cancelling_a_job_stops_both_reserved_arms() {
     let second_config = grouped_arm_config(1.0);
     let control = Arc::new(MotionAuthority::new());
     let (first, first_endpoint) = Link::new(&first_config, Arc::clone(&control)).unwrap();
-    let (second, second_endpoint) = Link::new(&second_config, control).unwrap();
+    let (second, second_endpoint) = Link::new(&second_config, Arc::clone(&control)).unwrap();
     let (_history_directory, server) = start_job_server();
-    server.attach_arms(BTreeMap::from([
-        ("first".into(), first.handle()),
-        ("second".into(), second.handle()),
-    ]));
+    server.attach_arms(
+        BTreeMap::from([
+            ("first".into(), first.handle()),
+            ("second".into(), second.handle()),
+        ]),
+        control,
+    );
     let _arms = RunningArms::start(vec![
         (
             ArmSetup::new(
@@ -254,19 +256,20 @@ fn cancelling_a_job_stops_both_reserved_arms() {
             "arm": "first", "command": {"kind":"move_to_joints", "joints":[1.5,-1.5]}
         })),
     );
-    assert_eq!(status, 400);
+    assert_eq!(status, 422);
     let run_id = Uuid::new_v4();
     let movement = json!({
+        "kind": "move",
         "goal": {"kind":"joints", "joints":[1.5,-1.5]}, "max_joint_speed":0.2
     });
     let (status, response) = request(
         address,
         "POST",
-        "/jobs",
+        "/job-runs",
         Some(&json!({
-            "request_id": run_id,
+            "request_id": run_id, "server_instance_id": instance,
             "purpose": "Cancel coordinated motion",
-            "job": {"steps":[{"arms":{"first":movement,"second":movement}}]}
+            "program": {"kind": "source", "job": {"steps":[{"arms":{"first":movement,"second":movement}}]}}
         })),
     );
     assert_eq!(status, 200, "{response}");
@@ -298,9 +301,10 @@ fn a_job_stops_when_its_required_camera_becomes_unavailable() {
     input.urdf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/two_joint.urdf").into();
     input.tool_link = Some("lower".into());
     let config = ControllerConfig::try_from(input).unwrap();
-    let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+    let authority = Arc::new(MotionAuthority::new());
+    let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
     let (_history_directory, server) = start_job_server();
-    server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]));
+    server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
     let camera_available = Arc::new(AtomicBool::new(true));
     server.attach_camera_inventory(Arc::new({
         let camera_available = Arc::clone(&camera_available);
@@ -335,15 +339,16 @@ fn a_job_stops_when_its_required_camera_becomes_unavailable() {
     let (status, response) = request(
         address,
         "POST",
-        "/jobs",
+        "/job-runs",
         Some(&json!({
-            "request_id": run_id,
+            "request_id": run_id, "server_instance_id": instance,
             "purpose": "Monitor a required simulator camera during motion",
             "required_cameras": ["overhead"],
-            "job": { "steps": [{ "arms": { "arm": {
+            "program": {"kind": "source", "job": { "steps": [{ "arms": { "arm": {
+                "kind": "move",
                 "goal": { "kind": "joints", "joints": [1.5, -1.5] },
                 "max_joint_speed": 0.15
-            } } }] }
+            } } }] }}
         })),
     );
     assert_eq!(status, 200, "{response}");
