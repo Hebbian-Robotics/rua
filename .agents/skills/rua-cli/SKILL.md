@@ -11,25 +11,30 @@ for sign-in, controller discovery, and a read-only state check. For a
 self-managed arm, use the server URL supplied by the operator.
 
 Use a CLI version matching the server. Follow the
-[CLI installation guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#install-and-run-the-cli)
-and use the installed CLI's `rua --help` and `rua <command> --help` for command syntax,
-defaults, units, and exit codes.
+[CLI installation guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#install-and-run-the-cli).
 
-Start with `rua state`. Use `rua observation` when the decision depends
-on images, and pass the observed revision for dependent motion. Follow the
-[CLI command guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#connection-and-input-conventions) for input units
-and observation options.
+At session start, run `rua state` for robot context, including arm names and
+current state. Use `rua describe` for geometry, frames, and cameras.
+
+## Commands
+
+- `rua job run <file|-> --purpose "…"` runs a sequence of pose, joint, or
+  gripper steps from [job JSON](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#timed-jobs).
+- `rua preview-pose <arm>` reports the modeled result of a target pose
+  without moving. If orientation is omitted, the solver chooses it.
+- `rua observation` captures arm feedback, revisions, and selected camera
+  images. Motion commands accept `--expected-revision ARM=REVISION` to reject
+  motion if the arm revision has changed since capture.
+- `rua stop <arm>` interrupts active motion and holds the arm.
+
+`rua --help` lists other commands. `rua <command> --help` shows the installed
+version's arguments, flags, and defaults, including for subcommands.
+
+## Operating precautions
 
 Check the fault cause before clearing it. Inspect and support the arm before approving
 recovery or removing torque.
 
-Before motion, check the world frame and physical clearance. Camera image
-directions depend on camera pose. When comparing a pose preview with a move,
-supply the same explicit orientation because their defaults differ. Preview
-checks modeled feasibility. Check the workspace for objects and other arms
-before relying on it.
-
-After motion, verify the outcome and achieved pose. Confirm a grasp before
-depending on it. After a timeout, use `rua debug operation <id>` or `rua job inspect <id>`
-and check `rua state` before retrying. Follow the [continuation procedure](https://github.com/Hebbian-Robotics/rua/blob/main/docs/control-model.md#continue-a-finished-execution)
-when resuming a compiled job.
+Check physical clearance before motion, including workspace objects and other
+arms. Camera image directions depend on camera pose. Check the achieved pose
+after motion and confirm a grasp before depending on it.
