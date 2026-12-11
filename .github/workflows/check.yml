@@ -356,7 +356,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           overwrite: true
-          retention-days: 1
+          retention-days: 7
 
   arm64-installed-wheel:
     needs: arm64-wheel-components
