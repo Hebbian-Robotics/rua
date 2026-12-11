@@ -20,7 +20,7 @@ import * as z from "zod";
 import type { ArmTrack, StateTrack } from "./features/telemetry/state-track.js";
 import type { TraceSpan } from "./span-time.js";
 
-const MAXIMUM_EVENTS = 5000;
+const MAXIMUM_EVENTS_PER_GROUP = 5000;
 const NANOSECONDS_PER_SECOND = 1_000_000_000;
 // CONSTRAINT: The MCAP remuxer gives an isolated video packet this duration.
 const SINGLE_FRAME_DURATION_SECONDS = 1 / 30;
@@ -325,6 +325,7 @@ async function buildTimeline(
   truncatedInput: boolean,
 ): Promise<RecordingTimeline> {
   const events: TimelineEvent[] = [];
+  const eventCounts = { model: 0, other: 0 };
   const spans = new Map<string, TraceSpan>();
   const samples: { time: number; jointNames: string[]; arms: ArmSample[] }[] =
     [];
@@ -339,9 +340,14 @@ async function buildTimeline(
     topic: string,
     data: Record<string, unknown>,
   ) {
-    if (events.length < MAXIMUM_EVENTS)
-      events.push({ timestamp: time, topic, data });
-    else truncated = true;
+    // WHY: Routine recording diagnostics must leave room for model playback.
+    const group = topic === "/model/events" ? "model" : "other";
+    if (eventCounts[group] >= MAXIMUM_EVENTS_PER_GROUP) {
+      truncated = true;
+      return;
+    }
+    eventCounts[group]++;
+    events.push({ timestamp: time, topic, data });
   }
 
   const decoder = new TextDecoder();
