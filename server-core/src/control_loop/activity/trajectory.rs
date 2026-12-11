@@ -50,6 +50,7 @@ pub(in crate::control_loop) struct ActiveMotion {
     pub(super) supervisor: MotionSupervisor,
     pub(super) checkpoints_sent: usize,
     initial_gripper_angle: Option<hebbian_contracts::JawAngle>,
+    rehome_release_note: Option<String>,
     pub(super) waypoint_gripper_command: Option<hebbian_contracts::CommandId>,
 }
 
@@ -68,8 +69,10 @@ fn gripper_reached(
         && matches!(
             &record.phase,
             CommandPhase::Finished { completion, .. }
-                if matches!(completion.gripper, Some(GripperResult::Reached { measured_angle_radians })
-                    if limits.is_some_and(|limits|
+                if matches!(completion.gripper, Some(
+                    GripperResult::Reached { measured_angle_radians }
+                    | GripperResult::StoppedShort { measured_angle_radians, .. }
+                ) if limits.is_some_and(|limits|
                         (measured_angle_radians - target.radians()).abs()
                             <= limits.position_tolerance_radians))
         )
@@ -183,6 +186,7 @@ impl Loop<'_> {
             speed_fraction: 1.0,
             checkpoints_sent: 0,
             initial_gripper_angle,
+            rehome_release_note: None,
             waypoint_gripper_command: None,
         }));
         Ok(())
@@ -315,8 +319,8 @@ impl Loop<'_> {
         let Activity::Motion(active) = &mut self.activity else {
             return Err(Trip::Trajectory("No motion is running".into()));
         };
-        // ROBOT-SAFETY: Keep the initial joint reference and leave the trajectory clock stopped
-        // until the jaw reaches the release target.
+        // ROBOT-SAFETY: Hold the initial joint pose until the bounded release attempt finishes.
+        // A completed attempt may stop short. Refused or failed commands still block travel.
         if let Some(angle) = active.initial_gripper_angle {
             let Some(command_id) = &active.waypoint_gripper_command else {
                 let target = active.gripper_target(&self.core, angle)?;
@@ -331,20 +335,28 @@ impl Loop<'_> {
                     "Lost the release jaw command record; the object may still be held".into(),
                 )
             })?;
-            if record.outcome().is_none() {
+            let Some(outcome) = record.outcome() else {
                 return Ok(Some(MotionEffects::default()));
-            }
-            if !gripper_reached(record, angle, self.config.gripper.as_ref()) {
+            };
+            if outcome != CommandOutcome::Completed {
                 let detail = record
                     .detail()
                     .unwrap_or("The jaw did not reach the open position");
                 return Ok(Some(self.prepare_measured_hold(
                     CommandOutcome::Failed,
                     Some(format!(
-                        "Gripper did not open before rehome; the object may still be held. {detail}"
+                        "Gripper release failed before rehome. The object may still be held. {detail}"
                     )),
                     feedback,
                 )));
+            }
+            if !gripper_reached(record, angle, self.config.gripper.as_ref()) {
+                active.rehome_release_note = Some(format!(
+                    "Gripper release stopped short of full opening: {}",
+                    record
+                        .detail()
+                        .unwrap_or("The jaw did not reach the open position")
+                ));
             }
             active.initial_gripper_angle = None;
             active.waypoint_gripper_command = None;
@@ -397,11 +409,14 @@ impl Loop<'_> {
             MotionStatus::Reached => {
                 let final_error =
                     max_joint_deviation(&feedback.positions, &self.reference.positions);
-                (
-                    CommandOutcome::Completed,
-                    format!("Final joint error {final_error:.4} rad"),
-                    final_pose,
-                )
+                let mut detail = format!("Final joint error {final_error:.4} rad");
+                if let Activity::Motion(active) = &self.activity
+                    && let Some(note) = &active.rehome_release_note
+                {
+                    detail.push_str(". ");
+                    detail.push_str(note);
+                }
+                (CommandOutcome::Completed, detail, final_pose)
             }
         };
         self.reference.set_at_rest(&hold, None);

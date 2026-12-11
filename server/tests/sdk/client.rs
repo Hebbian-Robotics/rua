@@ -1618,33 +1618,32 @@ async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> Test
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rehome_holds_the_arm_in_place_when_the_gripper_cannot_open() -> TestResult {
+async fn rehome_returns_to_the_saved_joints_even_if_the_jaw_does_not_open() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
-    within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
-    let release_pose = within(client.state())
+    let home_joints = within(client.state())
         .await??
         .arms
         .remove(0)
         .measured_joints;
-    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(0.3));
+    within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
+    *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(0.0));
 
-    let error = within(client.rehome(ARM))
-        .await?
-        .expect_err("rehome must fail when the jaw cannot open fully");
-    assert!(matches!(
-        error,
-        Error::Incomplete { outcome: CommandOutcome::Failed, detail: Some(detail), .. }
-            if detail.contains("the object may still be held")
-    ));
+    let record = within(client.rehome(ARM)).await??;
+    assert!(
+        record
+            .detail()
+            .is_some_and(|detail| detail.contains("release stopped short"))
+    );
+
     let arm = within(client.state()).await??.arms.remove(0);
     assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
     assert!(
         arm.measured_joints
             .iter()
-            .zip(&release_pose)
-            .all(|(measured, initial)| (measured - initial).abs() < 0.02)
+            .zip(&home_joints)
+            .all(|(measured, home)| (measured - home).abs() < 0.02)
     );
     Ok(())
 }
