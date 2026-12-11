@@ -16,7 +16,7 @@ Use a CLI version matching the server. Follow the
 At session start, run `rua state` for robot context, including arm names and
 current state. Use `rua describe` for geometry, frames, and cameras.
 
-## CLI counterparts to the SDK's default tools
+## Commands
 
 - `rua job run <file|-> --purpose "…"` runs a sequence of pose, joint, or
   gripper steps from [job JSON](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#timed-jobs).
