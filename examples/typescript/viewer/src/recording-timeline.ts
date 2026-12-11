@@ -114,7 +114,9 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 const modelEventSchema = z.looseObject({
-  event: z.looseObject({ type: z.string(), cameras: z.unknown() }).optional(),
+  event: z
+    .looseObject({ type: z.string(), cameras: z.unknown().optional() })
+    .optional(),
 });
 
 function eventData(topic: string, value: unknown): Record<string, unknown> {
