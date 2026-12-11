@@ -83,8 +83,18 @@ impl ActiveMotion {
         &self,
         core: &crate::arm::ArmCore,
         angle: hebbian_contracts::JawAngle,
+        max_joint_speed: f64,
     ) -> Result<crate::arm::GripperTarget, Trip> {
-        let speed = hebbian_contracts::JointSpeed::new(self.supervisor.requested_joint_speed())
+        // WHY: Rehome's bookend jaw moves occur while the arm holds still. They
+        // can use the configured limit independently of the slower joint travel.
+        let speed = if self.initial_gripper_angle.is_some()
+            || self.supervisor.final_gripper_angle().is_some()
+        {
+            max_joint_speed
+        } else {
+            self.supervisor.requested_joint_speed()
+        };
+        let speed = hebbian_contracts::JointSpeed::new(speed)
             .map_err(|error| Trip::Trajectory(error.to_string()))?;
         core.check_gripper_target(angle, Some(speed))
             .map_err(|failure| Trip::Gripper(failure.detail))
@@ -288,7 +298,7 @@ impl Loop<'_> {
             MotionStatus::StoppedShort | MotionStatus::TrajectoryTimedOut => None,
         };
         let waypoint_gripper = gripper_angle
-            .map(|angle| active.gripper_target(&self.core, angle))
+            .map(|angle| active.gripper_target(&self.core, angle, self.config.max_joint_speed))
             .transpose()?;
         if status == MotionStatus::Reached && waypoint_gripper.is_some() {
             status = MotionStatus::Running;
@@ -323,7 +333,8 @@ impl Loop<'_> {
         // A completed attempt may stop short. Refused or failed commands still block travel.
         if let Some(angle) = active.initial_gripper_angle {
             let Some(command_id) = &active.waypoint_gripper_command else {
-                let target = active.gripper_target(&self.core, angle)?;
+                let target =
+                    active.gripper_target(&self.core, angle, self.config.max_joint_speed)?;
                 self.core.set_segment(Some("release_gripper"));
                 return Ok(Some(MotionEffects {
                     waypoint_gripper: Some(target),
