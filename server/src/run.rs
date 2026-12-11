@@ -865,7 +865,7 @@ impl ConnectedController {
     fn reconnect_while_holding(&self) -> anyhow::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(5);
         std::thread::scope(|scope| {
-            // Stop all arms before waiting for any one arm to settle.
+            // ROBOT-SAFETY: Stop all arms before waiting for any one arm to settle.
             let settling: Vec<_> = self
                 .arms
                 .iter()

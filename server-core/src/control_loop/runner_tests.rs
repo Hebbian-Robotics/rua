@@ -510,7 +510,8 @@ fn powered_startup_verifies_the_hold_before_accepting_motion() {
     let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &calls);
     let link = test_link(&config);
     let mut runner = runner(&mut plant, &config, &link);
-    runner.adopt_startup_hold().unwrap();
+    runner.adopt_startup_hold(&mut || Ok(())).unwrap();
+    runner.begin_cycle(Duration::from_millis(10), None);
     assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
     assert_eq!(count(&calls.guard_start), 1);
     assert_eq!(count(&calls.recovery_hold), 1);

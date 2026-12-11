@@ -141,7 +141,7 @@ fn write_controller_messages(
                 ref arm, ref event, ..
             }) => match **event {
                 Event::State(ref sample) => {
-                    // An energized startup verifies the hold in the control loop before accepting commands.
+                    // ROBOT-SAFETY: Wait for automatic hold verification before opening admission.
                     if sample.mode == hebbian_contracts::ArmMode::Disconnected
                         && sample.recovery_issue.is_none()
                     {
@@ -152,10 +152,15 @@ fn write_controller_messages(
                         recycle_feedback(message, arms);
                         continue;
                     }
-                    if !matches!(
-                        sample.mode,
-                        hebbian_contracts::ArmMode::Disabled | hebbian_contracts::ArmMode::Holding
-                    ) || sample.fault.is_some()
+                    let needs_recovery_approval = sample.mode
+                        == hebbian_contracts::ArmMode::Disconnected
+                        && sample.recovery_issue.is_some();
+                    if !needs_recovery_approval
+                        && (!matches!(
+                            sample.mode,
+                            hebbian_contracts::ArmMode::Disabled
+                                | hebbian_contracts::ArmMode::Holding
+                        ) || sample.fault.is_some())
                         || sample.positions.is_empty()
                         || sample
                             .positions

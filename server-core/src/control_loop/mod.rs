@@ -298,17 +298,7 @@ pub fn run_arms<P: Plant>(
             Some(&trace_directory),
             arm.trajectory_tracking,
         ) {
-            Ok(mut runner) => {
-                if arm.powered_at_start
-                    && let Err(error) = runner.adopt_startup_hold()
-                {
-                    return failed(format!(
-                        "Arm {} could not verify its powered hold: {error:#}",
-                        arm.name
-                    ));
-                }
-                runners.push(runner);
-            }
+            Ok(runner) => runners.push((runner, arm.powered_at_start)),
             Err(report) => {
                 return failed(
                     report
@@ -318,6 +308,23 @@ pub fn run_arms<P: Plant>(
             }
         }
     }
+    for index in 0..runners.len() {
+        let (started, remaining) = runners.split_at_mut(index);
+        let (runner, powered_at_start) = &mut remaining[0];
+        if *powered_at_start
+            && let Err(error) = runner.adopt_startup_hold(&mut || {
+                started
+                    .iter_mut()
+                    .try_for_each(|(arm, _)| arm.startup_heartbeat())
+            })
+        {
+            return failed(format!(
+                "Arm {} could not start supervision: {error:#}",
+                runner.name
+            ));
+        }
+    }
+    let runners = runners.into_iter().map(|(runner, _)| runner).collect();
     names
         .into_iter()
         .zip(run_runners(runners, run_for, shutdown_requested, None))
