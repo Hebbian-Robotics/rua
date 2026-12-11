@@ -26,8 +26,7 @@ try {
     assert.ok(currentArm);
     const revisions = { [arm]: currentArm.revision };
     let compilationId: string | undefined;
-    const submissionPath =
-      operation === "compiled_sequence" ? "/jobs/compiled/run" : "/jobs";
+    const submissionPath = "/job-runs";
     if (operation === "compiled_sequence") {
       const response = await fetch(new URL("/jobs/compile", serverUrl), {
         method: "POST",

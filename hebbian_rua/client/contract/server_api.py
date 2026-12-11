@@ -375,32 +375,6 @@ class CompiledSingleArmOp5(BaseModel):
     kind: Literal["rehome"] = "rehome"
 
 
-class CaptureCamera(RootModel[str]):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        str,
-        Field(
-            description="Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-        ),
-    ]
-
-
-class RequiredCamera(RootModel[str]):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        str,
-        Field(
-            description="Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-        ),
-    ]
-
-
 class ControlAction(StrEnum):
     enable = "enable"
     disable = "disable"
@@ -783,6 +757,16 @@ class JobImageBoundary(StrEnum):
     end = "end"
 
 
+class JobProgram2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    compilation_id: str
+    continuation: JobContinuation | None = None
+    kind: Literal["compiled"] = "compiled"
+
+
 class JobRunPreparing(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -807,6 +791,15 @@ class JobRunRunning(BaseModel):
         frozen=True,
     )
     state: Literal["running"] = "running"
+    step: Annotated[int, Field(ge=0)]
+
+
+class JobRunStopping(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["stopping"] = "stopping"
     step: Annotated[int, Field(ge=0)]
 
 
@@ -1006,6 +999,19 @@ class OptionalCamera(RootModel[str]):
     ]
 
 
+class RequiredCamera(RootModel[str]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        str,
+        Field(
+            description="Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+        ),
+    ]
+
+
 class ObservationWait(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1030,7 +1036,7 @@ class OperationStatus1(BaseModel):
     state: Literal["pending"] = "pending"
 
 
-class OperationStatus6(BaseModel):
+class OperationStatus5(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -1038,7 +1044,7 @@ class OperationStatus6(BaseModel):
     state: Literal["cancelled_before_admission"] = "cancelled_before_admission"
 
 
-class OperationStatus7(BaseModel):
+class OperationStatus6(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -1229,15 +1235,31 @@ class RecordedControl(BaseModel):
     kind: Literal["control"] = "control"
 
 
+class CaptureCamera(RootModel[str]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        str,
+        Field(
+            description="Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+            pattern="^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+        ),
+    ]
+
+
 class RecordedJobRequest2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
+    await_first_admission: bool = False
+    capture_cameras: list[CaptureCamera] | None = None
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
+    required_cameras: list[RequiredCamera] | None = None
     compilation_id: str
-    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
+    continuation: JobContinuation | None = None
     kind: Literal["compiled"] = "compiled"
-    prior_job_run_id: str | None = None
 
 
 class Recording(BaseModel):
@@ -1947,7 +1969,7 @@ class ObservationRequest(BaseModel):
     ] = None
 
 
-class OperationStatus5(BaseModel):
+class OperationStatus4(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -2172,26 +2194,6 @@ class RoomAccess(BaseModel):
     server_url: str
     shared_cameras: list[SharedCameraAccess] | None = None
     token: str
-
-
-class RunCompiledJobRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    compilation_id: str
-    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
-    prior_job_run_id: str | None = None
-    purpose: Annotated[
-        str,
-        Field(description="A short description of what this job should accomplish."),
-    ]
-    request_id: str
-    required_cameras: Annotated[
-        list[RequiredCamera] | None,
-        Field(description="Cameras the server must verify before and during this run."),
-    ] = None
-    trace_context: JobTraceContext | None = None
 
 
 class RunMemory(BaseModel):
@@ -2465,6 +2467,7 @@ class HistoryJobMatch(BaseModel):
         JobRunPreparing
         | JobRunDispatchIntent
         | JobRunRunning
+        | JobRunStopping
         | JobRunCanceling
         | JobRunCanceled
         | JobRunCompleted
@@ -2923,15 +2926,6 @@ class OperationStatus3(BaseModel):
         frozen=True,
     )
     records: list[ArmRecord]
-    state: Literal["cancelling"] = "cancelling"
-
-
-class OperationStatus4(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    records: list[ArmRecord]
     state: Literal["finished"] = "finished"
 
 
@@ -2943,7 +2937,6 @@ class OperationStatus(
         | OperationStatus4
         | OperationStatus5
         | OperationStatus6
-        | OperationStatus7
     ]
 ):
     model_config = ConfigDict(
@@ -2955,8 +2948,7 @@ class OperationStatus(
         | OperationStatus3
         | OperationStatus4
         | OperationStatus5
-        | OperationStatus6
-        | OperationStatus7,
+        | OperationStatus6,
         Field(description="Server-owned progress of one operation."),
     ]
 
@@ -3196,6 +3188,25 @@ class Job(BaseModel):
     ]
 
 
+class JobProgram1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    job: Job
+    kind: Literal["source"] = "source"
+
+
+class JobProgram3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["continue"] = "continue"
+    prior_job_run_id: str
+    remaining: Job
+
+
 class JobRun(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3209,6 +3220,7 @@ class JobRun(BaseModel):
         JobRunPreparing
         | JobRunDispatchIntent
         | JobRunRunning
+        | JobRunStopping
         | JobRunCanceling
         | JobRunCanceled
         | JobRunCompleted
@@ -3234,7 +3246,10 @@ class RecordedJobRequest1(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    await_first_admission: bool = False
+    capture_cameras: list[CaptureCamera] | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
+    required_cameras: list[RequiredCamera] | None = None
     job: Job
     kind: Literal["source"] = "source"
 
@@ -3244,8 +3259,11 @@ class RecordedJobRequest3(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    await_first_admission: bool = False
+    capture_cameras: list[CaptureCamera] | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
-    kind: Literal["continuation"] = "continuation"
+    required_cameras: list[RequiredCamera] | None = None
+    kind: Literal["continue"] = "continue"
     prior_job_run_id: str
     remaining: Job
 
@@ -3259,38 +3277,21 @@ class JobRunState(BaseModel):
     kind: Literal["job_run_state"] = "job_run_state"
 
 
-class StartJobRequest(BaseModel):
+class SubmitJobRunRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    capture_cameras: Annotated[
-        list[CaptureCamera] | None,
-        Field(
-            description="Best-effort image capture for this execution. Empty disables capture."
-        ),
-    ] = None
-    demonstration_label: Annotated[
-        str | None,
-        Field(
-            description="Explicit label for a human demonstration submitted by an operator."
-        ),
-    ] = None
+    await_first_admission: bool = False
+    capture_cameras: list[CaptureCamera] | None = None
+    demonstration_label: str | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
-    job: Job
-    operator: Annotated[
-        JobOperator | None,
-        Field(description="Operator attribution recorded with the run."),
-    ] = None
-    purpose: Annotated[
-        str,
-        Field(description="A short description of what this job should accomplish."),
-    ]
+    operator: JobOperator | None = None
+    program: JobProgram1 | JobProgram2 | JobProgram3
+    purpose: str
     request_id: str
-    required_cameras: Annotated[
-        list[RequiredCamera] | None,
-        Field(description="Cameras the server must verify before and during this run."),
-    ] = None
+    required_cameras: list[RequiredCamera] | None = None
+    server_instance_id: str
     trace_context: JobTraceContext | None = None
 
 
@@ -3349,32 +3350,6 @@ class CompiledJob(BaseModel):
     source: Job
     structural_compilation_seconds: StrictFloat
     targets: dict[str, CompilationTarget]
-
-
-class ContinueJobRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    capture_cameras: Annotated[
-        list[CaptureCamera] | None,
-        Field(
-            description="Best-effort image capture for this execution. Empty disables capture."
-        ),
-    ] = None
-    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
-    prior_job_run_id: str
-    purpose: Annotated[
-        str,
-        Field(description="A short description of what this job should accomplish."),
-    ]
-    remaining: Annotated[Job, Field(description="The complete source for the new run.")]
-    request_id: str
-    required_cameras: Annotated[
-        list[RequiredCamera] | None,
-        Field(description="Cameras the server must verify before and during this run."),
-    ] = None
-    trace_context: JobTraceContext | None = None
 
 
 class JobSubmissionRecord(BaseModel):

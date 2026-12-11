@@ -520,6 +520,21 @@ fn decode_saved_event<Event: serde::de::DeserializeOwned>(
                 .get_mut("request")
                 .and_then(serde_json::Value::as_object_mut)
             {
+                if request.get("kind").and_then(serde_json::Value::as_str) == Some("continuation") {
+                    request.insert("kind".into(), "continue".into());
+                }
+                if request.get("kind").and_then(serde_json::Value::as_str) == Some("compiled")
+                    && let Some(prior_job_run_id) = request
+                        .remove("prior_job_run_id")
+                        .filter(|id| !id.is_null())
+                {
+                    request.insert(
+                        "continuation".into(),
+                        serde_json::json!({
+                            "prior_job_run_id": prior_job_run_id, "parent_attempted_steps": 0
+                        }),
+                    );
+                }
                 for program_field in ["job", "remaining"] {
                     if let Some(steps) = request
                         .get_mut(program_field)
@@ -622,7 +637,7 @@ fn resolve_interrupted_phase(
                 },
             }
         }
-        JobRunPhase::DispatchIntent { step } | JobRunPhase::Running { step } | JobRunPhase::Canceling { step, dispatch_started: true } => {
+        JobRunPhase::DispatchIntent { step } | JobRunPhase::Running { step } | JobRunPhase::Stopping { step } | JobRunPhase::Canceling { step, dispatch_started: true } => {
             JobRunPhase::Stopped {
                 failure: ExecutionFailure::AdmissionUnknown {
                     step,
@@ -721,14 +736,10 @@ mod tests {
             }
         });
         let saved: JobSubmissionRecord = super::decode_saved_event("submitted", archived)?.unwrap();
-        let RecordedJobRequest::Source {
-            job,
-            expected_revisions,
-        } = saved.request
-        else {
+        let hebbian_contracts::JobProgram::Source { job } = saved.request.program else {
             anyhow::bail!("archive did not contain a source job");
         };
-        assert_eq!(expected_revisions.get("arm"), Some(&12));
+        assert_eq!(saved.request.expected_revisions.get("arm"), Some(&12));
         assert_eq!(job.steps.len(), 1);
         Ok(())
     }
@@ -737,10 +748,15 @@ mod tests {
         JobSubmissionRecord {
             request_fingerprint: None,
             purpose: None,
-            request: RecordedJobRequest::Compiled {
-                compilation_id: "compiled".into(),
-                expected_revisions: std::collections::BTreeMap::new(),
-                prior_job_run_id: None,
+            request: RecordedJobRequest {
+                program: hebbian_contracts::JobProgram::Compiled {
+                    compilation_id: "compiled".into(),
+                    continuation: None,
+                },
+                expected_revisions: Default::default(),
+                await_first_admission: false,
+                capture_cameras: vec![],
+                required_cameras: vec![],
             },
             operator: None,
             demonstration_label: None,

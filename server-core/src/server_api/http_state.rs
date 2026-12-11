@@ -44,6 +44,7 @@ pub(super) struct ServerHttpState {
     pub(super) trace_directories: Vec<PathBuf>,
     pub(super) trace_archive: OnceLock<recordings::TraceArchive>,
     arms: OnceLock<BTreeMap<String, LinkHandle>>,
+    motion_authority: OnceLock<Arc<crate::motion_authority::MotionAuthority>>,
     telemetry: Arc<dyn RunTelemetry>,
     run_changes: watch::Sender<()>,
     pub(super) admission: AdmissionOwner,
@@ -70,6 +71,7 @@ impl ServerHttpState {
             trace_directories,
             trace_archive: OnceLock::new(),
             arms: OnceLock::new(),
+            motion_authority: OnceLock::new(),
             telemetry,
             run_changes: watch::Sender::new(()),
             admission: AdmissionOwner::start(runtime, Arc::clone(&events)),
@@ -85,6 +87,10 @@ impl ServerHttpState {
         self.events.state_reflecting(records).await
     }
 
+    pub(super) fn motion_authority(&self) -> Option<Arc<crate::motion_authority::MotionAuthority>> {
+        self.motion_authority.get().cloned()
+    }
+
     pub(super) fn is_shutting_down(&self) -> bool {
         self.shutdown_requested.load(Ordering::Acquire)
     }
@@ -92,9 +98,12 @@ impl ServerHttpState {
     pub(super) fn attach_arms(
         self: &Arc<Self>,
         arms: BTreeMap<String, LinkHandle>,
+        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
         runtime: Option<&tokio::runtime::Handle>,
     ) {
-        if self.arms.set(arms.clone()).is_err() {
+        if self.motion_authority.set(motion_authority).is_err()
+            || self.arms.set(arms.clone()).is_err()
+        {
             return;
         }
         let Some(runtime) = runtime else { return };

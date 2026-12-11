@@ -61,64 +61,17 @@ pub(super) async fn wait_for_outcome<Reply: Clone, Failure: Clone>(
     }
 }
 
-#[derive(Clone, PartialEq, serde::Serialize)]
-pub(crate) enum JobSubmissionRequest {
-    Source(hebbian_contracts::StartJobRequest),
-    Continue(hebbian_contracts::ContinueJobRequest),
-    Compiled(hebbian_contracts::RunCompiledJobRequest),
-}
+pub(crate) use hebbian_contracts::SubmitJobRunRequest as JobSubmissionRequest;
 
-impl JobSubmissionRequest {
-    pub(super) fn purpose(&self) -> &str {
-        match self {
-            Self::Source(request) => &request.purpose,
-            Self::Continue(request) => &request.purpose,
-            Self::Compiled(request) => &request.purpose,
-        }
-    }
+pub(super) fn job_request_fingerprint(
+    request: &JobSubmissionRequest,
+) -> serde_json::Result<String> {
+    use sha2::{Digest, Sha256};
 
-    pub(super) fn trace_context(&self) -> Option<hebbian_contracts::JobTraceContext> {
-        match self {
-            Self::Source(request) => request.trace_context.clone(),
-            Self::Continue(request) => request.trace_context.clone(),
-            Self::Compiled(request) => request.trace_context.clone(),
-        }
-    }
-
-    pub(super) fn request_id(&self) -> &str {
-        match self {
-            Self::Source(request) => &request.request_id,
-            Self::Continue(request) => &request.request_id,
-            Self::Compiled(request) => &request.request_id,
-        }
-    }
-
-    pub(super) fn fingerprint(&self) -> serde_json::Result<String> {
-        use sha2::{Digest, Sha256};
-
-        let canonical = serde_json::to_vec(self)?;
-        Ok(format!("{:x}", Sha256::digest(canonical)))
-    }
-
-    pub(super) fn saved_request(&self) -> hebbian_contracts::RecordedJobRequest {
-        use hebbian_contracts::RecordedJobRequest;
-        match self {
-            Self::Source(request) => RecordedJobRequest::Source {
-                job: request.job.clone(),
-                expected_revisions: request.expected_revisions.clone(),
-            },
-            Self::Compiled(request) => RecordedJobRequest::Compiled {
-                compilation_id: request.compilation_id.clone(),
-                expected_revisions: request.expected_revisions.clone(),
-                prior_job_run_id: request.prior_job_run_id.clone(),
-            },
-            Self::Continue(request) => RecordedJobRequest::Continuation {
-                prior_job_run_id: request.prior_job_run_id.clone(),
-                remaining: request.remaining.clone(),
-                expected_revisions: request.expected_revisions.clone(),
-            },
-        }
-    }
+    let mut canonical_request = request.clone();
+    canonical_request.server_instance_id.clear();
+    let canonical = serde_json::to_vec(&canonical_request)?;
+    Ok(format!("{:x}", Sha256::digest(canonical)))
 }
 
 #[derive(Clone)]
@@ -599,14 +552,13 @@ mod tests {
 
         let submissions = Operations::default();
         let request_id = super::OperationId(Uuid::new_v4());
-        let request = JobSubmissionRequest::Source(
-            serde_json::from_value(serde_json::json!({
-                "request_id": request_id.canonical_string(),
-                "purpose": "Preserve the result of failed admission",
-                "job": {"steps": []}
-            }))
-            .unwrap(),
-        );
+        let request: JobSubmissionRequest = serde_json::from_value(serde_json::json!({
+            "request_id": request_id.canonical_string(),
+            "server_instance_id": "instance",
+            "purpose": "Preserve the result of failed admission",
+            "program": {"kind": "source", "job": {"steps": []}}
+        }))
+        .unwrap();
         let JobReservation::New { outcome, .. } =
             submissions.reserve_job(request_id, request.clone())
         else {

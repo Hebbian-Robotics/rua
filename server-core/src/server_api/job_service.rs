@@ -13,7 +13,7 @@ use super::{
     JobCameraSource, SHUTTING_DOWN,
     admission::AdmissionOwner,
     job_images::JobImages,
-    runtime::{JobStart, StartedJob, run_compiled_job},
+    runtime::{JobStart, StartedJob},
     submissions::JobSubmissionError,
 };
 
@@ -73,6 +73,18 @@ impl RunCameraChecks {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn test_monitor(unavailable: watch::Receiver<Option<SnapshotName>>) -> Self {
+        Self {
+            unavailable,
+            _monitor: tokio::task::JoinSet::new(),
+        }
+    }
+
+    pub(super) fn unavailable_changes(&self) -> watch::Receiver<Option<SnapshotName>> {
+        self.unavailable.clone()
+    }
+
     pub(super) fn require(&self, step: usize) -> Result<(), hebbian_contracts::ExecutionFailure> {
         if let Some(camera) = self.unavailable.borrow().as_ref() {
             return Err(hebbian_contracts::ExecutionFailure::Authority {
@@ -125,11 +137,12 @@ impl JobService {
         links: BTreeMap<String, LinkHandle>,
         start: JobStart,
         capture_cameras: Vec<SnapshotName>,
+        await_first_admission: bool,
     ) -> Result<(), JobSubmissionError> {
         let execution_admission = admission.clone();
         let submission_span = tracing::Span::current();
         // INVARIANT: Register the job and its observers before later admission decisions run.
-        let initialized = admission
+        let (initialized, mut updates) = admission
             .decide(move |state| {
                 self.check_accepting_jobs()?;
                 if *start.cancellation.borrow() {
@@ -141,28 +154,36 @@ impl JobService {
                     progress,
                     initialized,
                 } = submission_span
-                    .in_scope(|| {
-                        run_compiled_job(execution_admission, &mut state.executions, &links, start)
-                    })
+                    .in_scope(|| state.start_job(execution_admission, &links, start))
                     .map_err(JobSubmissionError::ExecutionRefused)?;
-                state.operations.track_job(operation_id, &progress);
                 let updates = progress.subscribe();
-                state.publish_execution(updates.borrow().clone());
                 if !capture_cameras.is_empty() {
                     self.images.start(
                         operation_id.canonical_string(),
-                        updates,
+                        updates.clone(),
                         capture_cameras,
                         self.cameras.get().cloned(),
                     );
                 }
-                Ok(initialized)
+                Ok((initialized, updates))
             })
             .await
             .map_err(|_| JobSubmissionError::Unavailable("Server admission is unavailable"))??;
         initialized
             .await
             .map_err(|_| JobSubmissionError::Unavailable("Job acceptance was not persisted"))?;
+        if await_first_admission {
+            updates
+                .wait_for(|run| {
+                    !run.steps.is_empty()
+                        || !run.phase.is_active()
+                        || matches!(run.phase, hebbian_contracts::JobRunPhase::Running { .. })
+                })
+                .await
+                .map_err(|_| {
+                    JobSubmissionError::Unavailable("First step admission is unavailable")
+                })?;
+        }
         Ok(())
     }
 }

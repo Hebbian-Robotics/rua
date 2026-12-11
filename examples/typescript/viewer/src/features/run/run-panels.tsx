@@ -42,8 +42,8 @@ function LiveJobRun() {
           ? `Stopped: ${jobRun.phase.failure.detail}`
           : jobRun.phase.state === "completed"
             ? "Completed"
-            : jobRun.phase.state === "canceling"
-              ? "Canceling"
+            : jobRun.phase.state === "stopping" || jobRun.phase.state === "canceling"
+              ? "Stopping"
               : jobRun.phase.state === "canceled"
                 ? "Canceled"
                 : jobRun.phase.state === "preparing"

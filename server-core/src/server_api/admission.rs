@@ -10,13 +10,26 @@ use super::{
 };
 
 pub(super) struct AdmissionState {
-    pub executions: ExecutionRegistry,
-    pub operations: Operations,
+    executions: ExecutionRegistry,
+    operations: Operations,
     events: Arc<EventJournal>,
 }
 
 impl AdmissionState {
-    pub fn publish_execution(&self, record: JobRun) {
+    pub(super) fn start_job(
+        &mut self,
+        owner: AdmissionOwner,
+        links: &std::collections::BTreeMap<String, crate::control_link::LinkHandle>,
+        start: super::runtime::JobStart,
+    ) -> Result<super::runtime::StartedJob, super::executions::ExecutionRefusal> {
+        let operation_id = start.operation_id;
+        let started = super::runtime::run_compiled_job(owner, &mut self.executions, links, start)?;
+        self.operations.track_job(operation_id, &started.progress);
+        self.publish_execution(started.progress.subscribe().borrow().clone());
+        Ok(started)
+    }
+
+    fn publish_execution(&self, record: JobRun) {
         self.events.publish(ServerMessage::JobRunState {
             job_run: Some(record),
         });
@@ -69,6 +82,60 @@ impl AdmissionOwner {
     ) -> Result<Option<watch::Receiver<JobRun>>, AdmissionClosed> {
         self.decide(move |state| id.and_then(|id| state.operations.job_completion(id)))
             .await
+    }
+
+    pub(super) async fn with_operations<T: Send + 'static>(
+        &self,
+        apply: impl FnOnce(&mut Operations) -> T + Send + 'static,
+    ) -> Result<T, AdmissionClosed> {
+        self.decide(move |state| apply(&mut state.operations)).await
+    }
+
+    pub(super) async fn begin_stopping(
+        &self,
+        progress: super::executions::ExecutionProgress,
+        step: usize,
+    ) -> Result<Option<JobRun>, AdmissionClosed> {
+        self.decide(move |state| {
+            let mut checkpoint = progress.subscribe().borrow().clone();
+            if !checkpoint.phase.is_active() {
+                return None;
+            }
+            checkpoint.phase = hebbian_contracts::JobRunPhase::Stopping { step };
+            progress.update(|snapshot| *snapshot = checkpoint.clone());
+            state.publish_execution(checkpoint.clone());
+            Some(checkpoint)
+        })
+        .await
+    }
+
+    pub(super) async fn finalize_run(
+        &self,
+        progress: super::executions::ExecutionProgress,
+        checkpoint: JobRun,
+        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
+        reservation: Arc<[crate::motion_authority::GenerationTicket]>,
+    ) -> Result<(), AdmissionClosed> {
+        self.decide(move |state| {
+            if progress.subscribe().borrow().phase.is_active() {
+                motion_authority.release_run(&reservation);
+                progress.update(|snapshot| *snapshot = checkpoint.clone());
+                state.publish_execution(checkpoint);
+            }
+        })
+        .await
+    }
+
+    pub(super) async fn publish_run_checkpoint(
+        &self,
+        progress: super::executions::ExecutionProgress,
+        checkpoint: JobRun,
+    ) -> Result<(), AdmissionClosed> {
+        self.decide(move |state| {
+            progress.update(|record| *record = checkpoint.clone());
+            state.publish_execution(checkpoint);
+        })
+        .await
     }
 
     pub async fn operation_status(

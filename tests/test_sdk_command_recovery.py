@@ -98,8 +98,8 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
 ) -> None:
     submission_path = {
         "command": "/commands",
-        "run_job": "/jobs",
-        "compiled_sequence": "/jobs/compiled/run",
+        "run_job": "/job-runs",
+        "compiled_sequence": "/job-runs",
         "history": "/history/events",
     }[operation]
     success_status = 204 if operation == "history" else 200
@@ -455,31 +455,37 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
     submission = {
         "request_id": request_id,
         "purpose": "Verify interrupted coordinated motion is never replayed",
-        "job": {
-            "steps": [
-                {
-                    "arms": {
-                        arm: {
-                            "goal": {
-                                "kind": "joints",
-                                "joints": [pan, -0.5, 0.5, 0, 0],
+        "program": {
+            "kind": "source",
+            "job": {
+                "steps": [
+                    {
+                        "arms": {
+                            arm: {
+                                "kind": "move",
                                 "max_joint_speed": 0.05,
-                            },
+                                "goal": {
+                                    "kind": "joints",
+                                    "joints": [pan, -0.5, 0.5, 0, 0],
+                                },
+                            }
+                            for arm, pan in zip(arms, [0.3, -0.3], strict=True)
                         }
-                        for arm, pan in zip(arms, [0.3, -0.3], strict=True)
-                    }
-                },
-                {"arms": {"left": {"gripper_opening": 0.2}}},
-            ],
+                    },
+                    {"arms": {"left": {"kind": "gripper", "gripper_opening": 0.2}}},
+                ],
+            },
         },
     }
 
     def submit(url: str, *, discard_response: bool) -> str | None:
         with closing(HTTPConnection(urlsplit(url).netloc, timeout=10)) as http:
+            http.request("GET", "/instance")
+            instance = json.loads(http.getresponse().read())["id"]
             http.request(
                 "POST",
-                "/jobs",
-                json.dumps(submission),
+                "/job-runs",
+                json.dumps({**submission, "server_instance_id": instance}),
                 {"Content-Type": "application/json"},
             )
             response = http.getresponse()

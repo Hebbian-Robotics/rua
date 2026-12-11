@@ -633,18 +633,25 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     within(client.enable(ARM)).await??;
     let transport = reqwest::Client::new();
     let instance = client.get_server_instance().await?;
-    let submission = hebbian_rua::contracts::RunCompiledJobRequest {
+    let submission = hebbian_rua::contracts::SubmitJobRunRequest {
         required_cameras: Vec::new(),
         purpose: "Verify robot execution".into(),
         trace_context: None,
-        prior_job_run_id: None,
         request_id: uuid::Uuid::new_v4().to_string(),
-        compilation_id: artifact.compilation_id,
+        program: hebbian_contracts::JobProgram::Compiled {
+            compilation_id: artifact.compilation_id,
+            continuation: None,
+        },
+        server_instance_id: instance.id.clone(),
+        await_first_admission: false,
+        capture_cameras: vec![],
+        demonstration_label: None,
+        operator: None,
         expected_revisions: BTreeMap::new(),
     };
     let submit = || {
         transport
-            .post(format!("{}/jobs/compiled/run", server.url))
+            .post(format!("{}/job-runs", server.url))
             .json(&submission)
             .send()
     };
@@ -678,19 +685,20 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     assert_cancelled_program_cannot_start(&transport, &server.url, &client, &submission).await?;
 
     let mut conflicting = submission;
-    conflicting.compilation_id = uuid::Uuid::new_v4().to_string();
+    let conflicting_id = uuid::Uuid::new_v4().to_string();
+    conflicting.program = hebbian_contracts::JobProgram::Compiled {
+        compilation_id: conflicting_id.clone(),
+        continuation: None,
+    };
     let refused = transport
-        .post(format!("{}/jobs/compiled/run", server.url))
+        .post(format!("{}/job-runs", server.url))
         .json(&conflicting)
         .send()
         .await?;
     assert_eq!(refused.status(), reqwest::StatusCode::CONFLICT);
     assert!(refused.text().await?.contains("different work"));
     let missing = transport
-        .get(format!(
-            "{}/jobs/compiled/{}",
-            server.url, conflicting.compilation_id
-        ))
+        .get(format!("{}/jobs/compiled/{}", server.url, conflicting_id))
         .send()
         .await?;
     assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
@@ -701,7 +709,7 @@ async fn assert_cancelled_program_cannot_start(
     transport: &reqwest::Client,
     server_url: &str,
     client: &RuaClient,
-    submission: &hebbian_rua::contracts::RunCompiledJobRequest,
+    submission: &hebbian_rua::contracts::SubmitJobRunRequest,
 ) -> TestResult {
     let mut cancelled = submission.clone();
     cancelled.request_id = uuid::Uuid::new_v4().to_string();
@@ -714,7 +722,7 @@ async fn assert_cancelled_program_cannot_start(
         .await?;
     assert_eq!(cancellation.status(), reqwest::StatusCode::NO_CONTENT);
     let cancelled_submission = transport
-        .post(format!("{server_url}/jobs/compiled/run"))
+        .post(format!("{server_url}/job-runs"))
         .json(&cancelled)
         .send()
         .await?;

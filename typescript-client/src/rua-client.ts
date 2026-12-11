@@ -22,7 +22,6 @@ import {
   type ControllerDescriptorSchemaType,
   commandSubmissionRequestSchema,
   compiledJobSchema,
-  continueJobRequestSchema,
   type ExecutionTraceSchemaType,
   type HistoryMatchesSchemaType,
   historyQuerySchema,
@@ -36,10 +35,9 @@ import {
   type PosePreviewBatchResponseSchemaType,
   posePreviewBatchRequestSchema,
   type RobotDescriptionSchemaType,
-  runCompiledJobRequestSchema,
   runSpansRequestSchema,
   serverMessageSchema,
-  startJobRequestSchema,
+  submitJobRunRequestSchema,
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
@@ -968,11 +966,11 @@ export function createRuaClient(
     );
   }
 
-  function submitJob<Payload extends object>(
-    request: Payload,
-    submit: (
-      submission: Payload & { request_id: string },
-    ) => Effect.Effect<string, unknown, HttpClient.HttpClient>,
+  function submitJob(
+    request: Omit<
+      z.input<typeof submitJobRunRequestSchema>,
+      "request_id" | "server_instance_id"
+    >,
     operationId?: string,
     onSubmission?: (cancel: () => Promise<void>) => void,
   ) {
@@ -982,8 +980,15 @@ export function createRuaClient(
       const cancel = () =>
         runServerEffect(api.cancelJobRunHttp(request_id), requestSignal());
       onSubmission?.(cancel);
+      const { id: server_instance_id } = yield* api.getServerInstance();
       const submission = yield* attempt(() =>
-        submit({ ...payload, request_id }),
+        api.submitJobRunHttp(
+          submitJobRunRequestSchema.parse({
+            ...payload,
+            request_id,
+            server_instance_id,
+          }),
+        ),
       );
       const executionId = yield* retryOperationEffect(submission);
       return {
@@ -1038,7 +1043,7 @@ export function createRuaClient(
   ) {
     return submitJob(
       {
-        job,
+        program: { kind: "source", job },
         expected_revisions: options?.expectedRevisions,
         demonstration_label: options?.demonstrationLabel,
         operator: options?.operator,
@@ -1047,9 +1052,10 @@ export function createRuaClient(
           : undefined,
         purpose,
         trace_context: jobTraceContext(options?.traceContext),
-        ...(captureCameras?.length ? { capture_cameras: captureCameras } : {}),
+        ...(captureCameras?.length
+          ? { capture_cameras: [...captureCameras] }
+          : {}),
       },
-      (submission) => api.startJobHttp(startJobRequestSchema.parse(submission)),
       options?.operationId,
       options?.onSubmission,
     );
@@ -1065,11 +1071,27 @@ export function createRuaClient(
       requiredCameras,
       operationId,
     ) {
+      const prior = priorJobRunId
+        ? await runServerEffect(api.inspectRun(priorJobRunId), requestSignal())
+        : undefined;
+      const attemptedSteps =
+        prior?.phase.state === "stopped" &&
+        prior.phase.failure.stage === "admission_unknown"
+          ? Math.max(prior.steps.length, prior.phase.failure.step + 1)
+          : (prior?.steps.length ?? 0);
       return runServerEffect(
         submitJob(
           {
-            compilation_id: compilationId,
-            prior_job_run_id: priorJobRunId ?? null,
+            program: {
+              kind: "compiled",
+              compilation_id: compilationId,
+              continuation: priorJobRunId
+                ? {
+                    prior_job_run_id: priorJobRunId,
+                    parent_attempted_steps: attemptedSteps,
+                  }
+                : null,
+            },
             required_cameras: requiredCameras
               ? [...requiredCameras]
               : undefined,
@@ -1077,10 +1099,6 @@ export function createRuaClient(
             purpose,
             expected_revisions: expectedRevisions,
           },
-          (submission) =>
-            api.runCompiledJobHttp(
-              runCompiledJobRequestSchema.parse(submission),
-            ),
           operationId,
         ),
         requestSignal(),
@@ -1096,8 +1114,11 @@ export function createRuaClient(
       return runServerEffect(
         submitJob(
           {
-            prior_job_run_id: priorJobRunId,
-            remaining,
+            program: {
+              kind: "continue",
+              prior_job_run_id: priorJobRunId,
+              remaining,
+            },
             expected_revisions: options?.expectedRevisions,
             required_cameras: options?.requiredCameras
               ? [...options.requiredCameras]
@@ -1108,8 +1129,6 @@ export function createRuaClient(
               ? [...options.captureCameras]
               : undefined,
           },
-          (submission) =>
-            api.continueJobHttp(continueJobRequestSchema.parse(submission)),
           options?.operationId,
         ),
         requestSignal(),

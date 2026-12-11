@@ -112,8 +112,8 @@ async fn submit_server_command<
     let response = server
         .admission
         .clone()
-        .decide(move |state| {
-            let reservation = state.operations.reserve(id, request);
+        .with_operations(move |operations| {
+            let reservation = operations.reserve(id, request);
             follow_or_start_submission(reservation, |pending| {
                 tokio::spawn(async move {
                     let prepared =
@@ -137,7 +137,9 @@ async fn submit_server_command<
                         let result = await_motion_completion(links, unfinished).await;
                         let _ = server
                             .admission
-                            .decide(move |state| state.operations.motion_finished(id, result))
+                            .with_operations(move |operations| {
+                                operations.motion_finished(id, result);
+                            })
                             .await;
                     }
                 });
@@ -257,14 +259,19 @@ mod tests {
             "../../tests/support/two_joint_config.json"
         ))
         .unwrap();
-        let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let authority = Arc::new(MotionAuthority::new());
+        let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
         let server = Arc::new(ServerHttpState::new(
             &tokio::runtime::Handle::current(),
             Arc::default(),
             Vec::new(),
             Arc::new(super::super::telemetry::DiscardTelemetry),
         ));
-        server.attach_arms(BTreeMap::from([("arm".to_owned(), link.handle())]), None);
+        server.attach_arms(
+            BTreeMap::from([("arm".to_owned(), link.handle())]),
+            authority,
+            None,
+        );
         (server, link, endpoint)
     }
 

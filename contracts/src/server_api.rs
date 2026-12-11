@@ -146,52 +146,45 @@ pub struct CommandSubmissionRequest {
     pub trace_context: Option<crate::TraceContext>,
 }
 
-/// Start a job with a server-owned arm reservation.
+/// Submit a source or retained program under the current server instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct StartJobRequest {
-    /// A short description of what this job should accomplish.
-    pub purpose: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace_context: Option<crate::JobTraceContext>,
+pub struct SubmitJobRunRequest {
     pub request_id: String,
-    pub job: Job,
+    pub server_instance_id: String,
+    pub purpose: String,
+    pub program: JobProgram,
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
-    /// Operator attribution recorded with the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<crate::JobOperator>,
-    /// Explicit label for a human demonstration submitted by an operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demonstration_label: Option<String>,
-    /// Best-effort image capture for this execution. Empty disables capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_context: Option<crate::JobTraceContext>,
+    #[serde(default)]
+    pub await_first_admission: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,
-    /// Cameras the server must verify before and during this run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_cameras: Vec<crate::SnapshotName>,
 }
 
-/// Submit new work linked to a retained terminal execution.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ContinueJobRequest {
-    /// A short description of what this job should accomplish.
-    pub purpose: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace_context: Option<crate::JobTraceContext>,
-    pub request_id: String,
-    pub prior_job_run_id: String,
-    /// The complete source for the new run.
-    pub remaining: Job,
-    #[serde(default)]
-    pub expected_revisions: BTreeMap<String, u64>,
-    /// Best-effort image capture for this execution. Empty disables capture.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capture_cameras: Vec<crate::SnapshotName>,
-    /// Cameras the server must verify before and during this run.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_cameras: Vec<crate::SnapshotName>,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobProgram {
+    Source {
+        job: Job,
+    },
+    Compiled {
+        compilation_id: String,
+        #[serde(default)]
+        continuation: Option<crate::JobContinuation>,
+    },
+    Continue {
+        prior_job_run_id: String,
+        remaining: Job,
+    },
 }
 
 /// Why a best-effort job image was requested.
@@ -232,25 +225,6 @@ pub struct JobCameraHistory {
     pub images: Vec<JobCameraImage>,
     pub missed_samples: usize,
     pub truncated: bool,
-}
-
-/// Submit a server-owned compilation under current execution authority.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RunCompiledJobRequest {
-    /// A short description of what this job should accomplish.
-    pub purpose: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace_context: Option<crate::JobTraceContext>,
-    pub request_id: String,
-    pub compilation_id: String,
-    #[serde(default)]
-    pub prior_job_run_id: Option<String>,
-    #[serde(default)]
-    pub expected_revisions: BTreeMap<String, u64>,
-    /// Cameras the server must verify before and during this run.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_cameras: Vec<crate::SnapshotName>,
 }
 
 /// Move several arms together: every target is planned before any arm moves,
@@ -346,9 +320,6 @@ pub enum CommandAnswer {
 pub enum OperationStatus {
     Pending,
     Active {
-        records: Vec<ArmRecord>,
-    },
-    Cancelling {
         records: Vec<ArmRecord>,
     },
     Finished {

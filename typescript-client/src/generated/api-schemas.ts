@@ -1658,55 +1658,6 @@ export type CompilationOutcomeSchemaType = z.infer<
 >;
 
 /**
- * Context supplied by the harness alongside a job dispatch.
- */
-export const jobTraceContextSchema = z
-  .strictObject({
-    task_id: z.string().nullish(),
-    tool_call_id: z.string().nullish(),
-    trace: z.union([traceContextSchema, z.null().nullable()]).optional(),
-    turn_id: z.string().nullish(),
-  })
-  .describe("Context supplied by the harness alongside a job dispatch.");
-
-export type JobTraceContextSchemaType = z.infer<typeof jobTraceContextSchema>;
-
-/**
- * Submit new work linked to a retained terminal execution.
- */
-export const continueJobRequestSchema = z
-  .strictObject({
-    capture_cameras: z
-      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe(
-        "Best-effort image capture for this execution. Empty disables capture.",
-      ),
-    expected_revisions: z
-      .record(z.string(), z.int().min(0))
-      .optional()
-      .default({}),
-    prior_job_run_id: z.string(),
-    purpose: z
-      .string()
-      .describe("A short description of what this job should accomplish."),
-    remaining: jobSchema.describe("The complete source for the new run."),
-    request_id: z.string(),
-    required_cameras: z
-      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe("Cameras the server must verify before and during this run."),
-    trace_context: z
-      .union([jobTraceContextSchema, z.null().nullable()])
-      .optional(),
-  })
-  .describe("Submit new work linked to a retained terminal execution.");
-
-export type ContinueJobRequestSchemaType = z.infer<
-  typeof continueJobRequestSchema
->;
-
-/**
  * A configured controller and its coordinated set of arms.
  */
 export const controllerDescriptorSchema = z
@@ -2045,6 +1996,10 @@ export const jobRunPhaseSchema = z
       step: z.int().min(0),
     }),
     z.object({
+      state: z.enum(["stopping"]),
+      step: z.int().min(0),
+    }),
+    z.object({
       dispatch_started: z.boolean().default(true),
       state: z.enum(["canceling"]),
       step: z.int().min(0),
@@ -2116,10 +2071,6 @@ export type JobOperatorSchemaType = z.infer<typeof jobOperatorSchema>;
 export const recordedJobRequestSchema = z
   .discriminatedUnion("kind", [
     z.object({
-      expected_revisions: z
-        .record(z.string(), z.int().min(0))
-        .optional()
-        .default({}),
       job: jobSchema.describe(
         "An ordered set of steps to execute as a server-owned job.",
       ),
@@ -2127,27 +2078,53 @@ export const recordedJobRequestSchema = z
     }),
     z.object({
       compilation_id: z.string(),
-      expected_revisions: z.record(z.string(), z.int().min(0)),
+      continuation: z
+        .union([jobContinuationSchema, z.null().nullable()])
+        .optional(),
       kind: z.enum(["compiled"]),
-      prior_job_run_id: z.string().nullish(),
     }),
     z.object({
-      expected_revisions: z
-        .record(z.string(), z.int().min(0))
-        .optional()
-        .default({}),
-      kind: z.enum(["continuation"]),
+      kind: z.enum(["continue"]),
       prior_job_run_id: z.string(),
       remaining: jobSchema.describe(
         "An ordered set of steps to execute as a server-owned job.",
       ),
     }),
   ])
+  .and(
+    z.object({
+      await_first_admission: z.boolean().optional().default(false),
+      capture_cameras: z
+        .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
+        .optional(),
+      expected_revisions: z
+        .record(z.string(), z.int().min(0))
+        .optional()
+        .default({}),
+      required_cameras: z
+        .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
+        .optional(),
+    }),
+  )
   .describe("Submission fields retained in job history.");
 
 export type RecordedJobRequestSchemaType = z.infer<
   typeof recordedJobRequestSchema
 >;
+
+/**
+ * Context supplied by the harness alongside a job dispatch.
+ */
+export const jobTraceContextSchema = z
+  .strictObject({
+    task_id: z.string().nullish(),
+    tool_call_id: z.string().nullish(),
+    trace: z.union([traceContextSchema, z.null().nullable()]).optional(),
+    turn_id: z.string().nullish(),
+  })
+  .describe("Context supplied by the harness alongside a job dispatch.");
+
+export type JobTraceContextSchemaType = z.infer<typeof jobTraceContextSchema>;
 
 export const jobSubmissionRecordSchema = z.object({
   demonstration_label: z.string().nullish(),
@@ -2332,6 +2309,31 @@ export const jobCameraHistorySchema = z
   );
 
 export type JobCameraHistorySchemaType = z.infer<typeof jobCameraHistorySchema>;
+
+export const jobProgramSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    job: jobSchema.describe(
+      "An ordered set of steps to execute as a server-owned job.",
+    ),
+    kind: z.enum(["source"]),
+  }),
+  z.strictObject({
+    compilation_id: z.string(),
+    continuation: z
+      .union([jobContinuationSchema, z.null().nullable()])
+      .optional(),
+    kind: z.enum(["compiled"]),
+  }),
+  z.strictObject({
+    kind: z.enum(["continue"]),
+    prior_job_run_id: z.string(),
+    remaining: jobSchema.describe(
+      "An ordered set of steps to execute as a server-owned job.",
+    ),
+  }),
+]);
+
+export type JobProgramSchemaType = z.infer<typeof jobProgramSchema>;
 
 /**
  * What the model keeps in mind: its task, its plan and its notes.
@@ -2541,10 +2543,6 @@ export const operationStatusSchema = z
     z.object({
       records: z.array(armRecordSchema),
       state: z.enum(["active"]),
-    }),
-    z.object({
-      records: z.array(armRecordSchema),
-      state: z.enum(["cancelling"]),
     }),
     z.object({
       records: z.array(armRecordSchema),
@@ -2912,37 +2910,6 @@ export const roomAccessSchema = z.object({
 export type RoomAccessSchemaType = z.infer<typeof roomAccessSchema>;
 
 /**
- * Submit a server-owned compilation under current execution authority.
- */
-export const runCompiledJobRequestSchema = z
-  .strictObject({
-    compilation_id: z.string(),
-    expected_revisions: z
-      .record(z.string(), z.int().min(0))
-      .optional()
-      .default({}),
-    prior_job_run_id: z.string().nullish(),
-    purpose: z
-      .string()
-      .describe("A short description of what this job should accomplish."),
-    request_id: z.string(),
-    required_cameras: z
-      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe("Cameras the server must verify before and during this run."),
-    trace_context: z
-      .union([jobTraceContextSchema, z.null().nullable()])
-      .optional(),
-  })
-  .describe(
-    "Submit a server-owned compilation under current execution authority.",
-  );
-
-export type RunCompiledJobRequestSchemaType = z.infer<
-  typeof runCompiledJobRequestSchema
->;
-
-/**
  * A set of model-loop trace span updates.
  */
 export const runSpansRequestSchema = z
@@ -3055,48 +3022,38 @@ export const serverMessageSchema = z
 export type ServerMessageSchemaType = z.infer<typeof serverMessageSchema>;
 
 /**
- * Start a job with a server-owned arm reservation.
+ * Submit a source or retained program under the current server instance.
  */
-export const startJobRequestSchema = z
+export const submitJobRunRequestSchema = z
   .strictObject({
+    await_first_admission: z.boolean().optional().default(false),
     capture_cameras: z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe(
-        "Best-effort image capture for this execution. Empty disables capture.",
-      ),
-    demonstration_label: z
-      .string()
-      .nullish()
-      .describe(
-        "Explicit label for a human demonstration submitted by an operator.",
-      ),
+      .optional(),
+    demonstration_label: z.string().nullish(),
     expected_revisions: z
       .record(z.string(), z.int().min(0))
       .optional()
       .default({}),
-    job: jobSchema.describe(
-      "An ordered set of steps to execute as a server-owned job.",
-    ),
-    operator: z
-      .union([jobOperatorSchema, z.null().nullable()])
-      .optional()
-      .describe("Operator attribution recorded with the run."),
-    purpose: z
-      .string()
-      .describe("A short description of what this job should accomplish."),
+    operator: z.union([jobOperatorSchema, z.null().nullable()]).optional(),
+    program: jobProgramSchema,
+    purpose: z.string(),
     request_id: z.string(),
     required_cameras: z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-      .optional()
-      .describe("Cameras the server must verify before and during this run."),
+      .optional(),
+    server_instance_id: z.string(),
     trace_context: z
       .union([jobTraceContextSchema, z.null().nullable()])
       .optional(),
   })
-  .describe("Start a job with a server-owned arm reservation.");
+  .describe(
+    "Submit a source or retained program under the current server instance.",
+  );
 
-export type StartJobRequestSchemaType = z.infer<typeof startJobRequestSchema>;
+export type SubmitJobRunRequestSchemaType = z.infer<
+  typeof submitJobRunRequestSchema
+>;
 
 /**
  * One trace file, as `GET /traces` lists it.

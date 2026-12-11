@@ -130,30 +130,6 @@ impl LinkHandle {
             .ok()
     }
 
-    pub(crate) fn reserve_run<E>(
-        &self,
-        generations: &[GenerationTicket],
-        reserve: impl FnOnce() -> Result<Arc<[GenerationTicket]>, E>,
-    ) -> Result<Result<Arc<[GenerationTicket]>, E>, crate::arm::Rejection> {
-        self.shared
-            .motion_authority
-            .reserve_run(generations, reserve)
-    }
-
-    pub(crate) fn release_run(&self, generations: &Arc<[GenerationTicket]>) {
-        self.shared.motion_authority.release_run(generations);
-    }
-
-    pub(crate) fn run_authorized(
-        &self,
-        generations: &Arc<[GenerationTicket]>,
-        gates: &[ArmGate],
-    ) -> bool {
-        self.shared
-            .motion_authority
-            .run_authorized(generations, gates)
-    }
-
     pub(crate) async fn wait_for_execution_stop(&self) -> bool {
         use std::sync::mpsc::TryRecvError;
 

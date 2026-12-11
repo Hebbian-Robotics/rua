@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
@@ -61,6 +61,7 @@ pub struct SimulatedServer {
     shutdown: Arc<AtomicBool>,
     loop_thread: Option<JoinHandle<()>>,
     pub url: String,
+    pub trace_directory: PathBuf,
 }
 
 impl SimulatedServer {
@@ -85,7 +86,8 @@ impl SimulatedServer {
         config.feetech = None;
         config.guard = None;
         config.enable_checks = None;
-        config.trace_directory = directory.join("traces").to_string_lossy().into_owned();
+        let trace_directory = directory.join("traces");
+        config.trace_directory = trace_directory.to_string_lossy().into_owned();
         let shared_motion_authority = Arc::new(MotionAuthority::new());
         let links = arm_names
             .iter()
@@ -141,7 +143,7 @@ impl SimulatedServer {
             mounted.attach_job_cameras(server.scope());
             mounted.attach_arms(&handles);
         }
-        server.attach_arms(handles);
+        server.attach_arms(handles, shared_motion_authority);
         let shutdown = Arc::new(AtomicBool::new(false));
         let loop_shutdown = Arc::clone(&shutdown);
         let loop_thread = std::thread::spawn(move || {
@@ -162,6 +164,7 @@ impl SimulatedServer {
             shutdown,
             loop_thread: Some(loop_thread),
             url,
+            trace_directory,
         };
         server.wait_until_ready().await?;
         Ok(server)

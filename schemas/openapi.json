@@ -2072,74 +2072,6 @@
         ],
         "type": "object"
       },
-      "ContinueJobRequest": {
-        "additionalProperties": false,
-        "description": "Submit new work linked to a retained terminal execution.",
-        "properties": {
-          "capture_cameras": {
-            "description": "Best-effort image capture for this execution. Empty disables capture.",
-            "items": {
-              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "expected_revisions": {
-            "additionalProperties": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "default": {},
-            "type": "object"
-          },
-          "prior_job_run_id": {
-            "type": "string"
-          },
-          "purpose": {
-            "description": "A short description of what this job should accomplish.",
-            "type": "string"
-          },
-          "remaining": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Job"
-              }
-            ],
-            "description": "The complete source for the new run."
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "required_cameras": {
-            "description": "Cameras the server must verify before and during this run.",
-            "items": {
-              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "trace_context": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobTraceContext"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "purpose",
-          "request_id",
-          "prior_job_run_id",
-          "remaining"
-        ],
-        "type": "object"
-      },
       "ControlAction": {
         "description": "State-changing commands with no position target.",
         "enum": [
@@ -3447,6 +3379,76 @@
         ],
         "type": "object"
       },
+      "JobProgram": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "job": {
+                "$ref": "#/components/schemas/Job"
+              },
+              "kind": {
+                "const": "source",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "job"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "compilation_id": {
+                "type": "string"
+              },
+              "continuation": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/JobContinuation"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "kind": {
+                "const": "compiled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "compilation_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "continue",
+                "type": "string"
+              },
+              "prior_job_run_id": {
+                "type": "string"
+              },
+              "remaining": {
+                "$ref": "#/components/schemas/Job"
+              }
+            },
+            "required": [
+              "kind",
+              "prior_job_run_id",
+              "remaining"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "JobRecordingReference": {
         "description": "A reference to the recording active when a run entered a saved state.",
         "properties": {
@@ -3578,6 +3580,25 @@
               "step"
             ],
             "title": "JobRunRunning",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "const": "stopping",
+                "type": "string"
+              },
+              "step": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "step"
+            ],
+            "title": "JobRunStopping",
             "type": "object"
           },
           {
@@ -4351,25 +4372,6 @@
               },
               "state": {
                 "const": "active",
-                "type": "string"
-              }
-            },
-            "required": [
-              "state",
-              "records"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "records": {
-                "items": {
-                  "$ref": "#/components/schemas/ArmRecord"
-                },
-                "type": "array"
-              },
-              "state": {
-                "const": "cancelling",
                 "type": "string"
               }
             },
@@ -5292,15 +5294,6 @@
         "oneOf": [
           {
             "properties": {
-              "expected_revisions": {
-                "additionalProperties": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "default": {},
-                "type": "object"
-              },
               "job": {
                 "$ref": "#/components/schemas/Job"
               },
@@ -5320,45 +5313,32 @@
               "compilation_id": {
                 "type": "string"
               },
-              "expected_revisions": {
-                "additionalProperties": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": "object"
+              "continuation": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/JobContinuation"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "kind": {
                 "const": "compiled",
                 "type": "string"
-              },
-              "prior_job_run_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
               }
             },
             "required": [
               "kind",
-              "compilation_id",
-              "expected_revisions"
+              "compilation_id"
             ],
             "type": "object"
           },
           {
             "properties": {
-              "expected_revisions": {
-                "additionalProperties": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "default": {},
-                "type": "object"
-              },
               "kind": {
-                "const": "continuation",
+                "const": "continue",
                 "type": "string"
               },
               "prior_job_run_id": {
@@ -5375,7 +5355,39 @@
             ],
             "type": "object"
           }
-        ]
+        ],
+        "properties": {
+          "await_first_admission": {
+            "default": false,
+            "type": "boolean"
+          },
+          "capture_cameras": {
+            "items": {
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expected_revisions": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "required_cameras": {
+            "items": {
+              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
       },
       "Recording": {
         "description": "One recording directory. Its data, video included, is `recording.mcap`.",
@@ -5948,63 +5960,6 @@
         "required": [
           "server_url",
           "token"
-        ],
-        "type": "object"
-      },
-      "RunCompiledJobRequest": {
-        "additionalProperties": false,
-        "description": "Submit a server-owned compilation under current execution authority.",
-        "properties": {
-          "compilation_id": {
-            "type": "string"
-          },
-          "expected_revisions": {
-            "additionalProperties": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "default": {},
-            "type": "object"
-          },
-          "prior_job_run_id": {
-            "default": null,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "purpose": {
-            "description": "A short description of what this job should accomplish.",
-            "type": "string"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "required_cameras": {
-            "description": "Cameras the server must verify before and during this run.",
-            "items": {
-              "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
-              "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "trace_context": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobTraceContext"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "purpose",
-          "request_id",
-          "compilation_id"
         ],
         "type": "object"
       },
@@ -6619,12 +6574,15 @@
         ],
         "type": "string"
       },
-      "StartJobRequest": {
+      "SubmitJobRunRequest": {
         "additionalProperties": false,
-        "description": "Start a job with a server-owned arm reservation.",
+        "description": "Submit a source or retained program under the current server instance.",
         "properties": {
+          "await_first_admission": {
+            "default": false,
+            "type": "boolean"
+          },
           "capture_cameras": {
-            "description": "Best-effort image capture for this execution. Empty disables capture.",
             "items": {
               "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
@@ -6633,7 +6591,6 @@
             "type": "array"
           },
           "demonstration_label": {
-            "description": "Explicit label for a human demonstration submitted by an operator.",
             "type": [
               "string",
               "null"
@@ -6648,9 +6605,6 @@
             "default": {},
             "type": "object"
           },
-          "job": {
-            "$ref": "#/components/schemas/Job"
-          },
           "operator": {
             "anyOf": [
               {
@@ -6659,24 +6613,27 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Operator attribution recorded with the run."
+            ]
+          },
+          "program": {
+            "$ref": "#/components/schemas/JobProgram"
           },
           "purpose": {
-            "description": "A short description of what this job should accomplish.",
             "type": "string"
           },
           "request_id": {
             "type": "string"
           },
           "required_cameras": {
-            "description": "Cameras the server must verify before and during this run.",
             "items": {
               "description": "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
               "pattern": "^(?:[a-z0-9_]{1,40}|sim_[\\s\\S]+)$",
               "type": "string"
             },
             "type": "array"
+          },
+          "server_instance_id": {
+            "type": "string"
           },
           "trace_context": {
             "anyOf": [
@@ -6690,9 +6647,10 @@
           }
         },
         "required": [
-          "purpose",
           "request_id",
-          "job"
+          "server_instance_id",
+          "purpose",
+          "program"
         ],
         "type": "object"
       },
@@ -7567,6 +7525,54 @@
         "x-server": "server"
       }
     },
+    "/job-runs": {
+      "post": {
+        "operationId": "submit_job_run_http",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitJobRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Submit a source, compiled, or continuation program.",
+        "x-sdk": true,
+        "x-server": "server"
+      }
+    },
     "/job-runs/latest": {
       "get": {
         "operationId": "get_latest_job_run",
@@ -7859,54 +7865,6 @@
         "x-server": "server"
       }
     },
-    "/jobs": {
-      "post": {
-        "operationId": "start_job_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StartJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start a job with a server-owned arm reservation.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
     "/jobs/compile": {
       "post": {
         "operationId": "compile_job",
@@ -8003,54 +7961,6 @@
         "x-server": "server"
       }
     },
-    "/jobs/compiled/run": {
-      "post": {
-        "operationId": "run_compiled_job_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RunCompiledJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Run a retained compilation as a server-owned job.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
     "/jobs/compiled/{id}": {
       "get": {
         "operationId": "inspect_compiled_job",
@@ -8095,54 +8005,6 @@
           }
         },
         "summary": "Inspect a retained server-owned compilation.",
-        "x-sdk": true,
-        "x-server": "server"
-      }
-    },
-    "/jobs/continue": {
-      "post": {
-        "operationId": "continue_job_http",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ContinueJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start new work linked to a retained terminal execution.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -9901,6 +9763,64 @@
         "x-server": "server"
       }
     },
+    "/v1/controllers/{controller_id}/job-runs": {
+      "post": {
+        "operationId": "controller_submit_job_run_http",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitJobRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Submit a source, compiled, or continuation program.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
     "/v1/controllers/{controller_id}/job-runs/latest": {
       "get": {
         "operationId": "controller_get_latest_job_run",
@@ -10243,64 +10163,6 @@
         "x-server": "server"
       }
     },
-    "/v1/controllers/{controller_id}/jobs": {
-      "post": {
-        "operationId": "controller_start_job_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StartJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start a job with a server-owned arm reservation.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
     "/v1/controllers/{controller_id}/jobs/compile": {
       "post": {
         "operationId": "controller_compile_job",
@@ -10417,64 +10279,6 @@
         "x-server": "server"
       }
     },
-    "/v1/controllers/{controller_id}/jobs/compiled/run": {
-      "post": {
-        "operationId": "controller_run_compiled_job_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RunCompiledJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Run a retained compilation as a server-owned job.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
     "/v1/controllers/{controller_id}/jobs/compiled/{id}": {
       "get": {
         "operationId": "controller_inspect_compiled_job",
@@ -10527,64 +10331,6 @@
           }
         },
         "summary": "Inspect a retained server-owned compilation.",
-        "x-sdk": false,
-        "x-server": "server"
-      }
-    },
-    "/v1/controllers/{controller_id}/jobs/continue": {
-      "post": {
-        "operationId": "controller_continue_job_http",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "controller_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ContinueJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start new work linked to a retained terminal execution.",
         "x-sdk": false,
         "x-server": "server"
       }

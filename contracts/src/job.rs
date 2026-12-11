@@ -457,6 +457,8 @@ pub enum JobRunPhase {
     DispatchIntent { step: usize },
     #[schemars(title = "JobRunRunning")]
     Running { step: usize },
+    #[schemars(title = "JobRunStopping")]
+    Stopping { step: usize },
     #[schemars(title = "JobRunCanceling")]
     Canceling {
         step: usize,
@@ -483,6 +485,7 @@ impl JobRunPhase {
             Self::Preparing { .. }
                 | Self::DispatchIntent { .. }
                 | Self::Running { .. }
+                | Self::Stopping { .. }
                 | Self::Canceling { .. }
         )
     }
@@ -500,4 +503,19 @@ pub struct JobRun {
     pub phase: JobRunPhase,
     /// Command records for steps that have finished or been interrupted.
     pub steps: Vec<Vec<ArmRecord>>,
+}
+
+impl JobRun {
+    /// The first step without recorded or uncertain controller admission.
+    #[must_use]
+    pub fn first_unattempted_step(&self) -> usize {
+        if let JobRunPhase::Stopped {
+            failure: ExecutionFailure::AdmissionUnknown { step, .. },
+        } = self.phase
+        {
+            self.steps.len().max(step.saturating_add(1))
+        } else {
+            self.steps.len()
+        }
+    }
 }

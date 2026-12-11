@@ -111,8 +111,13 @@ impl HttpScope {
             .map_err(|_| anyhow::anyhow!("Job history is already attached"))
     }
 
-    pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>) {
-        self.server_state.attach_arms(arms, Some(&self.runtime));
+    pub fn attach_arms(
+        &self,
+        arms: BTreeMap<String, LinkHandle>,
+        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
+    ) {
+        self.server_state
+            .attach_arms(arms, motion_authority, Some(&self.runtime));
     }
 }
 
@@ -169,8 +174,12 @@ impl HttpServer {
         self.scope.attach_job_history(path, active_recording)
     }
 
-    pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>) {
-        self.scope.attach_arms(arms);
+    pub fn attach_arms(
+        &self,
+        arms: BTreeMap<String, LinkHandle>,
+        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
+    ) {
+        self.scope.attach_arms(arms, motion_authority);
     }
 
     pub fn close(self) {
@@ -302,12 +311,7 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/run/spans", post(record_run_spans))
         .route("/traces", get(list_traces))
         .route("/traces/{id}", get(download_trace))
-        .route("/jobs", post(super::job_http::execute_source))
-        .route("/jobs/continue", post(super::job_http::continue_execution))
-        .route(
-            "/jobs/compiled/run",
-            post(super::job_http::run_compiled_job),
-        )
+        .route("/job-runs", post(super::job_http::submit_job))
         .route(
             "/jobs/compiled/{id}",
             get(super::job_http::inspect_compiled_job),
