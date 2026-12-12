@@ -2,12 +2,12 @@ import {
   compressedVideoData,
   remuxToMp4,
 } from "@hebbian/mcap-tools/compressed-video";
+import { RemoteFileError } from "@hebbian/mcap-tools/http-range-readable";
 import {
   type IReadable,
   McapIndexedReader,
   McapStreamReader,
 } from "@mcap/core";
-import { decompress } from "fzstd";
 import {
   armStateSchema,
   commandPlan,
@@ -17,6 +17,7 @@ import {
   unixNanosSchema,
 } from "hebbian-rua";
 import * as z from "zod";
+import { ZSTDDecoder } from "zstddec";
 import type { ArmTrack, StateTrack } from "./features/telemetry/state-track.js";
 import type { TraceSpan } from "./span-time.js";
 
@@ -196,7 +197,15 @@ function stateTrack(
 
 const segmentTopic = /^\/cameras\/([^/]+)\/segments$/;
 const videoTopic = (camera: string) => `/cameras/${camera}/video`;
-const isVideoTopic = (topic: string) => topic.endsWith("/video");
+function isTimelineTopic(topic: string): boolean {
+  return (
+    topic === "/recording/status" ||
+    topic === "/server/state" ||
+    topic === "/trace/spans" ||
+    segmentTopic.test(topic) ||
+    EVENT_TOPICS.has(topic)
+  );
+}
 
 const segmentMarkerSchema = z.object({
   camera: z.string(),
@@ -228,9 +237,14 @@ interface MessageSource {
   ): AsyncIterable<TopicMessage>;
 }
 
+const zstd = new ZSTDDecoder();
 const decompressHandlers = {
-  zstd: (buffer: Uint8Array, decompressedSize: bigint) =>
-    decompress(buffer, new Uint8Array(Number(decompressedSize))),
+  zstd(buffer: Uint8Array, decompressedSize: bigint) {
+    const bytes = zstd.decode(buffer, Number(decompressedSize));
+    if (BigInt(bytes.length) !== decompressedSize)
+      throw new Error("The recording contains an invalid Zstandard chunk.");
+    return bytes;
+  },
 };
 
 // WHY: Use the finished recording's index to read only chunks for the requested
@@ -264,7 +278,7 @@ async function indexedSource(readable: IReadable): Promise<MessageSource> {
       messages(
         [...reader.channelsById.values()]
           .map((channel) => channel.topic)
-          .filter((topic) => !isVideoTopic(topic)),
+          .filter(isTimelineTopic),
       ),
     video: (camera, startNanoseconds, endNanoseconds) =>
       messages([videoTopic(camera)], startNanoseconds, endNanoseconds + 1n),
@@ -305,7 +319,7 @@ function streamedSource(bytes: Uint8Array): {
     source: {
       telemetry: async function* () {
         for (const message of all)
-          if (!isVideoTopic(message.topic)) yield message;
+          if (isTimelineTopic(message.topic)) yield message;
       },
       video: async function* (camera, startNanoseconds, endNanoseconds) {
         for (const message of all)
@@ -356,14 +370,6 @@ async function buildTimeline(
     const time = Number(message.logTime) / NANOSECONDS_PER_SECOND;
     const isSegment = segmentTopic.test(topic);
     const isOutcome = topic === "/recording/status";
-    if (
-      !isSegment &&
-      !isOutcome &&
-      topic !== "/server/state" &&
-      topic !== "/trace/spans" &&
-      !EVENT_TOPICS.has(topic)
-    )
-      continue;
     try {
       const value: unknown = JSON.parse(decoder.decode(message.data));
       if (isOutcome) {
@@ -466,11 +472,14 @@ export interface LoadedRecording {
 export async function loadRecording(
   readable: IReadable,
 ): Promise<LoadedRecording> {
+  await zstd.init();
   let source: MessageSource;
   let truncated = false;
   try {
     source = await indexedSource(readable);
-  } catch {
+  } catch (error) {
+    // WHY: Re-reading the entire file cannot repair a failed HTTP request.
+    if (error instanceof RemoteFileError) throw error;
     const size = await readable.size();
     const streamed = streamedSource(await readable.read(0n, size));
     source = streamed.source;

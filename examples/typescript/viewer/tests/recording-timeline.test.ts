@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { RemoteFileError } from "@hebbian/mcap-tools/http-range-readable";
 import { type IReadable, McapWriter, TempBuffer } from "@mcap/core";
 import { expect, test } from "vitest";
 import { recordedRunTelemetry } from "../src/recorded-run.js";
@@ -119,6 +120,21 @@ test.each([0, 5001])(
     });
   },
 );
+
+test("a remote index read failure never triggers a full recording download", async () => {
+  const recording = bytesReadable(take);
+  const size = await recording.size();
+  const failedRead = new RemoteFileError("HTTP 503");
+  await expect(
+    loadRecording({
+      size: recording.size,
+      async read(offset, length) {
+        if (offset > 0n && offset + length === size) throw failedRead;
+        return recording.read(offset, length);
+      },
+    }),
+  ).rejects.toBe(failedRead);
+});
 
 test("a recording cut off mid-write keeps what was read before the cut", async () => {
   const { timeline } = await loadRecording(
