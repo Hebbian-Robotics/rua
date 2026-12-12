@@ -148,7 +148,7 @@ new revision even when its controller bundle is identical to an earlier one.
 | Busy, reserved, active recovery or finalizing recording | Resolve the reported blocker before applying. Stop and disable remain available. |
 | Stale proposal | Read the latest configuration and make a new plan. |
 | Desired and applied revisions differ | Inspect status and retry the reviewed proposal if the target still matches. |
-| Current revision differs from the last verified one | Check the live controller and media. Verify the current revision when ready. |
+| Current revision differs from the last verified one | Verify the current revision once it is applied. Check controller and media status separately. |
 | Parked | The group is intentionally unavailable for runs. Review its bindings before returning it to service. |
 
 The [Rust SDK](../sdk/src/configuration.rs) exposes `ConfigurationClient` for
