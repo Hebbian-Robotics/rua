@@ -19,6 +19,7 @@ use crate::controller_bridge::ServerSession;
 use crate::controller_transport::ControllerTransport;
 use crate::controller_transport::{
     ControllerConnection, ControllerEvent, ControllerInstanceId, ControllerMessage,
+    MotorAttachmentId, MotorRuntimeId,
 };
 use crate::motion_authority::MotionAuthority;
 
@@ -122,7 +123,7 @@ fn wait_for_controller_ready(
     shutdown: &AtomicBool,
     links: &BTreeMap<String, Arc<Link>>,
     on_startup_issue: impl Fn(String),
-) -> io::Result<()> {
+) -> io::Result<Option<MotorRuntimeId>> {
     let mut startup_deadline = Instant::now() + CONTROLLER_READY_TIMEOUT;
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -138,7 +139,7 @@ fn wait_for_controller_ready(
             ));
         }
         match messages.recv_timeout(SERVER_POLL) {
-            Ok(Ok(ControllerMessage::Ready)) => return Ok(()),
+            Ok(Ok(ControllerMessage::Ready(id))) => return Ok(id),
             Ok(Ok(ControllerMessage::Event(ControllerEvent { arm, event, .. }))) => {
                 let Event::ControllerUnavailable { reason } = *event else {
                     return Err(io::Error::new(
@@ -240,10 +241,34 @@ pub fn controller_connection_closed(error: &io::Error) -> bool {
 
 // INVARIANT: Issued only after readiness is received and the session is activated.
 pub struct ReadyController {
-    _verified: (),
+    motor_runtime_id: Option<MotorRuntimeId>,
+    attachment: Option<MotorAttachmentId>,
 }
 
 impl ReadyController {
+    fn activate(
+        session: &mut ServerSession,
+        instance: ControllerInstanceId,
+        motor_runtime_id: Option<MotorRuntimeId>,
+    ) -> io::Result<Self> {
+        session.activate(instance).map_err(io::Error::other)?;
+        Ok(Self {
+            motor_runtime_id,
+            attachment: motor_runtime_id
+                .map(|_| MotorAttachmentId(*uuid::Uuid::new_v4().as_bytes())),
+        })
+    }
+
+    #[must_use]
+    pub fn matches_attachment(&self, expected: MotorAttachmentId) -> bool {
+        self.attachment == Some(expected)
+    }
+
+    #[must_use]
+    pub fn motor_runtime_id(&self) -> Option<MotorRuntimeId> {
+        self.motor_runtime_id
+    }
+
     pub fn restore_motion_authority(&self, motion_authority: &MotionAuthority) {
         motion_authority.controller_ready();
     }
@@ -270,22 +295,25 @@ pub fn serve_server_connection(
     on_unavailable: impl FnOnce(),
 ) -> io::Result<()> {
     socket.set_controller_write_timeout(WRITE_TIMEOUT)?;
-    let writer_socket = socket.duplicate()?;
+    let mut writer = socket.duplicate()?;
     let messages = read_controller_messages(socket.duplicate()?, instance);
-    if let Err(error) = wait_for_controller_ready(&messages, shutdown, links, on_startup_issue)
-        .and_then(|()| session.activate(instance).map_err(io::Error::other))
-    {
-        let _ = socket.close();
-        return Err(error);
-    }
-    on_ready(ReadyController { _verified: () });
-    let mut writer = writer_socket;
+    let ready = wait_for_controller_ready(&messages, shutdown, links, on_startup_issue)
+        .and_then(|id| ReadyController::activate(session, instance, id))
+        .inspect_err(|_| {
+            let _ = socket.close();
+        })?;
+    let attachment = ready.attachment;
+    on_ready(ready);
     let started_at = Instant::now();
     let mut feedback_times: BTreeMap<String, Option<Instant>> =
         links.keys().map(|name| (name.clone(), None)).collect();
     let mut shutdown_deadline = None;
     let mut on_unavailable = Some(on_unavailable);
     let result = (|| -> io::Result<()> {
+        // INVARIANT: Only an activated server session can end a motor handoff window.
+        if let Some(attachment) = attachment {
+            writer.send_message(instance, &ControllerMessage::Activated(attachment))?;
+        }
         loop {
             if let Some(deadline) = shutdown_deadline {
                 if Instant::now() >= deadline {
@@ -329,13 +357,17 @@ pub fn serve_server_connection(
                 Ok(Ok(ControllerMessage::Event(event))) => {
                     publish_controller_event(links, &mut feedback_times, event)?;
                 }
-                Ok(Ok(ControllerMessage::Request { .. } | ControllerMessage::Shutdown)) => {
+                Ok(Ok(
+                    ControllerMessage::Request { .. }
+                    | ControllerMessage::Shutdown
+                    | ControllerMessage::Activated(_),
+                )) => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "Controller sent a request to the server",
                     ));
                 }
-                Ok(Ok(ControllerMessage::Ready)) => {
+                Ok(Ok(ControllerMessage::Ready(_))) => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "Controller repeated its readiness message",
@@ -500,7 +532,7 @@ mod tests {
             "No motor feedback"
         );
         assert!(!startup.is_finished());
-        send.send(Ok(ControllerMessage::Ready)).unwrap();
+        send.send(Ok(ControllerMessage::Ready(None))).unwrap();
         startup.join().unwrap().unwrap();
     }
 
@@ -531,7 +563,7 @@ mod tests {
         );
         assert!(matches!(
             server.receive().unwrap(),
-            ControllerMessage::Ready
+            ControllerMessage::Ready(None)
         ));
         publishing.store(true, Ordering::Release);
         publisher.join().unwrap();
@@ -558,7 +590,10 @@ mod tests {
         let publisher =
             publish_feedback(Arc::clone(&link), Arc::clone(&publishing), ArmMode::Holding);
         let mut server = ControllerTransport::new(server_socket, instance);
-        assert!(matches!(server.receive(), Ok(ControllerMessage::Ready)));
+        assert!(matches!(
+            server.receive(),
+            Ok(ControllerMessage::Ready(None))
+        ));
         publishing.store(true, Ordering::Release);
         publisher.join().unwrap();
         drop(server);
@@ -590,7 +625,7 @@ mod tests {
         let mut server = ControllerTransport::new(server_socket, instance);
         assert!(matches!(
             server.receive().unwrap(),
-            ControllerMessage::Ready
+            ControllerMessage::Ready(None)
         ));
         publishing.store(true, Ordering::Release);
         publisher.join().unwrap();
@@ -657,7 +692,7 @@ mod tests {
         let mut server = ControllerTransport::new(server_socket, instance);
         assert!(matches!(
             server.receive().unwrap(),
-            ControllerMessage::Ready
+            ControllerMessage::Ready(None)
         ));
         publishing.store(true, Ordering::Release);
         publisher.join().unwrap();

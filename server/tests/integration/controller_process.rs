@@ -225,7 +225,7 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
     });
     assert!(matches!(
         server.receive_message(instance).unwrap(),
-        ControllerMessage::Ready
+        ControllerMessage::Ready(None)
     ));
     loop {
         if matches!(server.receive_message(instance).unwrap(), ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ArmMode::Disabled))

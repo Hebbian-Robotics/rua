@@ -56,7 +56,10 @@ const agent: ComponentProps<typeof AgentControl>["agent"] = {
       provider: "openai",
       label: "OpenAI",
       available: true,
-      models: [{ id: "gpt-6-sol", label: "GPT-6 Sol" }],
+      models: [
+        { id: "gpt-6-sol", label: "GPT-6 Sol" },
+        { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+      ],
     },
     {
       provider: "gemini",
@@ -444,4 +447,25 @@ test("Enter starts one task and Shift+Enter leaves it unsent", async () => {
   });
   expect(requests).toHaveLength(1);
   expect(requests[0]?.task).toBe("Inspect the work area");
+});
+
+test("switching from Astra with Persistent selected lets the viewer send with High", async () => {
+  const requests: RunRequest[] = [];
+  await mountAgentControl(requests);
+  await selectOption(providerSelect(), "OpenAI");
+  await selectOption(modelSelect(), "GPT-6.3 Astra");
+
+  const reasoningSelect = requireControl<HTMLSelectElement>("#agent-reasoning");
+  await selectOption(reasoningSelect, "Persistent");
+  await selectOption(modelSelect(), "GPT-6 Sol");
+  expect(reasoningSelect.value).toBe("high");
+
+  await enterText(requireControl<HTMLTextAreaElement>("textarea"), "Inspect");
+  await act(async () => startButton().click());
+  expect(requests).toMatchObject([
+    { settings: { model: "gpt-6-sol", reasoningEffort: "high" } },
+  ]);
+
+  await selectOption(modelSelect(), "GPT-6.3 Astra");
+  expect(reasoningSelect.value).toBe("persistent");
 });

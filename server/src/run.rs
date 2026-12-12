@@ -24,6 +24,7 @@ mod groups;
 mod management;
 
 pub(crate) use controller::run_controller;
+pub(crate) use controller::{MOTOR_PROTOCOL, run_motor_runtime};
 
 // CONSTRAINT: The first termination signal requests clean shutdown; a second exits immediately
 // if the loop cannot stop.

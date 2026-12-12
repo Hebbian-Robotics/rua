@@ -1967,6 +1967,13 @@
               "null"
             ]
           },
+          "motor_runtime_id": {
+            "description": "Identity of the independently supervised motor loop, stable across controller updates.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "provisioned_arms": {
             "items": {
               "type": "string"
@@ -6414,6 +6421,31 @@
           }
         ]
       },
+      "ServerVersion": {
+        "description": "Identifies the server release and its source commit, when available.",
+        "properties": {
+          "binary_commit": {
+            "description": "Source commit embedded in the executable at compile time.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
       "SharedCameraAccess": {
         "properties": {
           "name": {
@@ -9652,6 +9684,89 @@
         "x-server": "server"
       }
     },
+    "/v1/controllers/{controller_id}/configuration/maintenance/controller-update": {
+      "post": {
+        "operationId": "reserve_controller_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong entity tag for the reviewed configuration revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "example": "\"7\"",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Server attachment receipt read independently from the motor host's locked motor.lock file. On status reads, reject a stale or unrelated attachment.",
+            "in": "header",
+            "name": "X-Rua-Motor-Attachment",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceReservation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request refused. Refresh observations before retrying a stale change."
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Reserve a settled group to replace its controller while the motor runtime stays active. Configuration writes are forbidden.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
     "/v1/controllers/{controller_id}/configuration/status": {
       "get": {
         "operationId": "get_group_configuration_status",
@@ -9668,6 +9783,16 @@
             "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
             "in": "header",
             "name": "X-Rua-Maintenance",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Server attachment receipt read independently from the motor host's locked motor.lock file. On status reads, reject a stale or unrelated attachment.",
+            "in": "header",
+            "name": "X-Rua-Motor-Attachment",
             "required": false,
             "schema": {
               "format": "uuid",
@@ -12091,6 +12216,92 @@
           }
         },
         "summary": "Download a trace by its listed ID as gzip-compressed bytes.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/version": {
+      "get": {
+        "operationId": "controller_get_server_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerVersion"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Return the running server's package version and source revision.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/version": {
+      "get": {
+        "operationId": "get_server_version",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerVersion"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Return the running server's package version and source revision.",
         "x-sdk": false,
         "x-server": "server"
       }

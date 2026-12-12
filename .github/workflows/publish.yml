@@ -117,6 +117,8 @@ jobs:
           uv run --locked rua-dev contracts --check --targets python
       - name: Build the Python SDK and client CLI
         id: release-wheel
+        env:
+          RUA_BUILD_COMMIT: ${{ github.sha }}
         run: |
           uv run --locked python - <<'PYTHON'
           import os
@@ -152,7 +154,10 @@ jobs:
           trap 'rm -rf "$scratch"' EXIT
           tar -xzf "$archive" -C "$scratch"
           cd "$scratch"
-          ./bin/rua --version
+          version="$(./bin/rua --version)"
+          printf '%s\n' "$version"
+          [[ "$version" == *"(commit $GITHUB_SHA)" ]]
+          ./bin/rua version --json | python -c 'import json, os, sys; sys.exit(json.load(sys.stdin)["commit"] != os.environ["GITHUB_SHA"])'
           ./bin/rua state --help
           ./bin/rua debug --help
       - name: Upload standalone CLI
@@ -179,12 +184,23 @@ jobs:
           persist-credentials: false
       - name: Build and package the x64 Windows client
         shell: pwsh
+        env:
+          RUA_BUILD_COMMIT: ${{ github.sha }}
         run: |
           cargo build --locked --release -p hebbian-rua --bin rua --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $client = 'target/x86_64-pc-windows-msvc/release/rua.exe'
-          & $client --version
+          $version = & $client --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output $version
+          if (-not $version.EndsWith("(commit $env:GITHUB_SHA)")) {
+            throw "Windows client did not report the expected build commit: $version"
+          }
+          $metadata = & $client version --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (($metadata | ConvertFrom-Json).commit -ne $env:GITHUB_SHA) {
+            throw "Windows client JSON did not report the expected build commit: $metadata"
+          }
           & $client state --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $stateErrorPath = Join-Path $env:RUNNER_TEMP 'rua-client-state-error.json'

@@ -1470,6 +1470,12 @@ export const configurationStatusSchema = z
     ),
     feedback_age_ms: z.record(z.string(), z.int().min(0)),
     maintenance_remaining_seconds: z.int().min(0).nullish(),
+    motor_runtime_id: z
+      .string()
+      .nullish()
+      .describe(
+        "Identity of the independently supervised motor loop, stable across controller updates.",
+      ),
     provisioned_arms: z.array(z.string()),
   })
   .describe(
@@ -3088,6 +3094,24 @@ export const serverMessageSchema = z
   .describe("Server event and result models shared with SDKs.");
 
 export type ServerMessageSchemaType = z.infer<typeof serverMessageSchema>;
+
+/**
+ * Identifies the server release and its source commit, when available.
+ */
+export const serverVersionSchema = z
+  .object({
+    binary_commit: z
+      .string()
+      .nullish()
+      .describe("Source commit embedded in the executable at compile time."),
+    commit: z.string().nullish(),
+    version: z.string(),
+  })
+  .describe(
+    "Identifies the server release and its source commit, when available.",
+  );
+
+export type ServerVersionSchemaType = z.infer<typeof serverVersionSchema>;
 
 /**
  * Submit a source or retained program under the current server instance.

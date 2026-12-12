@@ -13,6 +13,7 @@ mod telemetry;
 mod timing;
 mod tools;
 
+use anyhow::Context;
 use clap::Parser;
 
 use crate::commands::{Arguments, Command};
@@ -29,6 +30,10 @@ fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
     let command = Arguments::parse().command;
     let _telemetry = telemetry::initialize(matches!(command, Command::Serve { .. }))?;
+    run_command(command)
+}
+
+fn run_command(command: Command) -> anyhow::Result<()> {
     match command {
         Command::Client { arguments } => companion::run_client("rua client", &arguments),
         Command::Configuration { arguments } => {
@@ -46,6 +51,23 @@ fn main() -> anyhow::Result<()> {
         Command::So101 { arguments } => companion::run_so101(&arguments),
         Command::Serve { arguments, web } => serve::serve(*arguments, web.settings()),
         Command::Controller(arguments) => run::run_controller(arguments),
+        Command::MotorRuntime {
+            directory,
+            hardware,
+            protocol,
+            managed_child,
+        } => {
+            if protocol {
+                println!("{}", run::MOTOR_PROTOCOL);
+                Ok(())
+            } else {
+                run::run_motor_runtime(
+                    directory.context("Missing motor runtime directory")?,
+                    hardware,
+                    managed_child,
+                )
+            }
+        }
         Command::PairingCode { file } => {
             println!(
                 "{}",

@@ -5,8 +5,8 @@ use hebbian_contracts::{
     MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
     PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
     ReconnectRequest, RecordingStatus, Recordings, RobotState, RoomAccess, RunEvent,
-    RunSpansRequest, ServerInstance, ServerMessage, SimPlantContract, SubmitJobRunRequest,
-    TraceFile,
+    RunSpansRequest, ServerInstance, ServerMessage, ServerVersion, SimPlantContract,
+    SubmitJobRunRequest, TraceFile,
 };
 use schemars::generate::SchemaSettings;
 use schemars::transform::RemoveRefSiblings;
@@ -114,6 +114,15 @@ fn routes() -> Vec<Route> {
             "Answers while the process runs.",
             None,
             Reply::Json(schema_of::<std::collections::BTreeMap<String, String>>),
+            false,
+        ),
+        route(
+            "get_server_version",
+            "get",
+            "/version",
+            "Return the running server's package version and source revision.",
+            None,
+            Reply::Json(schema_of::<ServerVersion>),
             false,
         ),
         route(
@@ -477,6 +486,15 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            "reserve_controller_update",
+            "post",
+            "/v1/controllers/{controller_id}/configuration/maintenance/controller-update",
+            "Reserve a settled group to replace its controller while the motor runtime stays active. Configuration writes are forbidden.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::MaintenanceReservation>),
+            false,
+        ),
+        route(
             "release_group_maintenance",
             "delete",
             "/v1/controllers/{controller_id}/configuration/maintenance",
@@ -614,8 +632,12 @@ fn management_contract(operation: &mut Value, responses: &mut Value, method: &st
     } else {
         json!([{"management": []}])
     };
-    let reserve = operation["operationId"] == "reserve_group_maintenance";
+    let reserve = matches!(
+        operation["operationId"].as_str(),
+        Some("reserve_group_maintenance" | "reserve_controller_update")
+    );
     let status = operation["operationId"] == "get_group_configuration_status";
+    let controller_update = operation["operationId"] == "reserve_controller_update";
     if let Some(parameters) = operation["parameters"].as_array_mut() {
         if method != "get" {
             parameters.push(json!({
@@ -629,6 +651,13 @@ fn management_contract(operation: &mut Value, responses: &mut Value, method: &st
                 "name": "X-Rua-Maintenance", "in": "header", "required": method == "delete",
                 "schema": {"type": "string", "format": "uuid"},
                 "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation."
+            }));
+        }
+        if status || controller_update {
+            parameters.push(json!({
+                "name": "X-Rua-Motor-Attachment", "in": "header", "required": controller_update,
+                "schema": {"type": "string", "format": "uuid"},
+                "description": "Server attachment receipt read independently from the motor host's locked motor.lock file. On status reads, reject a stale or unrelated attachment."
             }));
         }
         if method == "put" {

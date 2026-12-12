@@ -115,13 +115,7 @@ test("OpenAI defaults to Astra, and other providers require a model", () => {
   ).toThrow("--provider");
   expect(
     parseRun(["--provider", "openai", "Wave"], environment).config,
-  ).toMatchObject({ model: "gpt-6.3-astra", reasoningEffort: "persistent" });
-  expect(
-    parseRun(
-      ["--provider", "openai", "--reasoning-effort", "high", "Wave"],
-      environment,
-    ).config.reasoningEffort,
-  ).toBe("high");
+  ).toMatchObject({ model: "gpt-6.3-astra", reasoningEffort: "high" });
   expect(() => parseRun(["--provider", "gemini", "Wave"], environment)).toThrow(
     "--model",
   );

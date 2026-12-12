@@ -36,7 +36,7 @@ hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", 
 hebbian-rua-core = { path = "../server-core" }
 hebbian-rua-schema = { path = "../server-schema" }
 recordings = { path = "../recordings" }
-nix = { version = "0.31", features = ["signal", "process"] }
+nix = { version = "0.31", features = ["signal", "process", "user"] }
 which = "8"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }

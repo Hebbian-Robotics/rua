@@ -18,14 +18,7 @@ export const REASONING_EFFORTS = [
   "persistent",
 ] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
-export function defaultReasoningEffort(
-  provider: Provider | undefined,
-  model: string,
-): ReasoningEffort {
-  return provider === "openai" && model === DEFAULT_OPENAI_MODEL
-    ? "persistent"
-    : "high";
-}
+export const DEFAULT_REASONING_EFFORT: ReasoningEffort = "high";
 
 // CONSTRAINT: Gemini's thinking_level accepts xhigh only on these models
 // (https://ai.google.dev/gemini-api/docs/thinking).
@@ -38,7 +31,7 @@ export function unsupportedReasoningEffort(
   effort: ReasoningEffort,
 ): string | null {
   if (effort === "persistent")
-    return defaultReasoningEffort(provider, model) === "persistent"
+    return provider === "openai" && model === DEFAULT_OPENAI_MODEL
       ? null
       : `Persistent reasoning requires ${DEFAULT_OPENAI_MODEL} on OpenAI`;
   if (
