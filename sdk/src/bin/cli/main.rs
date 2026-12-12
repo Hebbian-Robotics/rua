@@ -132,10 +132,15 @@ async fn main() -> ExitCode {
 async fn select_special_command_server(
     matches: &clap::ArgMatches,
 ) -> Result<Option<String>, Failure> {
-    if !matches!(
-        matches.subcommand_name(),
-        Some("version" | "doctor" | "configuration")
-    ) {
+    if matches.subcommand_name() == Some("configuration")
+        && matches.get_one::<String>("robot").is_some()
+    {
+        return Err(Failure::Usage(
+            "Configuration requires its management origin and group. Omit --robot and --workspace."
+                .into(),
+        ));
+    }
+    if !matches!(matches.subcommand_name(), Some("version" | "doctor")) {
         return Ok(None);
     }
     let (Some(robot), Some(workspace)) = (

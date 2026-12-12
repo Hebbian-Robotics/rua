@@ -307,10 +307,15 @@ pub(super) async fn resolve_robot(
     workspace: Uuid,
     selection: &str,
 ) -> Result<String, Failure> {
-    let (mut origin, bearer) = hosted_session::resolve_account(
-        (api_url != hebbian_rua::DEFAULT_SERVER).then_some(api_url),
-    )
-    .await?;
+    let configured_api = std::env::var("RUA_API_URL").ok();
+    let explicit_token = crate::read_bearer_token()?.is_some();
+    let server_origin = (explicit_token && api_url != hebbian_rua::DEFAULT_SERVER)
+        .then(|| hebbian_rua::hosted::parse_origin(api_url).ok())
+        .flatten();
+    let requested_origin = configured_api
+        .as_deref()
+        .or_else(|| server_origin.as_ref().map(reqwest::Url::as_str));
+    let (mut origin, bearer) = hosted_session::resolve_account(requested_origin).await?;
     origin
         .path_segments_mut()
         .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?
