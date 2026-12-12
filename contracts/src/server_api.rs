@@ -13,7 +13,6 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::job::Job;
 use crate::{
     ArmRecord, GripperOpening, JointSpeed, PoseOrientation, PoseProjection, RejectionReason,
     Waypoint,
@@ -153,7 +152,7 @@ pub struct SubmitJobRunRequest {
     pub request_id: String,
     pub server_instance_id: String,
     pub purpose: String,
-    pub program: JobProgram,
+    pub program: crate::JobProgram,
     #[serde(default)]
     pub expected_revisions: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,23 +167,6 @@ pub struct SubmitJobRunRequest {
     pub capture_cameras: Vec<crate::SnapshotName>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_cameras: Vec<crate::SnapshotName>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum JobProgram {
-    Source {
-        job: Job,
-    },
-    Compiled {
-        compilation_id: String,
-        #[serde(default)]
-        continuation: Option<crate::JobContinuation>,
-    },
-    Continue {
-        prior_job_run_id: String,
-        remaining: Job,
-    },
 }
 
 /// Why a best-effort job image was requested.
