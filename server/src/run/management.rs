@@ -649,7 +649,9 @@ impl OperatorApi {
             .maintenance
             .check_configuration(conditions.maintenance)?;
         let desired = self.expected(conditions)?;
-        let current = self.reserve()?;
+        let current = self.group.current.try_read().map_err(|_| {
+            Problem::blocked("A configuration change is in progress. Retry when it is complete.")
+        })?;
         let active = current.as_ref();
         active
             .filter(|active| installed_matches(active, &desired))
