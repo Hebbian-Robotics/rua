@@ -143,6 +143,12 @@ async fn select_special_command_server(
     if !matches!(matches.subcommand_name(), Some("version" | "doctor")) {
         return Ok(None);
     }
+    if let Some(version) = matches.subcommand_matches("version")
+        && !version.get_flag("server-only")
+        && !version.get_flag("check-server")
+    {
+        return Ok(None);
+    }
     let (Some(robot), Some(workspace)) = (
         matches.get_one::<String>("robot"),
         matches.get_one::<uuid::Uuid>("workspace"),
