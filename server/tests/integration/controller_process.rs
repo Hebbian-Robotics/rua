@@ -62,6 +62,76 @@ fn write_simulated_config(root: &Path, directory: &Path) -> PathBuf {
     config_path
 }
 
+#[tokio::test]
+async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow::Result<()> {
+    use reqwest::StatusCode;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    for managed in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let mut configuration = json!({"arms": {}, "controllers": {}});
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
+        command
+            .current_dir(directory.path())
+            .env_clear()
+            .env("HOME", directory.path())
+            .args([
+                "serve",
+                "--config",
+                "server.json",
+                "--http-address",
+                "127.0.0.1:0",
+            ])
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        if managed {
+            configuration["api_groups"] = json!({});
+            command
+                .env("RUA_MANAGEMENT_TOKEN", uuid::Uuid::new_v4().to_string())
+                .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true")
+                .args(["--configuration-directory", "configurations"]);
+        }
+        std::fs::write(
+            directory.path().join("server.json"),
+            serde_json::to_vec(&configuration)?,
+        )?;
+        let mut server = command.spawn()?;
+        let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+        let root = tls::wait_for_http_address(&mut output).await?;
+        let health = client
+            .get(format!("{root}/health"))
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(health.json::<Value>().await?, json!({"status":"ok"}));
+        for resource in ["controllers", "arms"] {
+            let response = client.get(format!("{root}/v1/{resource}")).send().await?;
+            if managed {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            } else {
+                assert_eq!(
+                    response.error_for_status()?.json::<Value>().await?,
+                    json!([])
+                );
+            }
+        }
+        assert_eq!(
+            client
+                .get(format!("{root}/v1/controllers/main/state"))
+                .send()
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        server.kill().await?;
+    }
+    Ok(())
+}
+
 #[test]
 fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

@@ -361,11 +361,6 @@ impl ServerConfiguration {
     }
 
     fn validate_assignments(&self, config_directory: &Path) -> anyhow::Result<()> {
-        ensure!(!self.arms.is_empty(), "The server config has no arms");
-        ensure!(
-            !self.controllers.is_empty(),
-            "The server config has no controllers"
-        );
         profile::validate_arm_names(self.arms.keys().map(String::as_str))?;
         profile::validate_arm_names(self.controllers.keys().map(String::as_str))?;
         let mut assigned = BTreeSet::new();
@@ -688,6 +683,10 @@ fn load_server_configuration(
     };
     configuration.assign_registered_serials()?;
     configuration.validate_assignments(&config_directory)?;
+    // INVARIANT: With no controllers there is no implicit shared API or media room.
+    if configuration.controllers.is_empty() {
+        configuration.api_groups.get_or_insert_default();
+    }
     configuration.resolve_pairing_files(&config_directory)?;
     Ok((configuration, config_directory, discovered))
 }
@@ -975,7 +974,6 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         arguments.config.is_some() || std::env::var_os("RUA_MANAGEMENT_TOKEN").is_none(),
         "Provide --config with explicit device bindings to manage this setup"
     );
-    let capabilities = MediaCapabilities::resolve(&web)?;
     web.media_address = Some(arguments.media_address);
     let profile_directory = arguments
         .profile_directory
@@ -984,6 +982,11 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
     let (mut configuration, config_directory, discovered) =
         load_server_configuration(&mut arguments, &profile_directory)?;
     configuration.validate_api_groups(&arguments, &web, Purpose::Serve)?;
+    let capabilities = if configuration.controllers.is_empty() {
+        MediaCapabilities::LocalOnly
+    } else {
+        MediaCapabilities::resolve(&web)?
+    };
     let profiles = ArmProfiles {
         config_directory: &config_directory,
         profile_directory: &profile_directory,

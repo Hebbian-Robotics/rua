@@ -10,6 +10,7 @@ pub use crate::runtime::{
 };
 pub use history_http::AgentTaskActivity;
 pub use http::{
-    HttpListener, HttpScope, HttpServer, controller_trace_directories, trace_directories,
+    HttpListener, HttpScope, HttpServer, controller_trace_directories, health_routes,
+    trace_directories,
 };
 pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};

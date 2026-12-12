@@ -13,6 +13,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use hebbian_contracts::{ArmDescriptor, ConfigurationRevision, ControllerDescriptor};
 use hebbian_rua_core::runtime::{self, AssignmentCheck, JobRuntime};
+use hebbian_rua_core::server_api::health_routes;
 use hebbian_rua_server::web;
 use tokio::runtime::Handle;
 use tokio::sync::{RwLock, RwLockWriteGuard, watch};
@@ -585,7 +586,7 @@ pub(super) fn mount(
     require_gateway_membership: bool,
     shutdown_requested: &Arc<AtomicBool>,
 ) -> Result<(Router, Vec<Arc<Group>>)> {
-    let mut listener = Router::new();
+    let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
         let id = match deployment.groups.as_slice() {
