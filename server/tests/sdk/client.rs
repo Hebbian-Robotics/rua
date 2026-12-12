@@ -582,8 +582,13 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     };
     let current_schema_version = artifact.schema_version;
     let mut exported = *artifact;
-    exported.schema_version = 6;
-    exported.compiler_version = "previous-compiler".into();
+    exported.schema_version = current_schema_version - 1;
+    assert!(matches!(
+        client.import_compiled_job(&exported).await,
+        Err(Error::Http { status: 422, body }) if body.contains("Unsupported compilation schema")
+    ));
+    exported.schema_version = current_schema_version;
+    exported.compiler_version = "another-compiler".into();
     exported.server_instance_id = "another-server".into();
     exported.compiled.steps.clear();
     exported.targets.clear();

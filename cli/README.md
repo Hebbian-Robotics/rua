@@ -22,9 +22,8 @@ npx skills add Hebbian-Robotics/rua --skill rua-cli
 Choose the agent and installation scope when prompted. Add `--global` to install
 for your user instead of the current project. To refresh an installed skill,
 run `npx skills update rua-cli` (add `--global` for a global installation).
-The skill provides operating guidance; install the RUA CLI separately
-as described below. Its guidance follows the repository's current version, so
-check the installed CLI's `--help` if your server uses an older release.
+The skill provides operating guidance. Install the RUA CLI separately
+as described below.
 
 ## Install and run the CLI
 
@@ -97,8 +96,6 @@ gateway, use its HTTPS URL and set `HEBBIAN_RUA_BEARER_TOKEN` in the environment
 Use `--position-mm` for world positions and `--joints-degrees` for joint
 angles. Speed, acceleration, and jerk flags spell out their degree or radian
 units. For native server input, choose `--position-m` and `--joints-radians`.
-The former unitless flags (`--position`, `--joints`, `--speed`, `--acceleration`,
-and `--jerk`) must be migrated before using this CLI.
 
 The CLI emits the concise model view with millimetres and degrees. Use
 `--raw` for full server output in native units. Gripper opening runs from

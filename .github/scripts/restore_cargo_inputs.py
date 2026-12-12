@@ -44,9 +44,7 @@ def main() -> None:
     # volume. Match paths and bytes so adding or removing a module also invalidates
     # its whole crate. Cargo still tracks dependencies and embedded files.
     groups: dict[str, list[Path]] = defaultdict(list)
-    for path in tracked_files(
-        *members, "schemas", "tests/fixtures", "hebbian_rua/history_search.sql"
-    ):
+    for path in tracked_files(*members, "schemas", "tests/fixtures"):
         groups[path.parts[0]].append(path)
 
     previous = previous_timestamps()

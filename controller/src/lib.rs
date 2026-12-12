@@ -26,7 +26,6 @@ pub mod motion_authority;
 mod motion_guards;
 pub mod motion_values;
 pub(crate) mod numeric;
-pub use hebbian_robot_geometry::orientation;
 #[cfg(feature = "host")]
 pub mod planning;
 pub mod plant;

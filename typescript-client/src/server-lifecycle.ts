@@ -228,25 +228,13 @@ export function createServerLifecycle(
         for (const listener of jobRunListeners) listener(latestJobRun);
         notify();
       })
-      .with(
-        {
-          kind: P.union(
-            "job_accepted",
-            "hello",
-            "frame",
-            "command_answer",
-            "preview_answer",
-            "refused",
-          ),
-        },
-        () => undefined,
-      )
+      .with({ kind: "frame" }, () => undefined)
       .exhaustive();
   }
 
   function applyServerEvent(
     event: ServerEvent,
-    runStreamInstance: string | null,
+    runStreamInstance: string,
     reader: AbortSignal,
   ): Effect.Effect<void, unknown> {
     return Effect.gen(function* () {
@@ -264,7 +252,7 @@ export function createServerLifecycle(
           if (reader.aborted) return;
           receive(incoming);
           if (reader.aborted) return;
-          runInstance = runStreamInstance ?? runInstance;
+          runInstance = runStreamInstance;
         });
         return;
       }
@@ -272,6 +260,10 @@ export function createServerLifecycle(
       yield* attempt(() => {
         if (reader.aborted) return;
         if (incoming.kind === "snapshot") {
+          if (incoming.serverInstanceId !== runStreamInstance)
+            throw new RuaConnectionError(
+              "Event snapshot belongs to another server",
+            );
           latestState = null;
           if (
             latestJobRun &&
@@ -339,6 +331,13 @@ export function createServerLifecycle(
                   `Server event stream returned ${response.status}`,
                 ),
               );
+            const runStreamInstance = response.headers["x-rua-run-cursor"];
+            if (!runStreamInstance)
+              return yield* Effect.fail(
+                new RuaConnectionError(
+                  "Missing server instance in X-RUA-Run-Cursor",
+                ),
+              );
             let rotated = false;
             const initialStateFrameCount = stateFrameCount;
             const replayGap = yield* readServerEvents(
@@ -350,11 +349,7 @@ export function createServerLifecycle(
                   return Effect.void;
                 }
                 rotated = false;
-                return applyServerEvent(
-                  event,
-                  response.headers["x-rua-run-cursor"] ?? null,
-                  reader,
-                );
+                return applyServerEvent(event, runStreamInstance, reader);
               },
               EVENT_READ_TIMEOUT_MILLISECONDS,
             ).pipe(

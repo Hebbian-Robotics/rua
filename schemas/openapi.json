@@ -1031,275 +1031,6 @@
         ],
         "type": "object"
       },
-      "ClientMessage": {
-        "description": "Shared client request models used by SDK command and telemetry helpers.",
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "description": "Submit an ordered job.",
-            "properties": {
-              "expected_revisions": {
-                "additionalProperties": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "default": {},
-                "type": "object"
-              },
-              "job": {
-                "$ref": "#/components/schemas/Job"
-              },
-              "kind": {
-                "const": "start_job",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "job"
-            ],
-            "title": "StartJob",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Cancel a job by its identifier.",
-            "properties": {
-              "job_run_id": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "cancel_job_run",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "job_run_id"
-            ],
-            "title": "CancelJobRun",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The first message: the last sequence number seen per arm, for the arms\nto resume; the others start from a snapshot.",
-            "properties": {
-              "kind": {
-                "const": "hello",
-                "type": "string"
-              },
-              "resume_after": {
-                "additionalProperties": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "default": {},
-                "type": "object"
-              },
-              "run_after": {
-                "default": null,
-                "description": "The last run sequence number seen; without one, the run telemetry\nstream starts at its newest record.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "title": "ClientHello",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "A command for one arm, answered by `command_answer`. A stop can bypass\nearlier requests.",
-            "properties": {
-              "arm": {
-                "type": "string"
-              },
-              "command": {
-                "$ref": "#/components/schemas/RobotCommand"
-              },
-              "expected_revision": {
-                "default": null,
-                "description": "Refuse the command as `stale_revision` if the arm's revision moved on.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "kind": {
-                "const": "command",
-                "type": "string"
-              },
-              "request_id": {
-                "default": null,
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "trace_context": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/TraceContext"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "description": "The caller's trace context; the command's record carries it."
-              }
-            },
-            "required": [
-              "kind",
-              "arm",
-              "command"
-            ],
-            "title": "ControllerArmCommand",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Move several arms together, answered by `command_answer`.",
-            "properties": {
-              "command": {
-                "$ref": "#/components/schemas/MoveArmsCommand"
-              },
-              "expected_revisions": {
-                "additionalProperties": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "default": {},
-                "description": "Per arm: refuse the move as `stale_revision` if that arm's revision\nmoved on.",
-                "type": "object"
-              },
-              "kind": {
-                "const": "move_arms",
-                "type": "string"
-              },
-              "request_id": {
-                "default": null,
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "trace_context": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/TraceContext"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "description": "The caller's trace context; each arm's record carries it."
-              }
-            },
-            "required": [
-              "kind",
-              "command"
-            ],
-            "title": "MoveArms",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Where an arm would take the tool toward a pose, answered by\n`preview_answer`; nothing moves.",
-            "properties": {
-              "arm": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "preview",
-                "type": "string"
-              },
-              "pose": {
-                "$ref": "#/components/schemas/PreviewPose"
-              },
-              "request_id": {
-                "default": null,
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "arm",
-              "pose"
-            ],
-            "title": "Preview",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "An event from a model loop, for the viewer's live run.",
-            "properties": {
-              "event": {
-                "$ref": "#/components/schemas/RunEvent"
-              },
-              "kind": {
-                "const": "run_event",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "event"
-            ],
-            "title": "RunEventMessage",
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Trace spans from a model loop: running ones as they start, then finished.",
-            "properties": {
-              "kind": {
-                "const": "run_spans",
-                "type": "string"
-              },
-              "spans": {
-                "items": {
-                  "$ref": "#/components/schemas/TraceSpan"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "spans"
-            ],
-            "title": "RunSpansMessage",
-            "type": "object"
-          }
-        ]
-      },
       "CommandAnswer": {
         "description": "How a command was answered: accepted with its records (one per arm for\n`move_arms`), or refused, in which case nothing moved.",
         "oneOf": [
@@ -1793,8 +1524,10 @@
             "type": "array"
           },
           "schema_version": {
-            "format": "uint32",
-            "minimum": 0,
+            "enum": [
+              7
+            ],
+            "title": "CompilationSchemaVersion",
             "type": "integer"
           },
           "server_instance_id": {
@@ -3049,14 +2782,7 @@
             "type": "string"
           },
           "submission": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobSubmissionRecord"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/JobSubmissionRecord"
           },
           "submitted_unix_nano": {
             "$ref": "#/components/schemas/UnixNanos"
@@ -3066,6 +2792,7 @@
           "run_id",
           "server_instance_id",
           "submitted_unix_nano",
+          "submission",
           "recordings"
         ],
         "type": "object"
@@ -3507,8 +3234,7 @@
         "required": [
           "from_radians",
           "to_radians",
-          "reachable",
-          "reason"
+          "reachable"
         ],
         "type": "object"
       },
@@ -3865,7 +3591,6 @@
           {
             "properties": {
               "dispatch_started": {
-                "default": true,
                 "type": "boolean"
               },
               "state": {
@@ -3972,20 +3697,14 @@
             ]
           },
           "purpose": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "request": {
             "$ref": "#/components/schemas/RecordedJobRequest"
           },
           "request_fingerprint": {
             "description": "Digest of the canonical submission for replay across server restarts.",
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "trace_context": {
             "anyOf": [
@@ -4000,6 +3719,8 @@
           }
         },
         "required": [
+          "request_fingerprint",
+          "purpose",
           "request"
         ],
         "type": "object"
@@ -5126,7 +4847,6 @@
         },
         "required": [
           "outcome",
-          "requested",
           "jaw_yaw_ranges",
           "calculation_milliseconds"
         ],
@@ -5286,8 +5006,7 @@
           "position",
           "quaternion",
           "orientation",
-          "position_error_meters",
-          "orientation_error_radians"
+          "position_error_meters"
         ],
         "type": "object"
       },
@@ -5319,8 +5038,7 @@
             "required": [
               "kind",
               "pose",
-              "within_tolerance",
-              "reason"
+              "within_tolerance"
             ],
             "title": "ProjectedPoseOutcome",
             "type": "object"
@@ -5637,7 +5355,6 @@
         ],
         "properties": {
           "await_first_admission": {
-            "default": false,
             "type": "boolean"
           },
           "capture_cameras": {
@@ -5654,7 +5371,6 @@
               "minimum": 0,
               "type": "integer"
             },
-            "default": {},
             "type": "object"
           },
           "required_cameras": {
@@ -5666,6 +5382,10 @@
             "type": "array"
           }
         },
+        "required": [
+          "expected_revisions",
+          "await_first_admission"
+        ],
         "type": "object"
       },
       "Recording": {
@@ -6512,17 +6232,11 @@
         "type": "object"
       },
       "ServerInstance": {
+        "additionalProperties": false,
         "description": "Identifies one server process for retry and event-cursor fencing.",
         "properties": {
           "id": {
             "type": "string"
-          },
-          "supports_operation_completion": {
-            "description": "Supports awaiting command outcomes with a state event sequence.",
-            "type": [
-              "boolean",
-              "null"
-            ]
           }
         },
         "required": [
@@ -6533,51 +6247,6 @@
       "ServerMessage": {
         "description": "Server event and result models shared with SDKs.",
         "oneOf": [
-          {
-            "properties": {
-              "job_run_id": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "job_accepted",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "request_id",
-              "job_run_id"
-            ],
-            "title": "JobAccepted",
-            "type": "object"
-          },
-          {
-            "description": "The first message: the arms this controller serves.",
-            "properties": {
-              "arms": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "const": "hello",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "arms"
-            ],
-            "title": "ServerHello",
-            "type": "object"
-          },
           {
             "description": "One frame from one arm's link.",
             "properties": {
@@ -6598,56 +6267,6 @@
               "frame"
             ],
             "title": "ArmFrame",
-            "type": "object"
-          },
-          {
-            "description": "The answer to `command` or `move_arms`.",
-            "properties": {
-              "answer": {
-                "$ref": "#/components/schemas/CommandAnswer"
-              },
-              "kind": {
-                "const": "command_answer",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "request_id",
-              "answer"
-            ],
-            "title": "CommandAnswerMessage",
-            "type": "object"
-          },
-          {
-            "description": "The answer to `preview`.",
-            "properties": {
-              "answer": {
-                "$ref": "#/components/schemas/PreviewAnswer"
-              },
-              "kind": {
-                "const": "preview_answer",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "request_id",
-              "answer"
-            ],
-            "title": "PreviewAnswerMessage",
             "type": "object"
           },
           {
@@ -6791,31 +6410,6 @@
               "run"
             ],
             "title": "RunMessage",
-            "type": "object"
-          },
-          {
-            "description": "A message the server could not act on; the connection stays open.",
-            "properties": {
-              "detail": {
-                "type": "string"
-              },
-              "kind": {
-                "const": "refused",
-                "type": "string"
-              },
-              "request_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "request_id",
-              "detail"
-            ],
-            "title": "Refused",
             "type": "object"
           }
         ]

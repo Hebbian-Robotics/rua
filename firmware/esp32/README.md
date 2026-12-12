@@ -1,8 +1,9 @@
 # ESP32-S3 cloud controller
 
 This firmware runs one server-assigned SO-101 arm. The device connects to a
-remote RUA controller listener over HTTPS, downloads the assigned model and
-calibration, and reports live feedback. RUA's shared controller handles
+remote RUA controller listener over HTTPS, reads the assigned configuration
+and calibration from a manifest, downloads and verifies the model by digest,
+and reports live feedback. RUA's shared controller handles
 command admission, motor checks, motion, and in-loop protective trips.
 
 | Shared with the Unix controller | ESP32-S3 firmware |

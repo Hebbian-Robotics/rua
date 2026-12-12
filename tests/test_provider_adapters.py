@@ -105,7 +105,9 @@ def anthropic_response(*, incomplete: bool = False) -> Message:
     )
 
 
-def gemini_response(*, incomplete: bool = False) -> types.GenerateContentResponse:
+def gemini_response(
+    *, incomplete: bool = False, second_id: str | None = "second"
+) -> types.GenerateContentResponse:
     def call(call_id: str | None, name: str) -> types.Part:
         return types.Part(
             function_call=types.FunctionCall(id=call_id, name=name, args={})
@@ -120,8 +122,7 @@ def gemini_response(*, incomplete: bool = False) -> types.GenerateContentRespons
                 thought_signature=b"thought-signature",
             ),
             call("first", "observe_robot"),
-            # CONSTRAINT: Older Gemini models can omit IDs, even for repeated tool names.
-            call(None, "observe_robot"),
+            call(second_id, "observe_robot"),
             call("invalid", "set_arm_gripper"),
         ],
     )
@@ -243,6 +244,11 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                             gemini_response(incomplete=True),
                             expected_revisions=captured.revisions,
                         )
+                    with pytest.raises(ValueError, match="ID"):
+                        await adapter.execute(
+                            gemini_response(second_id=None),
+                            expected_revisions=captured.revisions,
+                        )
                     response = gemini_response()
                     turn = await adapter.execute(
                         response, expected_revisions=captured.revisions
@@ -277,7 +283,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                     )
             assert result_ids == [
                 "first",
-                None if provider == "gemini" else "second",
+                "second",
                 "invalid",
             ]
             assert isinstance(turn.results[0].data, dict)

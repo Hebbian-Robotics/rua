@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tonic::{Status, Streaming};
 
-use crate::controller_grpc::wire::{
+use hebbian_rua_controller_cloud::wire::{
     TraceUploadFrame, TraceUploadReceipt, trace_upload_frame::Message,
 };
 

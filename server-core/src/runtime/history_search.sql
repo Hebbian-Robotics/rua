@@ -3,30 +3,21 @@ CREATE VIRTUAL TABLE IF NOT EXISTS job_event_text USING fts5(text, tokenize = 'u
 
 CREATE VIEW IF NOT EXISTS agent_event_search_documents AS
 SELECT sequence,
-       concat_ws(' ', payload ->> '$.event.description',
-                      payload ->> '$.event.reasoning_summary',
-                      payload ->> '$.event.detail') AS text
+       coalesce(payload ->> '$.event.description', '') || ' ' ||
+       coalesce(payload ->> '$.event.reasoning_summary', '') || ' ' ||
+       coalesce(payload ->> '$.event.detail', '') AS text
 FROM agent_events;
 
-DROP VIEW IF EXISTS job_event_search_documents;
-CREATE VIEW job_event_search_documents AS
+CREATE VIEW IF NOT EXISTS job_event_search_documents AS
 SELECT sequence,
        CASE kind
            WHEN 'rejected' THEN payload ->> '$'
-           WHEN 'submitted' THEN concat_ws(' ', payload ->> '$.demonstration_label',
-                                                payload ->> '$.operator.label',
-                                                payload ->> '$.purpose')
+           WHEN 'submitted' THEN coalesce(payload ->> '$.demonstration_label', '') || ' ' ||
+                                 coalesce(payload ->> '$.operator.label', '') || ' ' ||
+                                 coalesce(payload ->> '$.purpose', '')
            WHEN 'run_state' THEN payload ->> '$.phase.failure.detail'
        END AS text
 FROM job_events;
-
-INSERT INTO agent_event_text(rowid, text)
-SELECT sequence, text FROM agent_event_search_documents
-WHERE sequence > (SELECT coalesce(max(rowid), 0) FROM agent_event_text);
-
-INSERT INTO job_event_text(rowid, text)
-SELECT sequence, text FROM job_event_search_documents
-WHERE sequence > (SELECT coalesce(max(rowid), 0) FROM job_event_text);
 
 CREATE TRIGGER IF NOT EXISTS index_agent_event AFTER INSERT ON agent_events BEGIN
     INSERT INTO agent_event_text(rowid, text)

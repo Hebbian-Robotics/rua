@@ -1,9 +1,43 @@
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use hebbian_rua_controller::config::ControllerConfigInput;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
-use crate::wire::AssignedArm;
+use crate::wire::{AssignedArm, ControllerModel};
+
+impl AssignedArm {
+    pub fn expected_model_digest(&self) -> anyhow::Result<[u8; 32]> {
+        self.model_digest
+            .as_slice()
+            .try_into()
+            .context("Invalid assigned controller model digest")
+    }
+}
+
+impl ControllerModel {
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        model_digest(
+            self.assets
+                .iter()
+                .map(|asset| (asset.path.as_str(), Sha256::digest(&asset.content).into())),
+        )
+    }
+}
+
+// WHY: Local controllers can stream large meshes into individual hashes.
+// Remote controllers verify the downloaded model with the same ordered hashes.
+#[must_use]
+pub fn model_digest<'a>(assets: impl IntoIterator<Item = (&'a str, [u8; 32])>) -> [u8; 32] {
+    let mut digest = Sha256::new_with_prefix(b"rua.controller.model.v1\0");
+    for (path, fingerprint) in assets {
+        digest.update((path.len() as u64).to_be_bytes());
+        digest.update(path.as_bytes());
+        digest.update(fingerprint);
+    }
+    digest.finalize().into()
+}
 
 #[doc(hidden)]
 #[must_use]
@@ -41,11 +75,15 @@ pub fn relative_asset(asset: &str) -> anyhow::Result<&Path> {
     Ok(path)
 }
 
-pub fn install_assets(arm: AssignedArm, directory: &Path) -> anyhow::Result<ControllerConfigInput> {
+pub fn install_assets(
+    config_json: &[u8],
+    model: ControllerModel,
+    directory: &Path,
+) -> anyhow::Result<ControllerConfigInput> {
     let assets_directory = directory.join("assets");
     std::fs::create_dir_all(&assets_directory)?;
     let mut paths = BTreeSet::new();
-    for asset in arm.assets {
+    for asset in model.assets {
         let path = relative_asset(&asset.path)?;
         ensure!(paths.insert(path.to_owned()), "Duplicate controller asset");
         let destination = assets_directory.join(path);
@@ -54,7 +92,7 @@ pub fn install_assets(arm: AssignedArm, directory: &Path) -> anyhow::Result<Cont
         }
         std::fs::write(destination, asset.content)?;
     }
-    let mut input: ControllerConfigInput = serde_json::from_slice(&arm.config_json)?;
+    let mut input: ControllerConfigInput = serde_json::from_slice(config_json)?;
     ensure!(
         input.urdf == "model.urdf" && paths.contains(Path::new("model.urdf")),
         "Assigned arm is missing its URDF"

@@ -8,9 +8,7 @@ use hebbian_contracts::{CompilationOutcome, CompiledJob, Job, SubmitJobRunReques
 
 use super::http::{HttpFailure, OPERATION_WAIT, request_status};
 use super::http_state::ServerHttpState;
-use crate::runtime::{
-    COMPILATION_SCHEMA_VERSION, JobCompilation, JobError, supports_compilation_schema,
-};
+use crate::runtime::{JobCompilation, JobError};
 
 impl From<JobError> for HttpFailure {
     fn from(error: JobError) -> Self {
@@ -63,22 +61,8 @@ pub(super) async fn compile_job(
 
 pub(super) async fn import_compiled_job(
     State(server_state): State<Arc<ServerHttpState>>,
-    Json(artifact): Json<serde_json::Value>,
+    Json(artifact): Json<CompiledJob>,
 ) -> Result<Response, HttpFailure> {
-    if !supports_compilation_schema(
-        artifact
-            .get("schema_version")
-            .and_then(serde_json::Value::as_u64),
-    ) {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!(
-                "Unsupported compilation schema. Compile the job using the current action schema to produce schema version {COMPILATION_SCHEMA_VERSION}."
-            ),
-        ));
-    }
-    let artifact = serde_json::from_value::<CompiledJob>(artifact)
-        .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
     compile_job(State(server_state), Json(artifact.source)).await
 }
 

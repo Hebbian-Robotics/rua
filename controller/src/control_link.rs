@@ -19,7 +19,7 @@ use crate::motion_authority::{
 use crate::planning::Planner;
 use crate::preview::{Preview, PreviewRequest};
 use crate::sync::LockUnpoisoned;
-pub use hebbian_contracts::MAX_LIVE_FEEDBACK_AGE;
+use hebbian_contracts::MAX_LIVE_FEEDBACK_AGE;
 use hebbian_contracts::{
     ArmMode, CommandRecord, Event, FixedJointOrigin, Frame, Interlock, LoggedEvent,
     PoseOrientation, PoseProjection, RejectionReason, Sample, UnixNanos,

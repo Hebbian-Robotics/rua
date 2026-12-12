@@ -1,6 +1,6 @@
 use hebbian_contracts::{
-    ArmDescriptor, CameraListing, CameraPublishRequest, ClientMessage, CommandAnswer,
-    CommandRecord, CommandSubmissionRequest, CompilationOutcome, CompiledJob, ControllerDescriptor,
+    ArmDescriptor, CameraListing, CameraPublishRequest, CommandAnswer, CommandRecord,
+    CommandSubmissionRequest, CompilationOutcome, CompiledJob, ControllerDescriptor,
     ControllerPairingCode, ControllerStatus, Job, JobCameraHistory, JobRun, LiveRun,
     MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
     PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
@@ -711,8 +711,10 @@ pub fn openapi_json(server_version: &str) -> String {
         .with_transform(RemoveRefSiblings::default());
     let mut generator = settings.clone().into_generator();
     let routes = routes();
-    // WHY: Shared request and response components must still describe accepted inputs.
-    let _ = generator.subschema_for::<ClientMessage>();
+    // WHY: SDK motion helpers turn these inputs into HTTP job submissions.
+    let _ = generator.subschema_for::<hebbian_contracts::RobotCommand>();
+    let _ = generator.subschema_for::<hebbian_contracts::MoveArmsCommand>();
+    let _ = generator.subschema_for::<hebbian_contracts::Job>();
     for request in routes.iter().filter_map(|route| route.request) {
         request(&mut generator);
     }

@@ -4,19 +4,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
 use hebbian_contracts::{
-    ArmControlMode, CompilationDiagnostic, CompilationTarget, CompiledJob, Job,
+    ArmControlMode, COMPILATION_SCHEMA_VERSION, CompilationDiagnostic, CompilationTarget,
+    CompiledJob, Job,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use hebbian_rua_controller::control_link::LinkHandle;
-
-pub const COMPILATION_SCHEMA_VERSION: u32 = 7;
-
-#[must_use]
-pub fn supports_compilation_schema(version: Option<u64>) -> bool {
-    version.is_some_and(|version| (6..=u64::from(COMPILATION_SCHEMA_VERSION)).contains(&version))
-}
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;

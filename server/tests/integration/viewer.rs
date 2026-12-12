@@ -266,13 +266,14 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         });
     let recording = mounted.recording.clone();
     server
+        .job_runtime()
         .attach_job_history(&scratch.join("history.sqlite3"), move || {
             recording.active_recording()
         })
         .unwrap();
     let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
     mounted.attach_arms(&arms);
-    server.attach_arms(arms, authority);
+    server.job_runtime().attach_arms(arms, authority);
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let loop_shutdown_requested = Arc::clone(&shutdown_requested);
     let plant_failed = Arc::new(AtomicBool::new(false));

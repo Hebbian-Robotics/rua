@@ -4,9 +4,11 @@ from collections.abc import Generator
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from hebbian_rua.client.contract.server_api import (
     CommandRefused,
+    CompiledJob,
     Job,
     JobCompiled,
     JobJointsGoal,
@@ -75,6 +77,11 @@ def test_job_execution_round_trips_python_models(
             )
             compiled = await client.compile_job(request)
             assert isinstance(compiled, JobCompiled)
+            unversioned = compiled.artifact.model_dump(
+                mode="json", exclude={"schema_version"}
+            )
+            with pytest.raises(ValidationError, match="schema_version"):
+                CompiledJob.model_validate(unversioned)
             imported = await client.import_compiled_job(compiled.artifact)
             assert isinstance(imported, JobCompiled)
             execution = await client.start_compiled_job_execution(

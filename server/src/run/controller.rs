@@ -7,14 +7,12 @@ use std::time::{Duration, Instant};
 use anyhow::ensure;
 use hebbian_rua_controller::control_link::{Link, LinkHandle};
 use hebbian_rua_controller::control_loop::{Report, run_arms, validate_group_pacing};
-use hebbian_rua_controller::controller_service::{
-    ControllerConnection, controller_connection_closed, serve_controller,
-};
+use hebbian_rua_controller::controller_service::{controller_connection_closed, serve_controller};
 use hebbian_rua_controller::controller_transport::{
-    ControllerEvent, ControllerInstanceId, ControllerMessage,
+    ControllerConnection, ControllerEvent, ControllerInstanceId, ControllerMessage,
 };
 use hebbian_rua_controller::plant::{CommunicationFailure, Plant};
-use hebbian_rua_server::controller_grpc::{connect_controller, wire};
+use hebbian_rua_controller_cloud::{connect_controller, wire};
 use hebbian_rua_server::controller_process::{
     ENROLLED_CONTROLLER_RETRY, supervise_enrolled_controller,
 };

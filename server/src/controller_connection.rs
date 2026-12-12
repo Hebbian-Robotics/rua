@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
 use hebbian_rua_controller::controller_transport::ControllerInstanceId;
-use hebbian_rua_server::controller_grpc::redeem_controller_pairing_code;
+use hebbian_rua_controller_cloud::redeem_controller_pairing_code;
 use serde::{Deserialize, Serialize};
 use tonic::transport::{ClientTlsConfig, Endpoint};
 use uuid::Uuid;

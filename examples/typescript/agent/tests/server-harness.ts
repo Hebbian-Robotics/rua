@@ -136,13 +136,15 @@ export class ScriptedServer {
         { once: true },
       );
       return new Response(stream, {
-        headers: { "Content-Type": "text/event-stream" },
+        headers: {
+          "Content-Type": "text/event-stream",
+          "X-RUA-Run-Cursor": SERVER_INSTANCE,
+        },
       });
     }
     if (path === "/instance")
       return Response.json({
         id: SERVER_INSTANCE,
-        supports_operation_completion: true,
       });
     if (path === "/pose_previews") {
       const poses = body["poses"] as { id: string }[];

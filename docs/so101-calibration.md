@@ -7,8 +7,7 @@ servo registers. RUA uses both files when `serve` automatically selects the arm.
 
 With the arm supported, torque off and server stopped, download the SO-101 setup CLI from
 [GitHub Releases](https://github.com/Hebbian-Robotics/so101/releases), put it on
-your PATH, and run `so101 setup`. If you use an older RUA release, consult
-the documentation at its release tag for the arm configuration directory.
+your PATH, and run `so101 setup`.
 
 New arms default to the soft gripper with wrist camera; add
 `--model-variant stock` for stock gripper geometry. Existing entries retain

@@ -36,9 +36,7 @@ use job_images::JobImages;
 use submissions::ControlIdLedger;
 
 pub use command_service::CommandError;
-pub use compiled_jobs::{
-    COMPILATION_SCHEMA_VERSION, JobCompilation, RetainedJobArtifact, supports_compilation_schema,
-};
+pub use compiled_jobs::{JobCompilation, RetainedJobArtifact};
 pub use events::{EventSubscription, ServerEvent, StreamNotice, StreamPayload};
 pub use execution_registry::ExecutionRefusal;
 pub use history::{AgentEventReceipt, JobHistory};
@@ -182,7 +180,7 @@ impl JobRuntime {
     }
 
     async fn ensure_assignment_ready(&self) -> Result<(), &'static str> {
-        use hebbian_rua_controller::control_link::MAX_LIVE_FEEDBACK_AGE;
+        use hebbian_contracts::MAX_LIVE_FEEDBACK_AGE;
         self.ensure_current_assignment().await?;
         if self.current_assignment.get().is_none() {
             return Ok(());

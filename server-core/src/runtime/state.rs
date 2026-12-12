@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use hebbian_contracts::{ArmMode, ArmState, ControllerKind, RobotState};
-use hebbian_rua_controller::control_link::{LinkHandle, MAX_LIVE_FEEDBACK_AGE};
+use hebbian_contracts::{ArmMode, ArmState, ControllerKind, MAX_LIVE_FEEDBACK_AGE, RobotState};
+use hebbian_rua_controller::control_link::LinkHandle;
 
 pub async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
     let config = link.config();

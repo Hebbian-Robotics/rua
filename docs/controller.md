@@ -64,15 +64,14 @@ For a separately launched controller, use `remote` with `address`,
 its own listen address and random UUID credential. Set `credential_env` to
 the name of the server environment variable holding that credential.
 
-Updated server and controller processes prefer hybrid `X25519MLKEM768` key
-exchange over TLS 1.3. Classical key exchange remains available for older
-peers. You can keep your current certificate and private key.
+The server and Unix controller prefer hybrid `X25519MLKEM768` key exchange
+over TLS 1.3. The [ESP32-S3 controller](../firmware/esp32/README.md) uses
+classical key exchange with the same listener.
 
 For newly issued certificates, P-384 and RSA-3072 are classical options.
 For private PKI, consider ML-DSA after verifying that every TLS peer,
 including any proxy that terminates the connection, accepts the certificate
-chain and supports the leaf key. Keep a classical certificate while older
-controllers still need to connect.
+chain and supports the leaf key.
 
 ### Serving independent controllers from one process
 
@@ -89,8 +88,8 @@ serve one arm or a set of arms that operate together.
 ```
 
 Point the gateway to the server's private HTTP origin. Each controller
-group's API is mounted below `/groups/<controller-group>` and has its own instance ID,
-jobs, event stream, history, recordings, and LiveKit room. Configure
+group has its own API at `/v1/controllers/<controller-group>`, with a separate
+instance ID, jobs, event stream, history, recordings, and LiveKit room. Configure
 any server-side cameras in the corresponding group's `cameras` and
 `usb_cameras` maps. The simulator camera socket is available in the
 unscoped deployment. Protect the HTTP origin so participant requests go
@@ -102,20 +101,20 @@ to its room. A group defaults to `"require_gateway"`, which requires
 the issuer token used by the authenticated Cloud gateway.
 
 On a Cloud origin, set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to
-require the gateway’s expected arm set on canonical controller routes
-and disable root inventory access. Restrict the origin to trusted
-gateway traffic. The private legacy group mount also serves local
-media and health checks.
+require the gateway’s expected arm set and disable unscoped inventory
+and controller access. `GET /health` stays available. Use one controller
+per API group. The gateway and local media processes send
+`X-RUA-Expected-Controller-Arms` as a JSON array of all provisioned arm
+names, including any currently inactive arms. A mismatch returns HTTP 409.
+Restrict the origin to trusted gateway traffic.
 
 Use `GET /v1/controllers` to list controllers and their arm IDs, and
 `GET /v1/arms` to look up the controller for each arm. The root paths
 list the server inventory. Requests under a group prefix list only that
 controller and its arms. Use `GET /v1/arms/<arm-id>/state` to read
 one arm’s state.
-The controller API is also available at `/v1/controllers/<controller-group>`.
-For example, `GET /v1/controllers/left_controller/state` reads that
-controller’s arm state.
-This prefix is also available when the server has only one controller.
+For example, `GET /v1/controllers/left_controller/state` reads the arm
+state for `left_controller`. This prefix also works on a single-controller server.
 Use the controller URL as the SDK's server URL to scope jobs
 and events to that controller. For the CLI, the same URL works with
 `--server` or `HEBBIAN_RUA_SERVER_URL`.
@@ -215,11 +214,12 @@ set the group credential and start the controller.
 hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
 ```
 
-The controller downloads its arm configuration and matches the USB adapter by
-serial. On Unix, controllers under the same OS account share a model cache at
+The controller downloads a manifest with the arm configuration, USB serial,
+and model digest. It matches the USB adapter by serial. On Unix, controllers
+under the same OS account share a model cache at
 `$XDG_CACHE_HOME/rua/controller-models` (default
-`~/.cache/rua/controller-models`). The server sends a model digest with the
-configuration. A controller downloads the assets only on a cache miss and
+`~/.cache/rua/controller-models`). A controller downloads model assets by
+digest on a cache miss and
 checks the digest before reusing or saving them. Arms using the same assets
 share one cache entry even when their calibration and USB serials differ. See [server configuration](#configuring-the-server)
 for manual setup and supported model files.
@@ -248,8 +248,8 @@ setpoints and powered servos can hold their last goal.
 
 For manual setup and other hardware backends, pass the assigned arm names and
 local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.
-The controller and server derive the configuration ID from the assigned
-configuration and assets. Both must use the same configuration to attach.
+The controller and server derive the configuration ID from the arm manifest,
+including the model digest. Both must use the same configuration to attach.
 For a remote listener with an assigned USB serial, let the controller fetch
 its configuration so the serial assignment is included. Restart the server
 and controller to apply a configuration change.

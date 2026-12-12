@@ -6,6 +6,10 @@ import { expect, test, vi } from "vitest";
 import { createRuaClient, type JobRun, RuaTimeoutError } from "../src/index.js";
 import { commandRecord, stateMessage } from "./server-fakes.js";
 
+function eventStreamHeaders(instance: string) {
+  return { "Content-Type": "text/event-stream", "X-RUA-Run-Cursor": instance };
+}
+
 test("a cancelled acceptance-only command rejects with its abort reason", async () => {
   const connection = createRuaClient("http://127.0.0.1:1");
   const reason = new Error("Operator cancelled before sending the command");
@@ -69,7 +73,8 @@ test("a stalled command request times out and cancels its transport", async () =
 test.each(["idle timeout", "planned rotation"] as const)(
   "an authenticated event stream preserves its token and cursor after %s",
   async (reconnect) => {
-    const cursor = "11111111-1111-4111-8111-111111111111:1";
+    const instance = "11111111-1111-4111-8111-111111111111";
+    const cursor = `${instance}:1`;
     let firstStream: ServerResponse | undefined;
     const requestedCursors: (string | string[] | undefined)[] = [];
     const bearerToken = "test-team-token";
@@ -83,9 +88,9 @@ test.each(["idle timeout", "planned rotation"] as const)(
         return;
       }
       requestedCursors.push(request.headers["last-event-id"]);
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.writeHead(200, eventStreamHeaders(instance));
       response.write(
-        `id: ${cursor}\nevent: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
+        `id: ${cursor}\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
       );
       if (requestedCursors.length === 2) onFreshSnapshotRequest();
       else firstStream = response;
@@ -125,9 +130,9 @@ test("the event stream keeps the server URL path prefix", async () => {
   const requestedPaths: Array<string | undefined> = [];
   const server = createServer((request, response) => {
     requestedPaths.push(request.url);
-    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.writeHead(200, eventStreamHeaders("server"));
     response.write(
-      `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
+      `event: snapshot\ndata: ${JSON.stringify({ server_instance_id: "server", sequence: 1, run_sequence: 0, items: [stateMessage([{}])] })}\n\n`,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -158,12 +163,12 @@ test.each(["after receiving state", "inside a state listener"] as const)(
       cursors.push(request.headers["last-event-id"]);
       const currentRequest = cursors.length;
       if (currentRequest === 1) response.on("close", notifyFirstStreamClosed);
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.writeHead(200, eventStreamHeaders("server"));
       const items = [stateMessage([{ revision: currentRequest }])];
       if (timing === "inside a state listener" && currentRequest === 1)
         items.push(stateMessage([{ revision: 100 }]));
       response.write(
-        `id: server:1\nevent: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items })}\n\n`,
+        `id: server:1\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: "server", sequence: 1, run_sequence: 0, items })}\n\n`,
       );
     });
     await new Promise<void>((resolve) =>
@@ -209,9 +214,9 @@ test("an aborted state wait stops observing later server updates", async () => {
   let stream: ServerResponse | undefined;
   const server = createServer((_request, response) => {
     stream = response;
-    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.writeHead(200, eventStreamHeaders("server"));
     response.write(
-      `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{ revision: 1 }])] })}\n\n`,
+      `event: snapshot\ndata: ${JSON.stringify({ server_instance_id: "server", sequence: 1, run_sequence: 0, items: [stateMessage([{ revision: 1 }])] })}\n\n`,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -262,12 +267,9 @@ test("delivers the snapshot and deduplicated run replay on one stream", async ()
       return;
     }
     requestedRunCursor = request.headers["x-rua-run-cursor"];
-    response.writeHead(200, {
-      "Content-Type": "text/event-stream",
-      "X-RUA-Run-Cursor": instance,
-    });
+    response.writeHead(200, eventStreamHeaders(instance));
     response.write(
-      `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, run_sequence: 2, items: [stateMessage([{ revision: 1 }])] })}\n\n`,
+      `id: ${instance}:1\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, sequence: 1, run_sequence: 2, items: [stateMessage([{ revision: 1 }])] })}\n\n`,
     );
     for (const sequence of [1, 1, 2]) {
       response.write(
@@ -303,16 +305,17 @@ test("delivers the snapshot and deduplicated run replay on one stream", async ()
 });
 
 test("a malformed snapshot never publishes its state before reconnecting", async () => {
-  const cursor = "11111111-1111-4111-8111-111111111111:1";
+  const instance = "11111111-1111-4111-8111-111111111111";
+  const cursor = `${instance}:1`;
   let sentMalformedSnapshot = false;
   const server = createServer((_request, response) => {
     const items = sentMalformedSnapshot
       ? [{ kind: "future_event" }, stateMessage([{ revision: 2 }])]
       : [stateMessage([{ revision: 1 }]), { kind: "state", state: null }];
     sentMalformedSnapshot = true;
-    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.writeHead(200, eventStreamHeaders(instance));
     response.write(
-      `id: ${cursor}\nevent: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items })}\n\n`,
+      `id: ${cursor}\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: instance, sequence: 1, run_sequence: 0, items })}\n\n`,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -568,7 +571,7 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
         .end(JSON.stringify(body));
     if (request.url === "/events") {
       stream = response;
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.writeHead(200, eventStreamHeaders(instance));
       publish(1, "snapshot", {
         server_instance_id: instance,
         sequence: 1,
@@ -693,12 +696,12 @@ test("a connection wait survives repeated failures after a healthy stream", asyn
     resumeStream = resolve;
   });
   const snapshot = (revision: number) =>
-    `id: server:${revision}\nevent: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{ revision }])] })}\n\n`;
+    `id: server:${revision}\nevent: snapshot\ndata: ${JSON.stringify({ server_instance_id: "server", sequence: revision, run_sequence: 0, items: [stateMessage([{ revision }])] })}\n\n`;
   const server = createServer((request, response) => {
     cursors.push(request.headers["last-event-id"]);
     if (cursors.length === 1) {
       firstStream = response;
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.writeHead(200, eventStreamHeaders("server"));
       response.write(snapshot(1));
     } else if (cursors.length < 4) {
       response.writeHead(503).end();
@@ -716,7 +719,7 @@ test("a connection wait survives repeated failures after a healthy stream", asyn
     const response = await recovered;
     expect(client.getState()).toBeNull();
     const connected = client.waitUntilConnected();
-    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.writeHead(200, eventStreamHeaders("server"));
     response.write(snapshot(2));
     await connected;
     expect(client.getState()?.arms[0]?.revision).toBe(2);

@@ -8,12 +8,14 @@ use super::types::{
 };
 use crate::corner_path::ValidatedPlan;
 use crate::motion_values::JointSpeed;
-use crate::orientation::{from_xyzw, orientation_summary, pose_orientation_quaternion};
 use hebbian_contracts::JawAngle;
 use hebbian_contracts::{
     Achieved, ArmMode, Command, CommandCompletion, CommandOutcome, CommandPhase, CommandPose,
     CommandRecord, ControlAction, CornerPlan, GripperResult, KnownCommandOutcome, LoggedEvent,
     NotStartedOutcome, PoseOrientation, RecordedCommand, RejectionReason, Segment,
+};
+use hebbian_robot_geometry::orientation::{
+    from_xyzw, orientation_summary, pose_orientation_quaternion,
 };
 
 pub(super) const RETAINED_RECORDS: usize = 200;

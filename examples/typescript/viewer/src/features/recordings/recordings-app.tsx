@@ -466,7 +466,13 @@ export function RecordingsApp() {
             </Empty>
           ))}
         <div role="status" aria-atomic="true">
-          {loaded?.timeline.outcome?.status === "incomplete" && (
+          {loaded?.timeline.outcome.status === "unfinalized" && (
+            <Alert role="presentation" className="my-4">
+              This recording ended before it was finalized. Playback shows the
+              data recovered before the interruption.
+            </Alert>
+          )}
+          {loaded?.timeline.outcome.status === "incomplete" && (
             <Alert role="presentation" className="my-4">
               Incomplete recording. {loaded.timeline.outcome.reason}
             </Alert>

@@ -15,7 +15,6 @@ const gap =
   "The motor controller was unavailable during the recording; arm telemetry has a gap";
 
 test.each([
-  { caseName: "legacy", outcome: null, reason: null },
   { caseName: "complete", outcome: { status: "complete" }, reason: null },
   {
     caseName: "incomplete",
@@ -31,8 +30,8 @@ test.each([
     const messages: [string, unknown][] = [
       ["/recording/metadata", {}],
       ["/server/command_records", {}],
+      ["/recording/status", outcome],
     ];
-    if (outcome) messages.push(["/recording/status", outcome]);
     await writer.start();
     for (const [index, [topic, value]] of messages.entries()) {
       const timestamp = BigInt(index + 1) * 1_000_000_000n;

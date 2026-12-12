@@ -153,6 +153,16 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
+    fn replay_cursors(&self) -> (Option<String>, String) {
+        let run_cursor = match (self.run_instance.as_deref(), self.run_after) {
+            (Some(instance), Some(sequence)) => format!("{instance}:{sequence}"),
+            // WHY: An initial sequence can be requested before the server instance is known.
+            (None, Some(sequence)) => sequence.to_string(),
+            (_, None) => "latest".to_owned(),
+        };
+        (self.event_cursor.clone(), run_cursor)
+    }
+
     pub(crate) fn is_connected(&self) -> bool {
         matches!(self.stream, EventStreamState::Streaming)
     }
@@ -502,14 +512,7 @@ impl Shared {
         url.set_query(None);
         url.set_fragment(None);
         'snapshot: loop {
-            let (cursor, run_cursor) = self.read(|inner| {
-                let run_cursor = match (inner.run_instance.as_deref(), inner.run_after) {
-                    (Some(instance), Some(sequence)) => format!("{instance}:{sequence}"),
-                    (None, Some(sequence)) => sequence.to_string(),
-                    (_, None) => "latest".to_owned(),
-                };
-                (inner.event_cursor.clone(), run_cursor)
-            });
+            let (cursor, run_cursor) = self.read(Inner::replay_cursors);
             let mut request = self
                 .authentication
                 .request(&client, reqwest::Method::GET, url.clone())
@@ -525,14 +528,21 @@ impl Shared {
                 .await
                 .map_err(|error| StreamFailure::new(StreamFailureReason::Timeout, &error))?
                 .map_err(|error| StreamFailure::from_http_error(&error))?;
+            let mut response = response
+                .error_for_status()
+                .map_err(|error| StreamFailure::from_http_error(&error))?;
             let run_instance = response
                 .headers()
                 .get("x-rua-run-cursor")
                 .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            let mut response = response
-                .error_for_status()
-                .map_err(|error| StreamFailure::from_http_error(&error))?;
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    StreamFailure::new(
+                        StreamFailureReason::Protocol,
+                        "Missing server instance in X-RUA-Run-Cursor",
+                    )
+                })?
+                .to_owned();
             let mut decoder =
                 hebbian_contracts::server_sent_events::ServerSentEventDecoder::default();
             let initial_state_count = self.read(|inner| inner.state_count);
@@ -559,7 +569,7 @@ impl Shared {
                             &event.kind,
                             event.identifier.as_deref(),
                             &event.data,
-                            run_instance.as_deref(),
+                            &run_instance,
                         )
                         .map_err(|error| {
                             StreamFailure::new(StreamFailureReason::Protocol, &error)
@@ -594,7 +604,7 @@ impl Shared {
         kind: &str,
         event_id: Option<&str>,
         data: &str,
-        run_instance: Option<&str>,
+        run_instance: &str,
     ) -> Result<StreamUpdate, String> {
         if kind == "resync_required" {
             return Ok(StreamUpdate::SnapshotRequired);
@@ -608,6 +618,9 @@ impl Shared {
                 server_instance_id,
                 ..
             } = snapshot;
+            if server_instance_id != run_instance {
+                return Err("Event snapshot belongs to another server".into());
+            }
             self.update_stream(|inner| {
                 inner.state = None;
                 inner.records.clear();
@@ -628,9 +641,7 @@ impl Shared {
         } else if kind == "run" {
             let message = serde_json::from_str(data).map_err(|error| error.to_string())?;
             self.receive(message);
-            if let Some(instance) = run_instance {
-                self.update_stream(|inner| inner.run_instance = Some(instance.to_owned()));
-            }
+            self.update_stream(|inner| inner.run_instance = Some(run_instance.to_owned()));
             return Ok(StreamUpdate::Continue);
         } else if kind == "server" {
             let incoming = serde_json::from_str(data).map_err(|error| error.to_string())?;
@@ -725,11 +736,6 @@ impl Shared {
             ServerMessage::Run { run } => {
                 self.publish_run_update(RunUpdate::Snapshot(run));
             }
-            ServerMessage::Hello { .. }
-            | ServerMessage::JobAccepted { .. }
-            | ServerMessage::CommandAnswer { .. }
-            | ServerMessage::PreviewAnswer { .. }
-            | ServerMessage::Refused { .. } => {}
         }
     }
 

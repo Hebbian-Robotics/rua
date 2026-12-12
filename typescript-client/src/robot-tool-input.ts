@@ -2,17 +2,13 @@ import { match } from "ts-pattern";
 import { z } from "zod";
 import {
   armCommandSchema,
-  clientMessageSchema,
+  jobSchema,
+  moveArmsCommandSchema,
   posePreviewBatchRequestSchema,
   posePreviewCandidateSchema,
 } from "./generated/api-schemas.js";
-import {
-  armMotionCommands,
-  armPowerCommands,
-} from "./generated/arm-commands.js";
 import { robotToolInputUnits } from "./generated/robot-tools.js";
 import type { RobotToolCall } from "./robot-tool-types.js";
-import type { RobotCommand } from "./server-types.js";
 import type { JobAction, JobScope, RobotToolName } from "./tool-catalog.js";
 
 interface ToolInputContext {
@@ -20,18 +16,30 @@ interface ToolInputContext {
   readonly jobScope: JobScope;
   readonly jobActions: ReadonlySet<JobAction>;
   readonly availableToolNames: ReadonlyMap<string, RobotToolName>;
-  readonly revisions?: Readonly<Record<string, number>>;
 }
 
-type ClientMessage = z.infer<typeof clientMessageSchema>;
-type PreparedMessage =
-  | Extract<ClientMessage, { kind: "command" | "move_arms" }>
-  | (Extract<ClientMessage, { kind: "start_job" }> & { purpose: string });
 type ParsedRobotToolCall =
   | {
-      readonly kind: "message";
+      readonly kind: "run_job";
       readonly call: RobotToolCall;
-      readonly message: PreparedMessage;
+      readonly job: z.infer<typeof jobSchema>;
+      readonly purpose: string;
+    }
+  | {
+      readonly kind: "move_arms";
+      readonly call: RobotToolCall;
+      readonly command: z.infer<typeof moveArmsCommandSchema>;
+    }
+  | {
+      readonly kind: "set_arm_gripper";
+      readonly call: RobotToolCall;
+      readonly arm: string;
+      readonly action: z.infer<typeof armCommandSchema>;
+    }
+  | {
+      readonly kind: "stop";
+      readonly call: RobotToolCall;
+      readonly arm: string;
     }
   | {
       readonly kind: "preview";
@@ -81,22 +89,6 @@ const runJobArguments = z
   })
   .strict();
 const stopArguments = z.object({}).strict();
-
-function clientMessage(input: unknown) {
-  return clientMessageSchema.parse(input);
-}
-
-function commandMessageForArm(arm: string) {
-  const message = (command: RobotCommand, expectedRevision?: number) =>
-    clientMessage({
-      kind: "command",
-      request_id: null,
-      arm,
-      command,
-      expected_revision: expectedRevision ?? null,
-    });
-  return { ...armMotionCommands(message), ...armPowerCommands(message) };
-}
 
 function convertModelArgumentsToServerUnits(value: unknown): unknown {
   if (Array.isArray(value))
@@ -174,17 +166,16 @@ function toolArm(
 // WHY: Scope the normalized operation so tool aliases cannot disagree about which arms they control.
 function targetedArms(call: ParsedRobotToolCall): string[] {
   return match(call)
-    .with({ kind: "preview" }, { kind: "rehome" }, ({ arm }) => [arm])
-    .with({ kind: "message" }, ({ message }) =>
-      match(message)
-        .with({ kind: "command" }, ({ arm }) => [arm])
-        .with({ kind: "move_arms" }, ({ command }) =>
-          Object.keys(command.goals),
-        )
-        .with({ kind: "start_job" }, ({ job }) =>
-          job.steps.flatMap(({ arms }) => Object.keys(arms)),
-        )
-        .exhaustive(),
+    .with(
+      { kind: "preview" },
+      { kind: "rehome" },
+      { kind: "set_arm_gripper" },
+      { kind: "stop" },
+      ({ arm }) => [arm],
+    )
+    .with({ kind: "move_arms" }, ({ command }) => Object.keys(command.goals))
+    .with({ kind: "run_job" }, ({ job }) =>
+      job.steps.flatMap(({ arms }) => Object.keys(arms)),
     )
     .with(
       { kind: "observe_robot" },
@@ -210,75 +201,62 @@ export function parseRobotToolCall(
       .returnType<ParsedRobotToolCall>()
       .with("run_job", () => {
         const input = runJobArguments.parse(args);
-        const message = clientMessage({
-          kind: "start_job",
-          request_id: null,
-          job: {
-            steps: input.steps.map((step) => {
-              const armActions =
-                context.jobScope.kind === "single"
-                  ? { [context.arm]: step }
-                  : z.object({ arms: argumentsObject }).strict().parse(step)
-                      .arms;
-              if (Object.keys(armActions).length === 0)
-                throw new Error("A step needs at least one arm");
-              return {
-                arms: Object.fromEntries(
-                  Object.entries(armActions).map(([name, rawAction]) => {
-                    const raw = argumentsObject.parse(rawAction);
-                    const action = armCommandSchema.parse({
-                      ...raw,
-                      kind: raw["kind"] ?? ("goal" in raw ? "move" : "gripper"),
-                      ...(Array.isArray(raw["waypoints"])
-                        ? {
-                            waypoints: raw["waypoints"].map(
-                              (value: unknown) => {
-                                const point = argumentsObject.parse(value);
-                                return {
-                                  ...point,
-                                  at: addMovementKind(point["at"]),
-                                };
-                              },
-                            ),
-                          }
-                        : {}),
-                      ...("goal" in raw
-                        ? { goal: addMovementKind(raw["goal"]) }
-                        : {}),
-                    });
-                    if (action.kind === "rehome")
-                      throw new Error(
-                        "Use the dedicated rehome tool to restore the saved pose",
-                      );
-                    if (
-                      ("goal" in action &&
-                        (!context.jobActions.has(action.goal.kind) ||
-                          action.waypoints?.some(
-                            (point) =>
-                              !context.jobActions.has(point.at.kind) ||
-                              (point.gripper_opening != null &&
-                                !context.jobActions.has("gripper")),
-                          ))) ||
-                      (action.gripper_opening != null &&
-                        !context.jobActions.has("gripper"))
-                    )
-                      throw new Error(
-                        "This action is not available in the configured job",
-                      );
-                    return [name, action];
-                  }),
-                ),
-              };
-            }),
-          },
-          expected_revisions: context.revisions ?? {},
+        const job = jobSchema.parse({
+          steps: input.steps.map((step) => {
+            const armActions =
+              context.jobScope.kind === "single"
+                ? { [context.arm]: step }
+                : z.object({ arms: argumentsObject }).strict().parse(step).arms;
+            if (Object.keys(armActions).length === 0)
+              throw new Error("A step needs at least one arm");
+            return {
+              arms: Object.fromEntries(
+                Object.entries(armActions).map(([name, rawAction]) => {
+                  const raw = argumentsObject.parse(rawAction);
+                  const action = armCommandSchema.parse({
+                    ...raw,
+                    kind: raw["kind"] ?? ("goal" in raw ? "move" : "gripper"),
+                    ...(Array.isArray(raw["waypoints"])
+                      ? {
+                          waypoints: raw["waypoints"].map((value: unknown) => {
+                            const point = argumentsObject.parse(value);
+                            return {
+                              ...point,
+                              at: addMovementKind(point["at"]),
+                            };
+                          }),
+                        }
+                      : {}),
+                    ...("goal" in raw
+                      ? { goal: addMovementKind(raw["goal"]) }
+                      : {}),
+                  });
+                  if (action.kind === "rehome")
+                    throw new Error(
+                      "Use the dedicated rehome tool to restore the saved pose",
+                    );
+                  if (
+                    ("goal" in action &&
+                      (!context.jobActions.has(action.goal.kind) ||
+                        action.waypoints?.some(
+                          (point) =>
+                            !context.jobActions.has(point.at.kind) ||
+                            (point.gripper_opening != null &&
+                              !context.jobActions.has("gripper")),
+                        ))) ||
+                    (action.gripper_opening != null &&
+                      !context.jobActions.has("gripper"))
+                  )
+                    throw new Error(
+                      "This action is not available in the configured job",
+                    );
+                  return [name, action];
+                }),
+              ),
+            };
+          }),
         });
-        if (message.kind !== "start_job") throw new Error("Invalid job");
-        return {
-          kind: "message",
-          call,
-          message: { ...message, purpose: input.purpose },
-        };
+        return { kind: "run_job", call, job, purpose: input.purpose };
       })
       .with("preview_pose", () => {
         const poses = z
@@ -317,45 +295,34 @@ export function parseRobotToolCall(
         };
       })
       .with("move_arms", () => {
-        const message = clientMessage({
-          kind: "move_arms",
-          request_id: null,
-          command: {
-            ...args,
-            goals:
-              typeof args["goals"] === "object" && args["goals"] !== null
-                ? Object.fromEntries(
-                    Object.entries(args["goals"]).map(([name, target]) => [
-                      name,
-                      addMovementKind(target),
-                    ]),
-                  )
-                : args["goals"],
-          },
-          expected_revisions: context.revisions ?? {},
+        const command = moveArmsCommandSchema.parse({
+          ...args,
+          goals:
+            typeof args["goals"] === "object" && args["goals"] !== null
+              ? Object.fromEntries(
+                  Object.entries(args["goals"]).map(([name, target]) => [
+                    name,
+                    addMovementKind(target),
+                  ]),
+                )
+              : args["goals"],
         });
-        if (message.kind !== "move_arms") throw new Error("Invalid group move");
-        return { kind: "message", call, message };
+        return { kind: "move_arms", call, command };
       })
       .with("set_arm_gripper", () => {
         const input = gripperArguments.parse(args);
-        const { arm } = input;
-        const message = commandMessageForArm(arm).setGripper(
-          input.opening,
-          input.max_joint_speed ?? undefined,
-          context.revisions?.[arm],
-        );
-        if (message.kind !== "command")
-          throw new Error("Invalid gripper command");
-        return { kind: "message", call, message };
+        const action = armCommandSchema.parse({
+          kind: "gripper",
+          gripper_opening: input.opening,
+          max_joint_speed: input.max_joint_speed ?? null,
+        });
+        return { kind: "set_arm_gripper", call, arm: input.arm, action };
       })
       .with("stop", () => {
         const arm = toolArm(args, context);
         if (context.jobScope.kind === "single") stopArguments.parse(args);
         else z.object({ arm: z.string() }).strict().parse(args);
-        const message = commandMessageForArm(arm).stop();
-        if (message.kind !== "command") throw new Error("Invalid stop command");
-        return { kind: "message", call, message };
+        return { kind: "stop", call, arm };
       })
       .with("rehome", () => {
         stopArguments.parse(args);

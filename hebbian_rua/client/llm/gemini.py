@@ -76,22 +76,22 @@ class GeminiRobotTools:
                 f"Cannot execute an incomplete model response: {candidate.finish_reason}"
             )
         calls: list[RobotToolCall] = []
-        provider_calls: list[types.FunctionCall] = []
         for part in candidate.content.parts or []:
             function_call = part.function_call
             if function_call is None:
                 continue
             if (
-                not function_call.name
+                not function_call.id
+                or not function_call.name
                 or function_call.partial_args
                 or function_call.will_continue
             ):
-                raise ValueError("Expected a complete, named Gemini function call")
-            provider_calls.append(function_call)
-            # CONSTRAINT: Gemini can omit IDs. The local correlation key is never sent to Google.
+                raise ValueError(
+                    "Expected a complete Gemini function call with an ID and name"
+                )
             calls.append(
                 RobotToolCall(
-                    call_id=function_call.id or f"robot-call-{len(calls)}",
+                    call_id=function_call.id,
                     name=function_call.name,
                     arguments=function_call.args or {},
                 )
@@ -106,8 +106,8 @@ class GeminiRobotTools:
                     parts=[
                         types.Part(
                             function_response=types.FunctionResponse(
-                                id=provider_call.id,
-                                name=provider_call.name,
+                                id=result.call.call_id,
+                                name=result.call.name,
                                 response={
                                     "error"
                                     if result.is_error
@@ -115,9 +115,7 @@ class GeminiRobotTools:
                                 },
                             )
                         )
-                        for provider_call, result in zip(
-                            provider_calls, results, strict=True
-                        )
+                        for result in results
                     ],
                 )
             )

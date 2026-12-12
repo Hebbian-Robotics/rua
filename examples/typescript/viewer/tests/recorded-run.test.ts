@@ -25,6 +25,7 @@ test("restores memory from recorded run event envelopes", () => {
       },
     ],
     truncated: false,
+    outcome: { status: "complete" },
     state: null,
     spans: [],
   });
@@ -62,6 +63,7 @@ test("replays cumulative token usage across recorded runs", () => {
       },
     })),
     truncated: false,
+    outcome: { status: "complete" },
     state: null,
     spans: [],
   });

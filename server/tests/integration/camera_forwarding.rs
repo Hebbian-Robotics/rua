@@ -94,7 +94,7 @@ fn stalled_snapshots_shed_load_and_leave_control_responsive() {
     let authority = Arc::new(MotionAuthority::new());
     let (link, link_endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
     let mut link_endpoint = Some(link_endpoint);
-    forwarding.attach_arms(
+    forwarding.job_runtime().attach_arms(
         BTreeMap::from([("follower".into(), link.handle())]),
         authority,
     );

@@ -17,8 +17,8 @@ pub struct ServeArguments {
     publish_room_mappings: Vec<String>,
     #[command(flatten)]
     pub publishing: livekit_camera_publisher::config::PublishingOptions,
-    #[arg(long, default_value = "http://127.0.0.1:8792")]
-    pub server_url: String,
+    #[command(flatten)]
+    pub telemetry: livekit_cameras::recorder::TelemetryArguments,
     /// Exit if the server that launched this service exits.
     #[arg(long)]
     pub server_pid: Option<u32>,

@@ -152,7 +152,7 @@ async fn execute_recorded_submission(
             id,
             runtime.instance_id.clone(),
             hebbian_contracts::JobSubmissionRecord {
-                request_fingerprint: Some(request_fingerprint),
+                request_fingerprint,
                 request: hebbian_contracts::RecordedJobRequest {
                     program: request.program.clone(),
                     expected_revisions: request.expected_revisions.clone(),
@@ -160,7 +160,7 @@ async fn execute_recorded_submission(
                     capture_cameras: request.capture_cameras.clone(),
                     required_cameras: request.required_cameras.clone(),
                 },
-                purpose: Some(purpose.to_owned()),
+                purpose: purpose.to_owned(),
                 operator,
                 demonstration_label,
                 trace_context: request.trace_context.clone(),
@@ -217,12 +217,7 @@ async fn saved_submission(
     };
     let fingerprint = super::submissions::job_request_fingerprint(request)
         .map_err(|error| JobError::Internal(error.to_string()))?;
-    if trace
-        .submission
-        .as_ref()
-        .and_then(|submission| submission.request_fingerprint.as_deref())
-        != Some(fingerprint.as_str())
-    {
+    if trace.submission.request_fingerprint != fingerprint {
         return Err(JobError::PreviouslySubmitted);
     }
     if trace.run.is_some() {

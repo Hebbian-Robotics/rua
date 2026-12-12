@@ -237,16 +237,11 @@ impl JournalState {
                 ServerMessage::JobRunState {
                     job_run: Some(record),
                 } => Some(SnapshotKey::Job(record.arms.clone())),
-                ServerMessage::JobAccepted { .. }
-                | ServerMessage::Hello { .. }
-                | ServerMessage::CommandAnswer { .. }
-                | ServerMessage::PreviewAnswer { .. }
-                | ServerMessage::JobRunState { .. }
+                ServerMessage::JobRunState { .. }
                 | ServerMessage::Run { .. }
                 | ServerMessage::RunEvent { .. }
                 | ServerMessage::RunSpan { .. }
-                | ServerMessage::RunResync { .. }
-                | ServerMessage::Refused { .. } => None,
+                | ServerMessage::RunResync { .. } => None,
             };
             if let Some(key) = key {
                 self.snapshots.insert(key, event.clone());

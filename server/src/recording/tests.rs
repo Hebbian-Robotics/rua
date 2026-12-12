@@ -36,11 +36,15 @@ async fn recording_outage_grace_restarts_after_controller_recovery() {
 async fn partial_group_recovery_does_not_clear_a_recording_outage() {
     let first_online = Arc::new(AtomicBool::new(false));
     let second_online = Arc::new(AtomicBool::new(false));
-    let manager = RecordingManager::new(None, String::new(), {
-        let first_online = Arc::clone(&first_online);
-        let second_online = Arc::clone(&second_online);
-        move || first_online.load(Ordering::Acquire) && second_online.load(Ordering::Acquire)
-    });
+    let manager = RecordingManager::new(
+        None,
+        TelemetrySource::new(([127, 0, 0, 1], 1).into(), None),
+        {
+            let first_online = Arc::clone(&first_online);
+            let second_online = Arc::clone(&second_online);
+            move || first_online.load(Ordering::Acquire) && second_online.load(Ordering::Acquire)
+        },
+    );
 
     first_online.store(true, Ordering::Release);
     second_online.store(true, Ordering::Release);
@@ -153,7 +157,7 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
             executable: PathBuf::from("unused"),
             archive: None,
         }),
-        "http://127.0.0.1:1".into(),
+        TelemetrySource::new(([127, 0, 0, 1], 1).into(), None),
         || true,
     );
     manager.announce(false);
@@ -197,7 +201,7 @@ async fn archive_finalization_removes_only_successfully_uploaded_recordings()
             executable: PathBuf::from("unused"),
             archive: Some(archive.clone()),
         }),
-        "http://127.0.0.1:1".into(),
+        TelemetrySource::new(([127, 0, 0, 1], 1).into(), None),
         || true,
     );
     let complete = directory.path().join("complete");
@@ -253,7 +257,7 @@ async fn a_finished_capture_cannot_be_deleted_while_its_archive_is_uploading()
             executable: PathBuf::from("unused"),
             archive: Some(archive),
         }),
-        "http://127.0.0.1:1".into(),
+        TelemetrySource::new(([127, 0, 0, 1], 1).into(), None),
         || true,
     );
     let finished = manager.clone();

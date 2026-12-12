@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use hebbian_contracts::{ArmMode, Interlock, Sample};
+use hebbian_contracts::{ArmMode, Interlock, MAX_LIVE_FEEDBACK_AGE, Sample};
 
-use hebbian_rua_controller::control_link::{LinkHandle, MAX_LIVE_FEEDBACK_AGE};
+use hebbian_rua_controller::control_link::LinkHandle;
 
 const FEEDBACK_READ_TIMEOUT: Duration = Duration::from_secs(1);
 

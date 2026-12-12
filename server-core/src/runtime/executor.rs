@@ -1268,10 +1268,11 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         run.id.clone_from(&id);
         run.phase = JobRunPhase::Preparing { step: 0 };
-        let submission = serde_json::from_value(serde_json::json!({
-            "request": {"kind": "compiled", "compilation_id": run.compilation_id}
-        }))
-        .unwrap();
+        let submission =
+            crate::runtime::history::test_submission(hebbian_contracts::JobProgram::Compiled {
+                compilation_id: run.compilation_id.clone(),
+                continuation: None,
+            });
         let operation_id = super::super::submissions::OperationId::parse(&id).unwrap();
         assert!(
             admission
@@ -1432,24 +1433,13 @@ mod tests {
                 .reserve(
                     super::super::submissions::OperationId::parse(&operation_id).unwrap(),
                     "original".into(),
-                    hebbian_contracts::JobSubmissionRecord {
-                        request: hebbian_contracts::RecordedJobRequest {
-                            program: hebbian_contracts::JobProgram::Source {
-                                job: hebbian_contracts::Job {
-                                    steps: run.requested_steps.clone()
-                                },
+                    crate::runtime::history::test_submission(
+                        hebbian_contracts::JobProgram::Source {
+                            job: hebbian_contracts::Job {
+                                steps: run.requested_steps.clone(),
                             },
-                            expected_revisions: BTreeMap::new(),
-                            await_first_admission: false,
-                            capture_cameras: vec![],
-                            required_cameras: vec![],
-                        },
-                        request_fingerprint: None,
-                        purpose: None,
-                        operator: None,
-                        demonstration_label: None,
-                        trace_context: None,
-                    }
+                        }
+                    ),
                 )
                 .await
                 .unwrap()

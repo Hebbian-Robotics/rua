@@ -4,6 +4,7 @@ import {
 } from "@hebbian/mcap-tools/compressed-video";
 import {
   type IReadable,
+  MCAP_MAGIC,
   McapIndexedReader,
   McapStreamReader,
 } from "@mcap/core";
@@ -26,7 +27,6 @@ const NANOSECONDS_PER_SECOND = 1_000_000_000;
 const SINGLE_FRAME_DURATION_SECONDS = 1 / 30;
 const EVENT_TOPICS = new Set([
   "/recording/metadata",
-  "/server/requests",
   "/server/command_records",
   "/server/rejections",
   "/server/recording_errors",
@@ -107,7 +107,7 @@ export interface RecordingTimeline {
   events: TimelineEvent[];
 
   truncated: boolean;
-  outcome?: z.infer<typeof recordingOutcomeSchema>;
+  outcome: z.infer<typeof recordingOutcomeSchema> | { status: "unfinalized" };
   state: StateTrack | null;
   spans: TraceSpan[];
 }
@@ -240,6 +240,9 @@ async function indexedSource(readable: IReadable): Promise<MessageSource> {
     readable,
     decompressHandlers,
   });
+  // WHY: A summary can exist without an index for the recorded messages.
+  if (reader.chunkIndexes.length === 0 || reader.channelsById.size === 0)
+    throw new Error("Recording has no usable chunk index");
   const topicOf = (channelId: number) =>
     reader.channelsById.get(channelId)?.topic ?? "";
   async function* messages(
@@ -271,8 +274,8 @@ async function indexedSource(readable: IReadable): Promise<MessageSource> {
   };
 }
 
-// WHY: A truncated recording may lack an index; scan the complete download to retain
-// all messages before the cut.
+// WHY: Both unindexed files and interrupted captures need a sequential read.
+// Only the latter may omit the recording status.
 function streamedSource(bytes: Uint8Array): {
   source: MessageSource;
   truncated: boolean;
@@ -281,25 +284,22 @@ function streamedSource(bytes: Uint8Array): {
   reader.append(bytes);
   const topics = new Map<number, string>();
   const all: TopicMessage[] = [];
-  let truncated = false;
-  try {
-    for (
-      let record = reader.nextRecord();
-      record;
-      record = reader.nextRecord()
-    ) {
-      if (record.type === "Channel") topics.set(record.id, record.topic);
-      else if (record.type === "Message")
-        all.push({
-          topic: topics.get(record.channelId) ?? "",
-          logTime: record.logTime,
-          data: record.data,
-        });
-    }
-  } catch {
-    truncated = true;
+  for (let record = reader.nextRecord(); record; record = reader.nextRecord()) {
+    if (record.type === "Channel") topics.set(record.id, record.topic);
+    else if (record.type === "Message")
+      all.push({
+        topic: topics.get(record.channelId) ?? "",
+        logTime: record.logTime,
+        data: record.data,
+      });
   }
-  if (!reader.done()) truncated = true;
+  const truncated = !reader.done();
+  const suffix = bytes.subarray(-MCAP_MAGIC.length);
+  if (
+    bytes.length < MCAP_MAGIC.length ||
+    (truncated && MCAP_MAGIC.every((byte, index) => suffix[index] === byte))
+  )
+    throw new Error("Invalid MCAP recording");
   return {
     truncated,
     source: {
@@ -333,7 +333,7 @@ async function buildTimeline(
   const startedSegments = new Set<string>();
   const endedSegments = new Set<string>();
   let truncated = truncatedInput;
-  let outcome: RecordingTimeline["outcome"];
+  let outcome: z.infer<typeof recordingOutcomeSchema> | undefined;
 
   function addEvent(
     time: number,
@@ -367,8 +367,7 @@ async function buildTimeline(
     try {
       const value: unknown = JSON.parse(decoder.decode(message.data));
       if (isOutcome) {
-        const parsed = recordingOutcomeSchema.safeParse(value);
-        if (parsed.success) outcome = parsed.data;
+        outcome = recordingOutcomeSchema.parse(value);
       } else if (isSegment) {
         const marker = segmentMarkerSchema.parse(value);
         const clip = clips.get(marker.segment) ?? {
@@ -411,7 +410,8 @@ async function buildTimeline(
         addEvent(time, topic, eventData(topic, value));
       }
     } catch (error: unknown) {
-      if (isOutcome) continue;
+      if (isOutcome)
+        throw new Error("Invalid /recording/status message", { cause: error });
       truncated = true;
       addEvent(time, "/server/recording_errors", {
         source: "playback",
@@ -421,6 +421,9 @@ async function buildTimeline(
     }
   }
 
+  // WHY: Only an interruption before the recorder closed the file can omit its status.
+  if (!outcome && !truncatedInput)
+    throw new Error("Finalized recording is missing /recording/status");
   const orderedClips = [...clips.values()].sort(
     (first, second) => first.startTime - second.startTime,
   );
@@ -446,7 +449,7 @@ async function buildTimeline(
     clips: orderedClips,
     events,
     truncated,
-    outcome,
+    outcome: outcome ?? { status: "unfinalized" },
     state: stateTrack(samples),
     spans: [...spans.values()].sort((first, second) =>
       Number(

@@ -91,10 +91,8 @@ def report_timing(path: Path, deadline_ms: float | None) -> None:
         "Command write": "commandWriteSeconds",
     }
     timing_samples: dict[str, list[float]] = {label: [] for label in phase_fields}
-    timestamp_intervals: list[float] = []
     recorded_rows = missing_rows = 0
     previous_cycle: int | None = None
-    previous_seconds: float | None = None
     open_trace = gzip.open if path.suffix == ".gz" else open
     with open_trace(path, "rt", encoding="utf-8") as trace:
         for line_number, line in enumerate(trace, start=1):
@@ -103,16 +101,15 @@ def report_timing(path: Path, deadline_ms: float | None) -> None:
             try:
                 row = json.loads(line)
                 cycle = row["cycle"]
-                seconds = row["seconds"]
-                if previous_cycle is not None and previous_seconds is not None:
+                if previous_cycle is not None:
                     gap = cycle - previous_cycle
                     if gap <= 0:
                         raise ValueError("cycle numbers must increase")
                     missing_rows += gap - 1
-                    if gap == 1:
-                        timestamp_intervals.append(seconds - previous_seconds)
-                previous_cycle, previous_seconds = cycle, seconds
-                timings = row.get("timings") or {}
+                previous_cycle = cycle
+                timings = row["timings"]
+                if "actualCycleSeconds" not in timings:
+                    raise ValueError("missing actualCycleSeconds")
                 for label, field in phase_fields.items():
                     if field in timings:
                         timing_samples[label].append(timings[field])
@@ -125,10 +122,6 @@ def report_timing(path: Path, deadline_ms: float | None) -> None:
     print(
         f"{path}: {recorded_rows} recorded cycles, {missing_rows} missing between rows"
     )
-    # WHY: Older traces can estimate intervals from row timestamps. A timestamp
-    # gap across missing rows spans multiple cycles and cannot be used.
-    if not timing_samples["Actual cycle interval"]:
-        timing_samples["Interval from adjacent timestamps"] = timestamp_intervals
     for label, samples in timing_samples.items():
         if not samples:
             continue
@@ -139,18 +132,11 @@ def report_timing(path: Path, deadline_ms: float | None) -> None:
         )
     if deadline_ms is not None:
         actual_intervals = timing_samples["Actual cycle interval"]
-        if actual_intervals:
-            overruns = sum(
-                interval > deadline_ms / 1000 for interval in actual_intervals
-            )
-            print(
-                f"  Actual intervals over {deadline_ms:g} ms: "
-                f"{overruns}/{len(actual_intervals)}"
-            )
-        else:
-            print(
-                "  Deadline comparison unavailable without recorded actual intervals."
-            )
+        overruns = sum(interval > deadline_ms / 1000 for interval in actual_intervals)
+        print(
+            f"  Actual intervals over {deadline_ms:g} ms: "
+            f"{overruns}/{len(actual_intervals)}"
+        )
 
 
 if __name__ == "__main__":

@@ -226,7 +226,6 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                 trace = await query_history({"run_id": run.id})
                 assert not trace.is_error, trace.text
                 saved = ExecutionTrace.model_validate_json(trace.text)
-                assert saved.submission is not None
                 assert saved.submission.operator is not None
                 assert saved.submission.operator.holder is OperatorRole.manual
                 assert saved.submission.operator.label == "manual recording"

@@ -11,6 +11,7 @@ use hebbian_contracts::Backoff;
 use hebbian_contracts::MediaState;
 use hebbian_rua_server::child_process_group::{ChildProcessGroup, ProcessExit};
 use hebbian_rua_server::media_status::MediaStatus;
+use hebbian_rua_server::web::TelemetrySource;
 use nix::sys::signal::Signal;
 use tokio::{process::Command, runtime::Handle, sync::oneshot, task::JoinHandle};
 const RESTART_DELAY_CAP: Duration = Duration::from_secs(3);
@@ -70,10 +71,10 @@ pub(crate) struct MediaPlan {
 impl MediaPlan {
     pub(crate) fn same_service(&self, other: &Self, remote_cameras: bool) -> bool {
         self.executable == other.executable
-            && self.serve_arguments(remote_cameras, "") == other.serve_arguments(remote_cameras, "")
+            && self.serve_arguments(remote_cameras) == other.serve_arguments(remote_cameras)
     }
 
-    fn serve_arguments(&self, livekit: bool, server_url: &str) -> Vec<String> {
+    fn serve_arguments(&self, livekit: bool) -> Vec<String> {
         let mut arguments = vec![
             "serve".to_owned(),
             "--server-pid".to_owned(),
@@ -85,12 +86,7 @@ impl MediaPlan {
             arguments.extend(["--camera-socket".to_owned(), socket.display().to_string()]);
         }
         if livekit {
-            arguments.extend([
-                "--room".to_owned(),
-                self.room.clone(),
-                "--server-url".to_owned(),
-                server_url.to_owned(),
-            ]);
+            arguments.extend(["--room".to_owned(), self.room.clone()]);
             for (name, camera) in &self.shared_cameras {
                 arguments.extend(["--subscribe-room".to_owned(), camera.room.clone()]);
                 if camera.can_publish {
@@ -120,17 +116,16 @@ impl MediaSupervisor {
     pub(crate) fn start(
         runtime: &Handle,
         plan: &MediaPlan,
-        server_url: &str,
+        telemetry: &TelemetrySource,
         status: &MediaStatus,
         remote_cameras: bool,
     ) -> Self {
         tracing::info!(address = %plan.address, "Media HTTP endpoint");
-        Self::spawn(
-            runtime,
-            plan.executable.clone(),
-            plan.serve_arguments(remote_cameras, server_url),
-            status.clone(),
-        )
+        let mut arguments = plan.serve_arguments(remote_cameras);
+        if remote_cameras {
+            arguments.extend(telemetry.arguments());
+        }
+        Self::spawn(runtime, plan.executable.clone(), arguments, status.clone())
     }
 
     fn spawn(

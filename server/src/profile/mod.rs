@@ -9,11 +9,7 @@ use anyhow::{Context, bail, ensure};
 use hebbian_contracts::{BasePose, ControllerKind, EffortUnit, JawClosingAxis, PolicyKind};
 use serde::Deserialize;
 
-pub use hebbian_rua_so101::calibration::{
-    LerobotMotorCalibration, STS3215_RESOLUTION, calibrated_joint_limits, lerobot_calibration_root,
-    load_calibration, so_follower_calibration_path,
-};
-pub use hebbian_rua_so101::settings::{FeetechSettings, Sign};
+use hebbian_rua_so101::settings::FeetechSettings;
 
 pub use controller_config::{
     JointLimitSource, controller_config, controller_config_input, urdf_joint_limits,

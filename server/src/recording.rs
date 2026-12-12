@@ -1,4 +1,5 @@
 use crate::child_process_group::{ChildProcessGroup, ProcessExit};
+use crate::web::TelemetrySource;
 use crate::web_types::Refusal;
 use axum::{
     Json, Router,
@@ -111,7 +112,7 @@ impl SharedRecordingNotice {
 #[derive(Clone)]
 pub struct RecordingManager {
     admission: Arc<std::sync::OnceLock<AssignmentCheck>>,
-    server_url: String,
+    telemetry: TelemetrySource,
     recording: Option<Arc<RecordingConfiguration>>,
     announcements: watch::Sender<RecordingAnnouncement>,
     announced: watch::Receiver<u64>,
@@ -276,7 +277,7 @@ impl RecordingManager {
     #[must_use]
     pub fn new(
         configuration: Option<RecordingConfiguration>,
-        server_url: String,
+        telemetry: TelemetrySource,
         controller_available: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Self {
         let recording = configuration.map(Arc::new);
@@ -296,7 +297,7 @@ impl RecordingManager {
             }
         });
         Self {
-            server_url,
+            telemetry,
             admission: Arc::default(),
             recording,
             announcements,
@@ -751,21 +752,6 @@ impl RecordingManager {
             .recording
             .as_ref()
             .ok_or("LiveKit recording is not configured")?;
-        let mut server_url =
-            reqwest::Url::parse(&self.server_url).map_err(|error| error.to_string());
-        server_url = server_url.and_then(|mut url| {
-            let scheme = match url.scheme() {
-                "http" | "ws" => "http",
-                "https" | "wss" => "https",
-                scheme => return Err(format!("unsupported server URL scheme: {scheme}")),
-            };
-            url.set_scheme(scheme)
-                .map_err(|()| "invalid server URL".to_owned())?;
-            url.set_query(None);
-            url.set_fragment(None);
-            Ok(url)
-        });
-        let server_url = server_url?;
         if controller_interrupted {
             self.mark_interruption_file(name)?;
         }
@@ -779,7 +765,7 @@ impl RecordingManager {
                         .keys()
                         .flat_map(|room| ["--camera-room", room.as_str()]),
                 )
-                .args(["--server-url", server_url.as_str()])
+                .args(self.telemetry.arguments())
                 .args(["--server-pid", &std::process::id().to_string()])
                 .arg("--notify-ready")
                 .stdin(Stdio::null())

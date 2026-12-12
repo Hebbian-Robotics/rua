@@ -17,7 +17,9 @@ use crate::control_link::LinkHandle;
 use crate::controller_bridge::ServerSession;
 #[cfg(test)]
 use crate::controller_transport::ControllerTransport;
-use crate::controller_transport::{ControllerEvent, ControllerInstanceId, ControllerMessage};
+use crate::controller_transport::{
+    ControllerConnection, ControllerEvent, ControllerInstanceId, ControllerMessage,
+};
 use crate::motion_authority::MotionAuthority;
 
 const OUTBOUND_CAPACITY: usize = 512;
@@ -29,8 +31,6 @@ const UNGUARDED_FEEDBACK_TIMEOUT: Duration = Duration::from_secs(3);
 const CONTROLLER_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const CONTROLLER_SHUTDOWN_TIMEOUT: Duration =
     crate::control_loop::SHUTDOWN_TIMEOUT.saturating_add(WRITE_TIMEOUT);
-
-pub use crate::controller_transport::ControllerConnection;
 
 #[cfg(test)]
 impl ControllerConnection for UnixStream {

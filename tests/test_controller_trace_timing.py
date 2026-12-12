@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 TRACE_ANALYZER = (
     Path(__file__).resolve().parents[1] / "scripts" / "estimate_following_lag.py"
 )
@@ -48,18 +50,9 @@ def test_timing_report_counts_recorded_uncapped_intervals(tmp_path: Path) -> Non
     assert "Actual intervals over 200 ms: 1/3" in report
 
 
-def test_legacy_timing_report_estimates_only_adjacent_cycles(tmp_path: Path) -> None:
-    trace = tmp_path / "legacy.jsonl"
-    rows = [
-        {"cycle": 4, "seconds": 0.02},
-        {"cycle": 5, "seconds": 0.27},
-        {"cycle": 8, "seconds": 1.0},
-    ]
-    trace.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-
-    report = timing_report(trace)
-
-    assert "Interval from adjacent timestamps:" in report
-    assert "max 250.000 ms (1 samples)" in report
-    assert "Deadline comparison unavailable" in report
-    assert "Actual intervals over" not in report
+def test_timing_report_requires_measured_cycle_intervals(tmp_path: Path) -> None:
+    trace = tmp_path / "missing-interval.jsonl"
+    trace.write_text('{"cycle": 1, "seconds": 0.02, "timings": {}}\n', encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        timing_report(trace)
+    assert "line 1: missing actualCycleSeconds" in error.value.stderr

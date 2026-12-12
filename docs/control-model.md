@@ -276,8 +276,8 @@ saved = CompiledJob.model_validate_json(artifact_path.read_text())
 imported = await server.import_compiled_job(saved)
 ```
 
-Run this after the successful-compilation branch above. Import accepts schema
-version 6 and always recompiles the saved source against this server. The
+Run this after the successful-compilation branch above. Import requires the current
+schema version (7) and recompiles the saved source against this server. The
 imported result has the digest for the current compiler and target
 configuration. Execution remains an explicit request.
 

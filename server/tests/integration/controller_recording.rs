@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use hebbian_contracts::{CONTROLLER_INTERRUPTION_MARKER, RecordingStatus, RecordingWarning};
 use hebbian_rua_server::recording::{RecordingConfiguration, RecordingManager};
+use hebbian_rua_server::web::TelemetrySource;
 use server_access::Credentials;
 
 fn recorder_fixture(name: &str) -> std::path::PathBuf {
@@ -70,13 +71,12 @@ async fn a_dropped_agent_start_still_orders_completion_and_publishes_its_receipt
             || true,
         )?;
         let (waiting, release) = delay_authorization(&manager, authorization);
-        let scope = HttpScope::new(
+        let job_runtime = hebbian_rua_core::runtime::JobRuntime::new(
             &tokio::runtime::Handle::current(),
-            Vec::new(),
-            Arc::new(DiscardTelemetry),
             Arc::default(),
         );
-        scope.attach_job_history(&directory.path().join("history.sqlite3"), || None)?;
+        job_runtime.attach_job_history(&directory.path().join("history.sqlite3"), || None)?;
+        let scope = HttpScope::new(job_runtime, Vec::new(), Arc::new(DiscardTelemetry));
         let observer = manager.clone();
         scope.attach_agent_task_observer(move |task_id, activity| {
             let observer = observer.clone();
@@ -147,7 +147,7 @@ fn recording_manager(
             executable,
             archive: None,
         }),
-        "http://127.0.0.1:1".into(),
+        TelemetrySource::new(([127, 0, 0, 1], 1).into(), None),
         controller_available,
     ))
 }

@@ -1,17 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use axum::{
-    Json,
-    extract::{Request, State},
-    http::StatusCode,
-    middleware::Next,
-    response::{IntoResponse, Response},
-};
 use hebbian_contracts::{ConfigurationRevision, ControllerDescriptor, GroupConfiguration};
 use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::motion_authority::MotionAuthority;
@@ -242,7 +235,7 @@ pub(crate) trait Management: Send + Sync {
 
 struct RunningApi {
     topology: Vec<ControllerDescriptor>,
-    prefix: Option<String>,
+    group_scope: Option<String>,
     trace_directories: Vec<PathBuf>,
     controllers: ControllerGroups,
     web: WebSettings,
@@ -309,7 +302,7 @@ impl RunningApi {
             .collect();
         Ok(Self {
             topology,
-            prefix: deployment.group_scope.map(|name| format!("/groups/{name}")),
+            group_scope: deployment.group_scope,
             trace_directories: server_api::trace_directories(
                 trace_directories.iter().map(PathBuf::as_path),
             ),
@@ -324,14 +317,6 @@ impl RunningApi {
             media: deployment.media,
             _activation_directory: deployment.activation_directory,
         })
-    }
-
-    fn url(&self, bound: std::net::SocketAddr) -> String {
-        format!(
-            "{}{}",
-            web::local_http_url(bound),
-            self.prefix.as_deref().unwrap_or("")
-        )
     }
 
     fn attach_history(
@@ -355,11 +340,14 @@ impl RunningApi {
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
                 "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
             );
-            let group = self.prefix.as_deref().unwrap_or("/");
+            let namespace = self.group_scope.as_ref().map_or_else(
+                || format!("{namespace}/"),
+                |group| format!("{namespace}/groups/{group}"),
+            );
             let _runtime = runtime.enter();
             job_runtime.attach_postgres_job_history(
                 &database_url,
-                Arc::from(format!("{namespace}{group}")),
+                Arc::from(namespace),
                 active_recording,
             )?;
         } else {
@@ -397,13 +385,13 @@ impl RunningApi {
     fn mount(
         &self,
         runtime: &tokio::runtime::Handle,
-        address: std::net::SocketAddr,
+        telemetry: web::TelemetrySource,
         capabilities: web::MediaCapabilities,
         assignment: Option<&AssignmentCheck>,
     ) -> anyhow::Result<(axum::Router, web::Mounted, Arc<JobRuntime>)> {
         let live_run = Arc::new(LiveRunStore::default());
         let job_runtime = JobRuntime::new(runtime, Arc::clone(&self.controllers.shutdown));
-        let scope = HttpScope::from_runtime(
+        let scope = HttpScope::new(
             Arc::clone(&job_runtime),
             self.trace_directories.clone(),
             live_run.clone(),
@@ -417,9 +405,9 @@ impl RunningApi {
             .values()
             .map(controller_supervisor::ControllerSupervisor::availability_reader)
             .collect();
-        let (routes, mounted) = web::mount_at_url(
+        let (routes, mounted) = web::mount_with_telemetry(
             runtime,
-            self.url(address),
+            telemetry,
             self.web.clone(),
             capabilities,
             assignment.cloned(),
@@ -441,44 +429,6 @@ impl RunningApi {
             ));
         Ok((routes, mounted, job_runtime))
     }
-}
-
-#[derive(Clone)]
-enum ControllerMembership {
-    Optional(Arc<BTreeSet<String>>),
-    Required(Arc<BTreeSet<String>>),
-}
-
-async fn check_expected_controller_arms(
-    State(membership): State<ControllerMembership>,
-    request: Request,
-    next: Next,
-) -> Response {
-    // INVARIANT: Historical data spans the full provisioned set even when only
-    // a subset is running. Bind the gateway grant to that complete inventory.
-    let expected_memberships = request.headers().get_all("x-rua-expected-controller-arms");
-    let mut expected_memberships = expected_memberships.iter();
-    let controller_arms = match &membership {
-        ControllerMembership::Optional(arms) | ControllerMembership::Required(arms) => arms,
-    };
-    let matches_membership = match expected_memberships.next() {
-        None => matches!(membership, ControllerMembership::Optional(_)),
-        Some(expected) => {
-            expected_memberships.next().is_none()
-                && serde_json::from_slice::<Vec<String>>(expected.as_bytes()).is_ok_and(|arms| {
-                    arms.len() == controller_arms.len()
-                        && arms.into_iter().collect::<BTreeSet<_>>() == **controller_arms
-                })
-        }
-    };
-    if !matches_membership {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({"detail": "Controller membership changed"})),
-        )
-            .into_response();
-    }
-    next.run(request).await
 }
 
 pub(crate) fn run_supervised(

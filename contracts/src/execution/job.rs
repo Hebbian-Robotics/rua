@@ -118,39 +118,6 @@ impl JobStep {
     }
 }
 
-/// Canonicalize action tags at a legacy or model-input boundary.
-///
-/// The server HTTP job contract deserializes the tagged source directly.
-pub fn tag_job_actions(steps: &mut serde_json::Value) {
-    let Some(steps) = steps.as_array_mut() else {
-        return;
-    };
-    for step in steps {
-        let actions = match step
-            .get_mut("arms")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            Some(arms) => arms.values_mut().collect::<Vec<_>>(),
-            None => vec![step],
-        };
-        for action in actions {
-            let Some(fields) = action.as_object_mut() else {
-                continue;
-            };
-            if !fields.contains_key("kind") {
-                let kind = if fields.contains_key("goal") {
-                    "move"
-                } else if fields.contains_key("gripper_opening") {
-                    "gripper"
-                } else {
-                    continue;
-                };
-                fields.insert("kind".into(), kind.into());
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobOperator {
     pub holder: crate::OperatorRole,
@@ -432,9 +399,35 @@ impl std::fmt::Display for CompilationDiagnostic {
     }
 }
 
+pub const COMPILATION_SCHEMA_VERSION: u32 = 7;
+
+fn deserialize_compilation_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    let version = u32::deserialize(deserializer)?;
+    if version != COMPILATION_SCHEMA_VERSION {
+        return Err(serde::de::Error::custom(format!(
+            "Unsupported compilation schema {version}. Recompile the job with schema version {COMPILATION_SCHEMA_VERSION}."
+        )));
+    }
+    Ok(version)
+}
+
+fn compilation_version_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    // WHY: The Python generator supplies defaults for literal discriminators.
+    // A single-value enum requires the version to be present on imported jobs.
+    schemars::json_schema!({
+        "title": "CompilationSchemaVersion",
+        "type": "integer",
+        "enum": [COMPILATION_SCHEMA_VERSION],
+    })
+}
+
 /// Structural operations still require preparation from live measured state.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CompiledJob {
+    #[serde(deserialize_with = "deserialize_compilation_version")]
+    #[schemars(schema_with = "compilation_version_schema")]
     pub schema_version: u32,
     pub compiler_version: String,
     pub structural_compilation_seconds: f64,
@@ -533,21 +526,13 @@ pub enum JobRunPhase {
     #[schemars(title = "JobRunStopping")]
     Stopping { step: usize },
     #[schemars(title = "JobRunCanceling")]
-    Canceling {
-        step: usize,
-        #[serde(default = "dispatch_started_by_default")]
-        dispatch_started: bool,
-    },
+    Canceling { step: usize, dispatch_started: bool },
     #[schemars(title = "JobRunCanceled")]
     Canceled { step: usize },
     #[schemars(title = "JobRunCompleted")]
     Completed,
     #[schemars(title = "JobRunStopped")]
     Stopped { failure: ExecutionFailure },
-}
-
-const fn dispatch_started_by_default() -> bool {
-    true
 }
 
 impl JobRunPhase {

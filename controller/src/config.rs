@@ -379,8 +379,18 @@ mod tests {
     }
 
     #[test]
-    fn a_consistent_configuration_parses() {
-        assert!(ControllerConfig::parse(TEST_CONFIG).is_ok());
+    fn controller_json_rejects_top_level_feetech_even_when_null() {
+        let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
+        let mut input = serde_json::to_value(config).unwrap();
+        assert!(input.get("feetech").is_none());
+        for settings in [
+            serde_json::Value::Null,
+            serde_json::json!({"port": "/dev/arm"}),
+        ] {
+            input["feetech"] = settings;
+            let error = ControllerConfig::parse(&input.to_string()).unwrap_err();
+            assert!(format!("{error:#}").contains("unknown field `feetech`"));
+        }
     }
 
     #[test]

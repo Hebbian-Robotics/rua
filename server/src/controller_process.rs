@@ -12,10 +12,8 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use uuid::Uuid;
 
-use crate::controller_grpc::{
-    ControllerAssignment, ControllerIngress, ServerConnection,
-    wire::controller_link_server::ControllerLinkServer,
-};
+use crate::controller_grpc::{ControllerAssignment, ControllerIngress, ServerConnection};
+use hebbian_rua_controller_cloud::wire::controller_link_server::ControllerLinkServer;
 
 const REMEMBERED_REPORTS: usize = 128;
 

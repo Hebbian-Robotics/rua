@@ -51,9 +51,7 @@ pub struct SubmitJobRunRequest {
 pub struct RecordedJobRequest {
     #[serde(flatten)]
     pub program: crate::JobProgram,
-    #[serde(default)]
     pub expected_revisions: std::collections::BTreeMap<String, u64>,
-    #[serde(default)]
     pub await_first_admission: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_cameras: Vec<crate::SnapshotName>,
@@ -64,10 +62,8 @@ pub struct RecordedJobRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobSubmissionRecord {
     /// Digest of the canonical submission for replay across server restarts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_fingerprint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
+    pub request_fingerprint: String,
+    pub purpose: String,
     pub request: RecordedJobRequest,
     pub operator: Option<crate::JobOperator>,
     pub demonstration_label: Option<String>,
@@ -88,7 +84,7 @@ pub struct ExecutionTrace {
     pub run_id: String,
     pub server_instance_id: String,
     pub submitted_unix_nano: crate::UnixNanos,
-    pub submission: Option<JobSubmissionRecord>,
+    pub submission: JobSubmissionRecord,
     pub compilation: Option<crate::CompiledJob>,
     pub run: Option<crate::JobRun>,
     pub rejection: Option<String>,

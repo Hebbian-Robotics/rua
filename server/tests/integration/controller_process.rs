@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hebbian_contracts::{ArmMode, Command as ArmCommand, Event};
-use hebbian_rua_controller::controller_service::ControllerConnection;
+use hebbian_rua_controller::controller_transport::ControllerConnection;
 use hebbian_rua_controller::controller_transport::{
     ControllerAnswer, ControllerEvent, ControllerMessage, ControllerRequest, ControllerRequestId,
 };

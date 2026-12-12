@@ -170,7 +170,7 @@ pub(crate) fn print_profile_config(
         &robot_profile,
         arm,
         joint_limits,
-        &profile::lerobot_calibration_root(),
+        &hebbian_rua_so101::calibration::lerobot_calibration_root(),
     )?;
     crate::controller_backend::validate_backend(&config)?;
     println!("{}", serde_json::to_string_pretty(&config)?);

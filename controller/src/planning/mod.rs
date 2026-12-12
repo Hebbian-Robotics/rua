@@ -1,5 +1,5 @@
 mod advice;
-pub use crate::orientation;
+use hebbian_robot_geometry::orientation;
 mod projection;
 #[cfg(test)]
 mod tests;
