@@ -308,7 +308,7 @@ The Rust and TypeScript SDKs accept the same parent ID. The CLI accepts
 Explicit compile and import requests save a `compilation.json` inspection file.
 Executions of these compilations save records and per-step preparation and
 timing snapshots under the
-[temporary workspace](../server-core/src/server_api/artifact_workspace.rs).
+[temporary workspace](../server-core/src/runtime/artifact_workspace.rs).
 Preparation snapshots identify the compilation, run, step, and planned arms.
 Check the execution record for admission and completion. Export the inspection JSON or
 copy the workspace beside your recording for longer retention.

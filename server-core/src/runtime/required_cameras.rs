@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 const CAMERA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const CAMERA_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(super) type CameraInventorySource =
+pub type CameraInventorySource =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Vec<CameraListing>>> + Send>> + Send + Sync>;
 
 #[derive(Default)]

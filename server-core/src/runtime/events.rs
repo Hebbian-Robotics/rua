@@ -10,7 +10,7 @@ const RETAINED_ARM_LOG_FRAMES: usize = 4096;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
-pub(super) enum StreamPayload {
+pub enum StreamPayload {
     Message(ServerMessage),
     Notice(StreamNotice),
 }
@@ -23,7 +23,7 @@ impl StreamPayload {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum StreamNotice {
+pub enum StreamNotice {
     ResyncRequired {
         #[serde(skip_serializing_if = "Option::is_none")]
         arm: Option<String>,
@@ -33,7 +33,7 @@ pub(super) enum StreamNotice {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ServerEvent {
+pub struct ServerEvent {
     pub sequence: u64,
     pub payload: Arc<StreamPayload>,
 }
@@ -54,14 +54,14 @@ struct JournalState {
 }
 
 // INVARIANT: Events and subscription are captured under one lock to avoid replay gaps.
-pub(super) struct EventJournal {
+pub(crate) struct EventJournal {
     state: Mutex<JournalState>,
     updates: broadcast::Sender<ServerEvent>,
     server_state: watch::Sender<Option<ServerEvent>>,
 }
 
 // CONSTRAINT: A cursor outside retained history requires a new snapshot.
-pub(super) enum EventSubscription {
+pub enum EventSubscription {
     Replay {
         events: Vec<ServerEvent>,
         updates: broadcast::Receiver<ServerEvent>,

@@ -1,0 +1,160 @@
+use std::collections::BTreeMap;
+
+use crate::arm::{Rejection, rejection};
+use crate::config::ControllerConfig;
+use crate::control_link::LinkHandle;
+use hebbian_contracts::{JointSpeed, PoseProjection, PreviewPose, RejectionReason};
+
+use super::JobRuntime;
+use super::step_preparation::fresh_sample;
+
+const PREVIEW_WORKERS: usize = 4;
+
+#[derive(Debug)]
+pub enum PosePreviewBatchError {
+    Empty,
+    InvalidIdentifiers,
+    ServerUnavailable,
+    WorkerFailed,
+}
+
+impl std::fmt::Display for PosePreviewBatchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Empty => "Provide at least one pose",
+            Self::InvalidIdentifiers => "Pose identifiers must be unique UUID v4 values",
+            Self::ServerUnavailable => "Robot arms are not ready",
+            Self::WorkerFailed => "Pose preview worker failed",
+        })
+    }
+}
+
+impl JobRuntime {
+    pub async fn preview_poses(
+        &self,
+        request: hebbian_contracts::PosePreviewBatchRequest,
+    ) -> Result<hebbian_contracts::PosePreviewBatchResponse, PosePreviewBatchError> {
+        let mut identifiers = std::collections::HashSet::new();
+        if request.poses.is_empty() {
+            return Err(PosePreviewBatchError::Empty);
+        }
+        for candidate in &request.poses {
+            let identifier = uuid::Uuid::parse_str(&candidate.id)
+                .map_err(|_| PosePreviewBatchError::InvalidIdentifiers)?;
+            if identifier.get_version_num() != 4
+                || identifier.get_variant() != uuid::Variant::RFC4122
+                || !identifiers.insert(identifier)
+            {
+                return Err(PosePreviewBatchError::InvalidIdentifiers);
+            }
+        }
+        let arms = self
+            .arms()
+            .ok_or(PosePreviewBatchError::ServerUnavailable)?
+            .clone();
+        let mut pending = request.poses.into_iter().enumerate();
+        let mut workers = tokio::task::JoinSet::new();
+        let mut results = Vec::new();
+        loop {
+            while workers.len() < PREVIEW_WORKERS {
+                let Some((index, candidate)) = pending.next() else {
+                    break;
+                };
+                let arms = arms.clone();
+                let arm = request.arm.clone();
+                workers.spawn_blocking(move || {
+                    let answer = preview_answer(&arms, &arm, &candidate.pose);
+                    (
+                        index,
+                        hebbian_contracts::PosePreviewCandidateResult {
+                            id: candidate.id,
+                            label: candidate.label,
+                            answer,
+                        },
+                    )
+                });
+            }
+            let Some(result) = workers.join_next().await else {
+                break;
+            };
+            results.push(result.map_err(|_| PosePreviewBatchError::WorkerFailed)?);
+        }
+        results.sort_unstable_by_key(|(index, _)| *index);
+        Ok(hebbian_contracts::PosePreviewBatchResponse {
+            results: results.into_iter().map(|(_, result)| result).collect(),
+        })
+    }
+}
+
+fn resolve_trajectory_limits(
+    config: &ControllerConfig,
+    acceleration: Option<f64>,
+    jerk: Option<f64>,
+) -> Result<hebbian_contracts::TrajectoryLimits, Rejection> {
+    crate::motion_values::resolve_trajectory_limits(
+        config.motion.trajectory_limits(),
+        acceleration,
+        jerk,
+    )
+    .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))
+}
+
+fn answer_preview(
+    links: &BTreeMap<String, LinkHandle>,
+    arm: &str,
+    pose: &PreviewPose,
+) -> Result<PoseProjection, Rejection> {
+    let link = links.get(arm).ok_or_else(|| {
+        rejection(
+            RejectionReason::InvalidTarget,
+            format!("No arm named {arm}"),
+        )
+    })?;
+    let config = link.config();
+    let effective = if link.has_policy() {
+        if pose.max_joint_acceleration.is_some() || pose.max_joint_jerk.is_some() {
+            return Err(rejection(
+                RejectionReason::InvalidTarget,
+                "Per-move acceleration and jerk require an IK move",
+            ));
+        }
+        None
+    } else {
+        let speed = JointSpeed::for_request(
+            pose.max_joint_speed,
+            config.default_joint_speed,
+            config.max_joint_speed,
+        )
+        .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))?;
+        let trajectory =
+            resolve_trajectory_limits(config, pose.max_joint_acceleration, pose.max_joint_jerk)?;
+        Some(hebbian_contracts::EffectiveMotionLimits::new(
+            speed.radians_per_second(),
+            trajectory,
+        ))
+    };
+    let sample = fresh_sample(link)?;
+    let mut projection = link.project(
+        pose.position,
+        pose.orientation,
+        &sample.positions,
+        sample.gripper_angle,
+    )?;
+    projection.effective_motion_limits = effective;
+    Ok(projection)
+}
+
+fn preview_answer(
+    links: &BTreeMap<String, LinkHandle>,
+    arm: &str,
+    pose: &PreviewPose,
+) -> hebbian_contracts::PreviewAnswer {
+    match answer_preview(links, arm, pose) {
+        Ok(projection) => hebbian_contracts::PreviewAnswer::Projected {
+            projection: Box::new(projection),
+        },
+        Err(Rejection { reason, detail }) => {
+            hebbian_contracts::PreviewAnswer::Refused { reason, detail }
+        }
+    }
+}

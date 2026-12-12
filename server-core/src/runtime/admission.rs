@@ -5,7 +5,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
     events::EventJournal,
-    executions::{ActiveExecution, ExecutionProgress, ExecutionRegistry},
+    execution_registry::{ActiveExecution, ExecutionProgress, ExecutionRegistry},
     submissions::{OperationId, Operations, TerminalMotion},
 };
 
@@ -82,9 +82,9 @@ impl AdmissionOwner {
 
     pub async fn subscribe_job_completion(
         &self,
-        id: Option<OperationId>,
+        id: OperationId,
     ) -> Result<Option<watch::Receiver<JobRun>>, AdmissionClosed> {
-        self.decide(move |state| id.and_then(|id| state.operations.job_completion(id)))
+        self.decide(move |state| state.operations.job_completion(id))
             .await
     }
 
@@ -189,14 +189,10 @@ mod tests {
 
     #[tokio::test]
     async fn continuation_finds_a_parent_evicted_from_the_live_registry() {
-        let server = super::super::http_state::ServerHttpState::new(
-            &tokio::runtime::Handle::current(),
-            Arc::default(),
-            vec![],
-            Arc::new(super::super::telemetry::DiscardTelemetry),
-        );
+        let server =
+            super::super::JobRuntime::new(&tokio::runtime::Handle::current(), Arc::default());
         let directory = tempfile::tempdir().unwrap();
-        let history = super::super::job_history::JobHistory::open(
+        let history = super::super::history::JobHistory::open(
             &directory.path().join("history.sqlite3"),
             || None,
         )
@@ -261,7 +257,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let recovered = super::super::job_http::find_prior_job(&server, parent_id).await;
+        let recovered = server.find_prior_job(parent_id).await;
         assert!(matches!(recovered, Ok(ref run) if *run == parent));
     }
 }

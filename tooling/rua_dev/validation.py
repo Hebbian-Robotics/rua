@@ -25,7 +25,38 @@ def prepare_server() -> None:
     os.environ["HEBBIAN_RUA_SERVER"] = str(build_server())
 
 
+def check_runtime_dependencies() -> None:
+    # WHY: Workspace metadata enables HTTP through other consumers of the core.
+    # Cargo tree resolves the production dependencies of just the selected build.
+    libraries = subprocess.check_output(
+        [
+            "cargo",
+            "tree",
+            "--locked",
+            "--package",
+            "hebbian-rua-core",
+            "--no-default-features",
+            "--features",
+            "host",
+            "--edges",
+            "normal",
+            "--prefix",
+            "none",
+            "--format",
+            "{lib}",
+        ],
+        text=True,
+    )
+    unexpected = {"axum", "recordings"}.intersection(libraries.splitlines())
+    if unexpected:
+        raise SystemExit(
+            "Job runtime depends on HTTP services through "
+            + ", ".join(sorted(unexpected))
+        )
+
+
 def check_rust_architecture() -> None:
+    check_runtime_dependencies()
     subprocess.run(
         [
             "cargo",

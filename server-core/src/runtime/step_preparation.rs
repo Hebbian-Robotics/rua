@@ -7,14 +7,14 @@ use crate::corner_path::StopRequiredWaypoints;
 use crate::planning::Planner;
 use hebbian_contracts::{
     ArmMode, CompiledSingleArmOp, CompiledWaypoint, GripperOpening, JointSpeed, MoveGoal,
-    PlannedMotion, PoseOrientation, PoseProjection, PreviewPose, RejectionReason, Sample, Waypoint,
+    PlannedMotion, PoseOrientation, RejectionReason, Sample, Waypoint,
 };
 
 use crate::arm::{Rejection, rejection};
 
 const FEEDBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-fn fresh_sample(link: &LinkHandle) -> Result<Sample, Rejection> {
+pub(super) fn fresh_sample(link: &LinkHandle) -> Result<Sample, Rejection> {
     link.wait_for_fresh_sample(FEEDBACK_WAIT)
         .ok_or_else(|| rejection(RejectionReason::ArmBusy, "No fresh feedback from the arm"))
 }
@@ -336,19 +336,6 @@ fn plan_server_movement(
     prepare_trajectory(label, motion)
 }
 
-fn resolve_trajectory_limits(
-    config: &ControllerConfig,
-    acceleration: Option<f64>,
-    jerk: Option<f64>,
-) -> Result<hebbian_contracts::TrajectoryLimits, Rejection> {
-    crate::motion_values::resolve_trajectory_limits(
-        config.motion.trajectory_limits(),
-        acceleration,
-        jerk,
-    )
-    .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))
-}
-
 fn prepare_gripper(
     target: ArmLoweringTarget<'_>,
     arm: &str,
@@ -543,66 +530,6 @@ fn prepare_compiled_action(
         ),
         None => PreparedArmAction::movement(arm.to_owned(), movement),
     })
-}
-
-pub fn answer_preview(
-    links: &BTreeMap<String, LinkHandle>,
-    arm: &str,
-    pose: &PreviewPose,
-) -> Result<PoseProjection, Rejection> {
-    let link = links.get(arm).ok_or_else(|| {
-        rejection(
-            RejectionReason::InvalidTarget,
-            format!("No arm named {arm}"),
-        )
-    })?;
-    let config = link.config();
-    let effective = if link.has_policy() {
-        if pose.max_joint_acceleration.is_some() || pose.max_joint_jerk.is_some() {
-            return Err(rejection(
-                RejectionReason::InvalidTarget,
-                "Per-move acceleration and jerk require an IK move",
-            ));
-        }
-        None
-    } else {
-        let speed = JointSpeed::for_request(
-            pose.max_joint_speed,
-            config.default_joint_speed,
-            config.max_joint_speed,
-        )
-        .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))?;
-        let trajectory =
-            resolve_trajectory_limits(config, pose.max_joint_acceleration, pose.max_joint_jerk)?;
-        Some(hebbian_contracts::EffectiveMotionLimits::new(
-            speed.radians_per_second(),
-            trajectory,
-        ))
-    };
-    let sample = fresh_sample(link)?;
-    let mut projection = link.project(
-        pose.position,
-        pose.orientation,
-        &sample.positions,
-        sample.gripper_angle,
-    )?;
-    projection.effective_motion_limits = effective;
-    Ok(projection)
-}
-
-pub(crate) fn preview_answer(
-    links: &BTreeMap<String, LinkHandle>,
-    arm: &str,
-    pose: &PreviewPose,
-) -> hebbian_contracts::PreviewAnswer {
-    match answer_preview(links, arm, pose) {
-        Ok(projection) => hebbian_contracts::PreviewAnswer::Projected {
-            projection: Box::new(projection),
-        },
-        Err(Rejection { reason, detail }) => {
-            hebbian_contracts::PreviewAnswer::Refused { reason, detail }
-        }
-    }
 }
 
 #[cfg(test)]

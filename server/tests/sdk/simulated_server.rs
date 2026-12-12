@@ -133,17 +133,19 @@ impl SimulatedServer {
         })
         .await??;
         server
-            .scope()
+            .job_runtime()
             .attach_job_history(&directory.join("history.sqlite3"), || None)?;
         let handles = links
             .iter()
             .map(|(name, _, link, _)| (name.clone(), link.handle()))
             .collect();
         if let Some(mounted) = mounted {
-            mounted.attach_job_cameras(server.scope());
+            mounted.attach_job_cameras(server.job_runtime());
             mounted.attach_arms(&handles);
         }
-        server.attach_arms(handles, shared_motion_authority);
+        server
+            .job_runtime()
+            .attach_arms(handles, shared_motion_authority);
         let shutdown = Arc::new(AtomicBool::new(false));
         let loop_shutdown = Arc::clone(&shutdown);
         let loop_thread = std::thread::spawn(move || {

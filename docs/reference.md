@@ -66,14 +66,14 @@ The [server route table](../server-schema/src/lib.rs) owns those descriptions.
 - To retry a submission after a lost reply, reuse the operation ID and the
   original request body. A different body with that ID conflicts. An expired
   outcome returns HTTP 410 on retry. Inspect or cancel a running request by
-  operation ID. See [request tracking](../server-core/src/server_api/submissions.rs).
+  operation ID. See [request tracking](../server-core/src/runtime/submissions.rs).
 - The hosted gateway sends a `rua_stream_rotate` event before a planned event
   stream closure. After that event and a clean end of the stream, reopen the
   authenticated stream with the last applied event ID. If the replacement stream fails, follow the normal disconnect
   handling. The marker itself has no cursor.
 - Resume the event stream with the last event ID. If its history is unavailable,
   the server begins that stream with a fresh state snapshot. Streams use
-  keepalives while idle. [Event replay](../server-core/src/server_api/events.rs).
+  keepalives while idle. [Event replay](../server-core/src/runtime/events.rs).
 - Run telemetry travels on the same HTTP stream as SSE events named `run`.
   Omit `X-RUA-Run-Cursor` or use `latest` to begin with the current run
   snapshot. Use `<server-instance>:<sequence>` to resume after a delivered

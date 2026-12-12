@@ -39,8 +39,10 @@ pub mod preview;
 pub mod profile;
 pub(crate) mod reference_filter;
 pub mod robot;
-pub mod self_collision;
 #[cfg(feature = "host")]
+pub mod runtime;
+pub mod self_collision;
+#[cfg(feature = "http")]
 pub mod server_api;
 #[cfg(feature = "host")]
 pub mod sim_plant;

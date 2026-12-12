@@ -12,11 +12,11 @@ use hebbian_contracts::{
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Duration, Instant, sleep_until};
 
-use super::commands::ActionPreparationError;
 use super::compiled_jobs::RetainedJobArtifact;
-use super::executions::{ExecutionProgress, ExecutionRefusal};
-use super::job_history::JobHistory;
+use super::execution_registry::{ExecutionProgress, ExecutionRefusal};
+use super::history::JobHistory;
 use super::required_cameras::RequiredCameras;
+use super::step_preparation::ActionPreparationError;
 use crate::compiler::CompiledStep;
 
 struct JobExecution {
@@ -29,7 +29,7 @@ fn prepare_step(
     commands: &CompiledStep,
     source_step: usize,
 ) -> Result<Vec<PreparedArmAction>, ExecutionFailure> {
-    let preparation_failed = |error: super::commands::StepLoweringError| {
+    let preparation_failed = |error: super::step_preparation::StepLoweringError| {
         let (reason, detail, stop_required_waypoint_indices) = match error.cause {
             ActionPreparationError::Rejected(rejection) => {
                 (rejection.reason, rejection.detail, None)
@@ -48,9 +48,11 @@ fn prepare_step(
             stop_required_waypoint_indices,
         }
     };
-    let (snapshot, context) = super::commands::capture_step_snapshot(links, commands.arms())
-        .map_err(preparation_failed)?;
-    super::commands::lower_compiled_step(commands, &snapshot, &context).map_err(preparation_failed)
+    let (snapshot, context) =
+        super::step_preparation::capture_step_snapshot(links, commands.arms())
+            .map_err(preparation_failed)?;
+    super::step_preparation::lower_compiled_step(commands, &snapshot, &context)
+        .map_err(preparation_failed)
 }
 
 struct PreparationSource {
@@ -1165,7 +1167,7 @@ fn continuation_lineage(prior: &JobRun) -> Result<(JobContinuation, bool), Execu
 
 #[cfg(test)]
 mod tests {
-    use super::super::executions::{ActiveExecution, ExecutionRegistry};
+    use super::super::execution_registry::{ActiveExecution, ExecutionRegistry};
     use super::*;
 
     use crate::action_step::PreparedGripper;

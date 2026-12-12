@@ -67,9 +67,11 @@ where their compilation overlapped.
 
 | Responsibility | Owner |
 | --- | --- |
-| Parse submissions, deduplicate request IDs, and resolve continuations | [Job HTTP handlers](../server-core/src/server_api/job_http.rs) |
-| Reserve arms, admit steps, and settle a cancellation | [Execution runtime](../server-core/src/server_api/runtime.rs) |
-| Persist acceptance, controller receipts, and terminal outcomes for recovery | [Job history](../server-core/src/server_api/job_history.rs) |
+| Decode requests and translate typed outcomes to HTTP responses | [Job HTTP handlers](../server-core/src/server_api/job_http.rs) |
+| Deduplicate request IDs, recover outcomes and resolve continuations | [Job submission](../server-core/src/runtime/submit.rs) |
+| Serialize immediate commands and job admission for a controller group | [Admission queue](../server-core/src/runtime/admission.rs) |
+| Reserve arms, admit steps, and settle a cancellation | [Job executor](../server-core/src/runtime/executor.rs) |
+| Persist acceptance, controller receipts, and terminal outcomes for recovery | [Job history](../server-core/src/runtime/history.rs) |
 | Define the public job state machine | [Job contracts](../contracts/src/execution/job.rs) |
 
 See [durable job runs](reference.md#durable-job-runs) for the public contract.
@@ -94,7 +96,14 @@ Keep the following invariants when changing the runtime or an SDK:
   boundary. Continuing an uncertain run requires current revisions for every
   arm in the new program.
 
-With the server binary and SDK built, run the two-arm restart test:
+Exercise the [job runtime](../server-core/src/runtime/mod.rs) with a simulated
+controller and SQLite history, with the HTTP adapter disabled.
+
+```sh
+cargo test --locked -p hebbian-rua-core --no-default-features --features host --test integration job_runtime
+```
+
+With the server binary and SDK built, run the two-arm restart test.
 
 ```sh
 uv run --no-sync pytest tests/test_sdk_command_recovery.py -k 'two_arm_job or dispatch_checkpoint'

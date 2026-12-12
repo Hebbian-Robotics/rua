@@ -19,39 +19,41 @@ flowchart TB
     SDK -->|"HTTP requests"| API
 
     subgraph Server["Server process"]
-        API["Server API"] -->|"Source job"| Compiler["Job compiler"]
+        API["HTTP adapter"] -->|"Typed requests"| Runtime["Job runtime per controller group"]
+        Runtime -->|"Source job and targets"| Compiler["Job compiler"]
         Compiler --> Artifact["Compiled job"]
-        Artifact --> Runtime["Job runtime"]
-        Runtime -->|"Prepared step"| Admission["Command admission"]
-        API -->|"Immediate control"| Admission
+        Artifact --> Runtime
+        Runtime -->|"Prepared step or immediate control"| Admission["Command admission"]
     end
 
     Admission -->|"Prepared step and fencing tokens"| Controller["Motor controller process"]
     Controller --> Robot["Robot"]
     Controller -.->|"Arm feedback"| Runtime
-    Controller -.->|"State and command outcomes"| API
+    Runtime -.->|"State and command outcomes"| API
     API -.->|"State and outcomes"| SDK
     Media["Camera service"] -.->|"Camera snapshots"| SDK
     SDK -.->|"Observations and tool results"| Agent
 ```
 
 1. The [job API](../server-core/src/server_api/job_http.rs) accepts source,
-   compiled, and continuation programs at `POST /job-runs`. The pure compiler
+   compiled, and continuation programs at `POST /job-runs`. Each controller
+   group owns a [job runtime](../server-core/src/runtime/mod.rs) that handles
+   [submission and replay](../server-core/src/runtime/submit.rs). The pure compiler
    validates static constraints against referenced arm targets and lowers
    valid source into single-arm and synchronized-group steps. The artifact ID
    hashes the source, referenced targets, compiler version, and schema version.
-2. The [runtime](../server-core/src/server_api/runtime.rs) reserves the
+2. The [executor](../server-core/src/runtime/executor.rs) reserves the
    program’s arms through the shared motion authority. Each step uses one
    feedback snapshot per arm for planning. The runtime waits on controller
    completions, cancellation, authority changes, and required-camera loss.
-3. The [admission task](../server-core/src/server_api/admission.rs) serializes
+3. The [admission task](../server-core/src/runtime/admission.rs) serializes
    reservations, controller handoff, and outcome publication. It publishes
    `stopping` before stop and settlement. An execution worker that exits
    unexpectedly triggers cleanup, retains an uncertain outcome, and releases
    its arm reservation. The controller uses fencing tokens to refuse delayed
    steps superseded by an interrupt.
 4. Clients use the job run ID to track or cancel an execution. The
-   [job history store](../server-core/src/server_api/job_history.rs) persists
+   [job history store](../server-core/src/runtime/history.rs) persists
    execution progress and outcomes. Before controller handoff, the runtime
    persists a dispatch intent identified by the run and step. Controller
    receipts and terminal outcomes are recorded in subsequent checkpoints.
@@ -123,9 +125,10 @@ Use a trusted network because reachable clients can issue a stop. See the
 | Owner | Location | Responsibility |
 | --- | --- | --- |
 | Shared contracts | [Rust contracts](../contracts/src/lib.rs) and [OpenAPI](../schemas/openapi.json) | Typed requests, outcomes and generated SDK contracts |
-| Robot Use Compiler | [`server-core/src/compiler.rs`](../server-core/src/compiler.rs) | Structural analysis and typed robot operations |
-| Artifact store | [`server-core/src/server_api/compiled_jobs.rs`](../server-core/src/server_api/compiled_jobs.rs) | Saved compilations, validity, retention and inspection |
-| Robot Use Runtime | [`server-core/src/server_api/runtime.rs`](../server-core/src/server_api/runtime.rs) | Live step preparation, coordinated admission and truthful outcomes |
+| Job compiler | [`server-core/src/compiler.rs`](../server-core/src/compiler.rs) | Structural analysis and typed robot operations |
+| Artifact store | [Compiled jobs](../server-core/src/runtime/compiled_jobs.rs) | Saved compilations, validity, retention and inspection |
+| Job runtime | [Runtime](../server-core/src/runtime/mod.rs) | Submission, live step preparation, coordinated admission and recovery |
+| HTTP adapter | [Server API](../server-core/src/server_api/mod.rs) | Request decoding, status codes, response encoding and event streams |
 | Server host | [Server composition](../server/src/serve.rs) | HTTP composition and process supervision |
 | Motor controller | [Motor loop](../server-core/src/control_loop/mod.rs) | Feedback, setpoints, protective checks and plant commands |
 | Profile resolution | [Profile loader](../server-core/src/profile/mod.rs) | Models, per-arm hardware mapping and configured limits |

@@ -9,18 +9,21 @@ description = "Robot control, profile resolution, and server HTTP services."
 publish = false
 
 [features]
-default = ["host"]
-host = [
-    "hebbian-contracts/server",
+default = ["http"]
+http = [
+    "host",
     "dep:recordings",
     "dep:async-compression",
     "dep:axum",
+    "dep:tokio-stream",
+]
+host = [
+    "hebbian-contracts/server",
     "hebbian-so101/local-arm-discovery-and-commissioning",
     "dep:nix",
     "dep:ort",
     "dep:serialport",
     "dep:sha2",
-    "dep:tokio-stream",
     "dep:tokio-util",
     "dep:toml",
     "dep:uuid",

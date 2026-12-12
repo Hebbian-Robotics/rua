@@ -24,16 +24,17 @@ use tokio_util::io::ReaderStream;
 
 use crate::control_link::LinkHandle;
 
-use super::admission::AdmissionClosed;
-use super::command_service::{self, SubmissionFailure};
-use super::http_state::{ServerHttpState, SnapshotSubscription};
-use super::required_cameras::CameraInventorySource;
-use super::submissions::{OperationId, TerminalMotion};
-use super::{SHUTTING_DOWN, parse_operation_id};
+use super::http_state::ServerHttpState;
+use super::job_http;
+use crate::runtime::{
+    CameraInventorySource, CommandError, JobRuntime, PosePreviewBatchError, RequestError,
+    SHUTTING_DOWN, ServerEvent, SnapshotSubscription,
+};
+
+pub(super) type HttpFailure = (StatusCode, String);
 
 const WORKER_THREADS: usize = 2;
-const PREVIEW_WORKERS: usize = 4;
-const OPERATION_WAIT: Duration = Duration::from_secs(20);
+pub(super) const OPERATION_WAIT: Duration = Duration::from_secs(20);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Serialize)]
@@ -43,42 +44,23 @@ struct Health {
 
 pub struct HttpScope {
     server_state: Arc<ServerHttpState>,
-    runtime: tokio::runtime::Handle,
 }
 
 impl HttpScope {
     pub fn require_live_assignment(&self, check: super::AssignmentCheck) {
-        let _ = self.server_state.current_assignment.set(check);
+        self.server_state.runtime.require_live_assignment(check);
     }
 
     pub fn retire(&self) {
-        self.server_state.retired.cancel();
+        self.server_state.runtime.retire();
     }
 
-    // ROBOT-SAFETY: Invalidate queued and running work if a different authority
-    // supersedes this assignment. Keep feedback and explicit disable available.
     pub fn invalidate_assignment(&self) {
-        self.server_state.live_streams.cancel();
-        if let Some(arms) = self.server_state.arms() {
-            for (arm, link) in arms {
-                if let Err(error) = link.interrupt(None) {
-                    tracing::warn!(%arm, detail = %error.detail, "Cannot queue stop on superseded controller");
-                }
-            }
-        }
+        self.server_state.runtime.invalidate_assignment();
     }
 
-    // INVARIANT: Check behind queued admission decisions while the caller excludes new requests.
     pub async fn ready_for_maintenance(&self) -> bool {
-        self.server_state
-            .admission
-            .with_operations(|operations| !operations.has_unfinished_work())
-            .await
-            .unwrap_or(false)
-            && self
-                .server_state
-                .motion_authority()
-                .is_some_and(|authority| !authority.has_reservations())
+        self.server_state.runtime.ready_for_maintenance().await
     }
 
     #[must_use]
@@ -88,14 +70,21 @@ impl HttpScope {
         telemetry: Arc<dyn crate::server_api::telemetry::RunTelemetry>,
         shutdown_requested: Arc<AtomicBool>,
     ) -> Self {
+        Self::from_runtime(
+            JobRuntime::new(runtime, shutdown_requested),
+            trace_directories,
+            telemetry,
+        )
+    }
+
+    #[must_use]
+    pub fn from_runtime(
+        runtime: Arc<JobRuntime>,
+        trace_directories: Vec<PathBuf>,
+        telemetry: Arc<dyn super::RunTelemetry>,
+    ) -> Self {
         Self {
-            server_state: Arc::new(ServerHttpState::new(
-                runtime,
-                shutdown_requested,
-                trace_directories,
-                telemetry,
-            )),
-            runtime: runtime.clone(),
+            server_state: Arc::new(ServerHttpState::new(runtime, trace_directories, telemetry)),
         }
     }
 
@@ -122,26 +111,21 @@ impl HttpScope {
     }
 
     pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
-        self.server_state.jobs.attach_cameras(source);
+        self.server_state.runtime.attach_job_cameras(source);
     }
 
     pub fn attach_camera_inventory(&self, source: CameraInventorySource) {
-        let _ = self.server_state.camera_inventory.set(source);
+        self.server_state.runtime.attach_camera_inventory(source);
     }
 
-    // INVARIANT: Attach before installing arms, so motion cannot begin without its history.
     pub fn attach_job_history(
         &self,
         path: &Path,
         active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> anyhow::Result<()> {
         self.server_state
-            .job_history
-            .set(super::job_history::JobHistory::open(
-                path,
-                active_recording,
-            )?)
-            .map_err(|_| anyhow::anyhow!("Job history is already attached"))
+            .runtime
+            .attach_job_history(path, active_recording)
     }
 
     pub fn attach_postgres_job_history(
@@ -151,13 +135,8 @@ impl HttpScope {
         active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> anyhow::Result<()> {
         self.server_state
-            .job_history
-            .set(super::job_history::JobHistory::open_postgres(
-                database_url,
-                group,
-                active_recording,
-            )?)
-            .map_err(|_| anyhow::anyhow!("Job history is already attached"))
+            .runtime
+            .attach_postgres_job_history(database_url, group, active_recording)
     }
 
     pub fn attach_arms(
@@ -166,7 +145,8 @@ impl HttpScope {
         motion_authority: Arc<crate::motion_authority::MotionAuthority>,
     ) {
         self.server_state
-            .attach_arms(arms, motion_authority, Some(&self.runtime));
+            .runtime
+            .attach_arms(arms, motion_authority);
     }
 }
 
@@ -205,6 +185,11 @@ impl HttpServer {
     #[must_use]
     pub fn scope(&self) -> &HttpScope {
         &self.scope
+    }
+
+    #[must_use]
+    pub fn job_runtime(&self) -> &Arc<JobRuntime> {
+        &self.scope.server_state.runtime
     }
 
     pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
@@ -324,7 +309,7 @@ async fn reject_while_shutting_down(
     request: Request,
     next: Next,
 ) -> Response {
-    if server_state.is_shutting_down() {
+    if server_state.runtime.is_shutting_down() {
         return (StatusCode::SERVICE_UNAVAILABLE, SHUTTING_DOWN).into_response();
     }
     next.run(request).await
@@ -334,11 +319,8 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
     let admission_routes = Router::new()
         .route("/commands", post(submit_command))
         .route("/pose_previews", post(preview_poses))
-        .route("/jobs/compile", post(super::job_http::compile_job))
-        .route(
-            "/jobs/compiled/import",
-            post(super::job_http::import_compiled_job),
-        )
+        .route("/jobs/compile", post(job_http::compile_job))
+        .route("/jobs/compiled/import", post(job_http::import_compiled_job))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&server_state),
             reject_while_shutting_down,
@@ -346,10 +328,8 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
     Router::new()
         .merge(admission_routes)
         .merge(super::history_http::routes(
-            Arc::clone(&server_state.job_history),
-            server_state.instance_id.clone(),
+            Arc::clone(&server_state.runtime),
             Arc::clone(&server_state.agent_task_observer),
-            server_state.live_streams.clone(),
         ))
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
         .route(
@@ -362,19 +342,22 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/run/spans", post(record_run_spans))
         .route("/traces", get(list_traces))
         .route("/traces/{id}", get(download_trace))
-        .route("/job-runs", post(super::job_http::submit_job))
-        .route(
-            "/jobs/compiled/{id}",
-            get(super::job_http::inspect_compiled_job),
-        )
-        .route("/job-runs/{id}/cancel", post(cancel_job_run))
+        .route("/job-runs", post(job_http::submit_job))
+        .route("/jobs/compiled/{id}", get(job_http::inspect_compiled_job))
+        .route("/job-runs/{id}/cancel", post(job_http::cancel_job_run))
         .route("/state", get(read_state))
         .route("/robot", get(describe_robot))
-        .route("/job-runs/latest", get(read_latest_job_run))
-        .route("/job-runs/{id}", get(read_job_run))
-        .route("/job-runs/{id}/trace", get(read_execution_trace))
-        .route("/job-runs/{id}/completion", get(wait_job_run_completion))
-        .route("/job-runs/{id}/images", get(read_job_camera_history))
+        .route("/job-runs/latest", get(job_http::read_latest_job_run))
+        .route("/job-runs/{id}", get(job_http::read_job_run))
+        .route("/job-runs/{id}/trace", get(job_http::read_execution_trace))
+        .route(
+            "/job-runs/{id}/completion",
+            get(job_http::wait_job_run_completion),
+        )
+        .route(
+            "/job-runs/{id}/images",
+            get(job_http::read_job_camera_history),
+        )
         .route("/operations/{id}", get(read_operation))
         .route("/operations/{id}/completion", post(wait_operation))
         .with_state(server_state)
@@ -389,10 +372,10 @@ fn arms_not_set_up() -> Response {
 }
 
 async fn read_state(State(server_state): State<Arc<ServerHttpState>>) -> Response {
-    let Some(arms) = server_state.arms() else {
+    let Some(arms) = server_state.runtime.arms() else {
         return arms_not_set_up();
     };
-    match crate::server_api::state::server_state(arms).await {
+    match crate::runtime::server_state(arms).await {
         Some(state) => Json(state).into_response(),
         None => arms_not_set_up(),
     }
@@ -400,13 +383,13 @@ async fn read_state(State(server_state): State<Arc<ServerHttpState>>) -> Respons
 
 async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Response {
     use hebbian_contracts::{RobotArmCapabilities, RobotDescription};
-    let Some(links) = server_state.arms() else {
+    let Some(links) = server_state.runtime.arms() else {
         return arms_not_set_up();
     };
     let Some(first_arm) = links.values().next() else {
         return arms_not_set_up();
     };
-    let targets = match server_state.compilation_targets() {
+    let targets = match server_state.runtime.compilation_targets() {
         Ok(targets) => targets,
         Err(error) => return (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
     };
@@ -428,10 +411,7 @@ async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Res
         })
         .collect();
     let configured = first_arm.config().server.as_ref();
-    let cameras = match server_state.camera_inventory.get() {
-        Some(inventory) => inventory().await,
-        None => None,
-    };
+    let cameras = server_state.runtime.camera_inventory().await;
     Json(RobotDescription {
         robot: configured.map(|server| server.robot.clone()),
         description: configured.map(|server| server.description.clone()),
@@ -441,202 +421,68 @@ async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Res
     .into_response()
 }
 
-async fn read_latest_job_run(State(server_state): State<Arc<ServerHttpState>>) -> Response {
-    match server_state.admission.latest_job_run().await {
-        Ok(current) => Json(current).into_response(),
-        Err(error) => admission_unavailable(error).into_response(),
+pub(super) fn request_status(error: RequestError) -> StatusCode {
+    match error {
+        RequestError::InvalidOperationId => StatusCode::BAD_REQUEST,
+        RequestError::InstanceChanged => StatusCode::CONFLICT,
     }
 }
 
-async fn read_job_run(
-    State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
-) -> Response {
-    read_job_run_by_id(
-        &server_state,
-        super::parse_operation_id(&id).map(OperationId::canonical_string),
-    )
-    .await
-}
-
-async fn read_job_run_by_id(
-    server_state: &ServerHttpState,
-    id: Result<String, (StatusCode, String)>,
-) -> Response {
-    let id = match id {
-        Ok(id) => id,
-        Err(error) => return error.into_response(),
-    };
-    match server_state.admission.find_job_run(id.clone()).await {
-        Ok(Some(job_run)) => Json(job_run).into_response(),
-        Ok(None) => {
-            let Some(history) = server_state.job_history.get() else {
-                return StatusCode::NOT_FOUND.into_response();
-            };
-            match history
-                .inspect_run(id, server_state.instance_id.clone())
-                .await
-            {
-                Ok(Some(run)) => Json(run).into_response(),
-                Ok(None) => StatusCode::NOT_FOUND.into_response(),
-                Err(error) => {
-                    tracing::error!(%error, "Cannot read job history");
-                    StatusCode::SERVICE_UNAVAILABLE.into_response()
-                }
+impl From<CommandError> for HttpFailure {
+    fn from(error: CommandError) -> Self {
+        let status = match &error {
+            CommandError::Request(request) => request_status(*request),
+            CommandError::ArmsUnavailable
+            | CommandError::AssignmentUnavailable(_)
+            | CommandError::StateUnavailable
+            | CommandError::AdmissionUnavailable
+            | CommandError::Full
+            | CommandError::LedgerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            CommandError::Conflict | CommandError::Refused(_) => StatusCode::CONFLICT,
+            CommandError::Expired => StatusCode::GONE,
+            CommandError::NotRetained(_) => StatusCode::NOT_FOUND,
+            CommandError::OutcomeLost | CommandError::CommandOutcome(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
             }
-        }
-        Err(error) => admission_unavailable(error).into_response(),
-    }
-}
-
-async fn read_job_camera_history(
-    State(server): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
-) -> impl IntoResponse {
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(server.jobs.camera_history(&id).await),
-    )
-}
-
-async fn read_execution_trace(
-    State(server): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
-) -> Response {
-    let Some(history) = server.job_history.get() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    match history
-        .execution_trace(id, server.instance_id.clone())
-        .await
-    {
-        Ok(Some(job)) => Json(job).into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(error) => {
-            tracing::error!(%error, "Cannot read saved job");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-    }
-}
-
-async fn wait_job_run_completion(
-    State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
-    wait_job_run_completion_by_id(
-        &server_state,
-        super::parse_operation_id(&id)?.canonical_string(),
-    )
-    .await
-}
-
-async fn wait_job_run_completion_by_id(
-    server_state: &ServerHttpState,
-    id: String,
-) -> Result<impl IntoResponse + use<>, (StatusCode, String)> {
-    let progress = server_state
-        .admission
-        .subscribe_job_completion(OperationId::parse(&id))
-        .await
-        .map_err(admission_unavailable)?;
-    let Some(mut progress) = progress else {
-        let run = match server_state.job_history.get() {
-            Some(history) => history
-                .inspect_run(id, server_state.instance_id.clone())
-                .await
-                .map_err(|error| {
-                    tracing::error!(%error, "Cannot read job history");
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Job history is unavailable".to_owned(),
-                    )
-                })?,
-            None => None,
         };
-        let run = run.ok_or((StatusCode::NOT_FOUND, "Job is not retained".to_owned()))?;
-        let terminal = (!run.phase.is_active()).then_some(run);
-        return Ok(([(header::CACHE_CONTROL, "no-store")], Json(terminal)));
-    };
-    let outcome = tokio::time::timeout(
-        OPERATION_WAIT,
-        progress.wait_for(|record| !record.phase.is_active()),
-    )
-    .await;
-    let record = match outcome {
-        Ok(Ok(record)) => Some(record.clone()),
-        Ok(Err(_)) => {
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Job progress is unavailable".to_owned(),
-            ));
-        }
-        Err(_) => None,
-    };
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(record)))
+        (status, error.to_string())
+    }
 }
 
 async fn read_operation(
-    State(server_state): State<Arc<ServerHttpState>>,
+    State(server): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
-) -> Result<Json<hebbian_contracts::OperationStatus>, (StatusCode, String)> {
-    let operation_id = parse_operation_id(&id)?;
-    server_state
-        .admission
-        .operation_status(operation_id)
-        .await
-        .map_err(admission_unavailable)?
-        .map(Json)
-        .ok_or((
-            StatusCode::NOT_FOUND,
-            format!("Operation {id} is not retained"),
-        ))
+) -> Result<Json<hebbian_contracts::OperationStatus>, HttpFailure> {
+    Ok(Json(server.runtime.operation_status(&id).await?))
 }
 
 async fn wait_operation(
-    State(server_state): State<Arc<ServerHttpState>>,
+    State(server): State<Arc<ServerHttpState>>,
     UrlPath(id): UrlPath<String>,
     Json(instance): Json<hebbian_contracts::ServerInstance>,
-) -> Result<Json<Option<hebbian_contracts::OperationCompletion>>, (StatusCode, String)> {
-    server_state.require_server_instance(&instance.id)?;
-    let operation_id = parse_operation_id(&id)?;
-    let operation_completion = server_state
-        .admission
-        .operation_completion(operation_id)
-        .await
-        .map_err(admission_unavailable)?;
-    let completion = tokio::time::timeout(OPERATION_WAIT, async {
-        let outcome = operation_completion.await.ok_or((
-            StatusCode::NOT_FOUND,
-            format!("Operation {id} is not retained"),
-        ))?;
-        let records = match outcome {
-            TerminalMotion::Finished(records) => records,
-            TerminalMotion::Refused { detail, .. } => return Err((StatusCode::CONFLICT, detail)),
-            TerminalMotion::OutcomeUnknown(detail) => {
-                return Err((StatusCode::INTERNAL_SERVER_ERROR, detail.to_string()));
-            }
-        };
-        let sequence = server_state.state_reflecting(&records).await.ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Server state is unavailable".to_owned(),
-        ))?;
-        Ok(hebbian_contracts::OperationCompletion {
-            records,
-            state_sequence: sequence.to_string(),
-        })
-    })
-    .await;
-    match completion {
-        Ok(result) => result.map(|completion| Json(Some(completion))),
-        Err(_) => Ok(Json(None)),
-    }
+) -> Result<Json<Option<hebbian_contracts::OperationCompletion>>, HttpFailure> {
+    Ok(Json(
+        server
+            .runtime
+            .wait_operation(&id, &instance.id, OPERATION_WAIT)
+            .await?,
+    ))
+}
+
+async fn submit_command(
+    State(server): State<Arc<ServerHttpState>>,
+    Json(input): Json<hebbian_contracts::CommandSubmissionRequest>,
+) -> Result<Json<hebbian_contracts::CommandAnswer>, HttpFailure> {
+    Ok(Json(server.runtime.submit_command(input).await?))
 }
 
 async fn preview_poses(
     State(server_state): State<Arc<ServerHttpState>>,
     Json(request): Json<hebbian_contracts::PosePreviewBatchRequest>,
 ) -> Result<Json<hebbian_contracts::PosePreviewBatchResponse>, (StatusCode, String)> {
-    execute_pose_previews(server_state, request)
+    server_state
+        .runtime
+        .preview_poses(request)
         .await
         .map(Json)
         .map_err(|error| {
@@ -649,97 +495,6 @@ async fn preview_poses(
             };
             (status, error.to_string())
         })
-}
-
-#[derive(Debug)]
-pub(crate) enum PosePreviewBatchError {
-    Empty,
-    InvalidIdentifiers,
-    ServerUnavailable,
-    WorkerFailed,
-}
-
-impl std::fmt::Display for PosePreviewBatchError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Empty => "Provide at least one pose",
-            Self::InvalidIdentifiers => "Pose identifiers must be unique UUID v4 values",
-            Self::ServerUnavailable => "Robot arms are not ready",
-            Self::WorkerFailed => "Pose preview worker failed",
-        })
-    }
-}
-
-async fn cancel_job_run(
-    State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath(id): UrlPath<String>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let operation = super::parse_operation_id(&id)?;
-    if server_state
-        .admission
-        .cancel_job_run(operation)
-        .await
-        .map_err(admission_unavailable)?
-    {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err((
-            axum::http::StatusCode::NOT_FOUND,
-            "Job not found".to_owned(),
-        ))
-    }
-}
-
-fn admission_unavailable(_: AdmissionClosed) -> (StatusCode, String) {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Server admission is unavailable".to_owned(),
-    )
-}
-
-fn submission_failure_response(failure: SubmissionFailure) -> (StatusCode, String) {
-    let (status, detail) = match failure {
-        SubmissionFailure::ArmsUnavailable => {
-            (StatusCode::SERVICE_UNAVAILABLE, "Robot arms are not ready")
-        }
-        SubmissionFailure::AssignmentUnavailable(reason) => {
-            (StatusCode::SERVICE_UNAVAILABLE, reason)
-        }
-        SubmissionFailure::AdmissionUnavailable(error) => return admission_unavailable(error),
-        SubmissionFailure::Conflict => (
-            StatusCode::CONFLICT,
-            "Request ID already used for a different command",
-        ),
-        SubmissionFailure::Expired => (StatusCode::GONE, "Request outcome is no longer retained"),
-        SubmissionFailure::Full => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Too many command submissions are still in flight",
-        ),
-        SubmissionFailure::LedgerUnavailable => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Control request history is unavailable",
-        ),
-        SubmissionFailure::OutcomeLost => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Command outcome is unknown",
-        ),
-        SubmissionFailure::CommandOutcome(error) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-        }
-    };
-    (status, detail.to_owned())
-}
-
-async fn submit_command(
-    State(server): State<Arc<ServerHttpState>>,
-    Json(input): Json<hebbian_contracts::CommandSubmissionRequest>,
-) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
-    server.require_server_instance(&input.server_instance_id)?;
-    let id = parse_operation_id(&input.operation_id)?;
-    command_service::submit_command(server, id, input)
-        .await
-        .map(Json)
-        .map_err(submission_failure_response)
 }
 
 async fn record_run_event(
@@ -785,7 +540,7 @@ fn parse_event_cursor(
 
 fn encode_server_event(
     instance_id: &str,
-    event: &super::events::ServerEvent,
+    event: &ServerEvent,
 ) -> Result<axum::response::sse::Event, axum::Error> {
     axum::response::sse::Event::default()
         .event("server")
@@ -827,7 +582,7 @@ type EventSender = tokio::sync::mpsc::Sender<Result<axum::response::sse::Event, 
 async fn forward_state_events(
     sender: &EventSender,
     instance: &str,
-    mut updates: tokio::sync::broadcast::Receiver<super::events::ServerEvent>,
+    mut updates: tokio::sync::broadcast::Receiver<ServerEvent>,
 ) {
     use axum::response::sse::Event;
     loop {
@@ -909,18 +664,21 @@ async fn stream_events(
     State(server_state): State<Arc<ServerHttpState>>,
     headers: axum::http::HeaderMap,
 ) -> Result<impl axum::response::IntoResponse, (axum::http::StatusCode, String)> {
-    use crate::server_api::events::EventSubscription;
+    use crate::runtime::EventSubscription;
     use axum::response::IntoResponse;
     use axum::response::sse::Event;
     let cursor = parse_event_cursor(&headers)?;
-    let run_start = parse_run_cursor(headers.get(RUN_CURSOR_HEADER), &server_state.instance_id)?;
+    let run_start = parse_run_cursor(
+        headers.get(RUN_CURSOR_HEADER),
+        server_state.runtime.instance_id(),
+    )?;
     let run_changes = server_state.subscribe_run();
     let run_window = server_state.run_replay_window();
     let replay = cursor.and_then(|(instance, sequence)| {
-        if instance != server_state.instance_id {
+        if instance != server_state.runtime.instance_id() {
             return None;
         }
-        match server_state.subscribe_after(sequence) {
+        match server_state.runtime.subscribe_after(sequence) {
             EventSubscription::Replay { events, updates } => Some((events, updates)),
             EventSubscription::ResyncRequired => None,
         }
@@ -928,7 +686,7 @@ async fn stream_events(
     let (initial, updates) = if let Some((events, updates)) = replay {
         let initial = events
             .iter()
-            .map(|event| encode_server_event(&server_state.instance_id, event))
+            .map(|event| encode_server_event(server_state.runtime.instance_id(), event))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         (initial, updates)
@@ -937,17 +695,20 @@ async fn stream_events(
             sequence,
             items,
             updates,
-        } = server_state.subscribe_with_snapshot().ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Server snapshot is not ready".to_owned(),
-            )
-        })?;
+        } = server_state
+            .runtime
+            .subscribe_with_snapshot()
+            .ok_or_else(|| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Server snapshot is not ready".to_owned(),
+                )
+            })?;
         let event = Event::default()
             .event("snapshot")
-            .id(format!("{}:{sequence}", server_state.instance_id))
+            .id(format!("{}:{sequence}", server_state.runtime.instance_id()))
             .json_data(hebbian_contracts::ServerEventSnapshot {
-                server_instance_id: server_state.instance_id.clone(),
+                server_instance_id: server_state.runtime.instance_id().to_owned(),
                 sequence,
                 run_sequence: run_window.newest,
                 items: items.iter().map(AsRef::as_ref).collect(),
@@ -956,9 +717,9 @@ async fn stream_events(
         (vec![event], updates)
     };
     let (sender, receiver) = tokio::sync::mpsc::channel(64);
-    let server_instance = axum::http::HeaderValue::from_str(&server_state.instance_id)
+    let server_instance = axum::http::HeaderValue::from_str(server_state.runtime.instance_id())
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    tokio::spawn(server_state.live_streams.clone().run_until_cancelled_owned(async move {
+    tokio::spawn(server_state.runtime.stream_cancellation().run_until_cancelled_owned(async move {
         for event in initial {
             if sender.send(Ok(event)).await.is_err() {
                 return;
@@ -966,7 +727,7 @@ async fn stream_events(
         }
         tokio::select! {
             () = sender.closed() => {}
-            () = forward_state_events(&sender, &server_state.instance_id, updates) => {}
+            () = forward_state_events(&sender, server_state.runtime.instance_id(), updates) => {}
             () = forward_run_events(&sender, &server_state, run_changes, run_start, run_window) => {}
         }
     }));
@@ -984,64 +745,8 @@ async fn server_instance(
     State(server_state): State<Arc<ServerHttpState>>,
 ) -> Json<hebbian_contracts::ServerInstance> {
     Json(hebbian_contracts::ServerInstance {
-        id: server_state.instance_id.clone(),
+        id: server_state.runtime.instance_id().to_owned(),
         supports_operation_completion: Some(true),
-    })
-}
-
-pub(crate) async fn execute_pose_previews(
-    server_state: Arc<ServerHttpState>,
-    request: hebbian_contracts::PosePreviewBatchRequest,
-) -> Result<hebbian_contracts::PosePreviewBatchResponse, PosePreviewBatchError> {
-    let mut identifiers = std::collections::HashSet::new();
-    if request.poses.is_empty() {
-        return Err(PosePreviewBatchError::Empty);
-    }
-    for candidate in &request.poses {
-        let identifier = uuid::Uuid::parse_str(&candidate.id)
-            .map_err(|_| PosePreviewBatchError::InvalidIdentifiers)?;
-        if identifier.get_version_num() != 4
-            || identifier.get_variant() != uuid::Variant::RFC4122
-            || !identifiers.insert(identifier)
-        {
-            return Err(PosePreviewBatchError::InvalidIdentifiers);
-        }
-    }
-    let arms = server_state
-        .arms()
-        .ok_or(PosePreviewBatchError::ServerUnavailable)?
-        .clone();
-    let mut pending = request.poses.into_iter().enumerate();
-    let mut workers = tokio::task::JoinSet::new();
-    let mut results = Vec::new();
-    loop {
-        while workers.len() < PREVIEW_WORKERS {
-            let Some((index, candidate)) = pending.next() else {
-                break;
-            };
-            let arms = arms.clone();
-            let arm = request.arm.clone();
-            workers.spawn_blocking(move || {
-                let answer =
-                    crate::server_api::commands::preview_answer(&arms, &arm, &candidate.pose);
-                (
-                    index,
-                    hebbian_contracts::PosePreviewCandidateResult {
-                        id: candidate.id,
-                        label: candidate.label,
-                        answer,
-                    },
-                )
-            });
-        }
-        let Some(result) = workers.join_next().await else {
-            break;
-        };
-        results.push(result.map_err(|_| PosePreviewBatchError::WorkerFailed)?);
-    }
-    results.sort_unstable_by_key(|(index, _)| *index);
-    Ok(hebbian_contracts::PosePreviewBatchResponse {
-        results: results.into_iter().map(|(_, result)| result).collect(),
     })
 }
 
@@ -1255,8 +960,7 @@ mod event_stream_tests {
 
     fn server() -> Arc<ServerHttpState> {
         Arc::new(ServerHttpState::new(
-            &tokio::runtime::Handle::current(),
-            Arc::default(),
+            crate::runtime::JobRuntime::new(&tokio::runtime::Handle::current(), Arc::default()),
             vec![],
             Arc::new(crate::server_api::telemetry::DiscardTelemetry),
         ))
@@ -1357,7 +1061,12 @@ mod event_stream_tests {
             |_, _| Ok(axum::Router::new()),
         )
         .unwrap();
-        server.scope.server_state.publish_event(ready_state());
+        server
+            .scope
+            .server_state
+            .runtime
+            .test_events()
+            .publish(ready_state());
         let url = format!("http://{}/events", server.local_address());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1380,7 +1089,12 @@ mod event_stream_tests {
                 .unwrap();
             let cursor = cursor.to_owned();
             drop(response);
-            server.scope.server_state.resync_arm("replayed".to_owned());
+            server
+                .scope
+                .server_state
+                .runtime
+                .test_events()
+                .resync_arm("replayed".to_owned());
             let mut resumed = client
                 .get(&url)
                 .header("Last-Event-ID", cursor)
@@ -1403,7 +1117,7 @@ mod event_stream_tests {
             .err()
             .unwrap();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
-        server_state.publish_event(ready_state());
+        server_state.runtime.test_events().publish(ready_state());
         assert!(
             stream_events(State(Arc::clone(&server_state)), HeaderMap::new())
                 .await
@@ -1416,7 +1130,7 @@ mod event_stream_tests {
                 .await
                 .is_ok()
         );
-        server_state.invalidate_server_state();
+        server_state.runtime.test_events().invalidate_server_state();
         let error = stream_events(State(Arc::clone(&server_state)), HeaderMap::new())
             .await
             .err()

@@ -11,7 +11,7 @@ pub(super) async fn read_model_asset(
     State(server_state): State<Arc<ServerHttpState>>,
     UrlPath((arm, asset)): UrlPath<(String, String)>,
 ) -> Response {
-    let Some(link) = server_state.arms().and_then(|arms| arms.get(&arm)) else {
+    let Some(link) = server_state.runtime.arms().and_then(|arms| arms.get(&arm)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let urdf = link.config().urdf.clone();
