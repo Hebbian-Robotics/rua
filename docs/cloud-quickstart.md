@@ -41,6 +41,20 @@ explicit account access token, set `HEBBIAN_RUA_BEARER_TOKEN` and supply the
 API origin to `rua arms list`. Workspace administrators
 can create [arm-scoped API keys](#manage-arm-scoped-api-keys) for automation.
 
+You can select a robot using a personal alias instead of its controller URL:
+
+```sh
+rua workspaces list
+rua arms robots --workspace 'Artists'
+rua arms alias --workspace 'Artists' --robot ROBOT_ID monet
+rua --workspace 'Artists' --robot monet state
+```
+
+Replace `Artists` and `ROBOT_ID` with the workspace name and robot ID from
+the listings. Aliases belong to your account within that workspace. These
+robot commands match workspace names without ASCII letter case; if two of your
+workspaces have the same name, use the UUID shown by `rua workspaces list`.
+
 ### Sign in from a remote machine
 
 If you run the CLI over SSH and use the browser on your own computer, open
