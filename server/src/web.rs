@@ -20,6 +20,7 @@ use hebbian_contracts::{
     CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, SharedCameraAccess,
 };
 use hebbian_rua_core::control_link::LinkHandle;
+use hebbian_rua_core::server_api::AssignmentCheck;
 use server_access::{CameraLifetime, Credentials, WatcherRole, new_room_name};
 use subtle::ConstantTimeEq;
 
@@ -91,10 +92,9 @@ impl MediaCapabilities {
         if settings.enable_recording {
             let requirement =
                 "Recording requires FFmpeg on PATH. Install FFmpeg or pass --no-recording";
-            let version = std::process::Command::new("ffmpeg")
-                .arg("-version")
-                .output()
-                .context(requirement)?;
+            let mut ffmpeg = std::process::Command::new("ffmpeg");
+            crate::child_process_group::remove_operator_credentials(&mut ffmpeg);
+            let version = ffmpeg.arg("-version").output().context(requirement)?;
             ensure!(version.status.success(), "{requirement}");
         }
         Ok(Self::LiveKit {
@@ -266,6 +266,58 @@ pub struct Mounted {
 }
 
 impl Mounted {
+    // WHY: The companion's inventory checks frame age for both local and subscribed tracks.
+    // Its lifecycle endpoint only describes locally owned capture devices.
+    pub async fn camera_health(
+        &self,
+        required: &BTreeMap<CameraName, hebbian_contracts::CameraBinding>,
+    ) -> BTreeMap<CameraName, hebbian_contracts::CameraStatus> {
+        use hebbian_contracts::{CameraPublication, CameraStatus};
+        let Some(proxy) = self.camera_proxy.as_ref() else {
+            return BTreeMap::new();
+        };
+        let (inventory, local) = tokio::join!(proxy.inventory(), proxy.camera_status());
+        let mut statuses = local.unwrap_or_default();
+        let Some(inventory) = inventory else {
+            return required
+                .keys()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        CameraStatus::Failed {
+                            detail: "Camera inventory unavailable".into(),
+                        },
+                    )
+                })
+                .collect();
+        };
+        let mut fresh = std::collections::BTreeSet::new();
+        for camera in inventory {
+            let Ok(name) = CameraName::try_from(camera.name) else {
+                continue;
+            };
+            if camera.available {
+                fresh.insert(name.clone());
+                statuses.entry(name).or_insert(CameraStatus::Capturing {
+                    publication: CameraPublication::Publishing,
+                });
+            } else {
+                statuses.entry(name).or_insert(CameraStatus::Stalled);
+            }
+        }
+        for name in required.keys() {
+            if !fresh.contains(name) {
+                let status = statuses
+                    .entry(name.clone())
+                    .or_insert(CameraStatus::Starting);
+                if matches!(status, CameraStatus::Capturing { .. }) {
+                    *status = CameraStatus::Stalled;
+                }
+            }
+        }
+        statuses
+    }
+
     pub fn attach_job_cameras(&self, scope: &hebbian_rua_core::server_api::HttpScope) {
         if let Some(proxy) = &self.camera_proxy {
             let inventory_proxy = Arc::clone(proxy);
@@ -319,6 +371,7 @@ pub fn mount(
         local_http_url(address),
         settings,
         capabilities,
+        None,
         controller_available,
     )
 }
@@ -328,6 +381,7 @@ pub fn mount_at_url(
     server_url: String,
     settings: WebSettings,
     capabilities: MediaCapabilities,
+    assignment: Option<AssignmentCheck>,
     controller_available: impl Fn() -> bool + Send + Sync + 'static,
 ) -> (Router, Mounted) {
     let room = settings.room.unwrap_or_else(new_room_name);
@@ -388,18 +442,18 @@ pub fn mount_at_url(
     let media_status = settings.media_status;
     let proxy = crate::camera_proxy::camera_proxy(media_connect_address);
     let status_proxy = proxy.clone();
-    let router = Router::new()
+    let router =
+        live_camera_routes(
+            access,
+            arms.clone(),
+            proxy.clone(),
+            settings.disable_camera_forwarding,
+            assignment,
+        )
         .route(
             "/recording/enabled",
             get(move || async move { Json(recording_enabled) }),
         )
-        .route("/media/access-token", get(create_token))
-        .route("/media/phone-invites", post(create_phone_invite))
-        .route(
-            "/media/camera-publish-token",
-            post(create_camera_publish_token),
-        )
-        .with_state(access)
         .route(
             "/media/status",
             get(move || async move {
@@ -408,16 +462,6 @@ pub fn mount_at_url(
         )
         .merge(crate::recording::router(manager.clone()))
         .merge(recordings::router(recording_library));
-    let router = if settings.disable_camera_forwarding {
-        router.merge(crate::camera_proxy::observation_router(arms.clone(), None))
-    } else {
-        router
-            .merge(crate::camera_proxy::observation_router(
-                arms.clone(),
-                proxy.clone(),
-            ))
-            .merge(crate::camera_proxy::router(proxy.clone()))
-    };
     (
         router,
         Mounted {
@@ -426,6 +470,50 @@ pub fn mount_at_url(
             camera_proxy: proxy,
         },
     )
+}
+
+fn live_camera_routes(
+    access: Arc<Access>,
+    arms: ServedArms,
+    proxy: Option<Arc<crate::camera_proxy::CameraProxy>>,
+    disable_camera_forwarding: bool,
+    assignment: Option<AssignmentCheck>,
+) -> Router {
+    let grants = Router::new()
+        .route("/media/access-token", get(create_token))
+        .route("/media/phone-invites", post(create_phone_invite))
+        .route(
+            "/media/camera-publish-token",
+            post(create_camera_publish_token),
+        )
+        .with_state(access);
+    let camera_routes = if disable_camera_forwarding {
+        grants.merge(crate::camera_proxy::observation_router(arms, None))
+    } else {
+        grants
+            .merge(crate::camera_proxy::observation_router(arms, proxy.clone()))
+            .merge(crate::camera_proxy::router(proxy))
+    };
+    // WHY: A parked group keeps its room assignment and historical data. Only
+    // a current assignment may issue new grants or expose live captures.
+    match assignment {
+        Some(check) => camera_routes.route_layer(axum::middleware::from_fn_with_state(
+            check,
+            require_camera_assignment,
+        )),
+        None => camera_routes,
+    }
+}
+
+async fn require_camera_assignment(
+    State(check): State<AssignmentCheck>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, Refusal> {
+    hebbian_rua_core::server_api::confirm_assignment(&check)
+        .await
+        .map_err(|reason| refusal(StatusCode::SERVICE_UNAVAILABLE, reason))?;
+    Ok(next.run(request).await)
 }
 
 #[cfg(test)]

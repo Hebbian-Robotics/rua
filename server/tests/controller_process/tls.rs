@@ -118,7 +118,7 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
     Ok(())
 }
 
-async fn wait_for_http_address(
+pub(super) async fn wait_for_http_address(
     server_output: &mut tokio::io::Lines<BufReader<tokio::process::ChildStderr>>,
 ) -> anyhow::Result<String> {
     tokio::time::timeout(STARTUP_TIMEOUT, async {

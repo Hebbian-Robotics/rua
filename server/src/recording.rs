@@ -10,7 +10,7 @@ use hebbian_contracts::{
     CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingStatus,
     RecordingWarning,
 };
-use hebbian_rua_core::server_api::AgentTaskActivity;
+use hebbian_rua_core::server_api::{AgentTaskActivity, AssignmentCheck};
 use nix::sys::signal::Signal;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -107,11 +107,13 @@ impl SharedRecordingNotice {
 
 #[derive(Clone)]
 pub struct RecordingManager {
+    admission: Arc<std::sync::OnceLock<AssignmentCheck>>,
     server_url: String,
     recording: Option<Arc<RecordingConfiguration>>,
     announcements: watch::Sender<RecordingAnnouncement>,
     announced: watch::Receiver<u64>,
     state: Arc<Mutex<RecordingState>>,
+    pending_starts: watch::Sender<()>,
     controller_available: Arc<dyn Fn() -> bool + Send + Sync>,
     controller_online: watch::Sender<bool>,
     shutting_down: Arc<AtomicBool>,
@@ -304,10 +306,12 @@ impl RecordingManager {
         });
         Self {
             server_url,
+            admission: Arc::default(),
             recording,
             announcements,
             announced,
             state: Arc::new(Mutex::new(RecordingState::Idle)),
+            pending_starts: watch::Sender::new(()),
             controller_available: Arc::new(controller_available),
             controller_online,
             shutting_down: Arc::new(AtomicBool::new(false)),
@@ -441,11 +445,24 @@ impl RecordingManager {
         None
     }
 
+    pub fn require_authorization(&self, check: AssignmentCheck) {
+        let _ = self.admission.set(check);
+    }
+
     fn start(&self, request: RecordingStart, run_id: Option<&str>) -> Result<String, String> {
+        // WHY: The store check can wait on persistence and may revoke an
+        // existing session. Stop and finalization must still acquire the lock.
+        let pending = self.pending_starts.subscribe();
+        if let Some(check) = self.admission.get() {
+            check()?;
+        }
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.has_changed().unwrap_or(true) {
+            return Err("Recording start was canceled".to_owned());
+        }
         match state.decide_start(
             request,
             self.shutting_down.load(Ordering::Acquire),
@@ -620,19 +637,29 @@ impl RecordingManager {
     }
 
     fn stop_matching_recording(&self, expected_name: Option<&str>) {
-        let signal = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stop(expected_name);
+        let signal = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let signal = state.stop(expected_name);
+            if expected_name.is_none() || signal.is_some() {
+                self.pending_starts.send_replace(());
+            }
+            signal
+        };
         if let Some(stop) = signal {
             let _ = stop.send(());
         }
     }
+    pub fn close_admission(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+    }
+
     // INVARIANT: Close admission and finish recording/announcement work before dropping the
     // server runtime so pending finalization is not abandoned.
     pub async fn shutdown(&self) {
-        self.shutting_down.store(true, Ordering::Release);
+        self.close_admission();
         self.stop_recording();
         self.wait_until_inactive().await;
         let _ = self
@@ -659,6 +686,14 @@ impl RecordingManager {
             }
         }
     }
+    #[must_use]
+    pub fn ready_for_maintenance(&self) -> bool {
+        self.pending_starts.receiver_count() == 0
+            && !self.is_active()
+            && self.archive_uploads.borrow().is_empty()
+            && *self.announced.borrow() >= self.announcements.borrow().revision
+    }
+
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.state
@@ -731,13 +766,24 @@ async fn recording_status(State(manager): State<RecordingManager>) -> Json<Recor
 }
 
 async fn start_recording(State(manager): State<RecordingManager>) -> Result<Json<String>, Refusal> {
-    manager.start_recording().map(Json).map_err(conflict)
+    launch_recording(manager, RecordingStart::New).await
 }
 
 async fn ensure_recording(
     State(manager): State<RecordingManager>,
 ) -> Result<Json<String>, Refusal> {
-    manager.ensure_recording().map(Json).map_err(conflict)
+    launch_recording(manager, RecordingStart::StartOrJoin).await
+}
+
+async fn launch_recording(
+    manager: RecordingManager,
+    request: RecordingStart,
+) -> Result<Json<String>, Refusal> {
+    tokio::task::spawn_blocking(move || manager.start(request, None))
+        .await
+        .map_err(|_| conflict("Recording service unavailable".to_owned()))?
+        .map(Json)
+        .map_err(conflict)
 }
 
 #[derive(serde::Deserialize)]

@@ -4,6 +4,11 @@ RUA's recording library lists and serves saved recordings, supports byte-range
 reads, and protects active recordings from deletion. See the
 [recording guide](../docs/recording.md) for setup and shared MCAP tools.
 
+Successful `GET /recordings` responses include `X-Rua-Archive-Status`.
+`ok` means the archive listing succeeded, `local` means this server uses
+local storage only, and `unavailable` means the list contains only local
+recordings because the archive could not be read.
+
 ## Recording format
 
 The archive stores H.264 video as `foxglove.CompressedVideo` on

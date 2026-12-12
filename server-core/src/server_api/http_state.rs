@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use hebbian_contracts::{CompilationTarget, Job, RunEvent, ServerMessage, TraceSpan};
 use tokio::sync::{broadcast, watch};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::control_link::LinkHandle;
@@ -29,6 +30,9 @@ pub(super) struct SnapshotSubscription {
 
 pub(super) struct ServerHttpState {
     shutdown_requested: Arc<AtomicBool>,
+    pub(super) retired: CancellationToken,
+    pub(super) live_streams: CancellationToken,
+    pub(super) current_assignment: OnceLock<super::AssignmentCheck>,
     pub(super) jobs: Arc<JobService>,
     pub(super) camera_inventory: OnceLock<CameraInventorySource>,
     pub(super) agent_task_observer: Arc<OnceLock<super::history_http::AgentTaskObserver>>,
@@ -56,8 +60,12 @@ impl ServerHttpState {
     ) -> Self {
         let events = Arc::new(EventJournal::default());
         let jobs = Arc::new(JobService::new(runtime, Arc::clone(&shutdown_requested)));
+        let retired = CancellationToken::new();
         Self {
             shutdown_requested,
+            live_streams: retired.child_token(),
+            retired,
+            current_assignment: OnceLock::new(),
             jobs,
             camera_inventory: OnceLock::new(),
             agent_task_observer: Arc::new(OnceLock::new()),
@@ -89,7 +97,50 @@ impl ServerHttpState {
     }
 
     pub(super) fn is_shutting_down(&self) -> bool {
-        self.shutdown_requested.load(Ordering::Acquire)
+        self.retired.is_cancelled() || self.shutdown_requested.load(Ordering::Acquire)
+    }
+
+    pub(super) async fn ensure_current_assignment(&self) -> Result<(), &'static str> {
+        if let Some(check) = self.current_assignment.get() {
+            super::confirm_assignment(check).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn ensure_assignment_ready(&self) -> Result<(), &'static str> {
+        use crate::control_link::MAX_LIVE_FEEDBACK_AGE;
+        if self.current_assignment.get().is_none() {
+            return Ok(());
+        }
+        self.ensure_current_assignment().await?;
+        let unavailable = "Waiting for fresh feedback from the assigned controller";
+        let Some(arms) = self.arms().filter(|arms| !arms.is_empty()) else {
+            return Err(unavailable);
+        };
+        let deadline = tokio::time::Instant::now() + MAX_LIVE_FEEDBACK_AGE;
+        for arm in arms.values() {
+            let Some(view) = tokio::time::timeout_at(deadline, arm.view())
+                .await
+                .ok()
+                .flatten()
+            else {
+                return Err(unavailable);
+            };
+            if view
+                .sample_age
+                .is_none_or(|age| age > MAX_LIVE_FEEDBACK_AGE)
+            {
+                return Err(unavailable);
+            }
+            match view.sample.map(|sample| sample.mode) {
+                Some(hebbian_contracts::ArmMode::Faulted) => {
+                    return Err("Resolve the controller fault before starting new work");
+                }
+                None | Some(hebbian_contracts::ArmMode::Disconnected) => return Err(unavailable),
+                Some(_) => {}
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn attach_arms(
@@ -106,7 +157,7 @@ impl ServerHttpState {
         let Some(runtime) = runtime else { return };
         let snapshot_arms = arms.clone();
         let snapshot_state = Arc::clone(self);
-        runtime.spawn(async move {
+        runtime.spawn(self.retired.clone().run_until_cancelled_owned(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(100));
             loop {
                 interval.tick().await;
@@ -123,11 +174,11 @@ impl ServerHttpState {
                     snapshot_state.invalidate_server_state();
                 }
             }
-        });
+        }));
         for (arm_name, link) in arms {
             let arm_state = Arc::clone(self);
             let event_link = link.clone();
-            runtime.spawn(async move {
+            runtime.spawn(self.retired.clone().run_until_cancelled_owned(async move {
                 loop {
                     let (client, mut frames) = event_link.connect(4096);
                     event_link.snapshot(client);
@@ -141,10 +192,9 @@ impl ServerHttpState {
                     arm_state.resync_arm(arm_name.clone());
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-            });
-            runtime.spawn(crate::server_api::interlocks::watch_arm(
-                link,
-                self.admission.clone(),
+            }));
+            runtime.spawn(self.retired.clone().run_until_cancelled_owned(
+                crate::server_api::interlocks::watch_arm(link, self.admission.clone()),
             ));
         }
     }

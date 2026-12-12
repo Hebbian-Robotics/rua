@@ -40,12 +40,13 @@ impl IntoResponse for Error {
 async fn list(State(library): State<RecordingLibrary>) -> Result<impl IntoResponse, Error> {
     let archive = library.archive.clone();
     let mut listed = tokio::task::spawn_blocking(move || library.recordings()).await??;
-    if let Some(archive) = archive {
+    let archive_status = if let Some(archive) = archive {
         let remote = match archive.recordings().await {
             Ok(recordings) => recordings,
             Err(error) => {
                 tracing::warn!(%error, "Cannot list archived recordings");
-                return Ok(Json(listed));
+                // WHY: A useful local fallback must not pass as a healthy archive probe.
+                return Ok(([("x-rua-archive-status", "unavailable")], Json(listed)));
             }
         };
         let mut by_name: std::collections::BTreeMap<_, _> = listed
@@ -59,8 +60,11 @@ async fn list(State(library): State<RecordingLibrary>) -> Result<impl IntoRespon
             }
         }
         listed.recordings = by_name.into_values().rev().collect();
-    }
-    Ok(Json(listed))
+        "ok"
+    } else {
+        "local"
+    };
+    Ok(([("x-rua-archive-status", archive_status)], Json(listed)))
 }
 async fn delete(
     State(library): State<RecordingLibrary>,

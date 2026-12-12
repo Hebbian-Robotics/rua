@@ -33,6 +33,12 @@ The controller initiates an outbound connection to the remote listener.
 See the [controller guide](controller.md#enrolling-a-remote-so-101) for pairing,
 manual credentials, and reconnect behavior.
 
+### Inspect or change a controller group
+
+Use [controller configuration](controller-configuration.md) to check the
+server setup offline, inspect live feedback and replace a group's approved
+configuration on a running server.
+
 ### Check a running server
 
 ```sh

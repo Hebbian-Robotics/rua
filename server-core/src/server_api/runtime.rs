@@ -916,6 +916,7 @@ fn finish_step(
 
 pub(super) struct JobStart {
     pub motion_authority: Arc<MotionAuthority>,
+    pub generations: BTreeMap<String, GenerationTicket>,
     pub camera_checks: RequiredCameras,
     pub operation_id: super::submissions::OperationId,
     pub cancellation: watch::Sender<bool>,
@@ -940,6 +941,7 @@ pub(super) fn run_compiled_job(
     let JobStart {
         operation_id,
         motion_authority,
+        generations,
         camera_checks,
         cancellation,
         artifact,
@@ -981,7 +983,7 @@ pub(super) fn run_compiled_job(
     let cancellation_receiver = cancellation.subscribe();
     let arm_generations = arms
         .iter()
-        .map(|arm| links[arm].submission_generation())
+        .map(|arm| generations[arm].clone())
         .collect::<Vec<_>>();
     let reservation = motion_authority
         .reserve_run(&arm_generations, || {

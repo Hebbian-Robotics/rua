@@ -17,6 +17,7 @@ use super::submissions::{
 #[derive(Debug)]
 pub(super) enum SubmissionFailure {
     ArmsUnavailable,
+    AssignmentUnavailable(&'static str),
     AdmissionUnavailable(AdmissionClosed),
     Conflict,
     Expired,
@@ -110,6 +111,9 @@ async fn submit_server_command<
         .into_iter()
         .map(LinkHandle::submission_generation)
         .collect();
+    // INVARIANT: Fence the original request before any wait. Only a new
+    // submission needs authority, so retained replies survive a disconnect.
+    let command = input.command;
     let response = server
         .admission
         .clone()
@@ -117,6 +121,23 @@ async fn submit_server_command<
             let reservation = operations.reserve(id, request);
             follow_or_start_submission(reservation, |pending| {
                 tokio::spawn(async move {
+                    let readiness = match command {
+                        ControlCommand::Enable => server.ensure_assignment_ready().await,
+                        ControlCommand::ApproveRecovery => server.ensure_current_assignment().await,
+                        ControlCommand::Disable
+                        | ControlCommand::Stop
+                        | ControlCommand::ClearFault => Ok(()),
+                    };
+                    if let Err(reason) = readiness {
+                        let _ = server
+                            .admission
+                            .decide(move |_| {
+                                pending
+                                    .reject_claim(AdmissionFailure::AssignmentUnavailable(reason));
+                            })
+                            .await;
+                        return;
+                    }
                     // INVARIANT: Consume the ID before any controller work can be enqueued.
                     let ledger = Arc::clone(&server.control_ids);
                     let prepared = tokio::task::spawn_blocking(move || {
@@ -171,6 +192,9 @@ async fn submit_server_command<
         .await
         .map_err(|_| SubmissionFailure::OutcomeLost)?
         .map_err(|failure| match failure {
+            AdmissionFailure::AssignmentUnavailable(reason) => {
+                SubmissionFailure::AssignmentUnavailable(reason)
+            }
             AdmissionFailure::Expired => SubmissionFailure::Expired,
             AdmissionFailure::LedgerUnavailable => SubmissionFailure::LedgerUnavailable,
             AdmissionFailure::OutcomeUnknown(error) => SubmissionFailure::CommandOutcome(error),

@@ -7,14 +7,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use axum::{
-    Json, Router,
-    extract::{Path as UrlPath, Request, State},
+    Json,
+    extract::{Request, State},
     http::StatusCode,
-    middleware::{self, Next},
+    middleware::Next,
     response::{IntoResponse, Response},
-    routing::get,
 };
-use hebbian_contracts::{ArmDescriptor, ControllerDescriptor};
+use hebbian_contracts::{ConfigurationRevision, ControllerDescriptor, GroupConfiguration};
 use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_link::{Link, LinkHandle};
 use hebbian_rua_core::control_loop::{
@@ -44,6 +43,9 @@ use crate::controller_connection::{
 use crate::controller_setup::load_config;
 use crate::timing::print_timing;
 
+mod groups;
+mod management;
+
 // CONSTRAINT: The first termination signal requests clean shutdown; a second exits immediately
 // if the loop cannot stop.
 fn shutdown_flag() -> anyhow::Result<Arc<AtomicBool>> {
@@ -59,6 +61,7 @@ fn shutdown_flag() -> anyhow::Result<Arc<AtomicBool>> {
     Ok(shutdown_requested)
 }
 
+#[derive(Clone)]
 pub(crate) struct ConfiguredArm {
     pub name: hebbian_rua_core::profile::ArmName,
     pub config: ControllerConfig,
@@ -210,6 +213,7 @@ fn validate_arms(arms: &[ConfiguredArm]) -> anyhow::Result<()> {
     hebbian_rua_core::profile::validate_arm_names(arms.iter().map(|arm| arm.name.as_str()))
 }
 
+#[derive(Clone)]
 pub(crate) enum ControllerDeployment {
     Local(PlantSelection),
     Remote(Box<controller_supervisor::RemoteControllerListener>),
@@ -226,7 +230,7 @@ impl ControllerDeployment {
         shutdown: Arc<AtomicBool>,
     ) -> anyhow::Result<(
         controller_supervisor::ControllerSupervisor,
-        std::thread::JoinHandle<()>,
+        controller_supervisor::ControllerWorker,
     )> {
         match self {
             Self::Local(plant) => Ok(controller_supervisor::start(
@@ -254,6 +258,7 @@ impl ControllerDeployment {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ControllerGroup {
     pub name: String,
     pub arms: Vec<ConfiguredArm>,
@@ -264,6 +269,8 @@ fn start_controller_groups(
     groups: Vec<ControllerGroup>,
     archive: Option<&recordings::RecordingArchive>,
     shutdown: &Arc<AtomicBool>,
+    activation: Option<&ConfigurationRevision>,
+    assignment: Option<&server_api::AssignmentCheck>,
 ) -> anyhow::Result<ControllerGroups> {
     let motion_authority = Arc::new(MotionAuthority::for_controller_groups(
         groups.iter().map(|group| Arc::from(group.name.as_str())),
@@ -276,11 +283,24 @@ fn start_controller_groups(
         shutdown: Arc::clone(shutdown),
     };
     for mut group in groups {
+        if activation.is_some_and(|revision| revision.configuration.parked) {
+            running.supervisors.insert(
+                group.name,
+                controller_supervisor::ControllerSupervisor::parked(),
+            );
+            continue;
+        }
         let name: Arc<str> = Arc::from(group.name.as_str());
         let mut links = BTreeMap::new();
         let mut handoffs = BTreeMap::new();
         let mut assignments = Vec::new();
         if let ControllerDeployment::Remote(configuration) = &mut group.deployment {
+            configuration.activation = activation.zip(assignment).map(|(active, check)| {
+                controller_supervisor::ControllerActivation {
+                    revision: active.revision,
+                    check: Arc::clone(check),
+                }
+            });
             configuration.trace_archive = archive.map(recordings::RecordingArchive::traces);
             configuration.trace_directories = group
                 .arms
@@ -328,23 +348,27 @@ fn start_controller_groups(
 struct ControllerGroups {
     motion_authority: Arc<MotionAuthority>,
     supervisors: BTreeMap<String, controller_supervisor::ControllerSupervisor>,
-    threads: Vec<std::thread::JoinHandle<()>>,
+    threads: Vec<controller_supervisor::ControllerWorker>,
     links: BTreeMap<String, Arc<Link>>,
     shutdown: Arc<AtomicBool>,
 }
 
 impl ControllerGroups {
-    fn join(&mut self) {
+    fn join(&mut self, replacing_until_shutdown: Option<&AtomicBool>) -> anyhow::Result<()> {
         self.shutdown.store(true, Ordering::Release);
+        let mut result = Ok(());
         for thread in self.threads.drain(..) {
-            let _ = thread.join();
+            result = result.and(thread.join(replacing_until_shutdown));
         }
+        result
     }
 }
 
 impl Drop for ControllerGroups {
     fn drop(&mut self) {
-        self.join();
+        if let Err(error) = self.join(None) {
+            tracing::error!(%error, "Controller shutdown failed");
+        }
         for link in std::mem::take(&mut self.links).into_values() {
             if let Ok(link) = Arc::try_unwrap(link) {
                 link.close();
@@ -353,11 +377,38 @@ impl Drop for ControllerGroups {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ApiDeployment {
+    pub(crate) activation_directory: Option<Arc<tempfile::TempDir>>,
     pub group_scope: Option<String>,
     pub groups: Vec<ControllerGroup>,
     pub web: WebSettings,
     pub media: crate::media::MediaPlan,
+}
+
+pub(crate) trait Management: Send + Sync {
+    fn initial(&self, group: &str) -> anyhow::Result<ConfigurationRevision>;
+    fn read(&self, group: &str) -> anyhow::Result<ConfigurationRevision>;
+    fn provisioned_arms(&self, group: &str) -> Vec<String>;
+    fn build(
+        &self,
+        group: &str,
+        configuration: &GroupConfiguration,
+        revision: u64,
+    ) -> anyhow::Result<ApiDeployment>;
+    fn commit(
+        &self,
+        group: &str,
+        expected: u64,
+        configuration: &GroupConfiguration,
+        operator_proof: Option<&str>,
+    ) -> anyhow::Result<ConfigurationRevision>;
+    fn verify(
+        &self,
+        group: &str,
+        expected: u64,
+        operator_proof: Option<&str>,
+    ) -> anyhow::Result<ConfigurationRevision>;
 }
 
 struct RunningApi {
@@ -367,6 +418,9 @@ struct RunningApi {
     controllers: ControllerGroups,
     web: WebSettings,
     media: crate::media::MediaPlan,
+    // INVARIANT: The controller can reread its launch files on restart. Drop
+    // them only after the supervisors and their children have shut down.
+    _activation_directory: Option<Arc<tempfile::TempDir>>,
 }
 
 fn configured_recording_archive(
@@ -392,7 +446,11 @@ fn configured_recording_archive(
 }
 
 impl RunningApi {
-    fn start(mut deployment: ApiDeployment, shutdown: &Arc<AtomicBool>) -> anyhow::Result<Self> {
+    fn start(
+        mut deployment: ApiDeployment,
+        activation: Option<&ConfigurationRevision>,
+        assignment: Option<&server_api::AssignmentCheck>,
+    ) -> anyhow::Result<Self> {
         deployment.web.recording_archive =
             configured_recording_archive(deployment.group_scope.as_deref())?;
         let trace_directories = deployment
@@ -415,6 +473,7 @@ impl RunningApi {
                 arm_ids: group
                     .arms
                     .iter()
+                    .filter(|_| !activation.is_some_and(|active| active.configuration.parked))
                     .map(|arm| arm.name.as_str().into())
                     .collect(),
             })
@@ -428,10 +487,13 @@ impl RunningApi {
             controllers: start_controller_groups(
                 deployment.groups,
                 deployment.web.recording_archive.as_ref(),
-                shutdown,
+                &Arc::new(AtomicBool::new(false)),
+                activation,
+                assignment,
             )?,
             web: deployment.web,
             media: deployment.media,
+            _activation_directory: deployment.activation_directory,
         })
     }
 
@@ -448,7 +510,8 @@ impl RunningApi {
         runtime: &tokio::runtime::Handle,
         address: std::net::SocketAddr,
         capabilities: web::MediaCapabilities,
-    ) -> anyhow::Result<(axum::Router, web::Mounted)> {
+        assignment: Option<&server_api::AssignmentCheck>,
+    ) -> anyhow::Result<(axum::Router, web::Mounted, HttpScope)> {
         let live_run = Arc::new(LiveRunStore::default());
         let scope = HttpScope::new(
             runtime,
@@ -470,6 +533,7 @@ impl RunningApi {
             self.url(address),
             self.web.clone(),
             capabilities,
+            assignment.cloned(),
             move || availability.iter().all(|available| available()),
         );
         let recording = mounted.recording.clone();
@@ -506,6 +570,9 @@ impl RunningApi {
         });
         for supervisor in self.controllers.supervisors.values() {
             supervisor.attach_recording(&mounted.recording);
+            if let Some(check) = assignment {
+                supervisor.attach_assignment(Arc::clone(check));
+            }
         }
         let handles = self
             .controllers
@@ -523,62 +590,8 @@ impl RunningApi {
             .merge(controller_supervisor::group_router(
                 self.controllers.supervisors.clone(),
             ));
-        Ok((routes, mounted))
+        Ok((routes, mounted, scope))
     }
-}
-
-fn discovery_routes(controllers: Vec<ControllerDescriptor>) -> Router {
-    let controllers = Arc::new(controllers);
-    Router::new()
-        .route(
-            "/v1/arms",
-            get(
-                |State(controllers): State<Arc<Vec<ControllerDescriptor>>>| async move {
-                    Json(
-                        controllers
-                            .iter()
-                            .flat_map(|controller| {
-                                controller.arm_ids.iter().map(|arm_id| ArmDescriptor {
-                                    id: arm_id.clone(),
-                                    controller_id: controller.id.clone(),
-                                })
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                },
-            ),
-        )
-        .route(
-            "/v1/controllers",
-            get(
-                |State(controllers): State<Arc<Vec<ControllerDescriptor>>>| async move {
-                    Json(controllers.as_ref().clone())
-                },
-            ),
-        )
-        .with_state(controllers)
-}
-
-fn arm_state_routes(arms: BTreeMap<String, Arc<Link>>) -> Router {
-    Router::new()
-        .route(
-            "/v1/arms/{arm_id}/state",
-            get(
-                |State(arms): State<Arc<BTreeMap<String, Arc<Link>>>>,
-                 UrlPath(arm_id): UrlPath<String>| async move {
-                    match arms.get(&arm_id) {
-                        Some(link) => Json(server_api::arm_state(&arm_id, &link.handle()).await)
-                            .into_response(),
-                        None => (
-                            StatusCode::NOT_FOUND,
-                            Json(serde_json::json!({"detail": "Arm unavailable"})),
-                        )
-                            .into_response(),
-                    }
-                },
-            ),
-        )
-        .with_state(Arc::new(arms))
 }
 
 #[derive(Clone)]
@@ -592,8 +605,8 @@ async fn check_expected_controller_arms(
     request: Request,
     next: Next,
 ) -> Response {
-    // WHY: A private gateway can bind its authorization decision to the membership
-    // of the running controller, including when the origin was reconfigured.
+    // INVARIANT: Historical data spans the full provisioned set even when only
+    // a subset is running. Bind the gateway grant to that complete inventory.
     let expected_memberships = request.headers().get_all("x-rua-expected-controller-arms");
     let mut expected_memberships = expected_memberships.iter();
     let controller_arms = match &membership {
@@ -603,10 +616,10 @@ async fn check_expected_controller_arms(
         None => matches!(membership, ControllerMembership::Optional(_)),
         Some(expected) => {
             expected_memberships.next().is_none()
-                && serde_json::from_slice::<BTreeSet<String>>(expected.as_bytes())
-                    .as_ref()
-                    .ok()
-                    == Some(controller_arms.as_ref())
+                && serde_json::from_slice::<Vec<String>>(expected.as_bytes()).is_ok_and(|arms| {
+                    arms.len() == controller_arms.len()
+                        && arms.into_iter().collect::<BTreeSet<_>>() == **controller_arms
+                })
         }
     };
     if !matches_membership {
@@ -623,6 +636,7 @@ pub(crate) fn run_supervised(
     deployments: Vec<ApiDeployment>,
     http_address: &str,
     capabilities: &web::MediaCapabilities,
+    management: Option<Arc<dyn Management>>,
 ) -> anyhow::Result<()> {
     let require_gateway_membership = match std::env::var("RUA_REQUIRE_CONTROLLER_MEMBERSHIP") {
         Ok(value) => value
@@ -632,97 +646,29 @@ pub(crate) fn run_supervised(
         Err(error) => return Err(error).context("Read RUA_REQUIRE_CONTROLLER_MEMBERSHIP"),
     };
     let shutdown_requested = shutdown_flag()?;
-    let mut apis = deployments
-        .into_iter()
-        .map(|deployment| RunningApi::start(deployment, &shutdown_requested))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let (server, mounted) = HttpListener::start(http_address, |runtime, bound| {
-        let mut listener_routes = Router::new();
-        if !require_gateway_membership {
-            listener_routes = listener_routes
-                .merge(discovery_routes(
-                    apis.iter()
-                        .flat_map(|api| api.topology.iter().cloned())
-                        .collect(),
-                ))
-                .merge(arm_state_routes(
-                    apis.iter()
-                        .flat_map(|api| api.controllers.links.iter())
-                        .map(|(id, link)| (id.clone(), Arc::clone(link)))
-                        .collect(),
-                ));
-        }
-        let mut mounted_apis = Vec::new();
-        for api in &apis {
-            let (routes, mounted) = api.mount(runtime, bound, capabilities.clone())?;
-            if let [controller] = api.topology.as_slice() {
-                let controller_arms =
-                    Arc::new(controller.arm_ids.iter().cloned().collect::<BTreeSet<_>>());
-                let controller_routes = routes
-                    .clone()
-                    .merge(discovery_routes(api.topology.clone()))
-                    .merge(arm_state_routes(api.controllers.links.clone()));
-                let canonical_membership = if require_gateway_membership {
-                    ControllerMembership::Required(Arc::clone(&controller_arms))
-                } else {
-                    ControllerMembership::Optional(Arc::clone(&controller_arms))
-                };
-                listener_routes = listener_routes.nest(
-                    &format!("/v1/controllers/{}", controller.id),
-                    controller_routes
-                        .clone()
-                        .layer(middleware::from_fn_with_state(
-                            canonical_membership,
-                            check_expected_controller_arms,
-                        )),
-                );
-                if let Some(prefix) = &api.prefix {
-                    // WHY: The private legacy group mount also serves origin-local media and health.
-                    listener_routes = listener_routes.nest(
-                        prefix,
-                        controller_routes.layer(middleware::from_fn_with_state(
-                            ControllerMembership::Optional(controller_arms),
-                            check_expected_controller_arms,
-                        )),
-                    );
-                }
-            }
-            if api.prefix.is_none() {
-                listener_routes = listener_routes.merge(routes);
-            }
-            mounted_apis.push(mounted);
-        }
-        Ok((listener_routes, mounted_apis))
+    let stopping = Arc::clone(&shutdown_requested);
+    let (server, groups) = HttpListener::start(http_address, move |runtime, bound| {
+        groups::mount(
+            deployments,
+            runtime,
+            bound,
+            capabilities,
+            management.as_ref(),
+            require_gateway_membership,
+            &stopping,
+        )
     })?;
-    let runtime = server.runtime_handle();
-    let media = apis
-        .iter()
-        .map(|api| {
-            crate::media::MediaSupervisor::start(
-                &runtime,
-                &api.media,
-                &api.url(server.local_address()),
-                &api.web.media_status,
-                capabilities.remote_cameras(),
-            )
-        })
-        .collect::<Vec<_>>();
     // CONSTRAINT: Launchers read the bound address from this startup announcement.
     eprintln!("HTTP on http://{}", server.local_address());
     while !shutdown_requested.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    for api in &mut apis {
-        api.controllers.join();
+    for group in &groups {
+        group.begin_shutdown();
     }
-    runtime.block_on(async {
-        for mounted in mounted {
-            mounted.recording.shutdown().await;
-        }
-        for media in media {
-            media.shutdown().await;
-        }
-    });
+    for group in groups {
+        group.shutdown();
+    }
     server.close();
     Ok(())
 }

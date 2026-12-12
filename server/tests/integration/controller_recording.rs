@@ -1,3 +1,4 @@
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use hebbian_contracts::{CONTROLLER_INTERRUPTION_MARKER, RecordingStatus, RecordingWarning};
@@ -8,6 +9,122 @@ fn recorder_fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name)
+}
+
+fn delay_authorization(
+    manager: &RecordingManager,
+    result: Result<(), &'static str>,
+) -> (Arc<tokio::sync::Notify>, mpsc::Sender<()>) {
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::clone(&waiting);
+    let (release, delayed) = mpsc::channel();
+    let delayed = Mutex::new(delayed);
+    manager.require_authorization(Arc::new(move || {
+        started.notify_one();
+        delayed
+            .lock()
+            .map_err(|_| "Authorization interrupted")?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "Authorization timed out")?;
+        result
+    }));
+    (waiting, release)
+}
+
+#[tokio::test]
+async fn maintenance_and_stop_see_a_pending_recording_before_authorization_finishes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let manager = recording_manager(
+        directory.path(),
+        recorder_fixture("offline-recorder.sh"),
+        || true,
+    )?;
+    let (waiting, release) = delay_authorization(&manager, Ok(()));
+    let starter = manager.clone();
+    let starting = tokio::task::spawn_blocking(move || starter.start_recording());
+    tokio::time::timeout(Duration::from_secs(5), waiting.notified()).await?;
+    assert!(!manager.ready_for_maintenance());
+    manager.stop_recording();
+    release.send(())?;
+    assert_eq!(starting.await?.unwrap_err(), "Recording start was canceled");
+    assert!(manager.ready_for_maintenance());
+    assert!(matches!(manager.recording_status(), RecordingStatus::Idle));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dropped_agent_start_still_orders_completion_and_publishes_its_receipt()
+-> Result<(), Box<dyn std::error::Error>> {
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use hebbian_rua_core::server_api::{DiscardTelemetry, HttpScope};
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    for authorization in [Ok(()), Err("Assignment unavailable")] {
+        let directory = tempfile::tempdir()?;
+        let manager = recording_manager(
+            directory.path(),
+            recorder_fixture("offline-recorder.sh"),
+            || true,
+        )?;
+        let (waiting, release) = delay_authorization(&manager, authorization);
+        let scope = HttpScope::new(
+            &tokio::runtime::Handle::current(),
+            Vec::new(),
+            Arc::new(DiscardTelemetry),
+            Arc::default(),
+        );
+        scope.attach_job_history(&directory.path().join("history.sqlite3"), || None)?;
+        let observer = manager.clone();
+        scope.attach_agent_task_observer(move |task_id, activity| {
+            observer.agent_task_activity(task_id, activity)
+        });
+        let routes = scope.routes();
+        let send = |event_id: &str, event| {
+            let body = json!({
+                "event_id":event_id, "task_id":"inspection", "occurred_unix_nano":"1",
+                "event":event
+            });
+            let request = Request::post("/history/events")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            routes.clone().oneshot(request)
+        };
+        let start = json!({"kind":"task_started", "description":"Inspect", "record":true});
+        let original = tokio::spawn(send("start", start.clone()));
+        tokio::time::timeout(Duration::from_secs(5), waiting.notified()).await?;
+        original.abort();
+        assert!(original.await.unwrap_err().is_cancelled());
+        assert!(!manager.ready_for_maintenance());
+        let mut finish = Box::pin(send(
+            "finish",
+            json!({"kind":"task_finished", "outcome":"abandoned"}),
+        ));
+        let mut retry = Box::pin(send("start", start));
+        for request in [&mut finish, &mut retry] {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), request)
+                    .await
+                    .is_err()
+            );
+        }
+        release.send(())?;
+        assert!(finish.await?.status().is_success());
+        let response = retry.await?;
+        assert!(response.status().is_success());
+        let receipt: hebbian_contracts::AgentHistoryEventReceipt =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await?)?;
+        assert_eq!(receipt.recording_warning.as_deref(), authorization.err());
+        tokio::time::timeout(Duration::from_secs(5), manager.wait_until_inactive()).await?;
+        assert_eq!(
+            matches!(manager.recording_status(), RecordingStatus::Idle),
+            authorization.is_err()
+        );
+    }
+    Ok(())
 }
 
 fn recording_manager(
@@ -50,9 +167,11 @@ async fn a_failed_launch_releases_the_session_for_retry() -> Result<(), Box<dyn 
     };
     assert_eq!(detail, error);
     assert!(!manager.is_active());
+    assert!(manager.ready_for_maintenance());
     std::os::unix::fs::symlink(recorder_fixture("offline-recorder.sh"), executable)?;
     let retry = manager.start_recording()?;
     assert_ne!(retry, failed_name);
+    assert!(!manager.ready_for_maintenance());
     let ready = directory.path().join("recorder-ready");
     tokio::time::timeout(Duration::from_secs(5), async {
         while !ready.exists() {
@@ -114,6 +233,7 @@ async fn recording_started_offline_stays_incomplete_after_controller_recovers()
     assert!(
         matches!(manager.recording_status(), RecordingStatus::Stopping { name } if name == active_name)
     );
+    assert!(!manager.ready_for_maintenance());
     availability.send_replace(false);
     manager.mark_controller_interruption();
     availability.send_replace(true);

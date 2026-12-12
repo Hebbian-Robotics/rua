@@ -7,6 +7,7 @@ Measure on the deployed host under representative load.
 
 - [Process and module ownership](architecture.md#server-and-companion-processes)
 - [Plan admission and failure responses](control-invariants.md)
+- [Inspect and change an installed controller group](controller-configuration.md)
 - [Hardware operation](hardware.md)
 - [Simulator adapter contract](simulators.md)
 

@@ -7,6 +7,7 @@
 #![warn(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
 mod authentication;
+pub mod configuration;
 mod connection;
 mod error;
 mod history_tool;

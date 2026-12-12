@@ -217,6 +217,7 @@ pub(super) type AdmissionResponse = Result<CommandAnswer, AdmissionFailure>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AdmissionFailure {
+    AssignmentUnavailable(&'static str),
     Expired,
     LedgerUnavailable,
     OutcomeUnknown(CommandOutcomeUnknown),
@@ -441,6 +442,25 @@ pub(super) enum SubmissionReservation {
 }
 
 impl Operations {
+    pub(super) fn has_unfinished_work(&self) -> bool {
+        self.history
+            .lock_unpoisoned()
+            .retained
+            .values()
+            .any(|submission| match submission {
+                Submission::Operation(operation) => {
+                    !matches!(operation.state, OperationState::Terminal)
+                }
+                Submission::Job(job) => {
+                    job.outcome.borrow().is_none()
+                        || job
+                            .progress
+                            .upgrade()
+                            .is_some_and(|progress| progress.borrow().phase.is_active())
+                }
+            })
+    }
+
     fn reject_claim(&self, id: OperationId, failure: AdmissionFailure) {
         self.history.lock_unpoisoned().reject_claim(id, failure);
     }

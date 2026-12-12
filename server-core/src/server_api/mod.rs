@@ -28,6 +28,17 @@ pub use job_images::JobCameraSource;
 pub use state::{arm_state, server_state};
 pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};
 
+pub type AssignmentCheck = std::sync::Arc<dyn Fn() -> Result<(), &'static str> + Send + Sync>;
+
+// WHY: The assignment authority may live in a database with its own blocking
+// runtime. Leave async workers available for feedback, stops and shutdown.
+pub async fn confirm_assignment(check: &AssignmentCheck) -> Result<(), &'static str> {
+    let check = std::sync::Arc::clone(check);
+    tokio::task::spawn_blocking(move || check())
+        .await
+        .map_err(|_| "Cannot confirm the controller configuration")?
+}
+
 const SHUTTING_DOWN: &str = "Server is shutting down";
 
 fn parse_operation_id(

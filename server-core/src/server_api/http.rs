@@ -47,6 +47,40 @@ pub struct HttpScope {
 }
 
 impl HttpScope {
+    pub fn require_live_assignment(&self, check: super::AssignmentCheck) {
+        let _ = self.server_state.current_assignment.set(check);
+    }
+
+    pub fn retire(&self) {
+        self.server_state.retired.cancel();
+    }
+
+    // ROBOT-SAFETY: Invalidate queued and running work if a different authority
+    // supersedes this assignment. Keep feedback and explicit disable available.
+    pub fn invalidate_assignment(&self) {
+        self.server_state.live_streams.cancel();
+        if let Some(arms) = self.server_state.arms() {
+            for (arm, link) in arms {
+                if let Err(error) = link.interrupt(None) {
+                    tracing::warn!(%arm, detail = %error.detail, "Cannot queue stop on superseded controller");
+                }
+            }
+        }
+    }
+
+    // INVARIANT: Check behind queued admission decisions while the caller excludes new requests.
+    pub async fn ready_for_maintenance(&self) -> bool {
+        self.server_state
+            .admission
+            .with_operations(|operations| !operations.has_unfinished_work())
+            .await
+            .unwrap_or(false)
+            && self
+                .server_state
+                .motion_authority()
+                .is_some_and(|authority| !authority.has_reservations())
+    }
+
     #[must_use]
     pub fn new(
         runtime: &tokio::runtime::Handle,
@@ -311,6 +345,7 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
             Arc::clone(&server_state.job_history),
             server_state.instance_id.clone(),
             Arc::clone(&server_state.agent_task_observer),
+            server_state.live_streams.clone(),
         ))
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
         .route(
@@ -663,6 +698,9 @@ fn submission_failure_response(failure: SubmissionFailure) -> (StatusCode, Strin
         SubmissionFailure::ArmsUnavailable => {
             (StatusCode::SERVICE_UNAVAILABLE, "Robot arms are not ready")
         }
+        SubmissionFailure::AssignmentUnavailable(reason) => {
+            (StatusCode::SERVICE_UNAVAILABLE, reason)
+        }
         SubmissionFailure::AdmissionUnavailable(error) => return admission_unavailable(error),
         SubmissionFailure::Conflict => (
             StatusCode::CONFLICT,
@@ -916,7 +954,7 @@ async fn stream_events(
     let (sender, receiver) = tokio::sync::mpsc::channel(64);
     let server_instance = axum::http::HeaderValue::from_str(&server_state.instance_id)
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    tokio::spawn(async move {
+    tokio::spawn(server_state.live_streams.clone().run_until_cancelled_owned(async move {
         for event in initial {
             if sender.send(Ok(event)).await.is_err() {
                 return;
@@ -927,7 +965,7 @@ async fn stream_events(
             () = forward_state_events(&sender, &server_state.instance_id, updates) => {}
             () = forward_run_events(&sender, &server_state, run_changes, run_start, run_window) => {}
         }
-    });
+    }));
     let mut response =
         axum::response::sse::Sse::new(tokio_stream::wrappers::ReceiverStream::new(receiver))
             .keep_alive(axum::response::sse::KeepAlive::default())
