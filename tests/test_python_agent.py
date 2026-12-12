@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from base64 import b64encode
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from pathlib import Path
@@ -32,7 +33,7 @@ from hebbian_rua.client.contract.server_api import (
     JobRunRunning,
 )
 from tests.fixture_server import ARM, running_server
-from tests.fixture_server_http import scripted_http_server
+from tests.fixture_server_http import scripted_http_server, state_message
 
 
 @pytest.mark.server
@@ -183,36 +184,35 @@ def test_finish_reports_completion_and_rejects_combined_robot_actions(
                     "finish",
                     {"outcome": "failed", "reason": "Could not complete the task"},
                 )
-                rejected = await robot.execute(
-                    [
-                        RobotToolCall(
-                            "motion",
-                            "run_job",
-                            {
-                                "purpose": "Check gripper motion",
-                                "steps": [{"gripper_opening": 0.5}],
-                            },
-                        ),
-                        finish,
-                    ]
+                motion = RobotToolCall(
+                    "motion",
+                    "run_job",
+                    {
+                        "purpose": "Check gripper motion",
+                        "steps": [{"gripper_opening": 0.5}],
+                    },
                 )
-                assert all(result.is_error for result in rejected)
+                rejected = await robot.execute([motion, finish])
+                assert [result.call for result in rejected] == [motion, finish]
+                for result in rejected:
+                    assert result.is_error
+                    assert "Call finish alone" in result.text
                 assert robot.finish is None
                 after = await client.arm(ARM).state()
                 assert after.gripper_opening == before.gripper_opening
                 assert after.last_command == before.last_command
 
-                malformed = await robot.execute(
-                    [RobotToolCall("malformed", "finish", {})]
+                malformed = await robot.execute_one(
+                    RobotToolCall("malformed", "finish", {})
                 )
-                assert malformed[0].is_error
+                assert malformed.is_error
                 assert robot.finish is None
 
-                completed = await robot.execute([finish])
-                assert not completed[0].is_error
+                completed = await robot.execute_one(finish)
+                assert not completed.is_error
                 assert robot.finish is not None
                 assert robot.finish.outcome == "failed"
-                assert completed[0].data == {
+                assert completed.data == {
                     "finished": True,
                     "outcome": "failed",
                     "reason": "Could not complete the task",
@@ -320,10 +320,26 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             writer.close()
             await writer.wait_closed()
 
+    async def capture_observation() -> object:
+        sampled_at, frame = (
+            (2.0, b"fresh frame") if requests else (1.0, b"initial frame")
+        )
+        return {
+            "status": "observation_captured",
+            "state": state_message(sampled_at=sampled_at)["state"],
+            "cameras": {
+                "table": {
+                    "jpeg_base64": b64encode(frame).decode(),
+                    "retrieved_between_unix_seconds": [sampled_at, sampled_at + 0.1],
+                }
+            },
+            "missing_optional_cameras": [],
+        }
+
     def format_observation(output: RobotOutput) -> ModelContent:
-        if output.kind == "observation":
-            return ModelContent("initial server state", {"table": b"initial frame"})
-        return ModelContent("fresh server state", {"table": b"fresh frame"})
+        assert isinstance(output.data, dict)
+        sample = output.data["arms"][0]["sampled_unix_nano"]
+        return ModelContent(f"{output.kind} at {sample}", output.cameras)
 
     model_id = {
         "openai": "gpt-6.2-astra",
@@ -335,7 +351,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
         async with (
             asyncio.timeout(10),
             await asyncio.start_server(respond, "127.0.0.1", 0) as provider_server,
-            scripted_http_server() as server,
+            scripted_http_server(capture_observation=capture_observation) as server,
         ):
             port = provider_server.sockets[0].getsockname()[1]
             monkeypatch.setenv(base_url_variable, f"http://127.0.0.1:{port}")
@@ -350,9 +366,9 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
                     task_id="provider-fixture-task",
                 ) as task:
                     robot = task.robot_tools(
-                        AgentRobotTools(client, "follower").with_output_formatter(
-                            format_observation
-                        )
+                        AgentRobotTools(
+                            client, "follower", cameras=["table"]
+                        ).with_output_formatter(format_observation)
                     )
                     robot.task = task
                     await run_agent(robot, "initial task", model_id, "instructions")
@@ -393,9 +409,10 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
 
     first, second = requests
     assert "initial task" in first
+    assert "observation at 1000000000" in first
     assert "aW5pdGlhbCBmcmFtZQ==" in first
     assert "initial task" not in second
-    assert "initial server state" not in second
+    assert "observation at" not in second
     assert "aW5pdGlhbCBmcmFtZQ==" not in second
     assert "ZnJlc2ggZnJhbWU=" in second
 
@@ -406,7 +423,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             assert follow_up["input"][0] == {
                 "type": "function_call_output",
                 "call_id": "observe-1",
-                "output": "fresh server state",
+                "output": "result at 2000000000",
             }
         case "anthropic":
             assert follow_up["thread"] == {
@@ -416,7 +433,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             assert follow_up["messages"][0]["content"][0] == {
                 "type": "tool_result",
                 "tool_use_id": "observe-1",
-                "content": "fresh server state",
+                "content": "result at 2000000000",
                 "is_error": False,
             }
         case "gemini":
@@ -425,6 +442,6 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
                 "type": "function_result",
                 "name": "observe_robot",
                 "call_id": "observe-1",
-                "result": [{"type": "text", "text": "fresh server state"}],
+                "result": [{"type": "text", "text": "result at 2000000000"}],
                 "is_error": False,
             }
