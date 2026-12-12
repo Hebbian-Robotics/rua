@@ -363,7 +363,7 @@ fn select_robot<'a>(
     })?;
     if matches.next().is_some() {
         return Err(Error::Connection(
-            "Robot selection is ambiguous. Use a UUID that identifies one robot.".into(),
+            "Robot selection is ambiguous. Change the conflicting alias or location name.".into(),
         ));
     }
     Ok(robot)
