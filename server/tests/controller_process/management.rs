@@ -753,7 +753,7 @@ async fn an_idle_peer_retires_streams_after_a_shared_assignment_changes() -> Res
 }
 
 #[tokio::test]
-async fn a_camera_change_keeps_the_controller_but_needs_live_frames_to_verify() -> Result<()> {
+async fn a_camera_change_can_be_verified_without_live_frames() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let server = Server::start(temporary.path(), None).await?;
     let mut desired = server
@@ -768,8 +768,11 @@ async fn a_camera_change_keeps_the_controller_but_needs_live_frames_to_verify() 
     );
     let plan = server.group.plan(desired).await?;
     let committed = server.group.apply(&plan, CONFIRMED, None).await?;
-    assert!(server.group.verify(committed.revision, None).await.is_err());
-    assert_eq!(server.group.status().await?.desired.verified_revision, None);
+    server.group.verify(committed.revision, None).await?;
+    assert_eq!(
+        server.group.status().await?.desired.verified_revision,
+        Some(committed.revision)
+    );
     assert_eq!(server.get("instance").await?, instance);
     Ok(())
 }
@@ -928,7 +931,7 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
     let credential = Uuid::new_v4().to_string();
     let server = Server::start(directory, Some((address, &credential))).await?;
-    assert!(server.group.verify(1, None).await.is_err());
+    server.group.verify(1, None).await?;
     let maintenance = server.group.reserve(1).await?;
     let connection_file = directory.join("connection.json");
     let mut file = tokio::fs::OpenOptions::new()
