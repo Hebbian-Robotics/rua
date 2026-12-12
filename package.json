@@ -31,7 +31,7 @@
   "dependencies": {
     "@assistant-ui/react": "^0.15.38",
     "@base-ui/react": "^1.9.0",
-    "@hebbian/mcap-tools": "github:Hebbian-Robotics/mcap-tools#f541873ebc3ceb899e63b06bb867c1a83c0bcaaa",
+    "@hebbian/mcap-tools": "github:Hebbian-Robotics/mcap-tools#7d6d567d1f95d834dd5f0d68dcf28bb99a115896",
     "@hebbian/so101-model": "github:Hebbian-Robotics/so101#5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc",
     "@hono/node-server": "2.1.11",
     "@mcap/core": "^2.4.0",
@@ -40,7 +40,6 @@
     "@tanstack/react-query": "^5.108.2",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
-    "fzstd": "^0.1.1",
     "hebbian-rua": "workspace:*",
     "hono": "4.13.23",
     "livekit-client": "^2.25.0",
@@ -53,7 +52,8 @@
     "urdf-loader": "^0.13.1",
     "tsx": "4.23.15",
     "xstate": "^5.33.4",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "zstddec": "0.3.4"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

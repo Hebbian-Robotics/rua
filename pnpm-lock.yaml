@@ -179,8 +179,8 @@ importers:
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@hebbian/mcap-tools':
-        specifier: github:Hebbian-Robotics/mcap-tools#f541873ebc3ceb899e63b06bb867c1a83c0bcaaa
-        version: https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/f541873ebc3ceb899e63b06bb867c1a83c0bcaaa
+        specifier: github:Hebbian-Robotics/mcap-tools#7d6d567d1f95d834dd5f0d68dcf28bb99a115896
+        version: https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/7d6d567d1f95d834dd5f0d68dcf28bb99a115896
       '@hebbian/so101-model':
         specifier: github:Hebbian-Robotics/so101#5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc
         version: https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc(react@19.3.1)(three@0.187.0)(urdf-loader@0.13.1(three@0.187.0))
@@ -205,9 +205,6 @@ importers:
       cn:
         specifier: ^0.5.2
         version: 0.5.2
-      fzstd:
-        specifier: ^0.1.1
-        version: 0.1.1
       hebbian-rua:
         specifier: workspace:*
         version: link:typescript-client
@@ -247,6 +244,9 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+      zstddec:
+        specifier: 0.3.4
+        version: 0.3.4
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.9
@@ -898,8 +898,8 @@ packages:
     resolution: {integrity: sha512-f/P3qigd7P9BW/R4siYzR2WPJ1TPNmKvnN4ZuAQc0GFDn+wtfRGk/Osus9QJVUKR+s0qrrPweP91WI2X3Lq8WA==}
     engines: {node: '>= 22'}
 
-  '@hebbian/mcap-tools@https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/f541873ebc3ceb899e63b06bb867c1a83c0bcaaa':
-    resolution: {gitHosted: true, integrity: sha512-81UdwdNG0gEk9z6gucHZm8cRk1eEF2dIzZ0jBWx6ICCmg5MDWBfy1FOQoz/J8ERZapwPZGwU4VgQxZ4zGt3jmw==, tarball: https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/f541873ebc3ceb899e63b06bb867c1a83c0bcaaa}
+  '@hebbian/mcap-tools@https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/7d6d567d1f95d834dd5f0d68dcf28bb99a115896':
+    resolution: {gitHosted: true, integrity: sha512-E7zNLr08HVyFHRnan241VHE8AP6qAu054a2txAYqOxTKc/WIjboBiMDKJU4go0Nhhm8Vv0vxCjaeV+S19ZUXVA==, tarball: https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/7d6d567d1f95d834dd5f0d68dcf28bb99a115896}
     version: 0.1.0
     engines: {node: '>=22.22'}
 
@@ -3269,9 +3269,6 @@ packages:
   fuzzysort@3.1.0:
     resolution: {integrity: sha512-sR9BNCjBg6LNgwvxlBd0sBABvQitkLzoVY9MYYROQVX/FvfJ4Mai9LsGhDgd8qYdds0bY77VzYd5iuB+v5rwQQ==}
 
-  fzstd@0.1.1:
-    resolution: {integrity: sha512-dkuVSOKKwh3eas5VkJy1AW1vFpet8TA/fGmVA5krThl8YcOVE/8ZIoEA1+U1vEn5ckxxhLirSdY837azmbaNHA==}
-
   gaxios@7.3.1:
     resolution: {integrity: sha512-kB3rzJV7d9juLZh8/56QTXCwQfxyhdOMdyYk1HdQKFtF8TJTDTZQJtixWIwXdE9Jji91mC41DUNpjleo4L4eAQ==}
     engines: {node: '>=18'}
@@ -3585,6 +3582,10 @@ packages:
     resolution: {integrity: sha512-lmudFswPz/wMLRZvDqfbRqtVqE6smVK7Gpt8JQXaANmFx5XJEfMnyzyq4mOUjyPY0zldfUQoKY5i4prsCEY5FA==}
     engines: {node: '>=22.22'}
     hasBin: true
+
+  ky@2.2.0:
+    resolution: {integrity: sha512-4+B63kyZt+Y8snQiUGydK1vgY9xYQJZEh9K/nIAIEts+gYJzy1EiAw3BbK8xpWRuWUpN70SNCMjqRGTm75xxIA==}
+    engines: {node: '>=22'}
 
   leven@3.1.0:
     resolution: {integrity: sha512-qsda+H8jTaUaN/x5vzW2rzc+8Rw4TAQ/4KjB46IwK5VH+IlVeeeje/EoZRpiXvIqjFgK84QffqPztGI3VBLG1A==}
@@ -4854,6 +4855,9 @@ packages:
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
+  zstddec@0.3.4:
+    resolution: {integrity: sha512-3Y/NMP6MNdp9b0fWhjCUGiybog7RC3EbUSIJLWnfjylOvnbuGykeu4zYUuH4IRLy5xI7NytXTHN3CWQKIN3cSg==}
+
   zustand@4.5.7:
     resolution: {integrity: sha512-CHOUy7mu3lbD6o6LJLfllpjkzhHXSBlX8B9+qPddUsIfeF5S/UZ5q0kmCsnRqT1UHFQZchNFDDzMbQsuesHWlw==}
     engines: {node: '>=12.7.0'}
@@ -5386,9 +5390,11 @@ snapshots:
 
   '@gunshi/plugin@0.37.3': {}
 
-  '@hebbian/mcap-tools@https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/f541873ebc3ceb899e63b06bb867c1a83c0bcaaa':
+  '@hebbian/mcap-tools@https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/7d6d567d1f95d834dd5f0d68dcf28bb99a115896':
     dependencies:
       '@mcap/core': 2.4.0
+      ky: 2.2.0
+      lru-cache: 11.5.4
       mediabunny: 1.66.5
 
   '@hebbian/so101-model@https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/5b7af151a23fe0c63f1bf3e7bb24d10b3f20eddc(react@19.3.1)(three@0.187.0)(urdf-loader@0.13.1(three@0.187.0))':
@@ -7468,8 +7474,6 @@ snapshots:
 
   fuzzysort@3.1.0: {}
 
-  fzstd@0.1.1: {}
-
   gaxios@7.3.1:
     dependencies:
       extend: 3.0.2
@@ -7781,6 +7785,8 @@ snapshots:
       - unloader
       - vite
       - webpack
+
+  ky@2.2.0: {}
 
   leven@3.1.0: {}
 
@@ -9084,6 +9090,8 @@ snapshots:
       '@yuku-toolchain/win32-x64': 0.29.0
 
   zod@4.6.7: {}
+
+  zstddec@0.3.4: {}
 
   zustand@4.5.7(@types/react@19.3.3)(react@19.3.1):
     dependencies:

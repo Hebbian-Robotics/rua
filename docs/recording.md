@@ -150,6 +150,11 @@ A relative directory is resolved from the server process's working directory,
 not from the folder where you run the viewer. If you run the example viewer,
 open **Recordings** and select the saved recording.
 
+The viewer reuses nearby MCAP byte ranges when loading the timeline and camera
+clips. It retries temporary HTTP failures twice. If the timeline still fails
+to load, choose **Retry loading** to reuse the downloaded ranges or
+**Download recording MCAP** to inspect the file locally.
+
 In **Manual** control, enter a **Demonstration label** before moving the arm
 to tag new manual job runs. Start a recording to capture their video and
 telemetry. Find the runs by label in **History** and open their recording links.

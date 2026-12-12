@@ -1,4 +1,7 @@
-import { httpRangeReadable } from "@hebbian/mcap-tools/http-range-readable";
+import {
+  httpRangeReadable,
+  RemoteFileError,
+} from "@hebbian/mcap-tools/http-range-readable";
 import {
   MAXIMUM_CONTINUOUS_PLAYBACK_RATE,
   RecordingClock,
@@ -325,16 +328,22 @@ export function RecordingsApp() {
   const recording: Recording | undefined = recordings?.recordings.find(
     (entry) => entry.name === name,
   );
+  const recordingPath = recording?.mcapPath;
+  // WHY: A retry can reuse the ranges already downloaded for this recording.
+  const readable = useMemo(
+    () =>
+      recordingPath
+        ? httpRangeReadable(recordingFileUrl(recordingPath))
+        : undefined,
+    [recordingPath],
+  );
   const recordingQuery = useQuery({
-    queryKey: ["recording", recording?.mcapPath],
+    queryKey: ["recording", recordingPath],
     queryFn: () => {
-      if (!recording?.mcapPath)
-        throw new Error("This recording has no data file.");
-      return loadRecording(
-        httpRangeReadable(recordingFileUrl(recording.mcapPath)),
-      );
+      if (!readable) throw new Error("This recording has no data file.");
+      return loadRecording(readable);
     },
-    enabled: Boolean(recording?.mcapPath && recordings?.active !== name),
+    enabled: Boolean(readable && recordings?.active !== name),
     staleTime: Infinity,
     retry: false,
   });
@@ -437,7 +446,18 @@ export function RecordingsApp() {
         )}
         {(message || loadMessage) && (
           <Alert role="status" className="my-4">
-            {message || loadMessage}
+            <div className="flex flex-wrap items-center gap-3">
+              {message || loadMessage}
+              {!message && recordingQuery.error instanceof RemoteFileError && (
+                <Button
+                  variant="outline"
+                  disabled={recordingQuery.isFetching}
+                  onClick={() => void recordingQuery.refetch()}
+                >
+                  Retry loading
+                </Button>
+              )}
+            </div>
           </Alert>
         )}
         {!name &&
