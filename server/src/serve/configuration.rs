@@ -313,15 +313,7 @@ impl ServerConfiguration {
             self.shared_cameras.is_empty() || !web.local_cameras_only,
             "Shared cameras require LiveKit"
         );
-        let mut storage_ids = BTreeSet::new();
-        for (name, configuration) in api_groups {
-            let storage_id = configuration.storage_id.as_deref().unwrap_or(name);
-            profile::validate_arm_names([storage_id]).context("Invalid API group storage ID")?;
-            ensure!(
-                storage_ids.insert(storage_id.to_ascii_lowercase()),
-                "API group storage IDs must be distinct regardless of case: {storage_id:?}"
-            );
-        }
+        validate_group_storage_ids(api_groups)?;
         for (camera, sharing) in &self.shared_cameras {
             ensure!(
                 api_groups.contains_key(&sharing.publisher_group)
@@ -749,6 +741,21 @@ fn grouped_media_room(
     format!("rua-{:x}", digest.finalize())
 }
 
+fn validate_group_storage_ids(
+    api_groups: &BTreeMap<String, GroupMediaConfiguration>,
+) -> anyhow::Result<()> {
+    let mut storage_ids = BTreeSet::new();
+    for (name, configuration) in api_groups {
+        let storage_id = configuration.storage_id.as_deref().unwrap_or(name);
+        profile::validate_arm_names([storage_id]).context("Invalid API group storage ID")?;
+        ensure!(
+            storage_ids.insert(storage_id.to_ascii_lowercase()),
+            "API group storage IDs must be distinct regardless of case: {storage_id:?}"
+        );
+    }
+    Ok(())
+}
+
 fn group_api_deployments(
     groups: Vec<ControllerGroup>,
     configuration: &mut ServerConfiguration,
@@ -1162,6 +1169,23 @@ mod tests {
                 Ok((deployment.media.room, shared_media.room.clone()))
             })
             .collect()
+    }
+
+    #[test]
+    fn storage_ids_cannot_escape_or_overlap_another_group() -> anyhow::Result<()> {
+        for (left_storage, right_storage) in [
+            (Some("shared"), Some("shared")),
+            (Some("Shared"), Some("shared")),
+            (Some("RIGHT"), None),
+            (Some("../outside"), None),
+        ] {
+            let api_groups = serde_json::from_value(serde_json::json!({
+                "left": {"media_address": "127.0.0.1:19197", "storage_id": left_storage},
+                "right": {"media_address": "127.0.0.1:19198", "storage_id": right_storage},
+            }))?;
+            assert!(validate_group_storage_ids(&api_groups).is_err());
+        }
+        Ok(())
     }
 
     #[test]
