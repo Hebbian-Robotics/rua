@@ -419,13 +419,13 @@ class RuaClient:
     async def recording_status(self) -> RecordingStatus:
         return RecordingStatus.model_validate(await self._native.recording_status())
 
-    async def stop_recording(self, name: str) -> None:
-        """Request finalization of this recording. A later recording is unaffected."""
+    async def stop_recording(self, name: str | None = None) -> None:
+        """Wait for local finalization. Omit the name to stop the active recording."""
         await self._native.stop_recording(name)
 
     @asynccontextmanager
     async def recording(self) -> AsyncGenerator[str]:
-        """Start a new recording and request its stop on exit, including on failure."""
+        """Start a new recording and await its finalization on exit, including on failure."""
         name = await self.start_recording()
         try:
             yield name

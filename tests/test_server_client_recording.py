@@ -112,10 +112,6 @@ def test_server_can_start_without_ffmpeg(
             assert access["server_url"] == LIVEKIT_CREDENTIALS["LIVEKIT_URL"]
 
 
-async def recording_has_stopped(client: RuaClient) -> bool:
-    return (await client.recording_status()).root.state != "stopping"
-
-
 @pytest.fixture(scope="module")
 def server(
     tmp_path_factory: pytest.TempPathFactory, server_binary: Path
@@ -124,9 +120,7 @@ def server(
     ffmpeg = directory / "ffmpeg"
     ffmpeg.write_text("#!/bin/sh\nexit 0\n")
     ffmpeg.chmod(0o755)
-    recorder = directory / "recorder"
-    recorder.write_text("#!/bin/sh\nexec sleep 30\n")
-    recorder.chmod(0o755)
+    recorder = Path(__file__).parents[1] / "server/tests/fixtures/offline-recorder.sh"
     with pytest.MonkeyPatch.context() as environment:
         environment.setenv("PATH", str(directory), prepend=os.pathsep)
         for name, value in LIVEKIT_CREDENTIALS.items():
@@ -148,11 +142,9 @@ def test_recording_context_starts_and_stops_recording(server: RunningServer) -> 
                 assert server.get("/recordings").json()["active"] == name
                 assert await client.ensure_recording() == name
 
-            async def recording_is_inactive() -> bool:
-                status = (await client.recording_status()).root
-                return status.state not in {"recording", "stopping"}
-
-            await wait_until_async(recording_is_inactive)
+            status = (await client.recording_status()).root
+            assert status.state == "finished"
+            assert status.name == name
             assert server.get("/recordings").json()["active"] is None
 
     asyncio.run(record())
@@ -161,7 +153,6 @@ def test_recording_context_starts_and_stops_recording(server: RunningServer) -> 
 def test_manual_recording_outlives_the_client(server: RunningServer) -> None:
     async def exercise() -> None:
         async with RuaClient(server.server) as owner:
-            await wait_until_async(lambda: recording_has_stopped(owner))
             await owner.connect()
             name = await owner.start_recording()
 
@@ -171,8 +162,8 @@ def test_manual_recording_outlives_the_client(server: RunningServer) -> None:
                 assert status.state == "recording"
                 assert status.name == name
             finally:
-                await observer.stop_recording(name)
-                await wait_until_async(lambda: recording_has_stopped(observer))
+                await observer.stop_recording()
+                assert (await observer.recording_status()).root.state == "finished"
 
     asyncio.run(exercise())
 
@@ -182,10 +173,8 @@ def test_context_cleanup_does_not_stop_a_replacement_recording(
 ) -> None:
     async def exercise() -> None:
         async with RuaClient(server.server) as owner, RuaClient(server.server) as other:
-            await wait_until_async(lambda: recording_has_stopped(owner))
             async with owner.recording() as original:
                 await other.stop_recording(original)
-                await wait_until_async(lambda: recording_has_stopped(other))
                 replacement = await other.start_recording()
             try:
                 status = (await other.recording_status()).root
@@ -193,7 +182,6 @@ def test_context_cleanup_does_not_stop_a_replacement_recording(
                 assert status.name == replacement
             finally:
                 await other.stop_recording(replacement)
-                await wait_until_async(lambda: recording_has_stopped(other))
 
     asyncio.run(exercise())
 
@@ -284,7 +272,6 @@ def test_disabling_the_arm_leaves_recording_running(
             )
             if state.arms[0].mode is ArmMode.disabled:
                 assert (await client.arm(ARM).enable()).completed
-            await wait_until_async(lambda: recording_has_stopped(client))
             recording_name = await client.start_recording()
             assert (await client.arm(ARM).disable()).completed
 

@@ -150,9 +150,14 @@ impl NativeRuaClient {
         )
     }
 
-    fn stop_recording<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
+    #[pyo3(signature = (name=None))]
+    fn stop_recording<'py>(
+        &self,
+        py: Python<'py>,
+        name: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         self.operation(py, move |server| async move {
-            server.stop_recording(&name).await
+            server.stop_recording(name.as_deref()).await
         })
     }
 

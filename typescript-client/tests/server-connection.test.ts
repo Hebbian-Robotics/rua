@@ -635,6 +635,7 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
 test("recording operations share HTTP credentials without opening an event stream", async () => {
   const paths: string[] = [];
   const name = "manual & shared+1";
+  const stops: (string | null)[] = [];
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     paths.push(url.pathname);
@@ -652,9 +653,8 @@ test("recording operations share HTTP credentials without opening an event strea
         response.end(JSON.stringify({ state: "recording", name }));
         return;
       case "/gateway/recording/stop":
-        response
-          .writeHead(url.searchParams.get("name") === name ? 200 : 400)
-          .end("null");
+        stops.push(url.searchParams.get("name"));
+        response.end("null");
         return;
       default:
         response.writeHead(404).end();
@@ -673,9 +673,11 @@ test("recording operations share HTTP credentials without opening an event strea
       name,
     });
     await client.stopRecording(started);
+    await client.stopRecording();
+    expect(stops).toEqual([name, null]);
     client.close();
     await expect(client.recordingStatus()).rejects.toThrow(/closed/);
-    expect(paths).toHaveLength(4);
+    expect(paths).toHaveLength(5);
   } finally {
     client.close();
     server.closeAllConnections();

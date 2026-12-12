@@ -155,7 +155,7 @@ fn scratch_directory(name: &str) -> PathBuf {
 
 fn media_executable(directory: &Path) -> PathBuf {
     let path = directory.join("hebbian-rua-media");
-    std::fs::write(&path, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::write(&path, include_str!("../fixtures/offline-recorder.sh")).unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     path
 }
@@ -261,7 +261,8 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     server
         .scope()
         .attach_agent_task_observer(move |task_id, activity| {
-            recording.agent_task_activity(task_id, activity)
+            let recording = recording.clone();
+            async move { recording.agent_task_activity(&task_id, activity).await }
         });
     let recording = mounted.recording.clone();
     server
@@ -393,7 +394,6 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         "a request waited on the network"
     );
     assert_eq!(get_json(address, "/recordings")["active"], recording);
-    assert_eq!(post_json(address, "/recording/stop", &json!({})).0, 400);
     assert_eq!(
         post_json(address, "/recording/stop?name=previous", &json!({})).0,
         200
@@ -402,24 +402,10 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         get_json(address, "/recording/status"),
         json!({"state":"recording","name":recording})
     );
-    let stop_path = format!("/recording/stop?name={}", recording.as_str().unwrap());
-    let (status, stopped) = post_json(address, &stop_path, &json!({}));
+    let (status, stopped) = post_json(address, "/recording/stop", &json!({}));
     assert_eq!(status, 200, "{stopped}");
-    let finalization_deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let status = serde_json::from_value(get_json(address, "/recording/status")).unwrap();
-        match status {
-            RecordingStatus::Finished { name, .. } | RecordingStatus::Failed { name, .. } => {
-                assert_eq!(recording, name);
-                break;
-            }
-            RecordingStatus::Stopping { .. } => {
-                assert!(Instant::now() < finalization_deadline, "{status:?}");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => panic!("Expected the recorder to be stopping or finalized: {status:?}"),
-        }
-    }
+    let status = serde_json::from_value(get_json(address, "/recording/status")).unwrap();
+    assert!(matches!(status, RecordingStatus::Finished { name, .. } if name == recording));
 
     let post_task_event = |task_id: &str, event: Value| {
         post_json(
@@ -453,6 +439,12 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     );
     let recording = get_json(address, "/recordings")["active"].clone();
     assert!(recording.is_string());
+    let finished_task = json!({"kind": "task_finished", "outcome": "abandoned"});
+    assert_eq!(
+        post_task_event("other-inspection", finished_task.clone()).0,
+        200
+    );
+    assert_eq!(get_json(address, "/recordings")["active"], recording);
     let request_id = uuid::Uuid::new_v4();
     let instance = get_json(address, "/instance");
     let (status, accepted) = post_json(
@@ -523,7 +515,13 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         .0,
         200
     );
-    assert_ne!(get_json(address, "/recording/status")["state"], "recording");
+    assert_eq!(get_json(address, "/recording/status")["state"], "finished");
+    assert_eq!(
+        post_task_event("next-inspection", start_task),
+        (200, json!({"recording_warning": null}))
+    );
+    assert_eq!(post_task_event("next-inspection", finished_task).0, 200);
+    assert_eq!(get_json(address, "/recording/status")["state"], "finished");
     server.close();
     shutdown_requested.store(true, Ordering::Relaxed);
     loop_thread.join().unwrap();

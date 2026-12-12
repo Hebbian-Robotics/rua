@@ -193,7 +193,7 @@ const cameras = createRuaHttpClient({ serverUrl, ...auth });
 
 Recording requests use the same client and credentials. They work without
 `start()`, which opens the live event stream. This example starts a new
-recording, then requests its stop even if the state read fails.
+recording and waits for local finalization even if the state read fails.
 
 ```ts
 import { createRuaClient } from "hebbian-rua";
@@ -215,9 +215,10 @@ try {
 ```
 
 Use `await client.ensureRecording()` to start or join a shared recording.
-Only request a stop when you intend to end it for everyone. Closing a client
-leaves manual recordings running. Check `recordingStatus()` to follow
-[asynchronous finalization](../docs/recording.md#start-a-recording).
+Start and ensure wait for the first server snapshot. Closing a client leaves
+manual recordings running. Pass the name to `stopRecording(name)` for scoped
+cleanup. Use `stopRecording()` to end the active recording for everyone.
+Both wait for [local finalization](../docs/recording.md#start-a-recording).
 
 ## Optional history tool
 

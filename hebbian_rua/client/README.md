@@ -47,7 +47,9 @@ reconnecting stream. Passing `run_after` starts buffering replay immediately.
 HTTP calls such as `await client.recording_status()` work independently.
 Use `async with client.recording() as name:` for a new recording scoped to
 the block, or manage a [manual recording](../../docs/recording.md#start-a-recording)
-across client sessions.
+across client sessions. Start waits for the first archived snapshot. Use
+`await client.stop_recording(name)` to wait for that file to finish. Omit the
+name to stop whichever recording is active.
 
 The Python package contains a PyO3 extension for CPython 3.12 and later.
 Published wheels include the Rust client. Source installs build it with maturin.

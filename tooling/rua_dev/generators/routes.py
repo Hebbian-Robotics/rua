@@ -92,7 +92,7 @@ class Operation:
     summary: str
     body: SchemaReference | None
     reply: Reply
-    query_parameters: list[str]
+    query_parameters: list[OpenApiParameter]
 
     @property
     def segments(self) -> list[str]:
@@ -169,14 +169,13 @@ def parse_operations(document: object) -> list[Operation]:
                         continue
                     if (
                         parameter.location != "query"
-                        or not parameter.required
                         or parse_route_schema(parameter.json_schema)
                         != ScalarSchema.STRING
                     ):
                         raise ValueError(
                             f"Unsupported route parameter: {parameter.name}"
                         )
-                    query_parameters.append(parameter.name)
+                    query_parameters.append(parameter)
             except (KeyError, ValueError) as error:
                 raise ValueError(
                     f"Invalid SDK route {method.upper()} {path}: {error}"
@@ -246,9 +245,10 @@ def generate_rust(operations: list[Operation]) -> str:
     ]
     for operation in operations:
         parameters = ["&self"]
+        parameters += [f"{name}: &str" for name in operation.path_parameters]
         parameters += [
-            f"{name}: &str"
-            for name in operation.path_parameters + operation.query_parameters
+            f"{parameter.name}: {'&str' if parameter.required else 'Option<&str>'}"
+            for parameter in operation.query_parameters
         ]
         if operation.body is not None:
             parameters.append(f"body: &{operation.body.name}")
@@ -268,7 +268,10 @@ def generate_rust(operations: list[Operation]) -> str:
         if operation.query_parameters:
             request = "request_with_query"
             pairs = ", ".join(
-                f'("{name}", {name})' for name in operation.query_parameters
+                f'("{parameter.name}", Some({parameter.name}))'
+                if parameter.required
+                else f'("{parameter.name}", {parameter.name})'
+                for parameter in operation.query_parameters
             )
             query = f", &[{pairs}]"
         call = (
@@ -335,8 +338,7 @@ def generate_typescript(operations: list[Operation]) -> str:
     ]
     for operation in operations:
         parameters = [
-            f"{snake_to_camel(name)}: string"
-            for name in operation.path_parameters + operation.query_parameters
+            f"{snake_to_camel(name)}: string" for name in operation.path_parameters
         ]
         if operation.body is not None:
             parameters.append(
@@ -348,12 +350,21 @@ def generate_typescript(operations: list[Operation]) -> str:
             else segment
             for segment in operation.segments
         )
+        query = ""
         if operation.query_parameters:
-            path += "?" + "&".join(
-                f"{name}=${{encodeURIComponent({snake_to_camel(name)})}}"
-                for name in operation.query_parameters
+            parameters += [
+                f"{snake_to_camel(parameter.name)}{'' if parameter.required else '?'}: string"
+                for parameter in sorted(
+                    operation.query_parameters,
+                    key=lambda parameter: not parameter.required,
+                )
+            ]
+            fields = ", ".join(
+                f"{parameter.name}: {snake_to_camel(parameter.name)}"
+                for parameter in operation.query_parameters
             )
-        url = f"() => serverRouteUrl(serverUrl, `/{path}`)"
+            query = f", {{ {fields} }}"
+        url = f"() => serverRouteUrl(serverUrl, `/{path}`{query})"
         body = ", body" if operation.body else ""
         lines += [
             f"    /** {operation.summary} */",

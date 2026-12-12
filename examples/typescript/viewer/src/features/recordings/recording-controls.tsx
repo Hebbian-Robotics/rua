@@ -28,7 +28,9 @@ export function useControlRecording(client: RuaClient) {
     retry: false,
   });
   const name =
-    status.data?.state === "recording" || status.data?.state === "stopping"
+    status.data?.state === "starting" ||
+    status.data?.state === "recording" ||
+    status.data?.state === "stopping"
       ? status.data.name
       : null;
   const pendingChange = useRef<Promise<void> | null>(null);
@@ -82,7 +84,12 @@ export function useControlRecording(client: RuaClient) {
   return {
     enabled,
     name,
-    stopping: status.data?.state === "stopping",
+    starting:
+      status.data?.state === "starting" ||
+      (change.isPending && change.variables?.kind === "start"),
+    stopping:
+      status.data?.state === "stopping" ||
+      (change.isPending && change.variables?.kind === "stop"),
     pending: change.isPending,
     error,
     controllerInterrupted:
@@ -129,7 +136,9 @@ export function RecordingControls({
         <Button
           className="w-fit"
           variant="outline"
-          disabled={recording.pending || recording.stopping}
+          disabled={
+            recording.pending || recording.starting || recording.stopping
+          }
           onClick={() =>
             void recording.changeRecording(
               recording.name
@@ -152,11 +161,13 @@ export function RecordingStatus({
   recording: ReturnType<typeof useControlRecording>;
   roomMetadata: string | undefined;
 }) {
-  const message = recording.stopping
-    ? "Stopping recording…"
-    : recording.name || roomIsRecording(roomMetadata)
-      ? "Recording"
-      : "";
+  const message = recording.starting
+    ? "Starting recording…"
+    : recording.stopping
+      ? "Stopping recording…"
+      : recording.name || roomIsRecording(roomMetadata)
+        ? "Recording"
+        : "";
   return (
     <div className="empty:hidden" role="status">
       {message && (

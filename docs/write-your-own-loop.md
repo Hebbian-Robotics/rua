@@ -247,7 +247,7 @@ since the capture. In TypeScript, `robot.observeWhenReady()` returns the
 capture and each arm's revision.
 
 Use `name = await server.ensure_recording()` to start or join a recording.
-Pass that name to `await server.stop_recording(name)` to request a stop.
+Pass that name to `await server.stop_recording(name)` to wait for local finalization.
 In TypeScript use `const name = await client.ensureRecording()` and
 `await client.stopRecording(name)`. See [recording](recording.md#start-a-recording).
 

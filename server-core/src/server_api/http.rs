@@ -69,14 +69,18 @@ impl HttpScope {
         router(Arc::clone(&self.server_state))
     }
 
-    pub fn attach_agent_task_observer(
+    pub fn attach_agent_task_observer<Observation>(
         &self,
-        observer: impl Fn(&str, super::AgentTaskActivity) -> Option<String> + Send + Sync + 'static,
-    ) {
+        observer: impl Fn(String, super::AgentTaskActivity) -> Observation + Send + Sync + 'static,
+    ) where
+        Observation: Future<Output = Option<String>> + Send + 'static,
+    {
         let _ = self
             .server_state
             .agent_task_observer
-            .set(Arc::new(observer));
+            .set(Arc::new(move |task_id, activity| {
+                Box::pin(observer(task_id, activity))
+            }));
     }
 
     pub fn attach_trace_archive(&self, archive: recordings::TraceArchive) {

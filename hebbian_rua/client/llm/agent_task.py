@@ -48,8 +48,11 @@ class AgentTask:
         try:
             receipt = await self._client.record_agent_history_event(envelope)
             if receipt.recording_warning:
+                phase = (
+                    "finalization" if event.get("kind") == "task_finished" else "start"
+                )
                 self._report_error(
-                    f"Recording start failed: {receipt.recording_warning}"
+                    f"Recording {phase} failed: {receipt.recording_warning}"
                 )
         except Exception as error:
             self._report_error(

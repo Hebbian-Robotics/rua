@@ -148,7 +148,8 @@ Each client owns one resumable event reader for live observations. The
 [Rust reader](../sdk/src/connection.rs) own retries, replay cursors and
 cache invalidation. HTTP calls can run without a reader. The server owns
 accepted jobs and [recordings](recording.md#start-a-recording) across
-disconnects. A stop request names the recording it can end.
+disconnects. Start waits for the first recorded snapshot. Stop waits for
+local finalization and optionally checks the recording name.
 
 Provider adapters handle model-specific messages. See the
 [Python adapters](../hebbian_rua/client/llm/) and

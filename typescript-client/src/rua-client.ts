@@ -153,7 +153,7 @@ export interface RuaClient extends JobRequests, LiveServer {
   startRecording(): Promise<string>;
   ensureRecording(): Promise<string>;
   recordingStatus(): Promise<RecordingStatusSchemaType>;
-  stopRecording(name: string): Promise<void>;
+  stopRecording(name?: string): Promise<void>;
   /**
    * Immediate controls for one arm: `enable`, `disable`,
    * `clear_fault`, `approve_recovery` and `stop`. They run to their outcome

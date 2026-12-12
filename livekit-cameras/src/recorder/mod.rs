@@ -42,6 +42,9 @@ pub struct Arguments {
     /// The launching server. If it exits, the recorder finalizes the file as incomplete.
     #[arg(long)]
     pub(crate) server_pid: Option<u32>,
+    /// Notify the supervising server on stdout once the archive has its initial snapshot.
+    #[arg(long)]
+    notify_ready: bool,
 }
 
 /// Record until Ctrl-C or SIGTERM, then finish the encoders and MCAP index.
@@ -50,7 +53,7 @@ pub struct Arguments {
 /// Returns credential, room, file, encoding, or MCAP errors. A single camera's
 /// failure is logged to `/server/recording_errors` without stopping the others.
 pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, RecorderError> {
-    let archive = RecordingArchive::create(&arguments.directory)?;
+    let archive = RecordingArchive::create(&arguments.directory, arguments.notify_ready)?;
     let interruption_marker = arguments.directory.join(CONTROLLER_INTERRUPTION_MARKER);
     archive.metadata(&arguments.room)?;
     let stopped = CancellationToken::new();
@@ -126,7 +129,8 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     let server_exited = server_exit_detected.load(Ordering::SeqCst);
     let state_result = state_result
         .map_err(RecorderError::from)
-        .and_then(|state| state);
+        .and_then(|state| state)
+        .and_then(|()| archive.check_startup());
     let interruption_marker_exists = interruption_marker.try_exists()?;
     let controller_interrupted = archive.controller_interrupted()? || interruption_marker_exists;
     if interruption_marker_exists {

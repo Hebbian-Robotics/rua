@@ -134,7 +134,7 @@ rua camera  list | snapshot
 rua debug
   operation
   compilation  compile | inspect | import | run
-  record  start | stop NAME | status
+  record  start | stop [NAME] | status
   traces  list | pull
 rua auth
   login

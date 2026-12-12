@@ -5481,6 +5481,22 @@
                 "type": "string"
               },
               "state": {
+                "const": "starting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "state": {
                 "const": "recording",
                 "type": "string"
               }
@@ -8708,7 +8724,7 @@
             "description": "Stop only this recording. A different active recording continues.",
             "in": "query",
             "name": "name",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -8744,7 +8760,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Request a stop for the named recording. If it has already ended, do nothing.",
+        "summary": "Stop the active recording and wait for local finalization. A mismatched name has no effect.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -11194,7 +11210,7 @@
             "description": "Stop only this recording. A different active recording continues.",
             "in": "query",
             "name": "name",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -11230,7 +11246,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Request a stop for the named recording. If it has already ended, do nothing.",
+        "summary": "Stop the active recording and wait for local finalization. A mismatched name has no effect.",
         "x-sdk": false,
         "x-server": "server"
       }

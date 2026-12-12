@@ -23,8 +23,9 @@ pub enum AgentTaskActivity {
     Finished,
 }
 
+type TaskObservation = std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send>>;
 pub(super) type AgentTaskObserver =
-    Arc<dyn Fn(&str, AgentTaskActivity) -> Option<String> + Send + Sync>;
+    Arc<dyn Fn(String, AgentTaskActivity) -> TaskObservation + Send + Sync>;
 
 const RECENT_RECORDING_WARNING_LIMIT: usize = 256;
 type RecordingWarnings = Arc<Mutex<VecDeque<(String, String)>>>;
@@ -140,6 +141,30 @@ async fn record_agent_event(
         )
             .into_response();
     }
+    if server.task_observer.get().is_some()
+        && matches!(
+            &event.event,
+            AgentHistoryPayload::TaskStarted { record: true, .. }
+                | AgentHistoryPayload::TaskFinished { .. }
+        )
+    {
+        // WHY: Once the event is durable, a retry will skip its side effects. Complete
+        // the recording transition and cache the receipt even if the caller disconnects.
+        return tokio::spawn(append_agent_event(server, event, true))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "Agent recording task failed");
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            });
+    }
+    append_agent_event(server, event, false).await
+}
+
+async fn append_agent_event(
+    server: HistoryHttpState,
+    event: AgentHistoryEvent,
+    observe_recording: bool,
+) -> Response {
     let Some(history) = server.job_history.get() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -155,12 +180,9 @@ async fn record_agent_event(
         };
         (observer, event.task_id.clone(), activity)
     });
-    // INVARIANT: Serialize opt-in starts through receipt publication so a retry
-    // cannot see the durable event before its recording refusal is available.
-    let mut warnings = if matches!(
-        &event.event,
-        AgentHistoryPayload::TaskStarted { record: true, .. }
-    ) {
+    // INVARIANT: Serialize recording transitions through receipt publication so
+    // retries see the original outcome.
+    let mut warnings = if observe_recording {
         Some(server.recording_warnings.lock().await)
     } else {
         None
@@ -168,8 +190,10 @@ async fn record_agent_event(
     let event_id = warnings.as_ref().map(|_| event.event_id.clone());
     match history.append_agent_event(event).await {
         Ok(AgentEventReceipt::Recorded) => {
-            let recording_warning = task_activity
-                .and_then(|(observer, task_id, activity)| observer(&task_id, activity));
+            let recording_warning = match task_activity {
+                Some((observer, task_id, activity)) => observer(task_id, activity).await,
+                None => None,
+            };
             if let Some((warnings, event_id)) = warnings.as_mut().zip(event_id)
                 && let Some(warning) = &recording_warning
             {

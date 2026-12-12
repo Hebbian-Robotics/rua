@@ -344,11 +344,11 @@ impl RuaClient {
             .await?)
     }
 
-    /// Request a stop for the named recording. If it has already ended, do nothing.
+    /// Stop the active recording and wait for local finalization. A mismatched name has no effect.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn stop_recording(&self, name: &str) -> Result<()> {
+    pub async fn stop_recording(&self, name: Option<&str>) -> Result<()> {
         self.request_with_query(
             Method::POST,
             &["recording", "stop"],

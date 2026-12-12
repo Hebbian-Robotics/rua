@@ -45,6 +45,10 @@ impl ChildProcessGroup {
         })
     }
 
+    pub(crate) fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        self.leader.stdout.take()
+    }
+
     pub async fn wait_or_stop(
         mut self,
         shutdown: impl Future<Output = ()>,

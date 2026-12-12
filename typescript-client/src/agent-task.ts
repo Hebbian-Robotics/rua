@@ -51,7 +51,8 @@ export async function runAgentTask<Result>(
         event,
       });
       if (receipt.recording_warning) {
-        reportError(`Recording start failed: ${receipt.recording_warning}`);
+        const phase = event.kind === "task_finished" ? "finalization" : "start";
+        reportError(`Recording ${phase} failed: ${receipt.recording_warning}`);
       }
     } catch (error) {
       reportError(`Could not save history event ${eventId}: ${String(error)}`);

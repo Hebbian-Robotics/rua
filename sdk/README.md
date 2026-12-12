@@ -89,7 +89,8 @@ submission with the same ID after losing its response.
   value, including the snapshot after a reconnect). `cancel_job_run` waits for
   the HTTP response.
 - `let name = client.ensure_recording().await?` starts or joins a recording.
-  `client.stop_recording(&name).await?` requests a stop for that name only.
+  `client.stop_recording(Some(&name)).await?` waits for that recording to
+  finish locally. Pass `None` to stop whichever recording is active.
   Dropping a client leaves manual recordings running.
 - `camera_names`, `camera_jpeg`,
   `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and

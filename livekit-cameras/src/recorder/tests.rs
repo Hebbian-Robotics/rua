@@ -33,7 +33,7 @@ fn probe(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
 fn recording_preserves_irregular_timestamps_and_rotates_segments()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let archive = RecordingArchive::create(directory.path())?;
+    let archive = RecordingArchive::create(directory.path(), false)?;
     archive.metadata("synthetic-test")?;
     let mut writer = CameraWriter::new("chest".into(), false, Arc::new(archive.clone()))?;
     let first_at = 1_700_000_000_123_456_000_u64;

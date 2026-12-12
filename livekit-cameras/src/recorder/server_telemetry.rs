@@ -235,6 +235,7 @@ impl Delivery {
                     for message in snapshot.items {
                         record_message(message, archive, self)?;
                     }
+                    archive.snapshot_written()?;
                 }
                 Ok(Some(format!(
                     "{}:{}",
@@ -649,7 +650,7 @@ mod tests {
             let url = reqwest::Url::parse(&format!("http://{}/events", listener.local_addr()?))?;
             let server = tokio::spawn(async move { axum::serve(listener, router).await });
             let directory = tempfile::tempdir()?;
-            let archive = RecordingArchive::create(directory.path())?;
+            let archive = RecordingArchive::create(directory.path(), false)?;
             let mut cursors = ReplayCursors::default();
             let result = connection(
                 &reqwest::Client::new(),
@@ -689,7 +690,7 @@ mod tests {
     fn command_revisions_and_arm_gaps_keep_trace_and_emission_times()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
-        let archive = RecordingArchive::create(directory.path())?;
+        let archive = RecordingArchive::create(directory.path(), false)?;
         let mut record: hebbian_contracts::CommandRecord = serde_json::from_value(
             serde_json::json!({
                 "command_id": "command-1", "label": "move", "accepted_unix_nano": "1250000000",

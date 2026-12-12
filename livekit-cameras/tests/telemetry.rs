@@ -176,8 +176,49 @@ exec "$(dirname "$0")/media" "$@"
     })?)
 }
 
+async fn verify_immediate_capture(
+    client: &reqwest::Client,
+    recording_url: &str,
+    directory: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let short_name: String = client
+        .post(format!("{recording_url}/start"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let short_archive = directory
+        .join("recordings")
+        .join(short_name)
+        .join("recording.mcap");
+    assert!(short_archive.metadata()?.len() > 0);
+    client
+        .post(format!("{recording_url}/stop"))
+        .send()
+        .await?
+        .error_for_status()?;
+    let data = fs::read(short_archive)?;
+    assert!(mcap::Summary::read(&data)?.is_some());
+    let messages = mcap::MessageStream::new(&data)?.collect::<Result<Vec<_>, _>>()?;
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.channel.topic == "/server/controller")
+    );
+    let verdict = messages
+        .iter()
+        .find(|message| message.channel.topic == "/recording/status")
+        .ok_or("no recording verdict")?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&verdict.data)?["status"],
+        "complete"
+    );
+    Ok(())
+}
+
 #[test]
-fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
+fn back_to_back_recordings_preserve_snapshots_and_controller_interruptions()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let config = ControllerConfig::parse(include_str!(
@@ -194,6 +235,7 @@ fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
     let outcome = runtime.block_on(async {
         let client = reqwest::Client::new();
         let recording_url = format!("http://{}/groups/left/recording", server.local_address());
+        verify_immediate_capture(&client, &recording_url, directory.path()).await?;
         let name: String = client
             .post(format!("{recording_url}/start"))
             .send()
@@ -237,11 +279,6 @@ fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
             .send()
             .await?
             .error_for_status()?;
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            mounted.recording.wait_until_inactive(),
-        )
-        .await?;
         let status: hebbian_contracts::RecordingStatus = client
             .get(format!("{recording_url}/status"))
             .send()

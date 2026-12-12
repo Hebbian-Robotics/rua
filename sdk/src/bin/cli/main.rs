@@ -572,7 +572,7 @@ async fn record(server: &RuaClient, command: RecordCommand) -> Result<Value, Fai
     match command {
         RecordCommand::Start => json_value(&json!({"name": server.start_recording().await?})),
         RecordCommand::Stop { name } => {
-            server.stop_recording(&name).await?;
+            server.stop_recording(name.as_deref()).await?;
             json_value(&json!({"name": name, "stop_requested": true}))
         }
         RecordCommand::Status => json_value(&server.recording_status().await?),

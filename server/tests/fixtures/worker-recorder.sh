@@ -10,5 +10,6 @@ printf '%s' "$$" > "$root/leader-pid"
   touch "$root/worker-ready"
   exec sleep 60
 ) &
+printf 'ready\n'
 while [ ! -e "$root/quit" ]; do sleep 0.02; done
 exit 17
