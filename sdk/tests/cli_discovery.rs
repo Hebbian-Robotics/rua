@@ -160,6 +160,16 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
     let robot = "d2000000-0000-4000-8000-000000000001";
     let app = Router::new()
         .route(
+            "/v1/workspaces",
+            get(move |headers: HeaderMap| async move {
+                if headers.get("authorization").is_some_and(|value| value == "Bearer test-session") {
+                    Ok(Json(json!({"workspaces":[{"workspace":{"id":workspace,"name":"Artists"},"role":"member"}]})))
+                } else {
+                    Err(StatusCode::UNAUTHORIZED)
+                }
+            }),
+        )
+        .route(
             "/v1/workspaces/{workspace}/robots",
             get(move |headers: HeaderMap| async move {
                 if headers
@@ -190,13 +200,30 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let list_origin = origin.clone();
+    let listing = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_rua"))
+            .args(["workspaces", "list", "--api-url", &list_origin])
+            .env("HEBBIAN_RUA_BEARER_TOKEN", "test-session")
+            .output()
+    })
+    .await??;
+    assert!(
+        listing.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&listing.stdout)?["workspaces"][0]["workspace"]["name"],
+        "Artists"
+    );
     let result = tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_rua"))
             .args([
                 "--server",
                 &origin,
                 "--workspace",
-                workspace,
+                "artists",
                 "--robot",
                 "monet",
                 "capabilities",

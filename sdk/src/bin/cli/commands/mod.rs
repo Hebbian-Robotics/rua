@@ -55,9 +55,9 @@ pub struct Cli {
     /// Select a hosted robot by your personal alias or robot UUID.
     #[arg(long, global = true, requires = "workspace")]
     pub robot: Option<String>,
-    /// Workspace UUID containing the selected robot.
+    /// Workspace name or UUID containing the selected robot.
     #[arg(long, global = true, requires = "robot")]
-    pub workspace: Option<uuid::Uuid>,
+    pub workspace: Option<String>,
     /// Print the server's full records in their native units instead of the compact
     /// millimetre and degree form.
     #[arg(long, global = true)]

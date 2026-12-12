@@ -56,6 +56,7 @@ async fn main() -> ExitCode {
         .subcommand(configuration::Configuration::command())
         .subcommand(hosted::auth_command())
         .subcommand(hosted::arms_command())
+        .subcommand(hosted::workspaces_command())
         .no_binary_name(true)
         .get_matches_from(arguments);
     let selected_server = match select_special_command_server(&matches).await {
@@ -89,11 +90,8 @@ async fn main() -> ExitCode {
         });
         return configuration::run(configuration, server).await;
     }
-    if let Some(auth) = matches.subcommand_matches("auth") {
-        return hosted::run_auth_matches(auth).await;
-    }
-    if let Some(arms) = matches.subcommand_matches("arms") {
-        return hosted::run_arms_matches(arms).await;
+    if let Some(exit_code) = run_hosted_command(&matches).await {
+        return exit_code;
     }
     let server_is_explicit =
         matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
@@ -131,6 +129,15 @@ async fn main() -> ExitCode {
     }
 }
 
+async fn run_hosted_command(matches: &clap::ArgMatches) -> Option<ExitCode> {
+    match matches.subcommand()? {
+        ("auth", arguments) => Some(hosted::run_auth_matches(arguments).await),
+        ("arms", arguments) => Some(hosted::run_arms_matches(arguments).await),
+        ("workspaces", arguments) => Some(hosted::run_workspaces_matches(arguments).await),
+        _ => None,
+    }
+}
+
 async fn select_special_command_server(
     matches: &clap::ArgMatches,
 ) -> Result<Option<String>, Failure> {
@@ -153,7 +160,7 @@ async fn select_special_command_server(
     }
     let (Some(robot), Some(workspace)) = (
         matches.get_one::<String>("robot"),
-        matches.get_one::<uuid::Uuid>("workspace"),
+        matches.get_one::<String>("workspace"),
     ) else {
         return Ok(None);
     };
@@ -162,7 +169,7 @@ async fn select_special_command_server(
         .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
     let server_is_explicit =
         matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
-    hosted::resolve_robot(server, server_is_explicit, *workspace, robot)
+    hosted::resolve_robot(server, server_is_explicit, workspace, robot)
         .await
         .map(Some)
 }
@@ -178,7 +185,7 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
 }
 
 async fn execute(mut cli: Cli, server_is_explicit: bool) -> Result<Value, Failure> {
-    if let (Some(robot), Some(workspace)) = (&cli.robot, cli.workspace) {
+    if let (Some(robot), Some(workspace)) = (&cli.robot, &cli.workspace) {
         cli.server =
             hosted::resolve_robot(&cli.server, server_is_explicit, workspace, robot).await?;
     }

@@ -29,14 +29,14 @@ enum ArmsCommand {
     /// List robots and your aliases in a workspace.
     Robots {
         #[arg(long)]
-        workspace: Uuid,
+        workspace: String,
         #[arg(long, env = "RUA_API_URL")]
         api_url: Option<String>,
     },
     /// Set your personal alias for a robot.
     Alias {
         #[arg(long)]
-        workspace: Uuid,
+        workspace: String,
         #[arg(long)]
         robot: Uuid,
         alias: String,
@@ -76,6 +76,7 @@ pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
         let (origin, bearer) = hosted_session::resolve_account(api_url).await?;
         match arguments.command {
             ArmsCommand::Robots { workspace, .. } => {
+                let workspace = resolve_workspace(&origin, &bearer, &workspace).await?;
                 robot_api(origin, &bearer, workspace, None).await
             }
             ArmsCommand::Alias {
@@ -83,7 +84,10 @@ pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
                 robot,
                 alias,
                 ..
-            } => robot_api(origin, &bearer, workspace, Some((robot, alias))).await,
+            } => {
+                let workspace = resolve_workspace(&origin, &bearer, &workspace).await?;
+                robot_api(origin, &bearer, workspace, Some((robot, alias))).await
+            }
             ArmsCommand::List { .. } => {
                 json_value(&list_assigned_arms(origin.as_str(), &bearer).await?)
             }
@@ -294,6 +298,113 @@ pub(super) fn arms_command() -> clap::Command {
     HostedArms::command()
 }
 
+#[derive(Parser)]
+#[command(name = "workspaces", about = "Find your hosted workspaces")]
+struct HostedWorkspaces {
+    #[command(subcommand)]
+    command: WorkspacesCommand,
+}
+
+#[derive(Subcommand)]
+enum WorkspacesCommand {
+    /// List workspaces available to the signed-in account.
+    List {
+        /// Override the saved hosted API origin.
+        #[arg(long, env = "RUA_API_URL")]
+        api_url: Option<String>,
+    },
+}
+
+pub(super) fn workspaces_command() -> clap::Command {
+    HostedWorkspaces::command()
+}
+
+pub(super) async fn run_workspaces_matches(matches: &clap::ArgMatches) -> ExitCode {
+    let arguments =
+        HostedWorkspaces::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
+    let result = async {
+        let WorkspacesCommand::List { api_url } = arguments.command;
+        let (origin, bearer) = hosted_session::resolve_account(api_url.as_deref()).await?;
+        json_value(&list_workspaces(&origin, &bearer).await?)
+    }
+    .await;
+    print_result(result)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct WorkspaceList {
+    workspaces: Vec<WorkspaceMembership>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct WorkspaceMembership {
+    workspace: Workspace,
+    role: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Workspace {
+    id: Uuid,
+    name: String,
+}
+
+async fn list_workspaces(origin: &reqwest::Url, bearer: &str) -> Result<WorkspaceList, Failure> {
+    let mut url = origin.clone();
+    url.path_segments_mut()
+        .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?
+        .pop_if_empty()
+        .extend(["v1", "workspaces"]);
+    let response = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(Policy::none())
+        .build()
+        .map_err(Error::from)?
+        .get(url)
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .map_err(Error::from)?;
+    if !response.status().is_success() {
+        return Err(Error::Http {
+            status: response.status().as_u16(),
+            body: "Unable to list workspaces".into(),
+        }
+        .into());
+    }
+    Ok(response.json().await.map_err(Error::from)?)
+}
+
+async fn resolve_workspace(
+    origin: &reqwest::Url,
+    bearer: &str,
+    selection: &str,
+) -> Result<Uuid, Failure> {
+    if let Ok(id) = Uuid::parse_str(selection) {
+        return Ok(id);
+    }
+    let workspaces = list_workspaces(origin, bearer).await?;
+    Ok(select_workspace(&workspaces, selection)?)
+}
+
+fn select_workspace(workspaces: &WorkspaceList, selection: &str) -> Result<Uuid, Error> {
+    let mut matches = workspaces
+        .workspaces
+        .iter()
+        .filter(|membership| membership.workspace.name.eq_ignore_ascii_case(selection));
+    let workspace = matches.next().ok_or_else(|| {
+        Error::Connection(
+            "Workspace name not found. Run `rua workspaces list` to see your workspaces.".into(),
+        )
+    })?;
+    if matches.next().is_some() {
+        return Err(Error::Connection(
+            "Workspace name is ambiguous. Select it using its UUID from `rua workspaces list`."
+                .into(),
+        ));
+    }
+    Ok(workspace.workspace.id)
+}
+
 #[derive(serde::Deserialize)]
 struct WorkspaceRobot {
     id: Uuid,
@@ -305,7 +416,7 @@ struct WorkspaceRobot {
 pub(super) async fn resolve_robot(
     api_url: &str,
     server_is_explicit: bool,
-    workspace: Uuid,
+    workspace: &str,
     selection: &str,
 ) -> Result<String, Failure> {
     let configured_api = std::env::var("RUA_API_URL")
@@ -339,6 +450,7 @@ pub(super) async fn resolve_robot(
         .or(configured_api.as_ref())
         .map(reqwest::Url::as_str);
     let (mut origin, bearer) = hosted_session::resolve_account(requested_origin).await?;
+    let workspace = resolve_workspace(&origin, &bearer, workspace).await?;
     origin
         .path_segments_mut()
         .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?
@@ -445,7 +557,10 @@ async fn robot_api(
 
 #[cfg(test)]
 mod robot_selection_tests {
-    use super::{WorkspaceRobot, select_robot};
+    use super::{
+        Workspace, WorkspaceList, WorkspaceMembership, WorkspaceRobot, select_robot,
+        select_workspace,
+    };
     use uuid::Uuid;
 
     #[test]
@@ -468,5 +583,23 @@ mod robot_selection_tests {
         ];
         assert!(select_robot(&robots, "monet").is_err());
         assert_eq!(select_robot(&robots, &first.to_string()).unwrap().id, first);
+    }
+
+    #[test]
+    fn duplicate_workspace_names_require_the_uuid() {
+        let workspaces = WorkspaceList {
+            workspaces: ["Artists", "artists"]
+                .into_iter()
+                .map(|name| WorkspaceMembership {
+                    workspace: Workspace {
+                        id: Uuid::new_v4(),
+                        name: name.into(),
+                    },
+                    role: "member".into(),
+                })
+                .collect(),
+        };
+        assert!(select_workspace(&workspaces, "ARTISTS").is_err());
+        assert!(select_workspace(&workspaces, "missing").is_err());
     }
 }
