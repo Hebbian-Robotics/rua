@@ -58,22 +58,35 @@ async fn main() -> ExitCode {
         .subcommand(hosted::arms_command())
         .no_binary_name(true)
         .get_matches_from(arguments);
+    let selected_server = match select_special_command_server(&matches).await {
+        Ok(server) => server,
+        Err(failure) => {
+            eprintln!("{}", print_compactable(failure.to_json(), true));
+            return failure.exit_code();
+        }
+    };
     if let Some(version) = matches.subcommand_matches("version") {
-        let server = matches
-            .get_one::<String>("server")
-            .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+        let server = selected_server.as_deref().unwrap_or_else(|| {
+            matches
+                .get_one::<String>("server")
+                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
+        });
         return version::run(version, server).await;
     }
     if let Some(diagnostics) = matches.subcommand_matches("doctor") {
-        let server = matches
-            .get_one::<String>("server")
-            .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+        let server = selected_server.as_deref().unwrap_or_else(|| {
+            matches
+                .get_one::<String>("server")
+                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
+        });
         return doctor::run(diagnostics, server).await;
     }
     if let Some(configuration) = matches.subcommand_matches("configuration") {
-        let server = matches
-            .get_one::<String>("server")
-            .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+        let server = selected_server.as_deref().unwrap_or_else(|| {
+            matches
+                .get_one::<String>("server")
+                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
+        });
         return configuration::run(configuration, server).await;
     }
     if let Some(auth) = matches.subcommand_matches("auth") {
@@ -114,6 +127,29 @@ async fn main() -> ExitCode {
             failure.exit_code()
         }
     }
+}
+
+async fn select_special_command_server(
+    matches: &clap::ArgMatches,
+) -> Result<Option<String>, Failure> {
+    if !matches!(
+        matches.subcommand_name(),
+        Some("version" | "doctor" | "configuration")
+    ) {
+        return Ok(None);
+    }
+    let (Some(robot), Some(workspace)) = (
+        matches.get_one::<String>("robot"),
+        matches.get_one::<uuid::Uuid>("workspace"),
+    ) else {
+        return Ok(None);
+    };
+    let server = matches
+        .get_one::<String>("server")
+        .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+    hosted::resolve_robot(server, *workspace, robot)
+        .await
+        .map(Some)
 }
 
 fn read_bearer_token() -> Result<Option<String>, Error> {
