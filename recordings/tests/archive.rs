@@ -45,6 +45,7 @@ async fn completed_recording_can_be_replayed_off_box_within_its_scope()
         .clone()
         .oneshot(Request::builder().uri("/recordings").body(Body::empty())?)
         .await?;
+    assert_eq!(listing.headers()["x-rua-archive-status"], "ok");
     let listing: serde_json::Value =
         serde_json::from_slice(&listing.into_body().collect().await?.to_bytes())?;
     assert_eq!(
@@ -114,6 +115,7 @@ async fn an_unresponsive_archive_leaves_local_recordings_listed()
     )
     .await??;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-rua-archive-status"], "unavailable");
     let listing: serde_json::Value =
         serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
     assert_eq!(listing["recordings"][0]["name"], "local");

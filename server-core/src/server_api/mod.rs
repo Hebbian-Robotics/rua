@@ -28,6 +28,8 @@ pub use job_images::JobCameraSource;
 pub use state::{arm_state, server_state};
 pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};
 
+pub type AssignmentCheck = std::sync::Arc<dyn Fn() -> Result<(), &'static str> + Send + Sync>;
+
 const SHUTTING_DOWN: &str = "Server is shutting down";
 
 fn parse_operation_id(

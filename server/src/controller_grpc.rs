@@ -31,11 +31,17 @@ pub struct ControllerIngress {
     assignment: ControllerAssignment,
     arms: std::collections::BTreeSet<String>,
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
-    attachment: Arc<Semaphore>,
+    pub(crate) admissions: RemoteAdmissions,
     pairing_code_file: Option<std::path::PathBuf>,
     trace_directories: std::collections::BTreeMap<String, std::path::PathBuf>,
     trace_uploads: Semaphore,
     trace_archive: Option<recordings::TraceArchive>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RemoteAdmissions {
+    pub(crate) maintenance: Arc<Semaphore>,
+    pub(crate) attachment: Arc<Semaphore>,
 }
 
 impl ControllerIngress {
@@ -52,7 +58,10 @@ impl ControllerIngress {
                 assignment,
                 arms,
                 accepted: sender,
-                attachment: Arc::new(Semaphore::new(1)),
+                admissions: RemoteAdmissions {
+                    maintenance: Arc::new(Semaphore::new(1)),
+                    attachment: Arc::new(Semaphore::new(1)),
+                },
                 pairing_code_file: None,
                 trace_directories: std::collections::BTreeMap::new(),
                 trace_uploads: Semaphore::new(1),
@@ -198,13 +207,12 @@ impl ControllerLink for ControllerIngress {
                 instance: expected,
                 configuration_id,
             } => (instance != *expected, *configuration_id),
-            ControllerAssignment::Provisioned(configuration) => (false, configuration.id),
+            ControllerAssignment::Provisioned(configuration) => {
+                (false, configuration.attachment_id)
+            }
         };
-        if wrong_instance || !hello.arms.iter().eq(self.arms.iter()) {
-            return Err(Status::permission_denied(
-                "Controller identity or arm assignment mismatch",
-            ));
-        }
+        // WHY: A handoff can change the arm list while a client is downloading its
+        // configuration. Treat a stale download as retryable before checking membership.
         let configuration_id = uuid::Uuid::from_slice(&hello.configuration_id)
             .map_err(|_| Status::invalid_argument("Expected a controller configuration ID"))?;
         if configuration_id != expected_configuration_id {
@@ -212,7 +220,18 @@ impl ControllerLink for ControllerIngress {
                 "Controller configuration changed; reload the assigned configuration",
             ));
         }
-        let attachment = Arc::clone(&self.attachment)
+        if wrong_instance || !hello.arms.iter().eq(self.arms.iter()) {
+            return Err(Status::permission_denied(
+                "Controller identity or arm assignment mismatch",
+            ));
+        }
+        // INVARIANT: Serialize publication of a new session with the operator's idle check.
+        let _admission = self
+            .admissions
+            .maintenance
+            .try_acquire()
+            .map_err(|_| Status::unavailable("Controller configuration is changing"))?;
+        let attachment = Arc::clone(&self.admissions.attachment)
             .try_acquire_owned()
             .map_err(|_| Status::already_exists("Controller already attached"))?;
         let (outgoing, frames) = mpsc::channel(STREAM_BUFFER);
@@ -643,43 +662,43 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_listener_only_accepts_its_assigned_controller() -> anyhow::Result<()> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
-        let arm = String::from("arm");
-        let credential = uuid::Uuid::new_v4().to_string();
-        let temporary = tempfile::tempdir()?;
-        let configuration = test_configuration(&arm, temporary.path())?;
-        let configuration_id = configuration.id;
-        let (ingress, accepted) = ControllerIngress::new(
-            credential.clone(),
-            ControllerAssignment::Provisioned(configuration),
-            [arm.clone()].into(),
-        );
-        tokio::spawn(
-            Server::builder()
-                .add_service(ControllerLinkServer::new(ingress))
-                .serve_with_incoming(TcpListenerStream::new(listener)),
-        );
-        assert_assigned_configuration(&endpoint, &credential, &arm, configuration_id).await?;
+    async fn assert_invalid_attachments(
+        endpoint: &Endpoint,
+        credential: &str,
+        arm: &str,
+        configuration_id: uuid::Uuid,
+        old_attachment: uuid::Uuid,
+        accepted: &std::sync::mpsc::Receiver<ServerConnection>,
+    ) {
         let instance = ControllerInstanceId([1; 16]);
         let cases = [
             (
+                credential,
+                arm.to_owned(),
+                old_attachment,
+                tonic::Code::Aborted,
+            ),
+            (
+                credential,
+                "retired_arm".into(),
+                old_attachment,
+                tonic::Code::Aborted,
+            ),
+            (
                 "other credential",
-                arm.clone(),
+                arm.to_owned(),
                 configuration_id,
                 tonic::Code::Unauthenticated,
             ),
             (
-                credential.as_str(),
+                credential,
                 "other_arm".into(),
                 configuration_id,
                 tonic::Code::PermissionDenied,
             ),
             (
-                credential.as_str(),
-                arm.clone(),
+                credential,
+                arm.to_owned(),
                 uuid::Uuid::new_v4(),
                 tonic::Code::Aborted,
             ),
@@ -705,6 +724,40 @@ mod tests {
                 Err(std::sync::mpsc::TryRecvError::Empty)
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn a_listener_only_accepts_its_assigned_controller() -> anyhow::Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
+        let arm = String::from("arm");
+        let credential = uuid::Uuid::new_v4().to_string();
+        let temporary = tempfile::tempdir()?;
+        let configuration = test_configuration(&arm, temporary.path())?.activate(1);
+        let old_attachment = configuration.attachment_id;
+        let configuration = configuration.activate(3);
+        let configuration_id = configuration.attachment_id;
+        let (ingress, accepted) = ControllerIngress::new(
+            credential.clone(),
+            ControllerAssignment::Provisioned(configuration),
+            [arm.clone()].into(),
+        );
+        tokio::spawn(
+            Server::builder()
+                .add_service(ControllerLinkServer::new(ingress))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        assert_assigned_configuration(&endpoint, &credential, &arm, configuration_id).await?;
+        let instance = ControllerInstanceId([1; 16]);
+        assert_invalid_attachments(
+            &endpoint,
+            &credential,
+            &arm,
+            configuration_id,
+            old_attachment,
+            &accepted,
+        )
+        .await;
         let controller = connect_controller(
             endpoint.clone(),
             &credential,

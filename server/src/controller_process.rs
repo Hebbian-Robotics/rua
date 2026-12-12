@@ -19,6 +19,7 @@ use crate::controller_grpc::{
 
 const REMEMBERED_REPORTS: usize = 128;
 
+#[derive(Clone)]
 pub enum PlantSelection {
     ConfiguredHardware,
     Simulator { socket_directory: PathBuf },
@@ -36,6 +37,7 @@ pub struct ControllerProcess {
     accepted: mpsc::Receiver<ServerConnection>,
     _runtime: tokio::runtime::Runtime,
     instance: Uuid,
+    pub(crate) configuration_id: Uuid,
 }
 
 struct GuardedController {
@@ -118,13 +120,13 @@ impl ControllerProcess {
             let _runtime_context = runtime.enter();
             tokio::net::TcpListener::from_std(listener)?
         };
+        let configuration_id =
+            crate::controller_bootstrap::local_configuration_id(&configuration.arms)?;
         let (ingress, accepted) = ControllerIngress::new(
             credential.clone(),
             ControllerAssignment::LocalLaunch {
                 instance: ControllerInstanceId(*instance.as_bytes()),
-                configuration_id: crate::controller_bootstrap::local_configuration_id(
-                    &configuration.arms,
-                )?,
+                configuration_id,
             },
             configuration
                 .arms
@@ -170,6 +172,7 @@ impl ControllerProcess {
             accepted,
             _runtime: runtime,
             instance,
+            configuration_id,
         })
     }
 
@@ -217,6 +220,7 @@ impl ControllerProcess {
 
 impl GuardedController {
     fn spawn(command: &mut Command) -> anyhow::Result<Self> {
+        crate::child_process_group::remove_operator_credentials(command);
         let mut child = command
             .process_group(0)
             .stdin(Stdio::null())
@@ -323,11 +327,14 @@ pub fn supervise_enrolled_controller(
         while !process.guard_released() {
             std::thread::sleep(Duration::from_millis(100));
         }
-        if stopping || shutdown.load(Ordering::Acquire) || status.success() {
+        if stopping || shutdown.load(Ordering::Acquire) {
             return Ok(());
         }
+        // WHY: A clean server-initiated shutdown retires one assignment. The
+        // enrolled supervisor stays alive to fetch its replacement after the
+        // old controller and guard have both released the devices.
         anyhow::ensure!(
-            status.code() == Some(ENROLLED_CONTROLLER_RETRY),
+            status.success() || status.code() == Some(ENROLLED_CONTROLLER_RETRY),
             "Controller stopped with {status}"
         );
         for _ in 0..20 {

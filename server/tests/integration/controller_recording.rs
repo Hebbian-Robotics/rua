@@ -50,9 +50,11 @@ async fn a_failed_launch_releases_the_session_for_retry() -> Result<(), Box<dyn 
     };
     assert_eq!(detail, error);
     assert!(!manager.is_active());
+    assert!(manager.ready_for_maintenance());
     std::os::unix::fs::symlink(recorder_fixture("offline-recorder.sh"), executable)?;
     let retry = manager.start_recording()?;
     assert_ne!(retry, failed_name);
+    assert!(!manager.ready_for_maintenance());
     let ready = directory.path().join("recorder-ready");
     tokio::time::timeout(Duration::from_secs(5), async {
         while !ready.exists() {
@@ -114,6 +116,7 @@ async fn recording_started_offline_stays_incomplete_after_controller_recovers()
     assert!(
         matches!(manager.recording_status(), RecordingStatus::Stopping { name } if name == active_name)
     );
+    assert!(!manager.ready_for_maintenance());
     availability.send_replace(false);
     manager.mark_controller_interruption();
     availability.send_replace(true);

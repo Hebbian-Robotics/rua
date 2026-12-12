@@ -1,0 +1,640 @@
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use hebbian_contracts::{ArmMode, ConfigurationStatus, ControllerStatus, RobotState};
+use hebbian_rua::configuration::{ConfigurationClient, Confirmations};
+use reqwest::{Client, Response, StatusCode};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::process::Child;
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
+
+use super::{server_command, tls::wait_for_http_address};
+
+const CONFIRMED: Confirmations = Confirmations {
+    layout: true,
+    cameras: true,
+};
+const STARTUP: Duration = Duration::from_secs(15);
+
+struct Server {
+    _child: Child,
+    root: String,
+    token: String,
+    http: Client,
+    group: ConfigurationClient,
+}
+
+fn stand_in(offset: f64) -> Value {
+    json!({"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+        "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
+}
+
+impl Server {
+    async fn start(directory: &Path, remote: Option<(std::net::SocketAddr, &str)>) -> Result<Self> {
+        Self::configured(directory, &directory.join("configurations"), remote, false).await
+    }
+
+    async fn configured(
+        directory: &Path,
+        authority: &Path,
+        remote: Option<(std::net::SocketAddr, &str)>,
+        require_membership: bool,
+    ) -> Result<Self> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let path = directory.join("server.json");
+        let media = TcpListener::bind("127.0.0.1:0").await?;
+        let other_media = TcpListener::bind("127.0.0.1:0").await?;
+        let mut configuration = json!({
+            "arms":{"left":stand_in(0.2), "right":stand_in(-0.2), "spare":stand_in(0.0)},
+            "controllers":{
+                "pair": {"arms":["left","right"], "deployment":{"mode":"stand_in"}},
+                "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"}},
+            },
+            "api_groups": {
+                "pair": {"media_address":media.local_addr()?},
+                "bench": {"media_address":other_media.local_addr()?}
+            }
+        });
+        let mut command = server_command(&root, directory, &path);
+        if let Some((address, credential)) = remote {
+            let fixtures = root.join("server/tests/fixtures");
+            configuration["controllers"]["pair"]["deployment"] = json!({
+                "mode":"remote", "address":address, "credential_env":"RUA_CONTROLLER_CREDENTIAL",
+                "tls_certificate":fixtures.join("controller-loopback-test-cert.pem"),
+                "tls_key":fixtures.join("controller-loopback-test-key.pem")
+            });
+            command.env("RUA_CONTROLLER_CREDENTIAL", credential);
+        }
+        std::fs::write(path, serde_json::to_vec(&configuration)?)?;
+        let token = Uuid::new_v4().to_string();
+        let mut child = command
+            .arg("--configuration-directory")
+            .arg(authority)
+            .env("RUA_MANAGEMENT_TOKEN", &token)
+            .env(
+                "RUA_REQUIRE_CONTROLLER_MEMBERSHIP",
+                require_membership.to_string(),
+            )
+            .env("HEBBIAN_MEDIA", directory.join("no-media"))
+            .spawn()?;
+        let mut stderr =
+            BufReader::new(child.stderr.take().context("Missing server stderr")?).lines();
+        let root = wait_for_http_address(&mut stderr).await?;
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = stderr.next_line().await {
+                if !line.contains("media companion") {
+                    eprintln!("{line}");
+                }
+            }
+        });
+        Ok(Self {
+            _child: child,
+            token: token.clone(),
+            group: ConfigurationClient::new(&root, "pair", &token)?,
+            root,
+            http: Client::builder().timeout(STARTUP).build()?,
+        })
+    }
+
+    fn url(&self, suffix: &str) -> String {
+        format!("{}/v1/controllers/pair/{suffix}", self.root)
+    }
+
+    async fn get(&self, suffix: &str) -> Result<Value> {
+        Ok(self
+            .http
+            .get(self.url(suffix))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    async fn stream(&self, suffix: &str) -> Result<Response> {
+        timeout(STARTUP, async {
+            loop {
+                let mut stream = self.http.get(self.url(suffix)).send().await?;
+                if stream.status() != StatusCode::SERVICE_UNAVAILABLE {
+                    stream = stream.error_for_status()?;
+                    assert!(stream.chunk().await?.is_some());
+                    return Ok(stream);
+                }
+                sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await?
+    }
+
+    async fn ready(&self, expected: &[&str]) -> Result<ConfigurationStatus> {
+        timeout(STARTUP, async {
+            loop {
+                let status = self.group.status().await?;
+                if matches!(status.controller, ControllerStatus::Online)
+                    && status.active_arms == expected
+                    && status.configuration_id.is_some()
+                    && expected.iter().all(|arm| {
+                        status.arm_modes.get(*arm) == Some(&ArmMode::Disabled)
+                            && status.feedback_age_ms.get(*arm).is_some_and(|age| {
+                                Duration::from_millis(*age)
+                                    <= hebbian_contracts::MAX_LIVE_FEEDBACK_AGE
+                            })
+                    })
+                {
+                    return Ok(status);
+                }
+                sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .context("Waiting for the assigned controller")?
+    }
+
+    async fn control(&self, command: &str, instance: &Value) -> Result<Response> {
+        Ok(self
+            .http
+            .post(self.url("commands"))
+            .json(&json!({
+                "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
+                "arm":"left", "command":{"kind":command},
+            }))
+            .send()
+            .await?)
+    }
+
+    async fn wait_mode(&self, mode: ArmMode) -> Result<()> {
+        timeout(STARTUP, async {
+            loop {
+                let state: RobotState = self
+                    .http
+                    .get(self.url("state"))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                if state
+                    .arms
+                    .iter()
+                    .any(|arm| arm.arm == "left" && arm.mode == mode)
+                {
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?
+    }
+}
+
+async fn assert_single_arm_discovery(server: &Server) -> Result<()> {
+    let listing = server
+        .http
+        .get(server.url("v1/controllers"))
+        .header("x-rua-expected-controller-arms", r#"["left","right"]"#)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(listing.headers()["x-rua-controller-revision"], "2");
+    assert_eq!(
+        listing.json::<Value>().await?,
+        json!([{"id":"pair","arm_ids":["left"]}])
+    );
+    for (header, value) in [
+        ("x-rua-expected-controller-arms", r#"["left"]"#),
+        ("x-rua-expected-controller-revision", "1"),
+    ] {
+        let response = server
+            .http
+            .get(server.url("state"))
+            .header(header, value)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+    assert_eq!(
+        server
+            .http
+            .get(server.url("v1/arms/right/state"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let first = server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    let bench = format!("{}/groups/bench", server.root);
+    let bench_instance: Value = server
+        .http
+        .get(format!("{bench}/instance"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    server
+        .http
+        .post(server.url("history/events"))
+        .json(&json!({
+            "event_id":"start", "task_id":"before", "occurred_unix_nano":"1",
+            "event":{"kind":"task_started","description":"before switch"}
+        }))
+        .send()
+        .await?
+        .error_for_status()?;
+    let streams = [
+        server.stream("events").await?,
+        server.stream("history/changes").await?,
+    ];
+    let pair = first.desired.configuration;
+    let mut single = pair.clone();
+    single.arms.remove("right");
+    let plan = server.group.plan(single).await?;
+    let changed = server.group.apply(&plan, CONFIRMED, None).await?;
+    assert_eq!(changed.revision, 2);
+    timeout(Duration::from_secs(3), async {
+        for mut stream in streams {
+            while stream.chunk().await?.is_some() {}
+        }
+        Ok::<_, reqwest::Error>(())
+    })
+    .await??;
+    let active = server.ready(&["left"]).await?;
+    assert_ne!(active.configuration_id, first.configuration_id);
+    assert_eq!(active.provisioned_arms, ["left", "right"]);
+    assert_eq!(server.group.apply(&plan, CONFIRMED, None).await?, changed);
+    assert_eq!(
+        server.control("enable", &instance).await?.status(),
+        StatusCode::CONFLICT
+    );
+    assert_single_arm_discovery(&server).await?;
+    let verified = server.group.verify(2, None).await?;
+    assert_eq!(verified.verified_revision, Some(2));
+    let mut parked = changed.configuration;
+    parked.parked = true;
+    let plan = server.group.plan(parked).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    server.group.verify(3, None).await?;
+    let parked_status = server.group.status().await?;
+    assert_eq!(parked_status.desired.verified_revision, Some(3));
+    assert!(parked_status.configuration_id.is_none());
+    assert_eq!(parked_status.active_arms, Vec::<String>::new());
+    assert!(parked_status.feedback_age_ms.is_empty());
+    let parked_instance = server.get("instance").await?;
+    assert_eq!(
+        server.control("enable", &parked_instance).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        server.get("v1/controllers").await?,
+        json!([{"id":"pair","arm_ids":[]}])
+    );
+    let history: Value = server
+        .http
+        .post(server.url("history/search"))
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(history["tasks"][0]["task_id"], "before");
+    let return_plan = server.group.plan(pair).await?;
+    server.group.apply(&return_plan, CONFIRMED, None).await?;
+    let restored = server.ready(&["left", "right"]).await?;
+    assert_eq!(restored.configuration_id, first.configuration_id);
+    assert_ne!(server.get("instance").await?, instance);
+    assert_eq!(
+        server
+            .http
+            .get(format!("{bench}/instance"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?,
+        bench_instance
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let first = server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    let mut target = first.desired.configuration;
+    target.arms.remove("right");
+    let put = || server.http.put(server.url("configuration")).json(&target);
+    assert_eq!(put().send().await?.status(), StatusCode::UNAUTHORIZED);
+    for (etag, expected) in [
+        (None, StatusCode::PRECONDITION_REQUIRED),
+        (Some("W/\"1\""), StatusCode::BAD_REQUEST),
+        (Some("*"), StatusCode::BAD_REQUEST),
+        (Some("\"9\""), StatusCode::PRECONDITION_FAILED),
+        (Some("\"1\""), StatusCode::CONFLICT),
+    ] {
+        let mut edit = put().bearer_auth(&server.token);
+        if let Some(etag) = etag {
+            edit = edit.header("If-Match", etag);
+        }
+        let response = edit.send().await?;
+        assert_eq!(response.status(), expected);
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/problem+json"
+        );
+    }
+    server
+        .control("enable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Holding).await?;
+    assert_eq!(
+        server.group.status().await?.arm_modes["left"],
+        ArmMode::Holding
+    );
+    assert!(server.group.reserve(1).await.is_err());
+    let plan = server.group.plan(target).await?;
+    assert!(server.group.apply(&plan, CONFIRMED, None).await.is_err());
+    assert_eq!(server.group.read().await?.revision, 1);
+    server
+        .control("disable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Disabled).await?;
+    let held = server.group.reserve(1).await?;
+    assert!(
+        server
+            .group
+            .status()
+            .await?
+            .maintenance_remaining_seconds
+            .is_some()
+    );
+    for command in ["enable", "approve_recovery"] {
+        assert_eq!(
+            server.control(command, &instance).await?.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    server
+        .control("disable", &instance)
+        .await?
+        .error_for_status()?;
+    assert!(server.group.reserve(1).await.is_err());
+    assert!(server.group.apply(&plan, CONFIRMED, None).await.is_err());
+    let applied = server.group.apply(&plan, CONFIRMED, Some(&held)).await?;
+    server.ready(&["left"]).await?;
+    server.group.verify(applied.revision, Some(&held)).await?;
+    server.group.release(applied.revision, &held).await?;
+    assert!(
+        server
+            .group
+            .status()
+            .await?
+            .maintenance_remaining_seconds
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_operator() -> Result<()>
+{
+    let temporary = tempfile::tempdir()?;
+    let server = Server::configured(
+        temporary.path(),
+        &temporary.path().join("configurations"),
+        None,
+        true,
+    )
+    .await?;
+    let management = || server.http.get(server.url("configuration"));
+    let canonical = || management().bearer_auth(&server.token);
+    let header = "x-rua-expected-controller-arms";
+    let provisioned = r#"["left","right"]"#;
+    for unauthorized in [
+        management().header(header, provisioned),
+        management()
+            .header(header, provisioned)
+            .bearer_auth(Uuid::new_v4()),
+    ] {
+        assert_eq!(
+            unauthorized.send().await?.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for rejected in [
+        canonical(),
+        canonical().header(header, r#"["left"]"#),
+        canonical().header(header, r#"["left","right","right"]"#),
+        canonical()
+            .header(header, provisioned)
+            .header(header, provisioned),
+        server.http.get(server.url("v1/controllers")),
+    ] {
+        assert_eq!(rejected.send().await?.status(), StatusCode::CONFLICT);
+    }
+    let response = canonical()
+        .header(header, provisioned)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(response.headers()["etag"], "\"1\"");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let desired = response.json::<Value>().await?;
+    assert_eq!(desired["revision"], 1);
+    assert!(desired.get("verified_revision").is_none());
+    for hidden in ["groups/pair/configuration", "v1/controllers"] {
+        assert_eq!(
+            server
+                .http
+                .get(format!("{}/{hidden}", server.root))
+                .bearer_auth(&server.token)
+                .send()
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_interrupted_assignment_cannot_keep_the_session_when_the_original_layout_returns()
+-> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let authority = temporary.path().join("configurations");
+    let original = Server::configured(temporary.path(), &authority, None, false).await?;
+    let pair = original
+        .ready(&["left", "right"])
+        .await?
+        .desired
+        .configuration;
+    let old_instance = original.get("instance").await?;
+    let writer = Server::configured(other.path(), &authority, None, false).await?;
+    writer.ready(&["left", "right"]).await?;
+    let mut single = pair.clone();
+    single.arms.remove("right");
+    let change = writer.group.plan(single).await?;
+    writer.group.apply(&change, CONFIRMED, None).await?;
+    writer.ready(&["left"]).await?;
+    let stale = original.group.status().await?;
+    assert_eq!(stale.desired.revision, 2);
+    assert_eq!(stale.applied_revision, Some(1));
+    assert!(original.group.verify(2, None).await.is_err());
+    assert_eq!(
+        original.control("enable", &old_instance).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    let restore = writer.group.plan(pair.clone()).await?;
+    writer.group.apply(&restore, CONFIRMED, None).await?;
+    let refresh = original.group.plan(pair).await?;
+    let reconciled = original.group.apply(&refresh, CONFIRMED, None).await?;
+    assert_eq!(reconciled.revision, 3);
+    let active = original.ready(&["left", "right"]).await?;
+    assert_eq!(active.applied_revision, Some(3));
+    assert_ne!(original.get("instance").await?, old_instance);
+    assert_eq!(
+        original.control("enable", &old_instance).await?.status(),
+        StatusCode::CONFLICT
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_camera_change_keeps_the_controller_but_needs_live_frames_to_verify() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let mut desired = server
+        .ready(&["left", "right"])
+        .await?
+        .desired
+        .configuration;
+    let instance = server.get("instance").await?;
+    desired.cameras.insert(
+        "wrist".try_into()?,
+        hebbian_contracts::CameraBinding { port: None },
+    );
+    let plan = server.group.plan(desired).await?;
+    let committed = server.group.apply(&plan, CONFIRMED, None).await?;
+    assert!(server.group.verify(committed.revision, None).await.is_err());
+    assert_eq!(server.group.status().await?.desired.verified_revision, None);
+    assert_eq!(server.get("instance").await?, instance);
+    Ok(())
+}
+
+#[tokio::test]
+async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoint() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let directory = temporary.path();
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let server = Server::start(directory, Some((address, &credential))).await?;
+    assert!(server.group.verify(1, None).await.is_err());
+    let maintenance = server.group.reserve(1).await?;
+    let connection_file = directory.join("connection.json");
+    let mut file = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&connection_file)
+        .await?;
+    file.write_all(&serde_json::to_vec(&json!({
+        "endpoint":format!("https://localhost:{}",address.port()), "credential":credential
+    }))?)
+    .await?;
+    file.flush().await?;
+    drop(file);
+    let mut controller = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
+        .current_dir(directory)
+        .args(["controller", "--connection-file"])
+        .arg(connection_file)
+        .env("XDG_CACHE_HOME", directory.join("cache"))
+        .env(
+            "SSL_CERT_FILE",
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/controller-loopback-test-cert.pem"),
+        )
+        .env_remove("SSL_CERT_DIR")
+        .kill_on_drop(true)
+        .spawn()?;
+    let first = server.ready(&["left", "right"]).await?;
+    server.group.release(1, &maintenance).await?;
+    let mut changed = first.desired.configuration;
+    changed.arms.remove("right");
+    let plan = server.group.plan(changed).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    let second = server.ready(&["left"]).await?;
+    assert_ne!(first.configuration_id, second.configuration_id);
+    assert_eq!(second.applied_revision, Some(2));
+    server.group.verify(2, None).await?;
+    let pid = controller.id().context("Enrolled supervisor exited")?;
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(pid)?),
+        nix::sys::signal::Signal::SIGTERM,
+    )?;
+    assert!(timeout(STARTUP, controller.wait()).await??.success());
+    timeout(STARTUP, async {
+        loop {
+            let status = server.group.status().await?;
+            if matches!(status.controller, ControllerStatus::Unavailable { .. }) {
+                assert!(status.configuration_id.is_none());
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await??;
+    assert!(server.group.reserve(2).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_activation_retries_the_committed_revision_without_incrementing() -> Result<()>
+{
+    let temporary = tempfile::tempdir()?;
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let server = Server::start(temporary.path(), Some((address, &credential))).await?;
+    let desired = server.group.read().await?.configuration;
+    let mut parked = desired.clone();
+    parked.parked = true;
+    let park = server.group.plan(parked).await?;
+    server.group.apply(&park, CONFIRMED, None).await?;
+    let obstruction = TcpListener::bind(address).await?;
+    let restore = server.group.plan(desired).await?;
+    assert!(server.group.apply(&restore, CONFIRMED, None).await.is_err());
+    let blocked = server.group.status().await?;
+    assert_eq!(blocked.desired.revision, 3);
+    assert!(blocked.applied_revision.is_none());
+    assert_eq!(
+        server
+            .http
+            .get(server.url("commands"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    drop(obstruction);
+    let retry = server.group.apply(&restore, CONFIRMED, None).await?;
+    assert_eq!(retry.revision, 3);
+    assert_eq!(server.group.status().await?.applied_revision, Some(3));
+    Ok(())
+}

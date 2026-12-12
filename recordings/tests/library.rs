@@ -63,6 +63,7 @@ async fn serves_ranges_and_refuses_traversal_before_deleting_a_listed_recording(
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-rua-archive-status"], "local");
     let listing: Value =
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(

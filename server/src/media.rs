@@ -55,6 +55,7 @@ pub(crate) fn list_camera_devices(explicit: Option<PathBuf>) -> anyhow::Result<(
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) struct MediaPlan {
     pub executable: PathBuf,
     pub address: SocketAddr,
@@ -67,6 +68,11 @@ pub(crate) struct MediaPlan {
 }
 
 impl MediaPlan {
+    pub(crate) fn same_service(&self, other: &Self, remote_cameras: bool) -> bool {
+        self.executable == other.executable
+            && self.serve_arguments(remote_cameras, "") == other.serve_arguments(remote_cameras, "")
+    }
+
     fn serve_arguments(&self, livekit: bool, server_url: &str) -> Vec<String> {
         let mut arguments = vec![
             "serve".to_owned(),

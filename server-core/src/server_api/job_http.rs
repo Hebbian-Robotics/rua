@@ -352,6 +352,10 @@ async fn execute_submission(
     history: super::job_history::JobHistory,
 ) -> Result<String, JobSubmissionError> {
     server_state.jobs.check_accepting_jobs()?;
+    server_state
+        .ensure_assignment_ready()
+        .await
+        .map_err(JobSubmissionError::Unavailable)?;
     let links = server_links(&server_state)?.clone();
     let required_cameras = request.required_cameras.clone();
     let await_first_admission = request.await_first_admission;

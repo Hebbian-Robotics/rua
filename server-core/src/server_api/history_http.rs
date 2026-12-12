@@ -13,6 +13,7 @@ use hebbian_contracts::{
 };
 use tokio::sync::{Mutex, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 
 use super::job_history::{AgentEventReceipt, JobHistory};
 
@@ -35,12 +36,14 @@ struct HistoryHttpState {
     instance_id: String,
     task_observer: Arc<OnceLock<AgentTaskObserver>>,
     recording_warnings: RecordingWarnings,
+    retired: CancellationToken,
 }
 
 pub(super) fn routes<OuterState>(
     job_history: Arc<OnceLock<JobHistory>>,
     instance_id: String,
     task_observer: Arc<OnceLock<AgentTaskObserver>>,
+    retired: CancellationToken,
 ) -> Router<OuterState>
 where
     OuterState: Clone + Send + Sync + 'static,
@@ -58,6 +61,7 @@ where
             instance_id,
             task_observer,
             recording_warnings: Arc::default(),
+            retired,
         })
 }
 
@@ -71,7 +75,7 @@ async fn stream_history_changes(State(server): State<HistoryHttpState>) -> Respo
     };
     let mut changes = history.subscribe();
     let (sender, receiver) = mpsc::channel(1);
-    tokio::spawn(async move {
+    tokio::spawn(server.retired.run_until_cancelled_owned(async move {
         loop {
             // WHY: The first notice refreshes any history cached before this connection.
             let event = Event::default().event("history-changed").data("{}");
@@ -87,7 +91,7 @@ async fn stream_history_changes(State(server): State<HistoryHttpState>) -> Respo
                 }
             }
         }
-    });
+    }));
     Sse::new(ReceiverStream::new(receiver))
         .keep_alive(KeepAlive::default())
         .into_response()
@@ -241,6 +245,7 @@ mod tests {
             instance_id: String::new(),
             task_observer: Arc::new(OnceLock::new()),
             recording_warnings: Arc::default(),
+            retired: CancellationToken::new(),
         }
     }
 

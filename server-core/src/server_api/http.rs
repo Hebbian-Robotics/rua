@@ -1,4 +1,4 @@
-use hebbian_contracts::{ServerMessage, TraceFile};
+use hebbian_contracts::{ControlCommand, ServerMessage, TraceFile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,27 @@ pub struct HttpScope {
 }
 
 impl HttpScope {
+    pub fn require_live_assignment(&self, check: super::AssignmentCheck) {
+        let _ = self.server_state.current_assignment.set(check);
+    }
+
+    pub fn retire(&self) {
+        self.server_state.retired.cancel();
+    }
+
+    // INVARIANT: Check behind queued admission decisions while the caller excludes new requests.
+    pub async fn ready_for_maintenance(&self) -> bool {
+        self.server_state
+            .admission
+            .with_operations(|operations| !operations.has_unfinished_work())
+            .await
+            .unwrap_or(false)
+            && self
+                .server_state
+                .motion_authority()
+                .is_some_and(|authority| !authority.has_reservations())
+    }
+
     #[must_use]
     pub fn new(
         runtime: &tokio::runtime::Handle,
@@ -311,6 +332,7 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
             Arc::clone(&server_state.job_history),
             server_state.instance_id.clone(),
             Arc::clone(&server_state.agent_task_observer),
+            server_state.retired.clone(),
         ))
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
         .route(
@@ -693,6 +715,14 @@ async fn submit_command(
     Json(input): Json<hebbian_contracts::CommandSubmissionRequest>,
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
     server.require_server_instance(&input.server_instance_id)?;
+    // INVARIANT: Recovery approval can energize the motors, even though an
+    // arm awaiting approval is not ready for normal motion.
+    match input.command {
+        ControlCommand::Enable => server.ensure_assignment_ready().await,
+        ControlCommand::ApproveRecovery => server.ensure_current_assignment(),
+        ControlCommand::Disable | ControlCommand::Stop | ControlCommand::ClearFault => Ok(()),
+    }
+    .map_err(|reason| (StatusCode::SERVICE_UNAVAILABLE, reason.to_owned()))?;
     let id = parse_operation_id(&input.operation_id)?;
     command_service::submit_command(server, id, input)
         .await
@@ -916,7 +946,7 @@ async fn stream_events(
     let (sender, receiver) = tokio::sync::mpsc::channel(64);
     let server_instance = axum::http::HeaderValue::from_str(&server_state.instance_id)
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    tokio::spawn(async move {
+    tokio::spawn(server_state.retired.clone().run_until_cancelled_owned(async move {
         for event in initial {
             if sender.send(Ok(event)).await.is_err() {
                 return;
@@ -927,7 +957,7 @@ async fn stream_events(
             () = forward_state_events(&sender, &server_state.instance_id, updates) => {}
             () = forward_run_events(&sender, &server_state, run_changes, run_start, run_window) => {}
         }
-    });
+    }));
     let mut response =
         axum::response::sse::Sse::new(tokio_stream::wrappers::ReceiverStream::new(receiver))
             .keep_alive(axum::response::sse::KeepAlive::default())

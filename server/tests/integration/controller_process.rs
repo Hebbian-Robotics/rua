@@ -6,6 +6,8 @@
     reason = "This integration-test target may abort on failed setup or unexpected outcomes."
 )]
 
+#[path = "../controller_process/management.rs"]
+mod management;
 #[path = "../controller_process/tls.rs"]
 mod tls;
 

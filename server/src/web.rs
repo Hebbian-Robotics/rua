@@ -91,10 +91,9 @@ impl MediaCapabilities {
         if settings.enable_recording {
             let requirement =
                 "Recording requires FFmpeg on PATH. Install FFmpeg or pass --no-recording";
-            let version = std::process::Command::new("ffmpeg")
-                .arg("-version")
-                .output()
-                .context(requirement)?;
+            let mut ffmpeg = std::process::Command::new("ffmpeg");
+            crate::child_process_group::remove_operator_credentials(&mut ffmpeg);
+            let version = ffmpeg.arg("-version").output().context(requirement)?;
             ensure!(version.status.success(), "{requirement}");
         }
         Ok(Self::LiveKit {
@@ -266,6 +265,58 @@ pub struct Mounted {
 }
 
 impl Mounted {
+    // WHY: The companion's inventory checks frame age for both local and subscribed tracks.
+    // Its lifecycle endpoint only describes locally owned capture devices.
+    pub async fn camera_health(
+        &self,
+        required: &BTreeMap<CameraName, hebbian_contracts::CameraBinding>,
+    ) -> BTreeMap<CameraName, hebbian_contracts::CameraStatus> {
+        use hebbian_contracts::{CameraPublication, CameraStatus};
+        let Some(proxy) = self.camera_proxy.as_ref() else {
+            return BTreeMap::new();
+        };
+        let (inventory, local) = tokio::join!(proxy.inventory(), proxy.camera_status());
+        let mut statuses = local.unwrap_or_default();
+        let Some(inventory) = inventory else {
+            return required
+                .keys()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        CameraStatus::Failed {
+                            detail: "Camera inventory unavailable".into(),
+                        },
+                    )
+                })
+                .collect();
+        };
+        let mut fresh = std::collections::BTreeSet::new();
+        for camera in inventory {
+            let Ok(name) = CameraName::try_from(camera.name) else {
+                continue;
+            };
+            if camera.available {
+                fresh.insert(name.clone());
+                statuses.entry(name).or_insert(CameraStatus::Capturing {
+                    publication: CameraPublication::Publishing,
+                });
+            } else {
+                statuses.entry(name).or_insert(CameraStatus::Stalled);
+            }
+        }
+        for name in required.keys() {
+            if !fresh.contains(name) {
+                let status = statuses
+                    .entry(name.clone())
+                    .or_insert(CameraStatus::Starting);
+                if matches!(status, CameraStatus::Capturing { .. }) {
+                    *status = CameraStatus::Stalled;
+                }
+            }
+        }
+        statuses
+    }
+
     pub fn attach_job_cameras(&self, scope: &hebbian_rua_core::server_api::HttpScope) {
         if let Some(proxy) = &self.camera_proxy {
             let inventory_proxy = Arc::clone(proxy);

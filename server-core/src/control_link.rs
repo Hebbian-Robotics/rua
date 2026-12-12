@@ -19,6 +19,7 @@ use crate::motion_authority::{
 use crate::planning::Planner;
 use crate::preview::{Preview, PreviewRequest};
 use crate::sync::LockUnpoisoned;
+pub(crate) use hebbian_contracts::MAX_LIVE_FEEDBACK_AGE;
 use hebbian_contracts::{
     ArmMode, CommandRecord, Event, FixedJointOrigin, Frame, Interlock, LoggedEvent,
     PoseOrientation, PoseProjection, RejectionReason, Sample, UnixNanos,
@@ -29,7 +30,6 @@ const RETAINED_LOG_LENGTH: usize = 4096;
 const SNAPSHOT_RECORDS: usize = 200;
 const REMEMBERED_RECORDS: usize = 10_000;
 const WRITER_POLL: Duration = Duration::from_millis(20);
-pub(crate) const MAX_LIVE_FEEDBACK_AGE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
 pub(crate) struct SubmissionAuthority<'a> {

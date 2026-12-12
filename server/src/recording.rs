@@ -10,7 +10,7 @@ use hebbian_contracts::{
     CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingStatus,
     RecordingWarning,
 };
-use hebbian_rua_core::server_api::AgentTaskActivity;
+use hebbian_rua_core::server_api::{AgentTaskActivity, AssignmentCheck};
 use nix::sys::signal::Signal;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -107,6 +107,7 @@ impl SharedRecordingNotice {
 
 #[derive(Clone)]
 pub struct RecordingManager {
+    admission: Arc<std::sync::OnceLock<AssignmentCheck>>,
     server_url: String,
     recording: Option<Arc<RecordingConfiguration>>,
     announcements: watch::Sender<RecordingAnnouncement>,
@@ -304,6 +305,7 @@ impl RecordingManager {
         });
         Self {
             server_url,
+            admission: Arc::default(),
             recording,
             announcements,
             announced,
@@ -441,11 +443,18 @@ impl RecordingManager {
         None
     }
 
+    pub fn require_authorization(&self, check: AssignmentCheck) {
+        let _ = self.admission.set(check);
+    }
+
     fn start(&self, request: RecordingStart, run_id: Option<&str>) -> Result<String, String> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(check) = self.admission.get() {
+            check()?;
+        }
         match state.decide_start(
             request,
             self.shutting_down.load(Ordering::Acquire),
@@ -659,6 +668,13 @@ impl RecordingManager {
             }
         }
     }
+    #[must_use]
+    pub fn ready_for_maintenance(&self) -> bool {
+        !self.is_active()
+            && self.archive_uploads.borrow().is_empty()
+            && *self.announced.borrow() >= self.announcements.borrow().revision
+    }
+
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.state
