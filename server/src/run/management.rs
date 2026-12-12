@@ -651,33 +651,9 @@ impl OperatorApi {
         let desired = self.expected(conditions)?;
         let current = self.reserve()?;
         let active = current.as_ref();
-        let installed = active
+        active
             .filter(|active| installed_matches(active, &desired))
             .ok_or_else(|| Problem::blocked("The desired configuration has not been applied"))?;
-        let _attachment = self.reserve_idle(active, MaintenanceScope::Configuration, false)?;
-        if !desired.configuration.parked {
-            let report = self
-                .group
-                .runtime
-                .block_on(self.observe(active, desired.clone()));
-            for name in desired.configuration.cameras.keys() {
-                if report
-                    .cameras
-                    .get(name)
-                    .is_none_or(|camera| camera.snapshot_problem().is_some())
-                {
-                    return Err(Problem::blocked(format!(
-                        "Waiting for fresh frames from camera {name}"
-                    )));
-                }
-            }
-            self.group.runtime.block_on(require_idle_feedback(
-                installed,
-                self.supervisor(installed)?,
-                MaintenanceScope::Configuration,
-                false,
-            ))?;
-        }
         self.group
             .maintenance
             .check_configuration(conditions.maintenance)?;

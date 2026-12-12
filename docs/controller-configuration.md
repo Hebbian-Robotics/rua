@@ -126,15 +126,17 @@ camera permissions remain provisioned. A camera-only change can keep the
 controller connected. An unavailable camera and a controller fault appear
 separately in status.
 
-When the selected arms have fresh feedback, are disabled and all required
-camera feeds are current, verify the **exact revision** returned by apply.
-For a fresh example the new revision is 2.
+Once the server has applied the configuration, verify the **exact revision**
+returned by apply. Arms and cameras may be offline. For a fresh example the
+new revision is 2.
 
 ```sh
 target/debug/rua configuration --group pair verify --revision 2
 ```
 
-Verification records a baseline. Live checks run again after a restart. To
+Verification records the installed configuration as a baseline; it does not
+assert that hardware is currently ready. Check status for live feedback and
+camera availability. To
 restore the pair, confirm the devices and mounts, plan against the saved
 `pair.json`, review the new proposal and apply it. The restored pair gets a
 new revision even when its controller bundle is identical to an earlier one.
