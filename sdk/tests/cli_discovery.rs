@@ -217,3 +217,26 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
     server.abort();
     Ok(())
 }
+
+#[test]
+fn local_version_does_not_resolve_selected_robot() -> Result<(), Box<dyn std::error::Error>> {
+    let output = Command::new(env!("CARGO_BIN_EXE_rua"))
+        .args([
+            "--workspace",
+            "d1000000-0000-4000-8000-000000000001",
+            "--robot",
+            "monet",
+            "version",
+            "--json",
+        ])
+        .env_remove("HEBBIAN_RUA_BEARER_TOKEN")
+        .env("RUA_API_URL", "https://unreachable.invalid")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(serde_json::from_slice::<Value>(&output.stdout)?.is_object());
+    Ok(())
+}
