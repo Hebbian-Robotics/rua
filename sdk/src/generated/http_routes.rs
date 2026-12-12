@@ -296,6 +296,18 @@ impl RuaClient {
             .await?)
     }
 
+    /// Whether the server can record.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn get_recording_enabled(&self) -> Result<bool> {
+        Ok(self
+            .request(Method::GET, &["recording", "enabled"], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
     /// Start or join a recording and return its name. Refuse while a recording is stopping.
     ///
     /// # Errors

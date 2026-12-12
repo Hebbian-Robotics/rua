@@ -143,6 +143,9 @@ Use `pnpm check` and `pnpm test:viewer` to check changes.
 - [`src/features/`](src/features/) contains the controls, cameras, scene,
   recordings, and settings.
 - [`server/src/`](server/src/) hosts the [reference agent](../agent/README.md).
+- The [recording controls](src/features/recordings/recording-controls.tsx)
+  use the SDK through the viewer's `/api` proxy. They stop the recording
+  named in the displayed status. Reloading the viewer leaves it running.
 - The [TypeScript SDK](../../../typescript-client/README.md) owns server access
   and shared schemas. See the [server reference](../../../docs/reference.md#rua-server)
   to build a different viewer.

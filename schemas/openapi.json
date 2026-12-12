@@ -8582,7 +8582,7 @@
           }
         },
         "summary": "Whether the server can record.",
-        "x-sdk": false,
+        "x-sdk": true,
         "x-server": "server"
       }
     },

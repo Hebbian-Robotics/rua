@@ -1,15 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type RecordingStatusSchemaType,
-  recordingStatusSchema,
-} from "hebbian-rua";
+import type { RuaClient } from "hebbian-rua";
 import { CircleIcon } from "lucide-react";
 import { useRef } from "react";
-import { z } from "zod";
 import { Alert } from "@/components/ui/alert.js";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
-import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 import type { Run } from "../../run-logic.js";
 
@@ -17,19 +12,17 @@ type RecordingAction = { kind: "start" } | { kind: "stop"; name: string };
 
 const recordingStatusKey = ["recording-status"] as const;
 
-export function useControlRecording() {
+export function useControlRecording(client: RuaClient) {
   const queryClient = useQueryClient();
   const enabled =
     useQuery({
       queryKey: ["recording-enabled"],
-      queryFn: async () =>
-        z.boolean().parse(await serverJson("/api/recording/enabled")),
+      queryFn: () => client.recordingEnabled(),
       retry: false,
     }).data ?? false;
   const status = useQuery({
     queryKey: recordingStatusKey,
-    queryFn: async (): Promise<RecordingStatusSchemaType> =>
-      recordingStatusSchema.parse(await serverJson("/api/recording/status")),
+    queryFn: () => client.recordingStatus(),
     refetchInterval: 3000,
     refetchIntervalInBackground: true,
     retry: false,
@@ -42,14 +35,9 @@ export function useControlRecording() {
   const change = useMutation({
     mutationFn: async (action: RecordingAction) => {
       if (action.kind === "stop") {
-        await serverJson(
-          `/api/recording/stop?name=${encodeURIComponent(action.name)}`,
-          { method: "POST" },
-        );
+        await client.stopRecording(action.name);
       } else {
-        const recordingName = z
-          .string()
-          .parse(await serverJson("/api/recording/start", { method: "POST" }));
+        const recordingName = await client.startRecording();
         await queryClient.cancelQueries({ queryKey: recordingStatusKey });
         queryClient.setQueryData(recordingStatusKey, {
           state: "recording",

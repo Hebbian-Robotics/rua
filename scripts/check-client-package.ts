@@ -57,7 +57,6 @@ const serverUrl = process.env.RUA_PACKAGE_CHECK_SERVER;
 if (serverUrl) {
   const connection = createRuaClient(serverUrl);
   try {
-    connection.start();
     const state = await connection.state();
     assert.equal(state.arms.length, 1);
     assert.equal(state.arms[0].mode, "holding");
@@ -70,8 +69,8 @@ if (serverUrl) {
     assert.deepEqual(observation.state.arms[0].interlocks, []);
     const jpeg = Buffer.from(observation.cameras.sim_overview.jpeg_base64, "base64");
     assert.equal(jpeg.readUInt16BE(0), 0xffd8);
-    const recording = await fetch(new URL("/recording/enabled", serverUrl));
-    assert.equal(await recording.json(), false);
+    assert.equal(await connection.recordingEnabled(), false);
+    assert.equal((await connection.recordingStatus()).state, "idle");
   } finally {
     connection.close();
   }

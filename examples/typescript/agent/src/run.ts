@@ -81,7 +81,6 @@ export async function runAgent(
   let connection: ReturnType<typeof createRuaClient> | undefined;
   try {
     connection = createRuaClient(serverUrl, auth);
-    connection.start();
     const driven = await drive(
       loopConfig,
       { connection, serverUrl, ...auth },

@@ -189,11 +189,35 @@ const connection = createRuaClient(serverUrl, auth);
 const cameras = createRuaHttpClient({ serverUrl, ...auth });
 ```
 
-Recording requests use the same client and credentials. Use
-`const name = await connection.ensureRecording()` to start or join a recording
-and `await connection.stopRecording(name)` to request a stop. Read
-`await connection.recordingStatus()` to follow finalization. These calls
-work without `start()`. Closing the client leaves manual recordings running.
+### Record a session
+
+Recording requests use the same client and credentials. They work without
+`start()`, which opens the live event stream. This example starts a new
+recording, then requests its stop even if the state read fails.
+
+```ts
+import { createRuaClient } from "hebbian-rua";
+
+const client = createRuaClient("http://127.0.0.1:8792");
+try {
+  if (await client.recordingEnabled()) {
+    const name = await client.startRecording();
+    try {
+      console.log(await client.state());
+    } finally {
+      await client.stopRecording(name);
+    }
+    console.log(await client.recordingStatus());
+  }
+} finally {
+  client.close();
+}
+```
+
+Use `await client.ensureRecording()` to start or join a shared recording.
+Only request a stop when you intend to end it for everyone. Closing a client
+leaves manual recordings running. Check `recordingStatus()` to follow
+[asynchronous finalization](../docs/recording.md#start-a-recording).
 
 ## Optional history tool
 

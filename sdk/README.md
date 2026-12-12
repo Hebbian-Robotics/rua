@@ -32,9 +32,9 @@ HTTPS uses the platform certificate verifier. If a private CA issues the
 server or proxy certificate, trust that CA on the machine running the SDK.
 
 ```rust
-use hebbian_rua::RuaClient;
+use hebbian_rua::{ConnectOptions, RuaClient};
 
-let client = RuaClient::connect("http://127.0.0.1:8792").await?;
+let client = RuaClient::open(ConnectOptions::default())?;
 client.enable("arm").await?;
 client.move_to_joints("arm", vec![0.3, -0.4, 0.6, 0.1, 0.0], None).await?;
 let state = client.state().await?;
@@ -105,7 +105,7 @@ against the simulated SO-101.
 For RUA Cloud, get the controller URL and token from the
 [Cloud Quickstart](../docs/cloud-quickstart.md#run-a-terminal-agent).
 
-Pass the token to `RuaClient::connect_with_token` and use the gateway's HTTPS URL. The SDK
+Pass the token to `RuaClient::open_with_token` and use the gateway's HTTPS URL. The SDK
 sends the token with HTTP and event-stream requests to the server origin,
 including reconnects. Requests carrying the token reject redirects.
 
@@ -114,13 +114,13 @@ including reconnects. Requests carrying the token reject redirects.
 use hebbian_rua::{ConnectOptions, RuaClient};
 
 let token = std::env::var("HEBBIAN_RUA_BEARER_TOKEN")?;
-let (client, _updates) = RuaClient::connect_with_token(
+let client = RuaClient::open_with_token(
     ConnectOptions {
         server: "https://rua.example.com".into(),
         ..ConnectOptions::default()
     },
     Some(&token),
-).await?;
+)?;
 let state = client.state().await?;
 # Ok(())
 # }

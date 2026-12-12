@@ -149,6 +149,7 @@ export interface JobRunHandle {
 export interface RuaClient extends JobRequests, LiveServer {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
+  recordingEnabled(): Promise<boolean>;
   startRecording(): Promise<string>;
   ensureRecording(): Promise<string>;
   recordingStatus(): Promise<RecordingStatusSchemaType>;
@@ -601,6 +602,8 @@ export function createRuaClient(
     ...jobRequests,
     baseUrl,
     ...live,
+    recordingEnabled: () =>
+      runServerEffect(api.getRecordingEnabled(), requestSignal()),
     startRecording: () =>
       runServerEffect(api.startRecording(), requestSignal()),
     ensureRecording: () =>

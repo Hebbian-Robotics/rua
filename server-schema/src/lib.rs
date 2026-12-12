@@ -375,7 +375,7 @@ fn routes() -> Vec<Route> {
             "Whether the server can record.",
             None,
             Reply::Json(schema_of::<bool>),
-            false,
+            true,
         ),
         route(
             "get_room_access",

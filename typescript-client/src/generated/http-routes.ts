@@ -234,6 +234,14 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
+    /** Whether the server can record. */
+    getRecordingEnabled() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/recording/enabled`),
+        "GET",
+        (payload) => z.boolean().parse(payload),
+      );
+    },
     /** Start or join a recording and return its name. Refuse while a recording is stopping. */
     ensureRecording() {
       return serverParsedJsonEffect(
