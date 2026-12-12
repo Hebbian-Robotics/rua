@@ -18,6 +18,7 @@ const ASSET_LIMIT: usize = CONFIGURATION_LIMIT - 1024 * 1024;
 pub(crate) struct PublishedConfiguration {
     bundle: ControllerConfiguration,
     pub id: uuid::Uuid,
+    pub attachment_id: uuid::Uuid,
 }
 
 impl PublishedConfiguration {
@@ -33,7 +34,23 @@ impl PublishedConfiguration {
             arms,
             configuration_id: id.as_bytes().to_vec(),
         };
-        Ok(Self { bundle, id })
+        Ok(Self {
+            bundle,
+            id,
+            attachment_id: id,
+        })
+    }
+
+    // INVARIANT: Re-selecting identical arms must never authorize a stale attachment.
+    // Keep the content identity stable for inventory and use a distinct wire token.
+    pub fn activate(mut self, revision: u64) -> Self {
+        let mut digest = Sha256::new();
+        digest.update(b"rua.controller.activation.v1\0");
+        digest.update(revision.to_be_bytes());
+        digest.update(self.id.as_bytes());
+        self.attachment_id = digest_uuid(digest);
+        self.bundle.configuration_id = self.attachment_id.as_bytes().to_vec();
+        self
     }
 
     pub fn bundle(&self, manifest_only: bool) -> ControllerConfiguration {
@@ -187,10 +204,14 @@ fn build_configuration(
         digest.update(encoded);
         bundle.push(arm);
     }
+    Ok((bundle, digest_uuid(digest)))
+}
+
+fn digest_uuid(digest: Sha256) -> uuid::Uuid {
     let digest = digest.finalize();
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);
-    Ok((bundle, uuid::Builder::from_custom_bytes(bytes).into_uuid()))
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 
 fn build_arm(

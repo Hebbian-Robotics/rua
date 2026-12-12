@@ -44,7 +44,7 @@ class OpenApiOperation(BaseModel):
 
 
 class OpenApiRoutes(BaseModel):
-    paths: dict[str, dict[Literal["get", "post", "delete"], OpenApiOperation]]
+    paths: dict[str, dict[Literal["get", "post", "put", "delete"], OpenApiOperation]]
     components: dict[str, dict[str, dict[str, JsonValue]]]
 
 

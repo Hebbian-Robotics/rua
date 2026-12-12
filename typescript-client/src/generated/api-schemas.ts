@@ -208,6 +208,34 @@ export const approachSchema = z
 export type ApproachSchemaType = z.infer<typeof approachSchema>;
 
 /**
+ * A fixed placement of an arm's base: a position, and a turn about the world's
+ * vertical axis.
+ */
+export const basePoseSchema = z
+  .strictObject({
+    position_meters: z.array(z.number()).min(3).max(3),
+    yaw_radians: z.number().optional().default(0),
+  })
+  .describe(
+    "A fixed placement of an arm's base: a position, and a turn about the world's\nvertical axis.",
+  );
+
+export type BasePoseSchemaType = z.infer<typeof basePoseSchema>;
+
+export const armBindingSchema = z.strictObject({
+  base_pose: z
+    .union([basePoseSchema, z.null().nullable()])
+    .optional()
+    .describe("If omitted the arm keeps its provisioned transform."),
+  device: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .describe("Stable arm identifier from the provisioning configuration."),
+});
+
+export type ArmBindingSchemaType = z.infer<typeof armBindingSchema>;
+
+/**
  * A tool orientation as a client gives it.
  */
 export const poseOrientationSchema = z
@@ -728,21 +756,6 @@ export const armRecoveryIssueSchema = z
 
 export type ArmRecoveryIssueSchemaType = z.infer<typeof armRecoveryIssueSchema>;
 
-/**
- * A fixed placement of an arm's base: a position, and a turn about the world's
- * vertical axis.
- */
-export const basePoseSchema = z
-  .strictObject({
-    position_meters: z.array(z.number()).min(3).max(3),
-    yaw_radians: z.number().default(0),
-  })
-  .describe(
-    "A fixed placement of an arm's base: a position, and a turn about the world's\nvertical axis.",
-  );
-
-export type BasePoseSchemaType = z.infer<typeof basePoseSchema>;
-
 export const controllerKindSchema = z.enum(["ik", "policy"]);
 
 export type ControllerKindSchemaType = z.infer<typeof controllerKindSchema>;
@@ -886,6 +899,18 @@ export const armStateSchema = z
   .describe("One arm as clients see it.");
 
 export type ArmStateSchemaType = z.infer<typeof armStateSchema>;
+
+export const cameraBindingSchema = z.strictObject({
+  port: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .nullish()
+    .describe(
+      "Approved port alias on a managed host. Omit for externally published feeds.",
+    ),
+});
+
+export type CameraBindingSchemaType = z.infer<typeof cameraBindingSchema>;
 
 /**
  * A camera as the media service's `GET /cameras` lists it.
@@ -1691,30 +1716,72 @@ export type CompilationOutcomeSchemaType = z.infer<
 >;
 
 /**
- * A configured controller and its coordinated set of arms.
+ * Active arms, mount positions and camera roles within one provisioned controller.
  */
-export const controllerDescriptorSchema = z
-  .object({
-    arm_ids: z.array(z.string()),
-    id: z.string(),
+export const groupConfigurationSchema = z
+  .strictObject({
+    arms: z.pipe(
+      z
+        .unknown()
+        .check(
+          z.refine(
+            (value) =>
+              typeof value !== "object" ||
+              value === null ||
+              Array.isArray(value) ||
+              Object.keys(value).length >= 1,
+            { message: "Object must have at least 1 properties" },
+          ),
+        ),
+      z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), armBindingSchema),
+    ),
+    cameras: z
+      .record(z.string().regex(/^[a-z0-9_]{1,40}$/), cameraBindingSchema)
+      .optional()
+      .default({}),
+    host: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$/)
+      .nullish()
+      .describe(
+        "The host label is an inventory binding. It grants no authority.",
+      ),
+    parked: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe(
+        "An intentionally inactive group does not expect hardware feedback.",
+      ),
   })
-  .describe("A configured controller and its coordinated set of arms.");
+  .describe(
+    "Active arms, mount positions and camera roles within one provisioned controller.",
+  );
 
-export type ControllerDescriptorSchemaType = z.infer<
-  typeof controllerDescriptorSchema
+export type GroupConfigurationSchemaType = z.infer<
+  typeof groupConfigurationSchema
 >;
 
 /**
- * A one-time code for enrolling a controller.
+ * Only a successful independent verification advances the baseline.
  */
-export const controllerPairingCodeSchema = z
+export const configurationRevisionSchema = z
   .object({
-    code: z.uuid(),
+    configuration: groupConfigurationSchema.describe(
+      "Active arms, mount positions and camera roles within one provisioned controller.",
+    ),
+    revision: z.int().min(0),
+    verified_configuration: z
+      .union([groupConfigurationSchema, z.null().nullable()])
+      .optional(),
+    verified_revision: z.int().min(0).nullish(),
   })
-  .describe("A one-time code for enrolling a controller.");
+  .describe(
+    "Only a successful independent verification advances the baseline.",
+  );
 
-export type ControllerPairingCodeSchemaType = z.infer<
-  typeof controllerPairingCodeSchema
+export type ConfigurationRevisionSchemaType = z.infer<
+  typeof configurationRevisionSchema
 >;
 
 export const controllerStatusSchema = z.discriminatedUnion("phase", [
@@ -1745,6 +1812,84 @@ export const controllerStatusSchema = z.discriminatedUnion("phase", [
 ]);
 
 export type ControllerStatusSchemaType = z.infer<typeof controllerStatusSchema>;
+
+/**
+ * A revision match alone says nothing about live feedback or camera availability.
+ */
+export const configurationStatusSchema = z
+  .object({
+    active_arms: z.array(z.string()),
+    applied_revision: z.int().min(0).nullish(),
+    arm_modes: z
+      .record(z.string(), armModeSchema)
+      .describe(
+        "Last reported mode for each arm. Check feedback age before acting on it.",
+      ),
+    cameras: z.record(
+      z.string().regex(/^[a-z0-9_]{1,40}$/),
+      cameraStatusSchema,
+    ),
+    configuration_id: z.string().nullish(),
+    controller: controllerStatusSchema,
+    desired: configurationRevisionSchema.describe(
+      "Only a successful independent verification advances the baseline.",
+    ),
+    feedback_age_ms: z.record(z.string(), z.int().min(0)),
+    maintenance_remaining_seconds: z.int().min(0).nullish(),
+    provisioned_arms: z.array(z.string()),
+  })
+  .describe(
+    "A revision match alone says nothing about live feedback or camera availability.",
+  );
+
+export type ConfigurationStatusSchemaType = z.infer<
+  typeof configurationStatusSchema
+>;
+
+/**
+ * A configured controller and its coordinated set of arms.
+ */
+export const controllerDescriptorSchema = z
+  .object({
+    arm_ids: z.array(z.string()),
+    id: z.string(),
+  })
+  .describe("A configured controller and its coordinated set of arms.");
+
+export type ControllerDescriptorSchemaType = z.infer<
+  typeof controllerDescriptorSchema
+>;
+
+/**
+ * A one-time code for enrolling a controller.
+ */
+export const controllerPairingCodeSchema = z
+  .object({
+    code: z.uuid(),
+  })
+  .describe("A one-time code for enrolling a controller.");
+
+export type ControllerPairingCodeSchemaType = z.infer<
+  typeof controllerPairingCodeSchema
+>;
+
+/**
+ * The immutable representation used for a strong configuration entity tag.
+ */
+export const desiredConfigurationSchema = z
+  .object({
+    configuration: groupConfigurationSchema.describe(
+      "Active arms, mount positions and camera roles within one provisioned controller.",
+    ),
+    revision: z.int().min(0),
+  })
+  .describe(
+    "The immutable representation used for a strong configuration entity tag.",
+  );
+
+export type DesiredConfigurationSchemaType = z.infer<
+  typeof desiredConfigurationSchema
+>;
 
 /**
  * One control cycle's state; a sample, so a slow client may miss some.
@@ -2397,6 +2542,22 @@ export const liveRunSchema = z
   .describe("The model loop's live telemetry, as the viewer draws it.");
 
 export type LiveRunSchemaType = z.infer<typeof liveRunSchema>;
+
+/**
+ * The opaque reservation identifier is disclosed only to the requesting operator.
+ */
+export const maintenanceReservationSchema = z
+  .object({
+    expires_in_seconds: z.int().min(0),
+    id: z.string(),
+  })
+  .describe(
+    "The opaque reservation identifier is disclosed only to the requesting operator.",
+  );
+
+export type MaintenanceReservationSchemaType = z.infer<
+  typeof maintenanceReservationSchema
+>;
 
 export const mediaStateSchema = z.discriminatedUnion("state", [
   z.object({

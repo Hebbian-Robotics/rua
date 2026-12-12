@@ -7,10 +7,24 @@ use hebbian_rua_core::config::ControllerConfig;
 
 pub(crate) const DEFAULT_STAND_IN_LAG_SECONDS: f64 = 0.05;
 
+const USB_REFERENCE: &str = "usb-serial:";
+
+pub(crate) fn assigned_usb_reference(serial: &str) -> anyhow::Result<String> {
+    let serial = ControllerSerial::parse(serial)?;
+    Ok(format!("{USB_REFERENCE}{}", serial.as_str()))
+}
+
 pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("Cannot read the config {}", path.display()))?;
-    ControllerConfig::parse(&text).with_context(|| format!("Invalid config {}", path.display()))
+    let mut config: ControllerConfigInput = serde_json::from_str(&text)
+        .with_context(|| format!("Invalid config {}", path.display()))?;
+    if let Some(feetech) = &mut config.feetech
+        && let Some(expected) = feetech.port.strip_prefix(USB_REFERENCE)
+    {
+        feetech.port = assigned_port(Some(expected), None)?;
+    }
+    ControllerConfig::try_from(config).with_context(|| format!("Invalid config {}", path.display()))
 }
 
 use std::path::PathBuf;

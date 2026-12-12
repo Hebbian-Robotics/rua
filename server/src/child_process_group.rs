@@ -28,6 +28,7 @@ pub struct ChildProcessGroup {
 
 impl ChildProcessGroup {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        remove_operator_credentials(command.as_std_mut());
         let leader = command
             .process_group(0)
             .kill_on_drop(true)
@@ -113,6 +114,13 @@ impl ChildProcessGroup {
             ))),
         }
     }
+}
+
+pub(crate) fn remove_operator_credentials(command: &mut std::process::Command) {
+    command
+        .env_remove("RUA_MANAGEMENT_TOKEN")
+        .env_remove("RUA_CONFIGURATION_OPERATOR_PROOF")
+        .env_remove("RUA_CONFIGURATION_DATABASE_URL");
 }
 
 impl Drop for ChildProcessGroup {

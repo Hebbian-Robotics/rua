@@ -8,6 +8,7 @@ from rua_dev.generated import check_generated_files_preserving_checkout
 from rua_dev.generators import catalog, commands, routes
 from rua_dev.models import SdkTarget
 
+CONFIGURATION_SCHEMA_PATH = Path("schemas/group-configuration.schema.json")
 SIM_SCHEMA_PATH = Path("schemas/sim-plant.schema.json")
 OPENAPI_PATH = Path("schemas/openapi.json")
 CATALOG_PATH = Path("schemas/robot-tools.json")
@@ -21,6 +22,7 @@ PYTHON_MODELS_PATH = Path("hebbian_rua/client/contract/server_api.py")
 TYPESCRIPT_MODELS_PATH = Path("typescript-client/src/generated/api-schemas.ts")
 TYPESCRIPT_WIRE_TYPES_PATH = Path("typescript-client/src/generated/api-wire-types.ts")
 SCHEMA_PATHS = (
+    CONFIGURATION_SCHEMA_PATH,
     SIM_SCHEMA_PATH,
     OPENAPI_PATH,
     CATALOG_PATH,
@@ -88,6 +90,7 @@ def write_contracts(targets: frozenset[SdkTarget]) -> None:
     server_manifest = tomllib.loads(Path("server/Cargo.toml").read_text())
     server_version = server_manifest["package"]["version"]
     for schema_arguments, destination in (
+        (["--group-configuration"], CONFIGURATION_SCHEMA_PATH),
         (["--sim-plant"], SIM_SCHEMA_PATH),
         (["--openapi", server_version], OPENAPI_PATH),
     ):

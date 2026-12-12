@@ -10,7 +10,7 @@ use hebbian_contracts::{
     CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RECORDER_READY,
     RecordingStatus, RecordingWarning,
 };
-use hebbian_rua_core::server_api::AgentTaskActivity;
+use hebbian_rua_core::server_api::{AgentTaskActivity, AssignmentCheck, confirm_assignment};
 use nix::sys::signal::Signal;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,11 +109,13 @@ impl SharedRecordingNotice {
 
 #[derive(Clone)]
 pub struct RecordingManager {
+    admission: Arc<std::sync::OnceLock<AssignmentCheck>>,
     server_url: String,
     recording: Option<Arc<RecordingConfiguration>>,
     announcements: watch::Sender<RecordingAnnouncement>,
     announced: watch::Receiver<u64>,
     state: Arc<Mutex<RecordingState>>,
+    pending_starts: watch::Sender<()>,
     controller_available: Arc<dyn Fn() -> bool + Send + Sync>,
     controller_online: watch::Sender<bool>,
     shutting_down: Arc<AtomicBool>,
@@ -158,13 +160,14 @@ impl RecordingState {
         }
     }
 
-    fn stop(&mut self, expected_name: Option<&str>) -> Option<watch::Receiver<RecordingStatus>> {
+    fn stop(
+        &mut self,
+        pending_starts: &watch::Sender<()>,
+    ) -> Option<watch::Receiver<RecordingStatus>> {
+        pending_starts.send_replace(());
         let Self::Active(session) = self else {
             return None;
         };
-        if expected_name.is_some_and(|expected| expected != session.name) {
-            return None;
-        }
         if let Some(stop) = session.stop.take() {
             session.status.send_replace(RecordingStatus::Stopping {
                 name: session.name.clone(),
@@ -293,10 +296,12 @@ impl RecordingManager {
         });
         Self {
             server_url,
+            admission: Arc::default(),
             recording,
             announcements,
             announced,
             state: Arc::new(Mutex::new(RecordingState::Inactive(RecordingStatus::Idle))),
+            pending_starts: watch::Sender::new(()),
             controller_available: Arc::new(controller_available),
             controller_online,
             shutting_down: Arc::new(AtomicBool::new(false)),
@@ -404,13 +409,17 @@ impl RecordingManager {
                 owner.activity.send_replace(());
                 return None;
             }
-            state.stop(None)?
+            state.stop(&self.pending_starts)?
         };
         wait_for_finalization(completion).await.err()
     }
 
+    pub fn require_authorization(&self, check: AssignmentCheck) {
+        let _ = self.admission.set(check);
+    }
+
     async fn start(&self, request: RecordingStart, run_id: Option<&str>) -> Result<String, String> {
-        let mut status = self.begin_recording(request, run_id)?;
+        let mut status = self.begin_recording(request, run_id).await?;
         let result = status
             .wait_for(|status| !matches!(status, RecordingStatus::Starting { .. }))
             .await
@@ -422,15 +431,24 @@ impl RecordingManager {
         }
     }
 
-    fn begin_recording(
+    async fn begin_recording(
         &self,
         request: RecordingStart,
         run_id: Option<&str>,
     ) -> Result<watch::Receiver<RecordingStatus>, String> {
+        // WHY: The store check can wait on persistence and may revoke an
+        // existing session. Stop and finalization must still acquire the lock.
+        let pending = self.pending_starts.subscribe();
+        if let Some(check) = self.admission.get() {
+            confirm_assignment(check).await?;
+        }
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.has_changed().unwrap_or(true) {
+            return Err("Recording start was canceled".to_owned());
+        }
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("The server is shutting down".into());
         }
@@ -657,16 +675,26 @@ impl RecordingManager {
         &self,
         expected_name: Option<&str>,
     ) -> Option<watch::Receiver<RecordingStatus>> {
-        self.state
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stop(expected_name)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(expected) = expected_name
+            && state.active_session()?.name != expected
+        {
+            return None;
+        }
+        state.stop(&self.pending_starts)
+    }
+
+    pub fn close_admission(&self) {
+        self.shutting_down.store(true, Ordering::Release);
     }
 
     // INVARIANT: Close admission and finish recording/announcement work before dropping the
     // server runtime so pending finalization is not abandoned.
     pub async fn shutdown(&self) {
-        self.shutting_down.store(true, Ordering::Release);
+        self.close_admission();
         self.stop_recording();
         self.wait_until_inactive().await;
         let _ = self
@@ -696,6 +724,15 @@ impl RecordingManager {
             let _ = wait_for_finalization(status).await;
         }
     }
+
+    #[must_use]
+    pub fn ready_for_maintenance(&self) -> bool {
+        self.pending_starts.receiver_count() == 0
+            && !self.is_active()
+            && self.archive_uploads.borrow().is_empty()
+            && *self.announced.borrow() >= self.announcements.borrow().revision
+    }
+
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.state

@@ -20,6 +20,7 @@ use super::submissions::{
 };
 
 type HttpFailure = (StatusCode, String);
+type SubmissionGenerations = BTreeMap<String, crate::motion_authority::GenerationTicket>;
 
 impl From<JobSubmissionError> for HttpFailure {
     fn from(error: JobSubmissionError) -> Self {
@@ -137,6 +138,17 @@ pub(crate) async fn inspect_compiled_job(
     .map_err(internal_failure)?
 }
 
+// INVARIANT: A stop or a controller replacement during compilation, camera
+// checks, or a history write must not authorize the request on a new session.
+fn capture_generations(
+    server: &ServerHttpState,
+) -> Result<SubmissionGenerations, JobSubmissionError> {
+    Ok(server_links(server)?
+        .iter()
+        .map(|(name, link)| (name.clone(), link.submission_generation()))
+        .collect())
+}
+
 pub(crate) async fn submit_job(
     State(server_state): State<Arc<ServerHttpState>>,
     Json(mut request): Json<JobSubmissionRequest>,
@@ -164,6 +176,7 @@ pub(crate) async fn submit_job(
     }
     // INVARIANT: Start the worker in the reservation decision so a lost HTTP caller
     // cannot leave the reserved operation without a worker.
+    let generations = capture_generations(&server_state);
     let replay_server = Arc::clone(&server_state);
     let replay_request = request.clone();
     let response = server_state
@@ -187,6 +200,7 @@ pub(crate) async fn submit_job(
                                     id,
                                     request,
                                     cancellation,
+                                    generations,
                                 )
                                 .await,
                             );
@@ -241,6 +255,7 @@ async fn execute_recorded_submission(
     id: OperationId,
     request: JobSubmissionRequest,
     cancellation: tokio::sync::watch::Sender<bool>,
+    generations: Result<SubmissionGenerations, JobSubmissionError>,
 ) -> Result<String, JobSubmissionError> {
     let purpose = request.purpose.trim();
     if purpose.is_empty() {
@@ -293,7 +308,22 @@ async fn execute_recorded_submission(
             .await?
             .ok_or(JobSubmissionError::PreviouslySubmitted);
     }
-    let result = execute_submission(server_state, id, request, cancellation, history.clone()).await;
+    // WHY: A retry can still return a previous outcome while the assignment
+    // is unavailable. Only a new operation needs current authority.
+    let result = match generations {
+        Ok(generations) => {
+            execute_submission(
+                server_state,
+                id,
+                request,
+                cancellation,
+                history.clone(),
+                generations,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     if let Err(error) = &result {
         let (_, detail) = HttpFailure::from(error.clone());
         if let Err(error) = history
@@ -350,8 +380,13 @@ async fn execute_submission(
     request: JobSubmissionRequest,
     cancellation: tokio::sync::watch::Sender<bool>,
     history: super::job_history::JobHistory,
+    generations: SubmissionGenerations,
 ) -> Result<String, JobSubmissionError> {
     server_state.jobs.check_accepting_jobs()?;
+    server_state
+        .ensure_assignment_ready()
+        .await
+        .map_err(JobSubmissionError::Unavailable)?;
     let links = server_links(&server_state)?.clone();
     let required_cameras = request.required_cameras.clone();
     let await_first_admission = request.await_first_admission;
@@ -387,12 +422,17 @@ async fn execute_submission(
         }
         None => None,
     };
+    server_state
+        .ensure_assignment_ready()
+        .await
+        .map_err(JobSubmissionError::Unavailable)?;
     Arc::clone(&server_state.jobs)
         .start_job(
             &server_state.admission,
             links,
             super::runtime::JobStart {
                 operation_id,
+                generations,
                 motion_authority: server_state.motion_authority().ok_or(
                     JobSubmissionError::Unavailable("Motion authority is unavailable"),
                 )?,

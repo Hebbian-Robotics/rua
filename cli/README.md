@@ -6,6 +6,9 @@ Coding agents can chain these commands in the shell. Each invocation runs one co
 HTTP requests such as `rua debug record status` need no event stream. Commands print JSON to stdout, with plain-text
 output for the phone invite URL.
 
+For a server you manage, see [controller configuration](../docs/controller-configuration.md)
+for `rua configuration` and the separate operator credential.
+
 ## Agent skill
 
 Codex discovers the [`rua-cli` skill](../.agents/skills/rua-cli/SKILL.md) when

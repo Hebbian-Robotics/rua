@@ -137,7 +137,21 @@ class BasePose(BaseModel):
         frozen=True,
     )
     position_meters: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
-    yaw_radians: StrictFloat
+    yaw_radians: StrictFloat = 0.0
+
+
+class CameraBinding(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    port: Annotated[
+        str | None,
+        Field(
+            description="Approved port alias on a managed host. Omit for externally published feeds.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
 
 
 class CameraListing(BaseModel):
@@ -384,6 +398,9 @@ class CompiledSingleArmOp5(BaseModel):
     kind: Literal["rehome"] = "rehome"
 
 
+type FeedbackAgeMsAdditionalProperty = Annotated[int, Field(ge=0)]
+
+
 class ControlAction(StrEnum):
     enable = "enable"
     disable = "disable"
@@ -507,29 +524,6 @@ class ControllerStatus6(BaseModel):
     phase: Literal["waiting_for_guard"] = "waiting_for_guard"
     reason: str
     reports: list[str]
-
-
-class ControllerStatus(
-    RootModel[
-        ControllerStatus1
-        | ControllerStatus2
-        | ControllerStatus3
-        | ControllerStatus4
-        | ControllerStatus5
-        | ControllerStatus6
-    ]
-):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: (
-        ControllerStatus1
-        | ControllerStatus2
-        | ControllerStatus3
-        | ControllerStatus4
-        | ControllerStatus5
-        | ControllerStatus6
-    )
 
 
 class EffectiveMotionLimits(BaseModel):
@@ -875,6 +869,15 @@ class NotesUpdateEvent(BaseModel):
     )
     notes: list[str]
     type: Literal["notes_update"] = "notes_update"
+
+
+class MaintenanceReservation(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    expires_in_seconds: Annotated[int, Field(ge=0)]
+    id: str
 
 
 class MediaState1(BaseModel):
@@ -1740,6 +1743,24 @@ class AgentHistoryPayload4(BaseModel):
     outcome: TaskOutcome
 
 
+class ArmBinding(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    base_pose: Annotated[
+        BasePose | None,
+        Field(description="If omitted the arm keeps its provisioned transform."),
+    ] = None
+    device: Annotated[
+        str,
+        Field(
+            description="Stable arm identifier from the provisioning configuration.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ]
+
+
 class CommandRefused(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1879,6 +1900,40 @@ class GoalComparison(BaseModel):
     orientation_error_radians: Annotated[
         StrictFloat, Field(ge=0.0, le=3.141592653589793)
     ]
+
+
+class GroupConfiguration(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: Annotated[
+        dict[
+            Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+            ArmBinding,
+        ],
+        Field(min_length=1),
+    ]
+    cameras: Annotated[
+        dict[
+            Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,40}$")],
+            CameraBinding,
+        ],
+        Field(validate_default=True),
+    ] = {}
+    host: Annotated[
+        str | None,
+        Field(
+            description="The host label is an inventory binding. It grants no authority.",
+            pattern="^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+        ),
+    ] = None
+    parked: Annotated[
+        bool,
+        Field(
+            description="An intentionally inactive group does not expect hardware feedback."
+        ),
+    ] = False
 
 
 class HistoryQuery(BaseModel):
@@ -2450,6 +2505,64 @@ class CompiledSingleArmOp3(BaseModel):
         Field(description="A tool orientation as a client gives it."),
     ]
     position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
+
+
+class ConfigurationRevision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    configuration: GroupConfiguration
+    revision: Annotated[int, Field(ge=0)]
+    verified_configuration: GroupConfiguration | None = None
+    verified_revision: Annotated[int | None, Field(ge=0)] = None
+
+
+class ConfigurationStatus(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    active_arms: list[str]
+    applied_revision: Annotated[int | None, Field(ge=0)] = None
+    arm_modes: Annotated[
+        dict[str, ArmMode],
+        Field(
+            description="Last reported mode for each arm. Check feedback age before acting on it."
+        ),
+    ]
+    cameras: dict[
+        Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,40}$")],
+        CameraStatus1
+        | CameraStatus2
+        | CameraStatus3
+        | CameraStatus4
+        | CameraStatus5
+        | CameraStatus6
+        | CameraStatus7,
+    ]
+    configuration_id: str | None = None
+    controller: (
+        ControllerStatus1
+        | ControllerStatus2
+        | ControllerStatus3
+        | ControllerStatus4
+        | ControllerStatus5
+        | ControllerStatus6
+    )
+    desired: ConfigurationRevision
+    feedback_age_ms: dict[str, FeedbackAgeMsAdditionalProperty]
+    maintenance_remaining_seconds: Annotated[int | None, Field(ge=0)] = None
+    provisioned_arms: list[str]
+
+
+class DesiredConfiguration(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    configuration: GroupConfiguration
+    revision: Annotated[int, Field(ge=0)]
 
 
 class Record(BaseModel):

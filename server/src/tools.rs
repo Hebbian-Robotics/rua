@@ -226,11 +226,13 @@ pub(crate) fn run_guard(config_path: &Path, controller_pid: u32) -> anyhow::Resu
 #[derive(Clone, Copy)]
 pub(crate) enum SchemaKind {
     SimPlant,
+    GroupConfiguration,
     OpenApi,
 }
 
 pub(crate) fn print_schema(kind: SchemaKind) {
     let schema = match kind {
+        SchemaKind::GroupConfiguration => hebbian_rua_schema::group_configuration_json(),
         SchemaKind::SimPlant => hebbian_rua_schema::sim_plant_json(),
         SchemaKind::OpenApi => hebbian_rua_schema::openapi_json(env!("CARGO_PKG_VERSION")),
     };

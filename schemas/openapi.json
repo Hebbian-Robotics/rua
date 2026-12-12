@@ -315,6 +315,31 @@
         ],
         "description": "The direction the jaws point along: a named one, or a nonzero world direction."
       },
+      "ArmBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "base_pose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BasePose"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "If omitted the arm keeps its provisioned transform."
+          },
+          "device": {
+            "description": "Stable arm identifier from the provisioning configuration.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
       "ArmCommand": {
         "description": "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context.",
         "oneOf": [
@@ -756,9 +781,22 @@
           }
         },
         "required": [
-          "position_meters",
-          "yaw_radians"
+          "position_meters"
         ],
+        "type": "object"
+      },
+      "CameraBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "port": {
+            "description": "Approved port alias on a managed host. Omit for externally published feeds.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "CameraListing": {
@@ -2099,6 +2137,121 @@
         ],
         "type": "object"
       },
+      "ConfigurationRevision": {
+        "description": "Only a successful independent verification advances the baseline.",
+        "properties": {
+          "configuration": {
+            "$ref": "#/components/schemas/GroupConfiguration"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "verified_configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupConfiguration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verified_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "revision",
+          "configuration"
+        ],
+        "type": "object"
+      },
+      "ConfigurationStatus": {
+        "description": "A revision match alone says nothing about live feedback or camera availability.",
+        "properties": {
+          "active_arms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "applied_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "arm_modes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ArmMode"
+            },
+            "description": "Last reported mode for each arm. Check feedback age before acting on it.",
+            "type": "object"
+          },
+          "cameras": {
+            "additionalProperties": false,
+            "patternProperties": {
+              "^[a-z0-9_]{1,40}$": {
+                "$ref": "#/components/schemas/CameraStatus"
+              }
+            },
+            "type": "object"
+          },
+          "configuration_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "controller": {
+            "$ref": "#/components/schemas/ControllerStatus"
+          },
+          "desired": {
+            "$ref": "#/components/schemas/ConfigurationRevision"
+          },
+          "feedback_age_ms": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "maintenance_remaining_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "provisioned_arms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "desired",
+          "provisioned_arms",
+          "active_arms",
+          "controller",
+          "arm_modes",
+          "feedback_age_ms",
+          "cameras"
+        ],
+        "type": "object"
+      },
       "ControlAction": {
         "description": "State-changing commands with no position target.",
         "enum": [
@@ -2337,6 +2490,24 @@
             "type": "object"
           }
         ]
+      },
+      "DesiredConfiguration": {
+        "description": "The immutable representation used for a strong configuration entity tag.",
+        "properties": {
+          "configuration": {
+            "$ref": "#/components/schemas/GroupConfiguration"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "configuration"
+        ],
+        "type": "object"
       },
       "EffectiveMotionLimits": {
         "additionalProperties": false,
@@ -3032,6 +3203,49 @@
             "type": "object"
           }
         ]
+      },
+      "GroupConfiguration": {
+        "additionalProperties": false,
+        "description": "Active arms, mount positions and camera roles within one provisioned controller.",
+        "properties": {
+          "arms": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ArmBinding"
+            },
+            "minProperties": 1,
+            "propertyNames": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            },
+            "type": "object"
+          },
+          "cameras": {
+            "additionalProperties": false,
+            "default": {},
+            "patternProperties": {
+              "^[a-z0-9_]{1,40}$": {
+                "$ref": "#/components/schemas/CameraBinding"
+              }
+            },
+            "type": "object"
+          },
+          "host": {
+            "description": "The host label is an inventory binding. It grants no authority.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parked": {
+            "default": false,
+            "description": "An intentionally inactive group does not expect hardware feedback.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "arms"
+        ],
+        "type": "object"
       },
       "HistoryJobMatch": {
         "properties": {
@@ -3988,6 +4202,24 @@
           "spans",
           "usage",
           "memory"
+        ],
+        "type": "object"
+      },
+      "MaintenanceReservation": {
+        "description": "The opaque reservation identifier is disclosed only to the requesting operator.",
+        "properties": {
+          "expires_in_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "expires_in_seconds"
         ],
         "type": "object"
       },
@@ -6943,6 +7175,19 @@
           }
         ]
       }
+    },
+    "securitySchemes": {
+      "management": {
+        "description": "Operator bearer credential. Sufficient for local storage or an authenticated gateway.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "operatorProof": {
+        "description": "Required alongside the bearer at a PostgreSQL origin for apply and verify. The authority validates this single-use proof for the operator, group, operation and revision.",
+        "in": "header",
+        "name": "X-Rua-Operator-Proof",
+        "type": "apiKey"
+      }
     }
   },
   "info": {
@@ -9470,6 +9715,505 @@
           }
         },
         "summary": "Submit an individual arm command.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/configuration": {
+      "get": {
+        "operationId": "get_group_configuration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesiredConfiguration"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "Strong tag for the desired revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request refused. Refresh observations before retrying a stale change."
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Read the immutable desired configuration and its strong entity tag.",
+        "x-sdk": false,
+        "x-server": "server"
+      },
+      "put": {
+        "operationId": "apply_group_configuration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong entity tag for the reviewed configuration revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "example": "\"7\"",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
+            "in": "header",
+            "name": "X-Rua-Maintenance",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required when changing arms, mounts or host, and when returning from parking.",
+            "in": "header",
+            "name": "X-RUA-Confirm-Layout",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Required when changing the camera mapping.",
+            "in": "header",
+            "name": "X-RUA-Confirm-Cameras",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupConfiguration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesiredConfiguration"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "Strong tag for the desired revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request refused. Refresh observations before retrying a stale change."
+          }
+        },
+        "security": [
+          {
+            "management": []
+          },
+          {
+            "management": [],
+            "operatorProof": []
+          }
+        ],
+        "summary": "Commit an approved configuration to an idle group. Read status before retrying.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/configuration/maintenance": {
+      "delete": {
+        "operationId": "release_group_maintenance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong entity tag for the reviewed configuration revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "example": "\"7\"",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
+            "in": "header",
+            "name": "X-Rua-Maintenance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request refused. Refresh observations before retrying a stale change."
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Release a maintenance reservation. Admission still requires a live assignment.",
+        "x-sdk": false,
+        "x-server": "server"
+      },
+      "post": {
+        "operationId": "reserve_group_maintenance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong entity tag for the reviewed configuration revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "example": "\"7\"",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceReservation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request refused. Refresh observations before retrying a stale change."
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Reserve an idle group for a bounded operator change.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/configuration/status": {
+      "get": {
+        "operationId": "get_group_configuration_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
+            "in": "header",
+            "name": "X-Rua-Maintenance",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigurationStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request refused. Refresh observations before retrying a stale change."
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Collect authorized bindings, applied revision, feedback ages and camera availability.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/configuration/verify": {
+      "post": {
+        "operationId": "verify_group_configuration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong entity tag for the reviewed configuration revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "example": "\"7\"",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
+            "in": "header",
+            "name": "X-Rua-Maintenance",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigurationRevision"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request refused. Refresh observations before retrying a stale change."
+          }
+        },
+        "security": [
+          {
+            "management": []
+          },
+          {
+            "management": [],
+            "operatorProof": []
+          }
+        ],
+        "summary": "Advance the baseline if the approved revision has fresh independent evidence.",
         "x-sdk": false,
         "x-server": "server"
       }

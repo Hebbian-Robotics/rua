@@ -1,5 +1,6 @@
 mod camera_publish;
 mod commands;
+mod configuration;
 mod hosted;
 mod hosted_session;
 mod oauth;
@@ -44,11 +45,23 @@ async fn main() -> ExitCode {
     {
         return camera_publish::run(arguments).await;
     }
+    let configuration = executable
+        .as_deref()
+        .filter(|name| *name == "rua configuration")
+        .map(|_| std::ffi::OsString::from("configuration"));
+    let arguments = configuration.into_iter().chain(arguments);
     let mut matches = Cli::command()
+        .subcommand(configuration::Configuration::command())
         .subcommand(hosted::auth_command())
         .subcommand(hosted::arms_command())
         .no_binary_name(true)
         .get_matches_from(arguments);
+    if let Some(configuration) = matches.subcommand_matches("configuration") {
+        let server = matches
+            .get_one::<String>("server")
+            .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+        return configuration::run(configuration, server).await;
+    }
     if let Some(auth) = matches.subcommand_matches("auth") {
         return hosted::run_auth_matches(auth).await;
     }

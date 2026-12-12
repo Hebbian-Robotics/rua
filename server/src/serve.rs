@@ -1,5 +1,7 @@
 mod configuration;
 
+pub(crate) use configuration::{ConfigurationDenial, check_setup};
+
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -81,7 +83,10 @@ fn write_arm_config(
             .with_context(|| format!("Invalid config for arm {arm}"))?;
     }
     let config_path = directory.join(format!("{arm}.json"));
-    std::fs::write(&config_path, serde_json::to_string(&config)?)
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(&mut staged, &config)?;
+    staged
+        .persist(&config_path)
         .with_context(|| format!("Cannot write {}", config_path.display()))?;
     Ok(ConfiguredArm {
         name,

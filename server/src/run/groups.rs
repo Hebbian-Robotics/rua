@@ -1,0 +1,662 @@
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use hebbian_contracts::{ArmDescriptor, ConfigurationRevision, ControllerDescriptor};
+use hebbian_rua_core::server_api::{self, HttpScope};
+use hebbian_rua_server::web;
+use tokio::runtime::Handle;
+use tokio::sync::{RwLock, RwLockWriteGuard, watch};
+use tower::ServiceExt;
+
+use super::{
+    ApiDeployment, ControllerActivation, ControllerMembership, Management, RunningApi,
+    check_expected_controller_arms, management,
+};
+use crate::media::MediaSupervisor;
+
+pub(super) struct Group {
+    pub(super) current: RwLock<Option<Installed>>,
+    pub(super) maintenance: Arc<management::Maintenance>,
+    pub(super) shutdown_requested: Arc<AtomicBool>,
+    pub(super) runtime: Handle,
+    source: Option<(Arc<dyn Management>, String)>,
+    draining: tokio::sync::watch::Sender<()>,
+    address: SocketAddr,
+    capabilities: web::MediaCapabilities,
+}
+
+pub(super) struct Installed {
+    pub(super) revision: Option<ConfigurationRevision>,
+    pub(super) api: RunningApi,
+    pub(super) mounted: web::Mounted,
+    pub(super) scope: HttpScope,
+    pub(super) authority: Arc<Authority>,
+    media: Option<MediaSupervisor>,
+    routes: Router,
+}
+
+struct PendingInstallation {
+    installed: Installed,
+    publication: watch::Sender<bool>,
+}
+
+impl PendingInstallation {
+    fn publish(self, mut current: RwLockWriteGuard<'_, Option<Installed>>) {
+        *current = Some(self.installed);
+        // INVARIANT: The assignment check must be able to read the published
+        // installation before the first waiting controller is released.
+        drop(current);
+        self.publication.send_replace(true);
+    }
+}
+
+#[derive(Default, PartialEq)]
+enum Assignment {
+    #[default]
+    Current,
+    Unconfirmed,
+    Superseded,
+}
+
+#[derive(Default)]
+pub(super) struct Authority(std::sync::Mutex<Assignment>);
+
+impl Authority {
+    fn state(&self) -> std::sync::MutexGuard<'_, Assignment> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn current(&self) -> bool {
+        *self.state() == Assignment::Current
+    }
+
+    pub(super) fn lose_confirmation(&self) {
+        let mut state = self.state();
+        if *state == Assignment::Current {
+            *state = Assignment::Unconfirmed;
+        }
+    }
+
+    // INVARIANT: Reads can complete out of order. Once superseded, this
+    // assignment cannot regain authority from an earlier matching response.
+    fn observe(&self, matches: bool) -> bool {
+        let mut state = self.state();
+        if !matches && *state != Assignment::Superseded {
+            *state = Assignment::Superseded;
+            return true;
+        } else if *state == Assignment::Unconfirmed {
+            *state = Assignment::Current;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn earlier_observations_cannot_restore_a_superseded_assignment() {
+    let authority = Authority::default();
+    authority.lose_confirmation();
+    assert!(!authority.current());
+    authority.observe(true);
+    assert!(authority.current());
+    authority.observe(false);
+    authority.lose_confirmation();
+    authority.observe(true);
+    assert!(!authority.current());
+}
+
+impl Installed {
+    pub(super) fn observe_assignment(&self, matches: bool) {
+        if self.authority.observe(matches) {
+            self.scope.invalidate_assignment();
+            self.mounted.recording.close_admission();
+            self.mounted.recording.mark_controller_interruption();
+            self.mounted.recording.stop_recording();
+        }
+    }
+
+    fn start(
+        group: &Arc<Group>,
+        mut deployment: ApiDeployment,
+        revision: Option<ConfigurationRevision>,
+        retained: Option<(
+            MediaSupervisor,
+            hebbian_rua_server::media_status::MediaStatus,
+        )>,
+    ) -> Result<PendingInstallation> {
+        if let Some((_, status)) = &retained {
+            deployment.web.media_status = status.clone();
+        }
+        let authority = Arc::new(Authority::default());
+        let (publication, published) = watch::channel(false);
+        let parked = revision
+            .as_ref()
+            .is_some_and(|current| current.configuration.parked);
+        let activation = revision.as_ref().map(|current| {
+            let assigned = Arc::clone(&authority);
+            let group = Arc::downgrade(group);
+            ControllerActivation {
+                revision: current.revision,
+                published,
+                check: Arc::new(move || {
+                    if parked {
+                        return Err("The controller is intentionally parked");
+                    }
+                    group
+                        .upgrade()
+                        .ok_or(ASSIGNMENT_UNAVAILABLE)?
+                        .confirm(&assigned)
+                }),
+            }
+        });
+        let api = RunningApi::start(deployment, parked, activation.as_ref())?;
+        let (routes, mounted, scope) = api.mount(
+            &group.runtime,
+            group.address,
+            group.capabilities.clone(),
+            activation.as_ref().map(|active| &active.check),
+        )?;
+        if let Some(activation) = activation {
+            let check = activation.check;
+            let maintenance = Arc::clone(&group.maintenance);
+            let admitting: server_api::AssignmentCheck = Arc::new(move || {
+                check()?;
+                if maintenance.remaining().is_some() {
+                    return Err("The controller is reserved for maintenance");
+                }
+                Ok(())
+            });
+            mounted
+                .recording
+                .require_authorization(Arc::clone(&admitting));
+            let supervisor = api
+                .controllers
+                .supervisors
+                .values()
+                .next()
+                .context("Missing managed controller")?;
+            let online = supervisor.availability_reader();
+            scope.require_live_assignment(Arc::new(move || {
+                admitting()?;
+                online()
+                    .then_some(())
+                    .ok_or("Waiting for the assigned controller to connect")
+            }));
+        }
+        let mut installed = Self {
+            revision,
+            api,
+            mounted,
+            scope,
+            authority,
+            media: retained.map(|(media, _)| media),
+            routes,
+        };
+        installed.ensure_media(group);
+        Ok(PendingInstallation {
+            installed,
+            publication,
+        })
+    }
+
+    fn ensure_media(&mut self, group: &Group) {
+        if self.media.is_none()
+            && !self
+                .revision
+                .as_ref()
+                .is_some_and(|active| active.configuration.parked)
+        {
+            self.media = Some(MediaSupervisor::start(
+                &group.runtime,
+                &self.api.media,
+                &self.api.url(group.address),
+                &self.api.web.media_status,
+                group.capabilities.remote_cameras(),
+            ));
+        }
+    }
+
+    fn stop_media(&mut self, runtime: &Handle) {
+        if let Some(media) = self.media.take() {
+            runtime.block_on(media.shutdown());
+        }
+    }
+
+    fn retire(
+        mut self,
+        runtime: &Handle,
+        replacing_until_shutdown: Option<&AtomicBool>,
+    ) -> Result<()> {
+        self.authority.observe(false);
+        self.scope.retire();
+        let retired = self.api.controllers.join(replacing_until_shutdown);
+        runtime.block_on(self.mounted.recording.shutdown());
+        self.stop_media(runtime);
+        retired
+    }
+}
+
+const ASSIGNMENT_UNAVAILABLE: &str = "Waiting for the current controller configuration";
+
+impl Group {
+    // INVARIANT: A store lookup can outlive a replacement or a camera-only edit.
+    // Compare the exact installation and revision on both sides of the read.
+    fn confirm(&self, authority: &Arc<Authority>) -> Result<(), &'static str> {
+        if self.shutdown_requested.load(Ordering::Acquire) {
+            return Err(ASSIGNMENT_UNAVAILABLE);
+        }
+        let (store, id) = self.source.as_ref().ok_or(ASSIGNMENT_UNAVAILABLE)?;
+        let expected = {
+            let current = self
+                .current
+                .try_read()
+                .map_err(|_| ASSIGNMENT_UNAVAILABLE)?;
+            current
+                .as_ref()
+                .filter(|active| Arc::ptr_eq(&active.authority, authority))
+                .and_then(|active| active.revision.as_ref())
+                .map(|applied| applied.revision)
+                .ok_or(ASSIGNMENT_UNAVAILABLE)?
+        };
+        let desired = store.read(id).map_err(|_| ASSIGNMENT_UNAVAILABLE)?;
+        let current = self
+            .current
+            .try_read()
+            .map_err(|_| ASSIGNMENT_UNAVAILABLE)?;
+        let active = current
+            .as_ref()
+            .filter(|active| Arc::ptr_eq(&active.authority, authority))
+            .filter(|active| {
+                active
+                    .revision
+                    .as_ref()
+                    .is_some_and(|applied| applied.revision == expected)
+            })
+            .ok_or(ASSIGNMENT_UNAVAILABLE)?;
+        active.observe_assignment(management::installed_matches(active, &desired));
+        authority
+            .current()
+            .then_some(())
+            .ok_or(ASSIGNMENT_UNAVAILABLE)
+    }
+
+    // WHY: Admissions read the authority directly. A low-frequency check also
+    // invalidates a quiet peer's existing streams, jobs and recording sessions.
+    fn watch_assignment(self: &Arc<Self>) {
+        if self.source.is_none() {
+            return;
+        }
+        let group = Arc::downgrade(self);
+        let mut draining = self.draining.subscribe();
+        self.runtime.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = draining.changed() => return,
+                    () = tokio::time::sleep(Duration::from_secs(5)) => {}
+                }
+                let Some(group) = group.upgrade() else {
+                    return;
+                };
+                let authority = group.current.try_read().ok().and_then(|current| {
+                    current
+                        .as_ref()
+                        .filter(|active| active.authority.current())
+                        .map(|active| Arc::clone(&active.authority))
+                });
+                if let Some(authority) = authority {
+                    let _ = tokio::task::spawn_blocking(move || group.confirm(&authority)).await;
+                }
+            }
+        });
+    }
+
+    // INVARIANT: Called off the async workers with exclusive admission and only
+    // after the desired revision has been durably committed.
+    pub(super) fn install(
+        self: &Arc<Self>,
+        mut current: RwLockWriteGuard<'_, Option<Installed>>,
+        deployment: ApiDeployment,
+        previous: &ConfigurationRevision,
+        target: ConfigurationRevision,
+    ) -> Result<()> {
+        let mut retained = None;
+        if let Some(mut old) = current.take() {
+            let keep_media = !target.configuration.parked
+                && old
+                    .api
+                    .media
+                    .same_service(&deployment.media, self.capabilities.remote_cameras());
+            // INVARIANT: A missed transition can restore identical bindings at a
+            // later revision. Only an uninterrupted camera edit can keep a session.
+            if old.authority.current()
+                && old.revision.as_ref().is_some_and(|prior| {
+                    prior.revision == previous.revision
+                        && prior.configuration == previous.configuration
+                        && previous
+                            .configuration
+                            .same_controller(&target.configuration)
+                })
+            {
+                if !keep_media {
+                    old.stop_media(&self.runtime);
+                    old.api.media = deployment.media;
+                }
+                old.revision = Some(target);
+                old.ensure_media(self);
+                *current = Some(old);
+                return Ok(());
+            }
+            if keep_media {
+                retained = old
+                    .media
+                    .take()
+                    .map(|media| (media, old.api.web.media_status.clone()));
+            }
+            old.retire(&self.runtime, Some(&self.shutdown_requested))?;
+        }
+        anyhow::ensure!(
+            !self.shutdown_requested.load(Ordering::Acquire),
+            "Server shutdown cancelled controller activation"
+        );
+        Installed::start(self, deployment, Some(target), retained)?.publish(current);
+        Ok(())
+    }
+
+    pub(super) fn begin_shutdown(&self) {
+        if let Some(active) = self.current.blocking_read().as_ref() {
+            active
+                .api
+                .controllers
+                .shutdown
+                .store(true, Ordering::Release);
+            active.authority.observe(false);
+            active.mounted.recording.close_admission();
+            active.scope.retire();
+        }
+        self.draining.send_replace(());
+    }
+
+    pub(super) fn shutdown(&self) {
+        // WHY: Keep the current HTTP scope mounted while controllers drain.
+        // The admission layer rejects new work but can replay prior outcomes.
+        let workers = self
+            .current
+            .blocking_write()
+            .as_mut()
+            .map(|active| std::mem::take(&mut active.api.controllers.threads))
+            .unwrap_or_default();
+        for worker in workers {
+            if let Err(error) = worker.join(None) {
+                tracing::error!(%error, "Controller shutdown failed");
+            }
+        }
+        if let Some(active) = self.current.blocking_write().take()
+            && let Err(error) = active.retire(&self.runtime, None)
+        {
+            tracing::error!(%error, "Controller shutdown failed");
+        }
+    }
+
+    fn routes(self: &Arc<Self>) -> Router {
+        Router::new()
+            .fallback(dispatch)
+            .with_state(Arc::clone(self))
+    }
+}
+
+fn participant_error(status: StatusCode, detail: &str) -> Response {
+    (status, Json(serde_json::json!({ "detail": detail }))).into_response()
+}
+
+fn maintenance() -> Response {
+    participant_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Controller configuration is changing. Refresh the controller state.",
+    )
+}
+
+fn expected_revision_matches(headers: &HeaderMap, active: Option<u64>) -> bool {
+    let mut expected = headers.get_all("x-rua-expected-controller-revision").iter();
+    let Some(value) = expected.next() else {
+        return true;
+    };
+    expected.next().is_none()
+        && active.is_some_and(|revision| value.as_bytes() == revision.to_string().as_bytes())
+}
+
+async fn dispatch(State(group): State<Arc<Group>>, request: Request) -> Response {
+    let mut draining = group.draining.subscribe();
+    let shutting_down = group.shutdown_requested.load(Ordering::Acquire);
+    // INVARIANT: Every mutation enters through this read guard, including recovery and
+    // recording APIs. An exclusive change never waits behind an active command.
+    let current = if shutting_down {
+        group.current.read().await
+    } else {
+        let Ok(current) = group.current.try_read() else {
+            return maintenance();
+        };
+        current
+    };
+    let Some(active) = current.as_ref() else {
+        return maintenance();
+    };
+    let revision = active.revision.as_ref().map(|applied| applied.revision);
+    if !expected_revision_matches(request.headers(), revision) {
+        return participant_error(StatusCode::CONFLICT, "Controller revision changed");
+    }
+    let routes = active.routes.clone();
+    if shutting_down {
+        active
+            .api
+            .controllers
+            .shutdown
+            .store(true, Ordering::Release);
+    }
+    // WHY: SSE, history downloads and completion polling must not hold up a handoff.
+    if shutting_down || request.method().is_safe() || request.uri().path().ends_with("/completion")
+    {
+        drop(current);
+    }
+    tokio::select! {
+        _ = draining.changed(), if !shutting_down => maintenance(),
+        Ok(response) = routes.oneshot(request) => tagged_response(response, revision),
+    }
+}
+
+fn tagged_response(mut response: Response, revision: Option<u64>) -> Response {
+    if let Some(revision) = revision {
+        response
+            .headers_mut()
+            .insert("x-rua-controller-revision", HeaderValue::from(revision));
+    }
+    response
+}
+
+#[derive(Clone)]
+struct Directory(Vec<Arc<Group>>);
+
+impl Directory {
+    fn routes(self) -> Router {
+        Router::new()
+            .route("/v1/controllers", get(list_controllers))
+            .route("/v1/arms", get(list_arms))
+            .route("/v1/arms/{arm_id}/state", get(arm_state))
+            .with_state(self)
+    }
+
+    fn render(
+        &self,
+        headers: &HeaderMap,
+        render: impl FnOnce(Vec<ControllerDescriptor>) -> Response,
+    ) -> Response {
+        let mut controllers = Vec::new();
+        let mut revision = None;
+        for group in &self.0 {
+            let Ok(current) = group.current.try_read() else {
+                return maintenance();
+            };
+            let Some(active) = current.as_ref() else {
+                return maintenance();
+            };
+            if self.0.len() == 1 {
+                revision = active.revision.as_ref().map(|applied| applied.revision);
+            }
+            controllers.extend_from_slice(&active.api.topology);
+        }
+        if !expected_revision_matches(headers, revision) {
+            return participant_error(StatusCode::CONFLICT, "Controller revision changed");
+        }
+        tagged_response(render(controllers), revision)
+    }
+}
+
+async fn list_controllers(State(directory): State<Directory>, headers: HeaderMap) -> Response {
+    directory.render(&headers, |controllers| Json(controllers).into_response())
+}
+
+async fn list_arms(State(directory): State<Directory>, headers: HeaderMap) -> Response {
+    directory.render(&headers, |controllers| {
+        Json(
+            controllers
+                .into_iter()
+                .flat_map(|controller| {
+                    controller.arm_ids.into_iter().map(move |id| ArmDescriptor {
+                        id,
+                        controller_id: controller.id.clone(),
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response()
+    })
+}
+
+async fn arm_state(
+    State(directory): State<Directory>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let mut unavailable = false;
+    for group in directory.0 {
+        let Ok(current) = group.current.try_read() else {
+            unavailable = true;
+            continue;
+        };
+        let Some(active) = current.as_ref() else {
+            unavailable = true;
+            continue;
+        };
+        let Some(link) = active.api.controllers.links.get(&id) else {
+            continue;
+        };
+        let revision = active.revision.as_ref().map(|applied| applied.revision);
+        if !expected_revision_matches(&headers, revision) {
+            return participant_error(StatusCode::CONFLICT, "Controller revision changed");
+        }
+        let handle = link.handle();
+        drop(current);
+        let state = server_api::arm_state(&id, &handle).await;
+        return tagged_response(Json(state).into_response(), revision);
+    }
+    if unavailable {
+        return maintenance();
+    }
+    participant_error(StatusCode::NOT_FOUND, "Arm unavailable")
+}
+
+pub(super) fn mount(
+    deployments: Vec<ApiDeployment>,
+    runtime: &Handle,
+    address: SocketAddr,
+    capabilities: &web::MediaCapabilities,
+    management: Option<&Arc<dyn Management>>,
+    require_gateway_membership: bool,
+    shutdown_requested: &Arc<AtomicBool>,
+) -> Result<(Router, Vec<Arc<Group>>)> {
+    let mut listener = Router::new();
+    let mut groups = Vec::new();
+    for deployment in deployments {
+        let id = match deployment.groups.as_slice() {
+            [controller] => Some(controller.name.clone()),
+            _ => None,
+        };
+        let group = Arc::new(Group {
+            current: RwLock::new(None),
+            maintenance: Arc::default(),
+            shutdown_requested: Arc::clone(shutdown_requested),
+            runtime: runtime.clone(),
+            source: management.cloned().zip(id.clone()),
+            draining: tokio::sync::watch::Sender::new(()),
+            address,
+            capabilities: capabilities.clone(),
+        });
+        let revision = management
+            .map(|store| {
+                store.initial(
+                    id.as_deref()
+                        .context("Management requires isolated controllers")?,
+                )
+            })
+            .transpose()?;
+        let pending = Installed::start(&group, deployment, revision, None)?;
+        let installed = &pending.installed;
+        let prefix = installed.api.prefix.clone();
+        let participant_routes = group.routes();
+        if let Some(id) = id {
+            let provisioned: Arc<BTreeSet<_>> = Arc::new(management.map_or_else(
+                || installed.api.controllers.links.keys().cloned().collect(),
+                |store| store.provisioned_arms(&id).into_iter().collect(),
+            ));
+            let scoped = participant_routes
+                .clone()
+                .merge(Directory(vec![group.clone()]).routes());
+            let mut canonical = scoped.clone();
+            if let Some(store) = management {
+                canonical = canonical.merge(management::routes(&group, &id, store, &provisioned)?);
+            }
+            let membership = if require_gateway_membership {
+                ControllerMembership::Required(provisioned.clone())
+            } else {
+                ControllerMembership::Optional(provisioned.clone())
+            };
+            listener = listener.nest_service(
+                &format!("/v1/controllers/{id}"),
+                canonical.layer(middleware::from_fn_with_state(
+                    membership,
+                    check_expected_controller_arms,
+                )),
+            );
+            if let Some(prefix) = &prefix {
+                listener = listener.nest_service(
+                    prefix,
+                    scoped.layer(middleware::from_fn_with_state(
+                        ControllerMembership::Optional(provisioned),
+                        check_expected_controller_arms,
+                    )),
+                );
+            }
+        }
+        if prefix.is_none() {
+            listener = listener.fallback_service(participant_routes);
+        }
+        pending.publish(group.current.blocking_write());
+        group.watch_assignment();
+        groups.push(group);
+    }
+    if !require_gateway_membership {
+        listener = listener.merge(Directory(groups.clone()).routes());
+    }
+    Ok((listener, groups))
+}

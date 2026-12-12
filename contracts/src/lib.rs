@@ -3,6 +3,8 @@
 
 #![warn(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
+mod configuration;
+pub use configuration::*;
 mod controller_config;
 pub use controller_config::*;
 mod backoff;

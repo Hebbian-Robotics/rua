@@ -160,6 +160,7 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
     tokio::time::timeout(Duration::from_secs(2), requests.recv())
         .await?
         .ok_or("announcement did not arrive")?;
+    assert!(!manager.ready_for_maintenance());
     let mut shutdown = Box::pin(manager.shutdown());
     assert!(
         tokio::time::timeout(Duration::from_millis(50), &mut shutdown)
@@ -172,6 +173,7 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
     );
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(2), shutdown).await?;
+    assert!(manager.ready_for_maintenance());
     server.abort();
     Ok(())
 }
@@ -268,6 +270,7 @@ async fn a_finished_capture_cannot_be_deleted_while_its_archive_is_uploading()
     let (_connection, _) =
         tokio::time::timeout(Duration::from_secs(3), listener.accept()).await??;
     assert!(manager.active_recording().is_none());
+    assert!(!manager.ready_for_maintenance());
     let library = recordings::RecordingLibrary::new(directory.path())
         .with_archive_upload_guard(move |name| manager.archive_upload_pending(name));
     assert!(matches!(

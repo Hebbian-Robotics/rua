@@ -16,14 +16,14 @@ use std::time::Duration;
 use hebbian_rua_schema::openapi_json;
 use serde_json::Value;
 
-fn probe(address: SocketAddr, path: &str) -> (u16, Option<String>) {
+fn probe(address: SocketAddr, path: &str, token: &str) -> (u16, Option<String>) {
     let mut stream = TcpStream::connect(address).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     write!(
         stream,
-        "PATCH {path} HTTP/1.1\r\nHost: server.local\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+        "PATCH {path} HTTP/1.1\r\nHost: server.local\r\nAuthorization: Bearer {token}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     )
     .unwrap();
     let mut response = String::new();
@@ -52,6 +52,7 @@ fn registered_paths(source: &str, prefix: &str) -> BTreeSet<String> {
 
 #[tokio::test]
 async fn the_openapi_document_matches_the_routers() {
+    let token = uuid::Uuid::new_v4().to_string();
     let scratch = tempfile::tempdir().unwrap();
     let config = scratch.path().join("server.json");
     std::fs::write(
@@ -64,7 +65,10 @@ async fn the_openapi_document_matches_the_routers() {
     )
     .unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
+        .env("RUA_MANAGEMENT_TOKEN", &token)
         .arg("serve")
+        .arg("--configuration-directory")
+        .arg(scratch.path().join("configurations"))
         .arg("--config")
         .arg(config)
         .arg("--profile-directory")
@@ -118,7 +122,7 @@ async fn the_openapi_document_matches_the_routers() {
         let filled = path
             .replace("{controller_id}", "main")
             .replace(['{', '}'], "");
-        let (status, allow) = probe(address, &filled);
+        let (status, allow) = probe(address, &filled, &token);
         assert_eq!(status, 405, "{path} is documented but not routed");
         let mut routed_methods: BTreeSet<String> = allow
             .unwrap_or_default()
@@ -160,7 +164,11 @@ fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<Strin
     ));
     registered.extend(registered_paths(&read("server/src/recording.rs"), ""));
     registered.extend(registered_paths(&read("recordings/src/routes.rs"), ""));
-    registered.extend(registered_paths(&read("server/src/run.rs"), ""));
+    registered.extend(registered_paths(&read("server/src/run/groups.rs"), ""));
+    registered.extend(registered_paths(
+        &read("server/src/run/management.rs"),
+        "/v1/controllers/{controller_id}",
+    ));
     // CONSTRAINT: The Azure deployment preflight uses this origin-only route.
     registered.remove("/controllers/{group}/deployment-readiness");
     let controller_paths = registered

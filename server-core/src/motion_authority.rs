@@ -264,6 +264,14 @@ impl MotionAuthority {
             .retain(|other| !other.ptr_eq(&reservation));
     }
 
+    pub(crate) fn has_reservations(&self) -> bool {
+        self.authority
+            .lock_unpoisoned()
+            .runs
+            .iter()
+            .any(|run| run.strong_count() != 0)
+    }
+
     pub(crate) fn run_authorized(
         &self,
         generations: &Arc<[GenerationTicket]>,

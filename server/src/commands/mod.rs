@@ -28,6 +28,12 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
+    /// Inspect, plan and apply changes to a provisioned controller.
+    #[command(disable_help_flag = true)]
+    Configuration {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
     /// Sign in to RUA Cloud.
     #[command(disable_help_flag = true)]
     Auth {
@@ -129,6 +135,8 @@ pub(crate) enum Command {
     Schema {
         #[arg(long, conflicts_with = "openapi")]
         sim_plant: bool,
+        #[arg(long, conflicts_with_all = ["openapi", "sim_plant"])]
+        group_configuration: bool,
         /// The `OpenAPI` 3.1 document: the one description of the server's API.
         #[arg(long)]
         openapi: bool,
@@ -151,6 +159,13 @@ pub(crate) enum Command {
         /// Use the URDF's joint limits, as in simulation.
         #[arg(long)]
         urdf_limits: bool,
+    },
+    /// Resolve a complete server.json and report group configurations without starting devices.
+    CheckSetup {
+        #[command(flatten)]
+        arguments: Box<serve::ServeArguments>,
+        #[command(flatten)]
+        web: WebArguments,
     },
     /// Parse and validate a config file, then exit.
     CheckConfig {
