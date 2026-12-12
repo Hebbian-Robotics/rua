@@ -8708,7 +8708,7 @@
             "description": "Stop only this recording. A different active recording continues.",
             "in": "query",
             "name": "name",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -8744,7 +8744,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Stop recording.",
+        "summary": "Request a stop for the named recording. If it has already ended, do nothing.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -11194,7 +11194,7 @@
             "description": "Stop only this recording. A different active recording continues.",
             "in": "query",
             "name": "name",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -11230,7 +11230,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Stop recording.",
+        "summary": "Request a stop for the named recording. If it has already ended, do nothing.",
         "x-sdk": false,
         "x-server": "server"
       }

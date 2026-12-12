@@ -75,13 +75,21 @@ and disable a connected arm before restarting its server.
 Configure [LiveKit cameras](cameras.md) and install FFmpeg before starting the
 server. Use `--local-only-no-remote-cameras` to run without LiveKit or recording.
 
-Call `await server.ensure_recording()` with the Python SDK to start or join
-a recording. The TypeScript equivalent is `createRecordingClient(url).ensure()`.
-Both calls require a server that supports `POST /recording/ensure`.
-Concurrent callers receive the same recording name. If a recording is stopping,
+For a manual recording, save the name the server returns. In Python,
+use `name = await server.start_recording()` to start a new recording or
+`name = await server.ensure_recording()` to start or join one. In TypeScript,
+use `await client.startRecording()` or `await client.ensureRecording()`.
+Concurrent callers of ensure receive the same name. If a recording is stopping,
 wait for it to finish before retrying.
 
-Finish a recording with `await server.stop_recording()`.
+Disconnecting the client leaves a manual recording running. Request a stop with
+`await server.stop_recording(name)` or `await client.stopRecording(name)`.
+The HTTP route is `POST /recording/stop?name=NAME`. A repeated or delayed
+request for a finished recording leaves any replacement running. The server
+finalizes the archive asynchronously. Check `GET /recording/status` for the
+current state. Python's `async with server.recording() as name:` starts a new
+recording and requests its stop when the block exits.
+
 In the viewer, use **Record** and **Stop recording** for manual sessions. To
 start recording automatically when you run a task, turn on **Auto-record agent
 tasks** in Settings. The agent sends this preference with its task start event.

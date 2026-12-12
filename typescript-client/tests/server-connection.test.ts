@@ -149,21 +149,21 @@ test("the event stream keeps the server URL path prefix", async () => {
 test.each(["after receiving state", "inside a state listener"] as const)(
   "closing and restarting %s replaces the old event stream",
   async (timing) => {
-    let requestCount = 0;
+    const cursors: (string | string[] | undefined)[] = [];
     let notifyFirstStreamClosed: () => void = () => {};
     const firstStreamClosed = new Promise<void>((resolve) => {
       notifyFirstStreamClosed = resolve;
     });
-    const server = createServer((_request, response) => {
-      requestCount += 1;
-      const currentRequest = requestCount;
+    const server = createServer((request, response) => {
+      cursors.push(request.headers["last-event-id"]);
+      const currentRequest = cursors.length;
       if (currentRequest === 1) response.on("close", notifyFirstStreamClosed);
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       const items = [stateMessage([{ revision: currentRequest }])];
       if (timing === "inside a state listener" && currentRequest === 1)
         items.push(stateMessage([{ revision: 100 }]));
       response.write(
-        `event: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items })}\n\n`,
+        `id: server:1\nevent: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items })}\n\n`,
       );
     });
     await new Promise<void>((resolve) =>
@@ -193,7 +193,7 @@ test.each(["after receiving state", "inside a state listener"] as const)(
         (current) => current.arms[0]?.revision === 2,
       );
       expect(state.arms[0]?.revision).toBe(2);
-      expect(requestCount).toBe(2);
+      expect(cursors).toEqual([undefined, undefined]);
       expect(observedRevisions).toEqual([1, 2]);
     } finally {
       connection.close();
@@ -347,7 +347,6 @@ test("a handshake timeout backs off even when a listener asks to reconnect", asy
   let signalFirstRequest: () => void = () => {};
   let signalRetry: (startedAt: number) => void = () => {};
   let signalDisconnect: () => void = () => {};
-  let signalSecondDisconnect: () => void = () => {};
   const firstRequest = new Promise<void>((resolve) => {
     signalFirstRequest = resolve;
   });
@@ -356,9 +355,6 @@ test("a handshake timeout backs off even when a listener asks to reconnect", asy
   });
   const disconnected = new Promise<void>((resolve) => {
     signalDisconnect = resolve;
-  });
-  const disconnectedAgain = new Promise<void>((resolve) => {
-    signalSecondDisconnect = resolve;
   });
   let firstAttempt = true;
   let disconnects = 0;
@@ -384,7 +380,6 @@ test("a handshake timeout backs off even when a listener asks to reconnect", asy
     connection.start();
     disconnects += 1;
     if (disconnects === 1) signalDisconnect();
-    else signalSecondDisconnect();
   });
   try {
     connection.start();
@@ -402,7 +397,7 @@ test("a handshake timeout backs off even when a listener asks to reconnect", asy
     await expect(retryStarted).resolves.toBeGreaterThanOrEqual(
       timedOutAt + 100,
     );
-    await disconnectedAgain;
+    expect(disconnects).toBe(1);
   } finally {
     unsubscribe();
     connection.close();
@@ -634,5 +629,100 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),
     );
+  }
+});
+
+test("recording operations share HTTP credentials without opening an event stream", async () => {
+  const paths: string[] = [];
+  const name = "manual & shared+1";
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    paths.push(url.pathname);
+    if (request.headers.authorization !== "Bearer token") {
+      response.writeHead(401).end();
+      return;
+    }
+    response.setHeader("Content-Type", "application/json");
+    switch (url.pathname) {
+      case "/gateway/recording/start":
+      case "/gateway/recording/ensure":
+        response.end(JSON.stringify(name));
+        return;
+      case "/gateway/recording/status":
+        response.end(JSON.stringify({ state: "recording", name }));
+        return;
+      case "/gateway/recording/stop":
+        response
+          .writeHead(url.searchParams.get("name") === name ? 200 : 400)
+          .end("null");
+        return;
+      default:
+        response.writeHead(404).end();
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const client = createRuaClient(`http://127.0.0.1:${address.port}/gateway`, {
+    bearerToken: "token",
+  });
+  try {
+    const started = await client.startRecording();
+    expect(await client.ensureRecording()).toBe(started);
+    expect(await client.recordingStatus()).toEqual({
+      state: "recording",
+      name,
+    });
+    await client.stopRecording(started);
+    client.close();
+    await expect(client.recordingStatus()).rejects.toThrow(/closed/);
+    expect(paths).toHaveLength(4);
+  } finally {
+    client.close();
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("a connection wait survives repeated failures after a healthy stream", async () => {
+  const cursors: (string | string[] | undefined)[] = [];
+  let firstStream: ServerResponse | undefined;
+  let resumeStream: (response: ServerResponse) => void = () => {};
+  const recovered = new Promise<ServerResponse>((resolve) => {
+    resumeStream = resolve;
+  });
+  const snapshot = (revision: number) =>
+    `id: server:${revision}\nevent: snapshot\ndata: ${JSON.stringify({ run_sequence: 0, items: [stateMessage([{ revision }])] })}\n\n`;
+  const server = createServer((request, response) => {
+    cursors.push(request.headers["last-event-id"]);
+    if (cursors.length === 1) {
+      firstStream = response;
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.write(snapshot(1));
+    } else if (cursors.length < 4) {
+      response.writeHead(503).end();
+    } else resumeStream(response);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const client = createRuaClient(`http://127.0.0.1:${address.port}`);
+  const changes: boolean[] = [];
+  client.onConnectionChange((connected) => changes.push(connected));
+  try {
+    await Promise.all([client.waitUntilConnected(), client.state()]);
+    assert(firstStream);
+    firstStream.end();
+    const response = await recovered;
+    expect(client.getState()).toBeNull();
+    const connected = client.waitUntilConnected();
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.write(snapshot(2));
+    await connected;
+    expect(client.getState()?.arms[0]?.revision).toBe(2);
+    expect(changes).toEqual([true, false, true]);
+    expect(cursors).toEqual([undefined, "server:1", "server:1", "server:1"]);
+  } finally {
+    client.close();
+    server.closeAllConnections();
+    server.close();
   }
 });

@@ -41,6 +41,14 @@ event-stream requests to the server origin, including reconnects.
 Authenticated requests reject redirects. A separate media origin receives
 no server token.
 
+Use `async with RuaClient() as client:` to close the client on exit.
+`connect()`, live reads and telemetry subscriptions share one automatically
+reconnecting stream. Passing `run_after` starts buffering replay immediately.
+HTTP calls such as `await client.recording_status()` work independently.
+Use `async with client.recording() as name:` for a new recording scoped to
+the block, or manage a [manual recording](../../docs/recording.md#start-a-recording)
+across client sessions.
+
 The Python package contains a PyO3 extension for CPython 3.12 and later.
 Published wheels include the Rust client. Source installs build it with maturin.
 Motion helpers on `RuaClient.arm` submit one-step jobs and wait for their

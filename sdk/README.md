@@ -63,7 +63,12 @@ submission with the same ID after losing its response.
   waiting. Use
   `GripperOpening::try_from(0.5)?` for a half-open gripper target and
   `JointSpeed::new(0.5)?` for 0.5 rad/s.
-- Requests use HTTP; an event-stream task reconnects using the server cursor.
+- `RuaClient::open(options)?` creates an HTTP client. A live state read,
+  subscription or `wait_until_connected().await?` starts one event reader
+  shared across clones. `RuaClient::connect(url).await?` waits for that reader
+  immediately. It reconnects using the server cursor. `close_event_stream()`
+  ends live reads for every clone and leaves HTTP requests available.
+- Requests use HTTP.
   Each command submission has an operation ID that the server uses to avoid
   executing a repeated submission twice. The server's completion endpoint
   returns terminal records and the event sequence of a state that reflects
@@ -83,7 +88,9 @@ submission with the same ID after losing its response.
 - `job_run_updates()` is a `watch` receiver fed by the server's updates (the newest
   value, including the snapshot after a reconnect). `cancel_job_run` waits for
   the HTTP response.
-- `RuaClient::ensure_recording` starts or joins a recording.
+- `let name = client.ensure_recording().await?` starts or joins a recording.
+  `client.stop_recording(&name).await?` requests a stop for that name only.
+  Dropping a client leaves manual recordings running.
 - `camera_names`, `camera_jpeg`,
   `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and
   `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.

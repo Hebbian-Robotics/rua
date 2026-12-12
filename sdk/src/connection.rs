@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hebbian_contracts::{
@@ -262,8 +262,49 @@ impl Inner {
 }
 
 struct StreamUpdates {
-    run: broadcast::Sender<RunUpdate>,
+    run: OnceLock<broadcast::Sender<RunUpdate>>,
     job_run: watch::Sender<Option<JobRun>>,
+}
+
+// INVARIANT: The task owns only the shared observations. Dropping the last client
+// cancels the reader, and closing before first use prevents a later start.
+pub(crate) struct EventReader {
+    shared: Arc<Shared>,
+    task: OnceLock<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl EventReader {
+    pub(crate) fn new(shared: Shared) -> Self {
+        Self {
+            shared: Arc::new(shared),
+            task: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn observations(&self) -> &Shared {
+        &self.shared
+    }
+
+    pub(crate) fn start(&self) -> &Shared {
+        self.task.get_or_init(|| {
+            let shared = Arc::clone(&self.shared);
+            Some(tokio::spawn(async move { shared.keep_connected().await }))
+        });
+        &self.shared
+    }
+
+    pub(crate) fn close(&self) {
+        self.shared.close_event_stream();
+        if let Some(task) = self.task.get_or_init(|| None) {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for EventReader {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 pub(crate) struct Shared {
@@ -285,8 +326,7 @@ impl Shared {
             authentication,
             inner: Mutex::new(Inner {
                 stream_updates: Some(StreamUpdates {
-                    // WHY: Leave room for live events that arrive while the caller finishes connecting.
-                    run: broadcast::channel(MAX_RUN_REPLAY_RECORDS * 2).0,
+                    run: OnceLock::new(),
                     job_run: watch::channel(None).0,
                 }),
                 run_after,
@@ -314,7 +354,13 @@ impl Shared {
         self.read(|inner| {
             inner.stream_updates.as_ref().map_or_else(
                 || broadcast::channel(1).1,
-                |updates| updates.run.subscribe(),
+                |updates| {
+                    // WHY: Only telemetry subscribers need room for replay plus live events.
+                    updates
+                        .run
+                        .get_or_init(|| broadcast::channel(MAX_RUN_REPLAY_RECORDS * 2).0)
+                        .subscribe()
+                },
             )
         })
     }
@@ -401,7 +447,7 @@ impl Shared {
         }
     }
 
-    pub(crate) fn close_event_stream(&self) {
+    fn close_event_stream(&self) {
         self.update_stream(|inner| {
             inner.leave_live_stream(EventStreamState::Closed);
             inner.stream_updates.take()
@@ -414,7 +460,7 @@ impl Shared {
     }
 
     /// Keep the event stream open, reconnecting with its last delivered cursor.
-    pub(crate) async fn keep_connected(&self) {
+    async fn keep_connected(&self) {
         let mut backoff = hebbian_contracts::Backoff::new(RECONNECT_DELAY_CAP);
         let mut reported_outage = false;
         loop {
@@ -570,6 +616,12 @@ impl Shared {
                 inner.run_after.get_or_insert(run_sequence);
                 inner.run_instance.get_or_insert(server_instance_id);
             });
+            // WHY: After a server restart, a complete snapshot can omit the previous job.
+            if self.read(|inner| inner.job_run.is_some()) && !items.iter().any(|item| {
+                matches!(item, Incoming::Known(message) if matches!(message.as_ref(), ServerMessage::JobRunState { .. }))
+            }) {
+                self.receive(Incoming::Known(Box::new(ServerMessage::JobRunState { job_run: None })));
+            }
             for item in items {
                 self.receive(item);
             }
@@ -700,7 +752,7 @@ impl Shared {
             inner
                 .stream_updates
                 .as_ref()
-                .map(|updates| updates.run.clone())
+                .and_then(|updates| updates.run.get().cloned())
         });
         if let Some(sender) = sender {
             let _ = sender.send(update);

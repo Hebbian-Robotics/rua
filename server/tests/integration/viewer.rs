@@ -393,7 +393,17 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         "a request waited on the network"
     );
     assert_eq!(get_json(address, "/recordings")["active"], recording);
-    let (status, stopped) = post_json(address, "/recording/stop", &json!({}));
+    assert_eq!(post_json(address, "/recording/stop", &json!({})).0, 400);
+    assert_eq!(
+        post_json(address, "/recording/stop?name=previous", &json!({})).0,
+        200
+    );
+    assert_eq!(
+        get_json(address, "/recording/status"),
+        json!({"state":"recording","name":recording})
+    );
+    let stop_path = format!("/recording/stop?name={}", recording.as_str().unwrap());
+    let (status, stopped) = post_json(address, &stop_path, &json!({}));
     assert_eq!(status, 200, "{stopped}");
     let finalization_deadline = Instant::now() + Duration::from_secs(5);
     loop {

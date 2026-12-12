@@ -489,7 +489,7 @@ fn routes() -> Vec<Route> {
             "stop_recording",
             "post",
             "/recording/stop",
-            "Stop recording.",
+            "Request a stop for the named recording. If it has already ended, do nothing.",
             None,
             Reply::Json(schema_of::<()>),
             true,
@@ -607,7 +607,7 @@ pub fn openapi_json(server_version: &str) -> String {
         let mut parameters = path_parameters(route.path);
         if route.operation == "stop_recording" {
             parameters.push(json!({
-                "name": "name", "in": "query", "required": false, "schema": {"type": "string"},
+                "name": "name", "in": "query", "required": true, "schema": {"type": "string"},
                 "description": "Stop only this recording. A different active recording continues."
             }));
         }

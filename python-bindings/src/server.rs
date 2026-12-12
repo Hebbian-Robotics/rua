@@ -58,7 +58,7 @@ impl NativeRuaClient {
     #[pyo3(signature = (server, run_after=None, bearer_token=None))]
     fn new(server: String, run_after: Option<u64>, bearer_token: Option<&str>) -> PyResult<Self> {
         let _runtime = get_runtime().enter();
-        let (server, initial_telemetry) = RuaClient::open_with_diagnostic_reporter(
+        let server = RuaClient::open_with_diagnostic_reporter(
             ConnectOptions { server, run_after },
             bearer_token,
             |message| {
@@ -76,10 +76,11 @@ impl NativeRuaClient {
             },
         )
         .map_err(server_error)?;
+        let initial_telemetry = run_after.map(|_| server.run_updates());
         Ok(Self {
             server: Some(server),
             closed: watch::channel(false).0,
-            initial_telemetry: Some(initial_telemetry),
+            initial_telemetry,
         })
     }
 
@@ -92,6 +93,7 @@ impl NativeRuaClient {
     }
 
     fn telemetry(&mut self) -> PyResult<Telemetry> {
+        let _runtime = get_runtime().enter();
         let server = self.current()?;
         let receiver = self
             .initial_telemetry
@@ -148,11 +150,10 @@ impl NativeRuaClient {
         )
     }
 
-    fn stop_recording<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(
-            py,
-            move |server| async move { server.stop_recording().await },
-        )
+    fn stop_recording<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move {
+            server.stop_recording(&name).await
+        })
     }
 
     fn recording_status<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {

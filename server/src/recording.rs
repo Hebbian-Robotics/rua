@@ -742,14 +742,14 @@ async fn ensure_recording(
 
 #[derive(serde::Deserialize)]
 struct StopRecordingQuery {
-    name: Option<String>,
+    name: String,
 }
 
 async fn stop_recording(
     State(manager): State<RecordingManager>,
     Query(query): Query<StopRecordingQuery>,
 ) -> Json<()> {
-    manager.stop_matching_recording(query.name.as_deref());
+    manager.stop_matching_recording(Some(&query.name));
     Json(())
 }
 

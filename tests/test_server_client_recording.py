@@ -158,6 +158,46 @@ def test_recording_context_starts_and_stops_recording(server: RunningServer) -> 
     asyncio.run(record())
 
 
+def test_manual_recording_outlives_the_client(server: RunningServer) -> None:
+    async def exercise() -> None:
+        async with RuaClient(server.server) as owner:
+            await wait_until_async(lambda: recording_has_stopped(owner))
+            await owner.connect()
+            name = await owner.start_recording()
+
+        async with RuaClient(server.server) as observer:
+            try:
+                status = (await observer.recording_status()).root
+                assert status.state == "recording"
+                assert status.name == name
+            finally:
+                await observer.stop_recording(name)
+                await wait_until_async(lambda: recording_has_stopped(observer))
+
+    asyncio.run(exercise())
+
+
+def test_context_cleanup_does_not_stop_a_replacement_recording(
+    server: RunningServer,
+) -> None:
+    async def exercise() -> None:
+        async with RuaClient(server.server) as owner, RuaClient(server.server) as other:
+            await wait_until_async(lambda: recording_has_stopped(owner))
+            async with owner.recording() as original:
+                await other.stop_recording(original)
+                await wait_until_async(lambda: recording_has_stopped(other))
+                replacement = await other.start_recording()
+            try:
+                status = (await other.recording_status()).root
+                assert status.state == "recording"
+                assert status.name == replacement
+            finally:
+                await other.stop_recording(replacement)
+                await wait_until_async(lambda: recording_has_stopped(other))
+
+    asyncio.run(exercise())
+
+
 def test_recording_continues_during_a_job(server: RunningServer) -> None:
     async def exercise() -> None:
         async with RuaClient(server.server) as client:
@@ -255,6 +295,6 @@ def test_disabling_the_arm_leaves_recording_running(
             status = (await client.recording_status()).root
             assert status.state == "recording"
             assert status.name == recording_name
-            await client.stop_recording()
+            await client.stop_recording(recording_name)
 
     asyncio.run(asyncio.wait_for(disable(), timeout=30))

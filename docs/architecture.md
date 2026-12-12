@@ -143,9 +143,12 @@ path. The [simulator contract](simulators.md) describes how to attach an engine.
 
 The [Python SDK](../hebbian_rua/client/README.md) uses [PyO3 bindings](../python-bindings/src/lib.rs) to the [Rust client](../sdk/README.md). Both share server transport, job submission, command execution and telemetry. The [TypeScript SDK](../typescript-client/README.md) uses the same contracts and runs on browsers and Node.js, with Promises and `AbortSignal` at the public boundary.
 
-The SDKs manage connections and resume event streams. See the TypeScript
-[server lifecycle](../typescript-client/src/server-lifecycle.ts) and Rust
-[connection handling](../sdk/src/server.rs) for their implementations.
+Each client owns one resumable event reader for live observations. The
+[TypeScript lifecycle](../typescript-client/src/server-lifecycle.ts) and
+[Rust reader](../sdk/src/connection.rs) own retries, replay cursors and
+cache invalidation. HTTP calls can run without a reader. The server owns
+accepted jobs and [recordings](recording.md#start-a-recording) across
+disconnects. A stop request names the recording it can end.
 
 Provider adapters handle model-specific messages. See the
 [Python adapters](../hebbian_rua/client/llm/) and

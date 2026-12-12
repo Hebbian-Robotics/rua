@@ -110,24 +110,23 @@ async fn execute(cli: Cli) -> Result<Value, Failure> {
     {
         let credentials = std::sync::Arc::new(hosted_session::RobotSession::new(origin)?);
         let provider = std::sync::Arc::clone(&credentials);
-        let connection = RuaClient::connect_with_token_provider(options, move || {
+        let connection = RuaClient::open_with_token_provider(options, move || {
             let provider = std::sync::Arc::clone(&provider);
             async move { provider.bearer().await }
-        })
-        .await;
+        });
         let result = match connection {
-            Ok((server, _)) => execute_connected(&server, cli).await,
+            Ok(server) => execute_with_client(&server, cli).await,
             Err(error) => Err(error.into()),
         };
         credentials.finish_refresh().await;
         return result;
     }
 
-    let (server, _) = RuaClient::connect_with_token(options, explicit_token.as_deref()).await?;
-    execute_connected(&server, cli).await
+    let server = RuaClient::open_with_token(options, explicit_token.as_deref())?;
+    execute_with_client(&server, cli).await
 }
 
-async fn execute_connected(server: &RuaClient, cli: Cli) -> Result<Value, Failure> {
+async fn execute_with_client(server: &RuaClient, cli: Cli) -> Result<Value, Failure> {
     let session = Session {
         options: CommandOptions {
             operation_id: None,
@@ -572,9 +571,9 @@ fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
 async fn record(server: &RuaClient, command: RecordCommand) -> Result<Value, Failure> {
     match command {
         RecordCommand::Start => json_value(&json!({"name": server.start_recording().await?})),
-        RecordCommand::Stop => {
-            server.stop_recording().await?;
-            json_value(&json!({"stopped": true}))
+        RecordCommand::Stop { name } => {
+            server.stop_recording(&name).await?;
+            json_value(&json!({"name": name, "stop_requested": true}))
         }
         RecordCommand::Status => json_value(&server.recording_status().await?),
     }

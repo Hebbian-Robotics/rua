@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { createRecordingClient } from "hebbian-rua";
 import { type Context, Hono } from "hono";
 import { csrf } from "hono/csrf";
 import { proxy } from "hono/proxy";
@@ -80,19 +79,13 @@ const app = createApp({
   allowedOrigins,
   configuredProviders: configuredProviders(environment),
 });
-const recording = createRecordingClient(serverUrl, auth);
 const protectRecordingWrite = csrf({
   origin: (origin, context) =>
     origin === new URL(context.req.url).origin ||
     allowedOrigins.includes(origin),
 });
-app.post("/api/recording/start", protectRecordingWrite, async (context) =>
-  context.json(await recording.start()),
-);
-app.post("/api/recording/stop", protectRecordingWrite, async (context) => {
-  await recording.stop();
-  return context.json(null);
-});
+app.post("/api/recording/start", protectRecordingWrite, forwardServerApi);
+app.post("/api/recording/stop", protectRecordingWrite, forwardServerApi);
 app.route("/api/manual", manualSessions(serverUrl, bearerToken));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));

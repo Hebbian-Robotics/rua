@@ -258,10 +258,14 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.recordingStatusSchema.parse(payload),
       );
     },
-    /** Stop recording. */
-    stopRecording() {
+    /** Request a stop for the named recording. If it has already ended, do nothing. */
+    stopRecording(name: string) {
       return serverVoidEffect(
-        () => serverRouteUrl(serverUrl, `/recording/stop`),
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/recording/stop?name=${encodeURIComponent(name)}`,
+          ),
         "POST",
       );
     },

@@ -27,7 +27,15 @@ class OpenApiRequest(BaseModel):
     content: dict[str, OpenApiMedia]
 
 
+class OpenApiParameter(BaseModel):
+    name: str
+    location: str = Field(alias="in")
+    required: bool = False
+    json_schema: JsonValue = Field(alias="schema")
+
+
 class OpenApiOperation(BaseModel):
+    parameters: list[OpenApiParameter] = Field(default_factory=list)
     operation_id: str = Field(alias="operationId")
     summary: str
     sdk: bool = Field(alias="x-sdk")
@@ -84,6 +92,7 @@ class Operation:
     summary: str
     body: SchemaReference | None
     reply: Reply
+    query_parameters: list[str]
 
     @property
     def segments(self) -> list[str]:
@@ -154,6 +163,20 @@ def parse_operations(document: object) -> list[Operation]:
                         )
                     body = schema
                 reply = parse_reply(operation)
+                query_parameters = []
+                for parameter in operation.parameters:
+                    if parameter.location == "path":
+                        continue
+                    if (
+                        parameter.location != "query"
+                        or not parameter.required
+                        or parse_route_schema(parameter.json_schema)
+                        != ScalarSchema.STRING
+                    ):
+                        raise ValueError(
+                            f"Unsupported route parameter: {parameter.name}"
+                        )
+                    query_parameters.append(parameter.name)
             except (KeyError, ValueError) as error:
                 raise ValueError(
                     f"Invalid SDK route {method.upper()} {path}: {error}"
@@ -166,6 +189,7 @@ def parse_operations(document: object) -> list[Operation]:
                     operation.summary,
                     body,
                     reply,
+                    query_parameters,
                 )
             )
     return operations
@@ -222,7 +246,10 @@ def generate_rust(operations: list[Operation]) -> str:
     ]
     for operation in operations:
         parameters = ["&self"]
-        parameters += [f"{name}: &str" for name in operation.path_parameters]
+        parameters += [
+            f"{name}: &str"
+            for name in operation.path_parameters + operation.query_parameters
+        ]
         if operation.body is not None:
             parameters.append(f"body: &{operation.body.name}")
         reply = operation.reply
@@ -236,9 +263,17 @@ def generate_rust(operations: list[Operation]) -> str:
             case _:
                 assert_never(reply)
         body = "Some(body)" if operation.body else "None::<&()>"
+        request = "request"
+        query = ""
+        if operation.query_parameters:
+            request = "request_with_query"
+            pairs = ", ".join(
+                f'("{name}", {name})' for name in operation.query_parameters
+            )
+            query = f", &[{pairs}]"
         call = (
-            f"self.request(Method::{operation.method}, "
-            f"&[{rust_segments(operation)}], {body}).await"
+            f"self.{request}(Method::{operation.method}, "
+            f"&[{rust_segments(operation)}], {body}{query}).await"
         )
         # WHY: The retrying history writer owns this route.
         visibility = (
@@ -300,7 +335,8 @@ def generate_typescript(operations: list[Operation]) -> str:
     ]
     for operation in operations:
         parameters = [
-            f"{snake_to_camel(name)}: string" for name in operation.path_parameters
+            f"{snake_to_camel(name)}: string"
+            for name in operation.path_parameters + operation.query_parameters
         ]
         if operation.body is not None:
             parameters.append(
@@ -312,6 +348,11 @@ def generate_typescript(operations: list[Operation]) -> str:
             else segment
             for segment in operation.segments
         )
+        if operation.query_parameters:
+            path += "?" + "&".join(
+                f"{name}=${{encodeURIComponent({snake_to_camel(name)})}}"
+                for name in operation.query_parameters
+            )
         url = f"() => serverRouteUrl(serverUrl, `/{path}`)"
         body = ", body" if operation.body else ""
         lines += [

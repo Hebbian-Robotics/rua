@@ -233,7 +233,7 @@ fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
         )
         .await?;
         client
-            .post(format!("{recording_url}/stop"))
+            .post(format!("{recording_url}/stop?name={name}"))
             .send()
             .await?
             .error_for_status()?;

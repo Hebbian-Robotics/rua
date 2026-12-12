@@ -332,13 +332,18 @@ impl RuaClient {
             .await?)
     }
 
-    /// Stop recording.
+    /// Request a stop for the named recording. If it has already ended, do nothing.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn stop_recording(&self) -> Result<()> {
-        self.request(Method::POST, &["recording", "stop"], None::<&()>)
-            .await?;
+    pub async fn stop_recording(&self, name: &str) -> Result<()> {
+        self.request_with_query(
+            Method::POST,
+            &["recording", "stop"],
+            None::<&()>,
+            &[("name", name)],
+        )
+        .await?;
         Ok(())
     }
 

@@ -41,10 +41,25 @@ impl RuaClient {
         segments: &[&str],
         body: Option<&(impl Serialize + ?Sized)>,
     ) -> Result<Response> {
-        let request = self
-            .shared
+        self.request_with_query(method, segments, body, &[]).await
+    }
+
+    async fn request_with_query(
+        &self,
+        method: Method,
+        segments: &[&str],
+        body: Option<&(impl Serialize + ?Sized)>,
+        query: &[(&str, &str)],
+    ) -> Result<Response> {
+        let shared = self.reader.observations();
+        let mut url = endpoint(&shared.url, segments)?;
+        url.set_query(None);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        let request = shared
             .authentication
-            .request(&self.http, method, endpoint(&self.server, segments)?)
+            .request(&self.http, method, url)
             .await?;
         let request = match body {
             Some(body) => request.json(body),

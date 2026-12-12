@@ -1,16 +1,6 @@
 import { context, isSpanContextValid, trace } from "@opentelemetry/api";
-import {
-  Cause,
-  Duration,
-  Effect,
-  Exit,
-  Fiber,
-  Schedule,
-  Scope,
-  Semaphore,
-} from "effect";
-import { HttpClient } from "effect/http";
-import { match, P } from "ts-pattern";
+import { Effect, Schedule, Semaphore } from "effect";
+import type { HttpClient } from "effect/http";
 import type { z } from "zod";
 import {
   type AgentHistoryEventReceiptSchemaType,
@@ -35,6 +25,7 @@ import {
   type OperationStatusSchemaType,
   type PosePreviewBatchResponseSchemaType,
   posePreviewBatchRequestSchema,
+  type RecordingStatusSchemaType,
   type RobotDescriptionSchemaType,
   runSpansRequestSchema,
   serverMessageSchema,
@@ -42,48 +33,20 @@ import {
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
-import { attempt, runSdkEffect } from "./sdk-effect.js";
-import {
-  RuaConnectionError,
-  RuaHttpError,
-  RuaTimeoutError,
-} from "./server-errors.js";
-import {
-  type IncomingServerMessage,
-  parseServerEvent,
-  readServerEvents,
-  type ServerEvent,
-} from "./server-events.js";
-import {
-  initialServerLifecycle,
-  type ServerLifecycleEvent,
-  transitionServerLifecycle,
-} from "./server-lifecycle.js";
-import {
-  type BearerToken,
-  createServerTransport,
-  serverRouteUrl,
-} from "./server-request.js";
+import { attempt, startBackground } from "./sdk-effect.js";
+import { RuaConnectionError, RuaTimeoutError } from "./server-errors.js";
+import { createServerLifecycle, type LiveServer } from "./server-lifecycle.js";
+import { type BearerToken, createServerTransport } from "./server-request.js";
 import type {
   ClientMessage,
   CommandAnswer,
   ControlCommand,
   Job,
   JobRun,
-  LiveRun,
   PreviewAnswer,
   PreviewPose,
-  RobotState,
-  ServerMessage,
   TraceContext,
 } from "./server-types.js";
-
-function networkFailureReason(error: unknown): string {
-  if (error instanceof RuaHttpError) return `HTTP ${error.status}`;
-  if (error instanceof RuaTimeoutError) return "timeout";
-  if (error instanceof ServerReplayGap) return "event snapshot required";
-  return "transport or protocol failure";
-}
 
 export type JobTraceContext = JobTraceContextSchemaType;
 
@@ -103,22 +66,9 @@ function jobTraceContext(
   };
 }
 
-const RECONNECT_CAP_MILLISECONDS = 1000;
-const RECONNECT_FIRST_BACKOFF_MILLISECONDS = 100;
-/** How long to wait for a connection, or for the first state. */
-const CONNECT_TIMEOUT_MILLISECONDS = 10_000;
-const EVENT_READ_TIMEOUT_MILLISECONDS = 30_000;
 const TELEMETRY_FLUSH_TIMEOUT_MILLISECONDS = 5_000;
 /** How long a request, or an awaited state, waits before it is given up on. */
 const REPLY_TIMEOUT_MILLISECONDS = 30_000;
-
-class ServerReplayGap extends RuaConnectionError {}
-
-/** A model loop's run telemetry, in order, each record once. */
-export type RunRecord = Extract<
-  ServerMessage,
-  { kind: "run_event" | "run_span" | "run_resync" }
->;
 
 interface JobRequests {
   /** Start an ordered job and return its durable job handle. */
@@ -196,17 +146,13 @@ export interface JobRunHandle {
   cancel(): Promise<void>;
 }
 
-export interface RuaClient extends JobRequests {
+export interface RuaClient extends JobRequests, LiveServer {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
-  /** Connect, and keep reconnecting while the page is open. */
-  start(): void;
-  close(): void;
-  /**
-   * Resolves once connected; rejects at once when the server refuses the
-   * connection, and after 10 s when it does not answer.
-   */
-  waitUntilConnected(): Promise<void>;
+  startRecording(): Promise<string>;
+  ensureRecording(): Promise<string>;
+  recordingStatus(): Promise<RecordingStatusSchemaType>;
+  stopRecording(name: string): Promise<void>;
   /**
    * Immediate controls for one arm: `enable`, `disable`,
    * `clear_fault`, `approve_recovery` and `stop`. They run to their outcome
@@ -247,26 +193,6 @@ export interface RuaClient extends JobRequests {
     options?: { signal?: AbortSignal; timeoutMilliseconds?: number },
   ): Promise<JobRun>;
   cancelJobRun(jobRunId: string): Promise<void>;
-  onJobRun(listener: (job: JobRun | null) => void): () => void;
-  /** The latest state, waiting up to 10 s for the first one. */
-  state(): Promise<RobotState>;
-  /**
-   * Wait for a state frame that satisfies `predicate`, checking the latest frame
-   * first, and return it. Rejects with `RuaTimeoutError` after 30 s.
-   */
-  waitForState(
-    predicate: (state: RobotState) => boolean,
-    options?: {
-      fresh?: boolean;
-      signal?: AbortSignal;
-      timeoutMilliseconds?: number;
-    },
-  ): Promise<RobotState>;
-  onState(listener: (state: RobotState) => void): () => void;
-  /** The live view of a model loop's run: a snapshot after each change. */
-  onRun(listener: (run: LiveRun) => void): () => void;
-  /** Run events, spans and resyncs from now on, each record once. */
-  onRunRecord(listener: (record: RunRecord) => void): () => void;
   /** Report a model-loop event to the viewer's live run. */
   recordRunEvent(event: unknown): void;
   recordAgentHistoryEvent(
@@ -285,18 +211,6 @@ export interface RuaClient extends JobRequests {
   ): void;
   /** Wait up to five seconds for queued run telemetry to be sent. */
   flushRunTelemetry(): Promise<void>;
-  onConnectionChange(listener: (connected: boolean) => void): () => void;
-  getState(): RobotState | null;
-  isConnected(): boolean;
-}
-
-interface WaitDeadline {
-  milliseconds: number;
-  error: () => Error;
-}
-
-function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
 }
 
 /** Generate a UUID v4 even on LAN pages without a secure context. */
@@ -314,432 +228,27 @@ export function createRuaClient(
   serverUrl: string | (() => string),
   options: RuaClientOptions = {},
 ): RuaClient {
-  const stateListeners = new Set<(state: RobotState) => void>();
-  const runListeners = new Set<(run: LiveRun) => void>();
-  const runRecordListeners = new Set<(record: RunRecord) => void>();
-  const jobRunListeners = new Set<(job: JobRun | null) => void>();
-  let latestJobRun: JobRun | null | undefined;
   const serverAddress = typeof serverUrl === "string" ? serverUrl : serverUrl();
-  const connectionListeners = new Set<(connected: boolean) => void>();
-  const changeListeners = new Set<() => void>();
   const api = createServerEffectApi(serverAddress);
   const { provide: provideServerHttpClient, run: runServerEffect } =
     createServerTransport(serverAddress, options.bearerToken);
-  let operationLifetime = new AbortController();
-  let runAfter = options.runAfter;
-  let runInstance: string | undefined;
-  let eventReader: Scope.Closeable | undefined;
-  let eventCursor: string | null = null;
-  let lifecycle = initialServerLifecycle;
-  const isClosed = () => lifecycle.connection.kind === "closed";
-  const isConnected = () => lifecycle.connection.kind === "streaming";
-  let latestState: RobotState | null = null;
-  let stateFrameCount = 0;
+  const { live, requestSignal, waitForStateEvent } = createServerLifecycle(
+    serverAddress,
+    provideServerHttpClient,
+    options.runAfter,
+  );
   const telemetry = Semaphore.makeUnsafe(1);
-
-  function startBackground<Value>(
-    operation: Effect.Effect<Value, unknown>,
-    message: string,
-    signal?: AbortSignal,
-  ) {
-    const fiber = Effect.runFork(operation, { signal });
-    fiber.addObserver((exit) => {
-      if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
-        console.warn(message, Cause.squash(exit.cause));
-    });
-    return fiber;
-  }
 
   function reportTelemetry(
     send: Effect.Effect<void, unknown, HttpClient.HttpClient>,
   ): void {
-    if (isClosed()) return;
+    if (requestSignal().aborted) return;
     startBackground(
       telemetry.withPermit(send).pipe(provideServerHttpClient),
       "Run telemetry unavailable",
-      operationLifetime.signal,
+      requestSignal(),
     );
   }
-
-  function requestSignal(signal?: AbortSignal): AbortSignal {
-    return signal
-      ? AbortSignal.any([signal, operationLifetime.signal])
-      : operationLifetime.signal;
-  }
-
-  function notify(): void {
-    for (const listener of [...changeListeners]) listener();
-  }
-
-  function stopScope(scope: Scope.Closeable, message: string): void {
-    startBackground(Scope.close(scope, Exit.void), message);
-  }
-
-  function startScoped<Value>(
-    scope: Scope.Closeable,
-    operation: Effect.Effect<Value, unknown>,
-    message: string,
-  ) {
-    return startBackground(
-      Effect.forkIn(operation, scope).pipe(Effect.flatMap(Fiber.join)),
-      message,
-    );
-  }
-
-  function dispatch(event: ServerLifecycleEvent): boolean {
-    const previous = lifecycle;
-    const next = transitionServerLifecycle(previous, event);
-    if (previous === next) return false;
-    lifecycle = next;
-
-    if (
-      event.kind === "close" ||
-      event.kind === "stream_disconnected" ||
-      event.kind === "reader_stopped"
-    )
-      latestState = null;
-
-    if (event.kind === "close") {
-      const reader = eventReader;
-      eventReader = undefined;
-      operationLifetime.abort(
-        new RuaConnectionError("The server connection is closed"),
-      );
-      if (reader) stopScope(reader, "Could not stop the event reader");
-    }
-    // WHY: A listener can close or reopen the connection while notifications are in flight.
-    if (
-      lifecycle.connection === next.connection &&
-      previous.connection !== next.connection
-    ) {
-      if (event.kind !== "start") {
-        const connected = isConnected();
-        for (const listener of connectionListeners) {
-          if (lifecycle.connection !== next.connection) break;
-          listener(connected);
-        }
-      }
-      notify();
-    }
-    return true;
-  }
-
-  /**
-   * Wait until `check` returns a value; it runs again after every change. A
-   * check that throws rejects the wait, and so does closing the connection.
-   */
-  function waitForEffect<Result>(
-    check: () => Result | undefined,
-    timeout?: WaitDeadline,
-  ): Effect.Effect<Result, Error> {
-    const changes = Effect.callback<Result, Error>((resume) => {
-      function finish(result: Effect.Effect<Result, Error>): void {
-        changeListeners.delete(evaluate);
-        resume(result);
-      }
-      function evaluate(): void {
-        if (isClosed()) {
-          finish(
-            Effect.fail(
-              new RuaConnectionError("The server connection is closed"),
-            ),
-          );
-          return;
-        }
-        try {
-          const value = check();
-          if (value !== undefined) finish(Effect.succeed(value));
-        } catch (error) {
-          finish(Effect.fail(asError(error)));
-        }
-      }
-      changeListeners.add(evaluate);
-      evaluate();
-      return Effect.sync(() => {
-        changeListeners.delete(evaluate);
-      });
-    });
-    return timeout === undefined
-      ? changes
-      : changes.pipe(
-          Effect.timeoutOrElse({
-            duration: timeout.milliseconds,
-            orElse: () => Effect.fail(timeout.error()),
-          }),
-        );
-  }
-
-  function deliverRunRecord(record: Extract<RunRecord, { seq: number }>): void {
-    if (runAfter !== undefined && record.seq <= runAfter) return;
-    runAfter = record.seq;
-    for (const listener of runRecordListeners) listener(record);
-  }
-
-  function receive(incoming: IncomingServerMessage): void {
-    if (incoming.kind === "unknown") {
-      console.warn("Ignoring unknown server event", incoming.wireKind);
-    }
-    if (incoming.kind !== "known") return;
-    match(incoming.message)
-      .with({ kind: "state" }, ({ state }) => {
-        latestState = state;
-        stateFrameCount += 1;
-        for (const listener of stateListeners) listener(state);
-      })
-      .with({ kind: "run" }, ({ run }) => {
-        for (const listener of runListeners) listener(run);
-      })
-      .with({ kind: P.union("run_event", "run_span") }, deliverRunRecord)
-      .with({ kind: "run_resync" }, (message) => {
-        runAfter = message.newest;
-        for (const listener of runRecordListeners) listener(message);
-      })
-      .with({ kind: "job_run_state" }, ({ job_run: jobRun }) => {
-        latestJobRun = jobRun ?? null;
-        for (const listener of jobRunListeners) listener(latestJobRun);
-        notify();
-      })
-      .with(
-        {
-          kind: P.union(
-            "job_accepted",
-            "hello",
-            "frame",
-            "command_answer",
-            "preview_answer",
-            "refused",
-          ),
-        },
-        () => undefined,
-      )
-      .exhaustive();
-  }
-
-  function applyServerEvent(
-    event: ServerEvent,
-    runStreamInstance: string | null,
-    reader: Scope.Closeable,
-  ): Effect.Effect<void, unknown> {
-    return Effect.gen(function* () {
-      const incoming = yield* attempt(() => parseServerEvent(event));
-      if (incoming.kind === "resync_required")
-        return yield* Effect.fail(
-          new ServerReplayGap("Server event replay requires a snapshot"),
-        );
-      if (incoming.kind === "ignored_event") {
-        console.warn("Ignoring unknown server stream event", incoming.wireKind);
-        return;
-      }
-      if (event.kind === "run" && incoming.kind !== "snapshot") {
-        yield* attempt(() => {
-          if (eventReader !== reader) return;
-          receive(incoming);
-          if (eventReader !== reader) return;
-          runInstance = runStreamInstance ?? runInstance;
-        });
-        return;
-      }
-      const previousStateFrameCount = stateFrameCount;
-      yield* attempt(() => {
-        if (eventReader !== reader) return;
-        if (incoming.kind === "snapshot") {
-          latestState = null;
-          runAfter ??= incoming.runSequence;
-          runInstance ??= incoming.serverInstanceId;
-          for (const message of incoming.messages) {
-            if (eventReader !== reader) return;
-            receive(message);
-          }
-        } else {
-          receive(incoming);
-        }
-        if (eventReader !== reader) return;
-        eventCursor = event.id || eventCursor;
-        if (!isConnected()) dispatch({ kind: "stream_ready" });
-        else if (stateFrameCount !== previousStateFrameCount) notify();
-      });
-    });
-  }
-
-  function consumeEventStream(
-    url: URL,
-    reader: Scope.Closeable,
-  ): Effect.Effect<void, unknown> {
-    return Effect.gen(function* () {
-      const client = HttpClient.withScope(yield* HttpClient.HttpClient);
-      while (true) {
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const cursor = eventCursor;
-            const response = yield* client
-              .get(url, {
-                headers: {
-                  ...(cursor === null ? {} : { "Last-Event-ID": cursor }),
-                  "X-RUA-Run-Cursor":
-                    runAfter === undefined
-                      ? "latest"
-                      : runInstance === undefined
-                        ? String(runAfter)
-                        : `${runInstance}:${runAfter}`,
-                },
-              })
-              .pipe(
-                Effect.timeoutOrElse({
-                  duration: CONNECT_TIMEOUT_MILLISECONDS,
-                  orElse: () =>
-                    Effect.fail(
-                      new RuaTimeoutError("Server event handshake timed out"),
-                    ),
-                }),
-              );
-            if (response.status < 200 || response.status >= 300)
-              return yield* Effect.fail(
-                new RuaHttpError(
-                  response.status,
-                  "",
-                  `Server event stream returned ${response.status}`,
-                ),
-              );
-            let rotated = false;
-            const initialStateFrameCount = stateFrameCount;
-            const replayGap = yield* readServerEvents(
-              response.stream,
-              (event) => {
-                if (event.kind === "rua_stream_rotate") {
-                  rotated =
-                    stateFrameCount > initialStateFrameCount && isConnected();
-                  return Effect.void;
-                }
-                rotated = false;
-                return applyServerEvent(
-                  event,
-                  response.headers["x-rua-run-cursor"] ?? null,
-                  reader,
-                );
-              },
-              EVENT_READ_TIMEOUT_MILLISECONDS,
-            ).pipe(
-              Effect.as(false),
-              Effect.catch((error) =>
-                error instanceof ServerReplayGap
-                  ? Effect.succeed(true)
-                  : Effect.fail(error),
-              ),
-            );
-            // WHY: The gateway rotates healthy streams to recheck authorization.
-            // A clean, marked end can resume the cursor.
-            if (rotated && !replayGap) return;
-            if (!replayGap)
-              return yield* Effect.fail(
-                new RuaConnectionError("Server event stream ended"),
-              );
-            const retry = eventCursor !== null && !isConnected();
-            eventCursor = null;
-            if (!retry)
-              return yield* Effect.fail(
-                new ServerReplayGap("Server event replay requires a snapshot"),
-              );
-          }),
-        );
-      }
-    }).pipe(
-      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-      provideServerHttpClient,
-    );
-  }
-
-  function connect(): void {
-    if (lifecycle.connection.kind !== "idle" && !isClosed()) return;
-    const url = serverRouteUrl(baseUrl(), "/events");
-    if (isClosed()) operationLifetime = new AbortController();
-    const reader = Scope.makeUnsafe();
-    let reportedOutage = false;
-    eventReader = reader;
-    dispatch({ kind: "start" });
-    // WHY: Ending a healthy session starts a fresh retry budget. Opening HTTP
-    // successfully is insufficient until we have applied a server event.
-    const fiber = startScoped(
-      reader,
-      consumeEventStream(url, reader).pipe(
-        Effect.catch((error) =>
-          Effect.suspend(() => {
-            if (eventReader !== reader) return Effect.interrupt;
-            const wasConnected = isConnected();
-            if (wasConnected || !reportedOutage) {
-              console.warn(
-                wasConnected
-                  ? "Server event stream disconnected. Reconnecting."
-                  : "Server event stream could not connect. Retrying.",
-                {
-                  reason: networkFailureReason(error),
-                },
-              );
-              reportedOutage = true;
-            }
-            dispatch({
-              kind: "stream_disconnected",
-              refusal: "The server refused the connection",
-            });
-            if (eventReader !== reader) return Effect.interrupt;
-            const phase = lifecycle.connection;
-            return phase.kind === "disconnected" && phase.refusal !== null
-              ? Effect.fail(
-                  new RuaConnectionError(phase.refusal, { cause: error }),
-                )
-              : Effect.void;
-          }),
-        ),
-        Effect.retry(
-          Schedule.exponential(RECONNECT_FIRST_BACKOFF_MILLISECONDS).pipe(
-            Schedule.jittered,
-            Schedule.modifyDelay(({ duration }) =>
-              Effect.succeed(
-                Math.max(
-                  RECONNECT_FIRST_BACKOFF_MILLISECONDS,
-                  Math.min(
-                    Duration.toMillis(duration),
-                    RECONNECT_CAP_MILLISECONDS,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        Effect.forever,
-      ),
-      "Server event reconnect stopped",
-    );
-    fiber.addObserver(() => {
-      if (eventReader !== reader) return;
-      eventReader = undefined;
-      stopScope(reader, "Could not stop the event reader");
-      dispatch({ kind: "reader_stopped" });
-    });
-  }
-
-  function ensureConnecting(): void {
-    if (isClosed())
-      throw new RuaConnectionError("The server connection is closed");
-    connect();
-  }
-
-  function noConnection(): RuaConnectionError {
-    return new RuaConnectionError(`No connection to ${baseUrl()}`);
-  }
-
-  const connected = Effect.gen(function* () {
-    yield* attempt(ensureConnecting);
-    yield* waitForEffect(
-      () => {
-        const phase = lifecycle.connection;
-        if (phase.kind === "streaming") return true;
-        if (phase.kind === "disconnected" && phase.refusal !== null)
-          throw new RuaConnectionError(phase.refusal);
-        return undefined;
-      },
-      { milliseconds: CONNECT_TIMEOUT_MILLISECONDS, error: noConnection },
-    );
-  });
 
   function sendCommand(
     arm: string,
@@ -848,27 +357,7 @@ export function createRuaClient(
       if (answer.status === "refused") return answer;
       if (!awaitCompletion) return answer;
       const result = yield* completion;
-      if (isConnected()) {
-        const prefix = `${server_instance_id}:`;
-        const requiredSequence = BigInt(result.state_sequence);
-        yield* waitForEffect(
-          () => {
-            if (!isConnected()) return true;
-            return latestState !== null &&
-              eventCursor?.startsWith(prefix) &&
-              BigInt(eventCursor.slice(prefix.length)) >= requiredSequence
-              ? true
-              : undefined;
-          },
-          {
-            milliseconds: REPLY_TIMEOUT_MILLISECONDS,
-            error: () =>
-              new RuaTimeoutError(
-                "Timed out waiting for the server state after command completion",
-              ),
-          },
-        );
-      }
+      yield* waitForStateEvent(server_instance_id, result.state_sequence);
       return yield* attempt(() =>
         parseCommandAnswer(operation_id, {
           status: "accepted",
@@ -887,42 +376,6 @@ export function createRuaClient(
         const result = yield* poll;
         if (result !== null) return result;
       }
-    });
-  }
-
-  const serverState = Effect.gen(function* () {
-    yield* attempt(ensureConnecting);
-    return yield* waitForEffect(() => latestState ?? undefined, {
-      milliseconds: CONNECT_TIMEOUT_MILLISECONDS,
-      error: () =>
-        new RuaTimeoutError("Timed out waiting for the server state"),
-    });
-  });
-
-  function waitForStateEffect(
-    predicate: (state: RobotState) => boolean,
-    options: { fresh?: boolean; timeoutMilliseconds?: number } = {},
-  ) {
-    const afterFrameCount = options.fresh ? stateFrameCount : undefined;
-    return Effect.gen(function* () {
-      yield* attempt(ensureConnecting);
-      return yield* waitForEffect(
-        () =>
-          latestState !== null &&
-          (afterFrameCount === undefined ||
-            stateFrameCount > afterFrameCount) &&
-          predicate(latestState)
-            ? latestState
-            : undefined,
-        {
-          milliseconds:
-            options.timeoutMilliseconds ?? REPLY_TIMEOUT_MILLISECONDS,
-          error: () =>
-            new RuaTimeoutError(
-              "Timed out waiting for the awaited server state",
-            ),
-        },
-      );
     });
   }
 
@@ -1147,11 +600,15 @@ export function createRuaClient(
   const connection: RuaClient = {
     ...jobRequests,
     baseUrl,
-    start: connect,
-    close: () => {
-      dispatch({ kind: "close" });
-    },
-    waitUntilConnected: () => runSdkEffect(connected, requestSignal()),
+    ...live,
+    startRecording: () =>
+      runServerEffect(api.startRecording(), requestSignal()),
+    ensureRecording: () =>
+      runServerEffect(api.ensureRecording(), requestSignal()),
+    recordingStatus: () =>
+      runServerEffect(api.recordingStatus(), requestSignal()),
+    stopRecording: (name) =>
+      runServerEffect(api.stopRecording(name), requestSignal()),
     arm: (arm, options = {}) => armPowerCommands(sendAs(arm, options)),
     captureObservation: (selection, signal) =>
       runServerEffect(
@@ -1167,13 +624,6 @@ export function createRuaClient(
       waitForJobRun(jobRunId, api.waitJobRunCompletion(jobRunId), options),
     cancelJobRun: (id) =>
       runServerEffect(api.cancelJobRunHttp(id), requestSignal()),
-    onJobRun(listener) {
-      jobRunListeners.add(listener);
-      if (latestJobRun !== undefined) listener(latestJobRun);
-      return () => {
-        jobRunListeners.delete(listener);
-      };
-    },
     preview: (arm, pose) =>
       runServerEffect(
         Effect.gen(function* () {
@@ -1233,32 +683,6 @@ export function createRuaClient(
       runServerEffect(api.inspectExecutionTrace(runId), requestSignal()),
     previewPoses: (body, signal) =>
       runServerEffect(previewPoses(body), requestSignal(signal)),
-    state: () => runSdkEffect(serverState, requestSignal()),
-    waitForState: (predicate, options) =>
-      runSdkEffect(
-        waitForStateEffect(predicate, options),
-        requestSignal(options?.signal),
-      ),
-    getState: () => latestState,
-    isConnected,
-    onState(listener) {
-      stateListeners.add(listener);
-      return () => {
-        stateListeners.delete(listener);
-      };
-    },
-    onRun(listener) {
-      runListeners.add(listener);
-      return () => {
-        runListeners.delete(listener);
-      };
-    },
-    onRunRecord(listener) {
-      runRecordListeners.add(listener);
-      return () => {
-        runRecordListeners.delete(listener);
-      };
-    },
     recordRunEvent(event) {
       reportTelemetry(api.recordRunEventHttp(event));
     },
@@ -1295,12 +719,6 @@ export function createRuaClient(
             Effect.asVoid,
           ),
       );
-    },
-    onConnectionChange(listener) {
-      connectionListeners.add(listener);
-      return () => {
-        connectionListeners.delete(listener);
-      };
     },
   };
   return connection;

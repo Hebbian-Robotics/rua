@@ -13,6 +13,8 @@ import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 import type { Run } from "../../run-logic.js";
 
+type RecordingAction = { kind: "start" } | { kind: "stop"; name: string };
+
 const recordingStatusKey = ["recording-status"] as const;
 
 export function useControlRecording() {
@@ -38,9 +40,12 @@ export function useControlRecording() {
       : null;
   const pendingChange = useRef<Promise<void> | null>(null);
   const change = useMutation({
-    mutationFn: async (action: "start" | "stop") => {
-      if (action === "stop") {
-        await serverJson("/api/recording/stop", { method: "POST" });
+    mutationFn: async (action: RecordingAction) => {
+      if (action.kind === "stop") {
+        await serverJson(
+          `/api/recording/stop?name=${encodeURIComponent(action.name)}`,
+          { method: "POST" },
+        );
       } else {
         const recordingName = z
           .string()
@@ -56,9 +61,9 @@ export function useControlRecording() {
       queryClient.invalidateQueries({ queryKey: recordingStatusKey }),
   });
 
-  function changeRecording(action: "start" | "stop"): Promise<void> {
+  function changeRecording(action: RecordingAction): Promise<void> {
     if (pendingChange.current) return pendingChange.current;
-    if (action === "start" && name) return Promise.resolve();
+    if (action.kind === "start" && name) return Promise.resolve();
     const request = change
       .mutateAsync(action)
       .catch(() => {
@@ -73,7 +78,7 @@ export function useControlRecording() {
 
   const changeError = change.error ? errorMessage(change.error) : "";
   const error = change.error
-    ? `Could not ${change.variables ?? "change"} recording: ${changeError} ${
+    ? `Could not ${change.variables?.kind ?? "change"} recording: ${changeError} ${
         changeError.includes(
           "Stored data unavailable for this controller assignment",
         )
@@ -138,7 +143,11 @@ export function RecordingControls({
           variant="outline"
           disabled={recording.pending || recording.stopping}
           onClick={() =>
-            void recording.changeRecording(recording.name ? "stop" : "start")
+            void recording.changeRecording(
+              recording.name
+                ? { kind: "stop", name: recording.name }
+                : { kind: "start" },
+            )
           }
         >
           {recording.name ? "Stop recording" : "Record now"}
