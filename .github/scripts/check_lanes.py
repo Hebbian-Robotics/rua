@@ -69,6 +69,7 @@ FILE_LANES = {
     "scripts/build-client.ts": TYPESCRIPT_SDK_LANES,
     "scripts/check-client-package.ts": TYPESCRIPT_SDK_LANES,
     "scripts/lint-json-examples.ts": TYPESCRIPT_LANES | {"documentation"},
+    "scripts/lint-json-examples.test.ts": TYPESCRIPT_LANES | {"documentation"},
     "schemas/robot-tools.json": WIRE_CONTRACT_LANES | {"documentation"},
     "kubb.config.ts": TYPESCRIPT_LANES | {"contracts"},
     "vite.config.ts": TYPESCRIPT_LANES,
