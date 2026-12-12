@@ -6,7 +6,7 @@ use anyhow::{Context, bail, ensure};
 use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
 use hebbian_rua_controller_cloud::{
     CONFIGURATION_LIMIT, fetch_controller_manifest, fetch_controller_model,
-    wire::{AssignedArm, ControllerModel},
+    wire::{AssignedArm, ControllerConfiguration, ControllerModel},
 };
 use hebbian_rua_so101::discovery::{ControllerMatch, ControllerSerial, discover};
 use hebbian_rua_so101::setup::default_arm_config_directory;
@@ -83,15 +83,6 @@ pub(crate) fn download_arms(
             CONFIGURATION_LIMIT,
         ))
         .context("Cannot fetch the assigned controller configuration")?;
-    hebbian_rua_server::profile::validate_arm_names(
-        configuration.arms.iter().map(|arm| arm.name.as_str()),
-    )?;
-    ensure!(
-        !configuration.arms.is_empty(),
-        "The assigned configuration has no arms"
-    );
-    let id = uuid::Uuid::from_slice(&configuration.configuration_id)
-        .context("Invalid controller configuration ID")?;
     let directory = tempfile::tempdir()?;
     let cache_directory = std::env::var_os("XDG_CACHE_HOME")
         .filter(|directory| !directory.is_empty())
@@ -101,16 +92,58 @@ pub(crate) fn download_arms(
             || directory.path().join("models"),
             |cache| cache.join("rua/controller-models"),
         );
+    install_configuration(configuration, directory, wait_for_usb, |digest| {
+        runtime.block_on(cached_controller_model(
+            endpoint,
+            credential,
+            &cache_directory,
+            digest,
+        ))
+    })
+}
+
+pub(crate) fn validate_assignment(
+    configuration: &ControllerConfiguration,
+) -> anyhow::Result<uuid::Uuid> {
+    hebbian_rua_server::profile::validate_arm_names(
+        configuration.arms.iter().map(|arm| arm.name.as_str()),
+    )?;
+    ensure!(
+        !configuration.arms.is_empty(),
+        "The assigned configuration has no arms"
+    );
+    uuid::Uuid::from_slice(&configuration.configuration_id)
+        .context("Invalid controller configuration ID")
+}
+
+pub(crate) fn install_cached_assignment(
+    configuration: ControllerConfiguration,
+    cache: &Path,
+    shutdown: &AtomicBool,
+) -> anyhow::Result<DownloadedArms> {
+    install_configuration(
+        configuration,
+        tempfile::tempdir()?,
+        Some(shutdown),
+        |digest| {
+            let file = cache.join(format!("{}.pb", model_name(&digest)?));
+            read_cached_model(&file, &digest)?.context("Missing or corrupt controller model")
+        },
+    )
+}
+
+fn install_configuration(
+    configuration: ControllerConfiguration,
+    directory: tempfile::TempDir,
+    wait_for_usb: Option<&AtomicBool>,
+    mut load_model: impl FnMut([u8; 32]) -> anyhow::Result<ControllerModel>,
+) -> anyhow::Result<DownloadedArms> {
+    let id = validate_assignment(&configuration)?;
     let arms = configuration
         .arms
         .into_iter()
         .map(|arm| {
-            let model = runtime.block_on(cached_controller_model(
-                endpoint,
-                credential,
-                &cache_directory,
-                arm.expected_model_digest()?,
-            ))?;
+            let model = load_model(arm.expected_model_digest()?)?;
             let path = install_arm(&arm, model, directory.path(), wait_for_usb)
                 .with_context(|| format!("Cannot set up assigned arm {}", arm.name))?;
             Ok((arm.name, path))
@@ -123,17 +156,22 @@ pub(crate) fn download_arms(
     })
 }
 
-async fn cached_controller_model(
+fn model_name(digest: &[u8; 32]) -> Result<String, std::fmt::Error> {
+    let mut name = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(name, "{byte:02x}")?;
+    }
+    Ok(name)
+}
+
+pub(crate) async fn cached_controller_model(
     endpoint: &tonic::transport::Endpoint,
     credential: &str,
     cache: &Path,
     digest: [u8; 32],
 ) -> anyhow::Result<ControllerModel> {
     std::fs::create_dir_all(cache).context("Cannot create the controller model cache")?;
-    let mut name = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        write!(name, "{byte:02x}")?;
-    }
+    let name = model_name(&digest)?;
     let model_file = cache.join(format!("{name}.pb"));
     let lock_path = cache.join(format!("{name}.lock"));
     // WHY: The lock covers the cold download so different controller processes do not

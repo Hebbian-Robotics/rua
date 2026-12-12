@@ -958,6 +958,8 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
         .spawn()?;
     let first = server.ready(&["left", "right"]).await?;
     server.group.release(1, &maintenance).await?;
+    assert!(first.motor_runtime_id.is_none());
+    assert!(server.group.reserve_controller_update(1).await.is_err());
     let mut changed = first.desired.configuration;
     changed.arms.remove("right");
     let plan = server.group.plan(changed).await?;
@@ -1027,5 +1029,156 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
     assert_eq!(retry?.revision, 3);
     assert_eq!(arms?, ["left"]);
     assert_eq!(server.group.status().await?.applied_revision, Some(3));
+    Ok(())
+}
+
+async fn stop_service(service: &mut Child) -> Result<()> {
+    let pid = service.id().context("Service has already exited")?;
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(pid)?),
+        nix::sys::signal::Signal::SIGTERM,
+    )?;
+    assert!(timeout(STARTUP, service.wait()).await??.success());
+    Ok(())
+}
+
+async fn set_pair_mode(server: &Server, command: &str, mode: ArmMode) -> Result<()> {
+    let instance = server.get("instance").await?;
+    for arm in ["left", "right"] {
+        server
+            .http
+            .post(server.url("commands"))
+            .json(&json!({
+                "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
+                "arm":arm, "command":{"kind":command},
+            }))
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    wait_pair(server, mode).await?;
+    Ok(())
+}
+
+async fn wait_pair(server: &Server, mode: ArmMode) -> Result<ConfigurationStatus> {
+    timeout(STARTUP, async {
+        loop {
+            let status = server.group.status().await?;
+            if matches!(status.controller, ControllerStatus::Online)
+                && ["left", "right"].iter().all(|arm| {
+                    status.arm_modes.get(*arm) == Some(&mode)
+                        && status.feedback_age_ms.get(*arm).is_some_and(|age| {
+                            Duration::from_millis(*age) <= hebbian_contracts::MAX_LIVE_FEEDBACK_AGE
+                        })
+                })
+            {
+                return Ok(status);
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("Waiting for both arms to report {mode:?}"))?
+}
+
+async fn supervised_pair(directory: &Path) -> Result<(Server, Child, tokio::process::Command)> {
+    use std::os::unix::fs::PermissionsExt;
+    let private = directory.join("motor");
+    std::fs::create_dir(&private)?;
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))?;
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let server = Server::start(directory, Some((address, &credential))).await?;
+    assert!(server.group.reserve_controller_update(1).await.is_err());
+    let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
+    // WHY: Observe the actual loop process. A supervisor could otherwise mask an outage by restarting it.
+    let motor = tokio::process::Command::new(executable)
+        .current_dir(directory)
+        .args(["motor-runtime", "--managed-child", "--directory"])
+        .arg(&private)
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut controller = tokio::process::Command::new(executable);
+    controller
+        .current_dir(directory)
+        .args(["controller", "--motor-runtime"])
+        .arg(&private)
+        .arg("--server-endpoint")
+        .arg(format!("https://localhost:{}", address.port()))
+        .env("RUA_CONTROLLER_CREDENTIAL", &credential)
+        .env(
+            "SSL_CERT_FILE",
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/controller-loopback-test-cert.pem"),
+        )
+        .env_remove("SSL_CERT_DIR")
+        .kill_on_drop(true);
+    Ok((server, motor, controller))
+}
+
+#[tokio::test]
+async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let (server, mut motor, mut controller) = supervised_pair(temporary.path()).await?;
+    let mut connection = controller.spawn()?;
+    server.ready(&["left", "right"]).await?;
+    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    connection.kill().await?;
+    let status = timeout(STARTUP, motor.wait()).await??;
+    assert_eq!(
+        status.code(),
+        Some(hebbian_rua_server::controller_process::ENROLLED_CONTROLLER_RETRY)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn controller_update_preserves_the_supervised_pair_and_rejects_configuration_writes()
+-> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let (server, mut motor, mut controller) = supervised_pair(temporary.path()).await?;
+    let mut first = controller.spawn()?;
+    let initial = server.ready(&["left", "right"]).await?;
+    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    assert!(server.group.reserve(1).await.is_err());
+    let reservation = server.group.reserve_controller_update(1).await?;
+    let instance = server.get("instance").await?;
+    assert_eq!(
+        server.rehome(&instance, &[]).send().await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    stop_service(&mut first).await?;
+    // CONSTRAINT: A planned replacement can outlast the five-second loss-of-transport deadline.
+    sleep(Duration::from_secs(6)).await;
+    assert!(motor.try_wait()?.is_none());
+    let offline = server.group.status_in_maintenance(&reservation).await?;
+    assert!(!matches!(offline.controller, ControllerStatus::Online));
+    // INVARIANT: An invalid candidate must leave the original handoff window open for rollback.
+    let mut invalid =
+        tokio::net::UnixStream::connect(temporary.path().join("motor/motor.sock")).await?;
+    invalid.write_u32(u32::MAX).await?;
+    invalid.shutdown().await?;
+    let mut second = controller.spawn()?;
+    let resumed = wait_pair(&server, ArmMode::Holding).await?;
+    assert_eq!(initial.configuration_id, resumed.configuration_id);
+    assert!(initial.motor_runtime_id.is_some());
+    assert_eq!(initial.motor_runtime_id, resumed.motor_runtime_id);
+    assert!(motor.try_wait()?.is_none());
+    set_pair_mode(&server, "disable", ArmMode::Disabled).await?;
+    let mut target = resumed.desired.configuration;
+    target.arms.remove("right");
+    let plan = server.group.plan(target).await?;
+    assert!(
+        server
+            .group
+            .apply(&plan, CONFIRMED, Some(&reservation))
+            .await
+            .is_err()
+    );
+    assert!(server.group.verify(1, Some(&reservation)).await.is_err());
+    server.group.release(1, &reservation).await?;
+    server.group.verify(1, None).await?;
+    stop_service(&mut motor).await?;
+    stop_service(&mut second).await?;
     Ok(())
 }

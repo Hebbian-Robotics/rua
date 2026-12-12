@@ -2481,6 +2481,12 @@ class ConfigurationStatus(BaseModel):
     desired: ConfigurationRevision
     feedback_age_ms: dict[str, FeedbackAgeMsAdditionalProperty]
     maintenance_remaining_seconds: Annotated[int | None, Field(ge=0)] = None
+    motor_runtime_id: Annotated[
+        str | None,
+        Field(
+            description="Identity of the independently supervised motor loop, stable across controller updates."
+        ),
+    ] = None
     provisioned_arms: list[str]
 
 

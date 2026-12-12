@@ -878,7 +878,7 @@ mod tests {
         let exchange = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             assert!(matches!(
                 remote.receive_message(instance)?,
-                ControllerMessage::Ready
+                ControllerMessage::Ready(None)
             ));
             let request_id = ControllerRequestId(1);
             remote.send_message(

@@ -41,7 +41,7 @@ enum ControllerPhase {
         reason: String,
     },
     Online {
-        _readiness: ReadyController,
+        readiness: ReadyController,
         configuration_id: uuid::Uuid,
     },
     Stopping,
@@ -226,18 +226,24 @@ impl ControllerSupervisor {
     }
 
     #[must_use]
-    pub fn observation(&self) -> (ControllerStatus, Option<uuid::Uuid>) {
+    pub fn observation(&self) -> (ControllerStatus, Option<uuid::Uuid>, Option<uuid::Uuid>) {
         let phase = self
             .phase
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let configuration_id = match &*phase {
+        match &*phase {
             ControllerPhase::Online {
-                configuration_id, ..
-            } => Some(*configuration_id),
-            _ => None,
-        };
-        (phase.status(), configuration_id)
+                configuration_id,
+                readiness,
+            } => (
+                phase.status(),
+                Some(*configuration_id),
+                readiness
+                    .motor_runtime_id()
+                    .map(|id| uuid::Uuid::from_bytes(id.0)),
+            ),
+            _ => (phase.status(), None, None),
+        }
     }
 
     #[must_use]
@@ -685,7 +691,7 @@ fn serve_connected_controller(
                 link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
             }
             supervisor.set_phase(ControllerPhase::Online {
-                _readiness: ready,
+                readiness: ready,
                 configuration_id,
             });
         },

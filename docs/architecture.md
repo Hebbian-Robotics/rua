@@ -104,6 +104,14 @@ for provisioning. The [ESP32-S3 controller firmware](../firmware/esp32/README.md
 uses the same protocol for a single assigned SO-101 arm. Learned policy
 inference is available on the Unix controller.
 
+On Unix the [network controller](../server/src/run/controller/network.rs)
+and [motor runtime](../server/src/run/controller/motor.rs) can also run as
+independent services. They exchange the same requests, replies and state
+frames over a private Unix socket. The network controller owns credentials
+and uploads. The motor runtime owns the bus, trajectories, feedback and
+guards for the group. Its identity stays stable across network sessions,
+which lets an operator [verify a controller update](controller.md#update-a-controller-while-holding).
+
 Local and separately launched controllers resolve each arm's hardware backend
 through the [controller registry](../server/src/controller_backend.rs).
 [Plant setup](../server/src/controller_backend/setup.rs) validates every arm

@@ -33,7 +33,9 @@ message Hello {
   bytes configuration_id = 3;
 }
 
-message Ready {}
+message Ready {
+  optional bytes motor_runtime_id = 1;
+}
 message Shutdown {}
 
 message Request {

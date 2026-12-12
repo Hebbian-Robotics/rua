@@ -33,9 +33,16 @@ struct OperatorApi {
 
 const MAINTENANCE_PERIOD: Duration = Duration::from_secs(120);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaintenanceScope {
+    Configuration,
+    ControllerUpdate,
+}
+
 struct Reservation {
     id: uuid::Uuid,
     deadline: Instant,
+    scope: MaintenanceScope,
 }
 
 #[derive(Default)]
@@ -65,7 +72,7 @@ impl Maintenance {
         })
     }
 
-    fn reserve(&self) -> Result<MaintenanceReservation> {
+    fn reserve(&self, scope: MaintenanceScope) -> Result<MaintenanceReservation> {
         let mut current = self.current();
         if current.is_some() {
             return Err(Problem::blocked(
@@ -76,6 +83,7 @@ impl Maintenance {
         *current = Some(Reservation {
             id,
             deadline: Instant::now() + MAINTENANCE_PERIOD,
+            scope,
         });
         Ok(MaintenanceReservation {
             id: id.to_string(),
@@ -94,14 +102,24 @@ impl Maintenance {
         ))
     }
 
-    fn check(&self, expected: Option<uuid::Uuid>) -> Result<()> {
-        if self.current().as_ref().map(|held| held.id) == expected {
-            Ok(())
+    fn check(&self, expected: Option<uuid::Uuid>) -> Result<Option<MaintenanceScope>> {
+        let current = self.current();
+        if current.as_ref().map(|held| held.id) == expected {
+            Ok(current.as_ref().map(|held| held.scope))
         } else {
             Err(Problem::blocked(
                 "Maintenance reservation expired or belongs to another operator",
             ))
         }
+    }
+
+    fn check_configuration(&self, expected: Option<uuid::Uuid>) -> Result<()> {
+        if self.check(expected)? == Some(MaintenanceScope::ControllerUpdate) {
+            return Err(Problem::blocked(
+                "A controller update cannot change or verify the configuration",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -128,6 +146,10 @@ pub(super) fn routes(
         .route("/configuration/status", get(status))
         .route("/configuration/verify", post(verify))
         .route("/configuration/maintenance", post(reserve).delete(release))
+        .route(
+            "/configuration/maintenance/controller-update",
+            post(reserve_controller_update),
+        )
         .route_layer(middleware::from_fn_with_state(
             Arc::<str>::from(token),
             authorize,
@@ -367,14 +389,39 @@ async fn verify(State(api): State<Arc<OperatorApi>>, headers: HeaderMap) -> Resu
 }
 
 async fn reserve(State(api): State<Arc<OperatorApi>>, headers: HeaderMap) -> Result<Response> {
-    let conditions = Conditions::parse(&headers)?;
+    reserve_for(api, &headers, MaintenanceScope::Configuration).await
+}
+
+async fn reserve_controller_update(
+    State(api): State<Arc<OperatorApi>>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    reserve_for(api, &headers, MaintenanceScope::ControllerUpdate).await
+}
+
+async fn reserve_for(
+    api: Arc<OperatorApi>,
+    headers: &HeaderMap,
+    scope: MaintenanceScope,
+) -> Result<Response> {
+    let conditions = Conditions::parse(headers)?;
     blocking(move || {
         let _edit = api.edit()?;
-        api.expected(&conditions)?;
+        let desired = api.expected(&conditions)?;
         api.group.maintenance.check(conditions.maintenance)?;
         let current = api.reserve()?;
-        let _attachment = api.reserve_idle(current.as_ref())?;
-        Ok(Json(api.group.maintenance.reserve()?).into_response())
+        if scope == MaintenanceScope::ControllerUpdate
+            && (desired.configuration.parked
+                || !current
+                    .as_ref()
+                    .is_some_and(|active| installed_matches(active, &desired)))
+        {
+            return Err(Problem::blocked(
+                "Apply the active configuration before updating the controller",
+            ));
+        }
+        let _attachment = api.reserve_idle(current.as_ref(), scope)?;
+        Ok(Json(api.group.maintenance.reserve(scope)?).into_response())
     })
     .await
 }
@@ -458,7 +505,9 @@ impl OperatorApi {
         target: &GroupConfiguration,
     ) -> Result<ConfigurationRevision> {
         let _edit = self.edit()?;
-        self.group.maintenance.check(conditions.maintenance)?;
+        self.group
+            .maintenance
+            .check_configuration(conditions.maintenance)?;
         let desired = {
             let current = self.group.current.blocking_read();
             let desired = self.read(current.as_ref())?;
@@ -497,8 +546,10 @@ impl OperatorApi {
         })?;
         let current = self.reserve()?;
         let active = current.as_ref();
-        let _attachment = self.reserve_idle(active)?;
-        self.group.maintenance.check(conditions.maintenance)?;
+        let _attachment = self.reserve_idle(active, MaintenanceScope::Configuration)?;
+        self.group
+            .maintenance
+            .check_configuration(conditions.maintenance)?;
         let committed = self.commit(active, conditions, &desired, target, revision)?;
         if let Err(error) = self
             .group
@@ -572,14 +623,16 @@ impl OperatorApi {
 
     fn verify(&self, conditions: &Conditions) -> Result<ConfigurationRevision> {
         let _edit = self.edit()?;
-        self.group.maintenance.check(conditions.maintenance)?;
+        self.group
+            .maintenance
+            .check_configuration(conditions.maintenance)?;
         let desired = self.expected(conditions)?;
         let current = self.reserve()?;
         let active = current.as_ref();
         let installed = active
             .filter(|active| installed_matches(active, &desired))
             .ok_or_else(|| Problem::blocked("The desired configuration has not been applied"))?;
-        let _attachment = self.reserve_idle(active)?;
+        let _attachment = self.reserve_idle(active, MaintenanceScope::Configuration)?;
         if !desired.configuration.parked {
             let report = self
                 .group
@@ -596,11 +649,15 @@ impl OperatorApi {
                     )));
                 }
             }
-            self.group
-                .runtime
-                .block_on(require_disabled(installed, self.supervisor(installed)?))?;
+            self.group.runtime.block_on(require_idle_feedback(
+                installed,
+                self.supervisor(installed)?,
+                MaintenanceScope::Configuration,
+            ))?;
         }
-        self.group.maintenance.check(conditions.maintenance)?;
+        self.group
+            .maintenance
+            .check_configuration(conditions.maintenance)?;
         self.store
             .verify(
                 &self.id,
@@ -619,7 +676,11 @@ impl OperatorApi {
             .ok_or_else(Problem::unavailable)
     }
 
-    fn reserve_idle(&self, active: Option<&Installed>) -> Result<Option<OwnedSemaphorePermit>> {
+    fn reserve_idle(
+        &self,
+        active: Option<&Installed>,
+        scope: MaintenanceScope,
+    ) -> Result<Option<OwnedSemaphorePermit>> {
         let Some(installed) = active else {
             return Ok(None);
         };
@@ -641,15 +702,23 @@ impl OperatorApi {
                 "A recording is active or still finalizing",
             ));
         }
-        if !installed
-            .revision
-            .as_ref()
-            .is_some_and(|applied| applied.configuration.parked)
-            && !supervisor.awaiting_initial_connection()
+        if scope == MaintenanceScope::ControllerUpdate
+            && (attachment.is_none() || supervisor.observation().2.is_none())
+        {
+            return Err(Problem::blocked(
+                "Controller updates require an independently managed controller",
+            ));
+        }
+        if scope == MaintenanceScope::ControllerUpdate
+            || (!installed
+                .revision
+                .as_ref()
+                .is_some_and(|applied| applied.configuration.parked)
+                && !supervisor.awaiting_initial_connection())
         {
             self.group
                 .runtime
-                .block_on(require_disabled(installed, supervisor))?;
+                .block_on(require_idle_feedback(installed, supervisor, scope))?;
         }
         Ok(attachment)
     }
@@ -671,6 +740,7 @@ impl OperatorApi {
                 reports: Vec::new(),
             },
             configuration_id: None,
+            motor_runtime_id: None,
             arm_modes: BTreeMap::new(),
             feedback_age_ms: BTreeMap::new(),
             cameras: BTreeMap::new(),
@@ -708,7 +778,8 @@ impl OperatorApi {
             }
         }
         if let Ok(supervisor) = self.supervisor(installed) {
-            let (controller, id) = supervisor.observation();
+            let (controller, id, motor_runtime) = supervisor.observation();
+            report.motor_runtime_id = motor_runtime.map(|id| id.to_string());
             report.controller = controller;
             report.configuration_id = id.map(|value| value.to_string());
         }
@@ -716,7 +787,11 @@ impl OperatorApi {
     }
 }
 
-async fn require_disabled(installed: &Installed, supervisor: &ControllerSupervisor) -> Result<()> {
+async fn require_idle_feedback(
+    installed: &Installed,
+    supervisor: &ControllerSupervisor,
+    scope: MaintenanceScope,
+) -> Result<()> {
     if !matches!(supervisor.status(), ControllerStatus::Online) {
         return Err(Problem::blocked(
             "The controller is unavailable or its safety guard is still active",
@@ -737,17 +812,32 @@ async fn require_disabled(installed: &Installed, supervisor: &ControllerSupervis
             )));
         };
         if view.active_record.is_some()
-            || view.sample.is_none_or(|sample| {
-                !sample.mode.accepts_enable()
-                    || sample.active_command.is_some()
-                    || sample.recovery_issue.is_some()
-                    || sample.active_trip.is_some()
-                    || sample.fault.is_some()
+            || view.sample.is_none_or(|sample| match scope {
+                MaintenanceScope::Configuration => {
+                    !sample.mode.accepts_enable()
+                        || sample.active_command.is_some()
+                        || sample.recovery_issue.is_some()
+                        || sample.active_trip.is_some()
+                        || sample.fault.is_some()
+                }
+                MaintenanceScope::ControllerUpdate => !super::controller::ready_for_update(&sample),
             })
         {
-            return Err(Problem::blocked(format!(
-                "Disable {name} and resolve active commands or recovery checks before reconfiguration"
-            )));
+            return Err(Problem::blocked(match scope {
+                MaintenanceScope::Configuration => format!(
+                    "Disable {name} and resolve active commands or recovery checks before reconfiguration"
+                ),
+                MaintenanceScope::ControllerUpdate => format!(
+                    "Wait for {name} to be idle and holding or disabled before updating the controller"
+                ),
+            }));
+        }
+        if scope == MaintenanceScope::ControllerUpdate
+            && !tokio::time::timeout_at(deadline, link.handle().wait_for_execution_stop())
+                .await
+                .unwrap_or(false)
+        {
+            return Err(Problem::blocked(format!("Waiting for {name} to settle")));
         }
     }
     if !matches!(supervisor.status(), ControllerStatus::Online) {
@@ -765,16 +855,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn expired_maintenance_cannot_modify_a_new_reservation() -> Result<()> {
         let maintenance = Maintenance::default();
-        let first = maintenance.reserve()?;
+        let first = maintenance.reserve(MaintenanceScope::ControllerUpdate)?;
         let expired = first.id.parse().map_err(|_| Problem::unavailable())?;
-        assert!(maintenance.reserve().is_err());
+        assert!(
+            maintenance
+                .reserve(MaintenanceScope::Configuration)
+                .is_err()
+        );
+        assert!(maintenance.check_configuration(Some(expired)).is_err());
         tokio::time::advance(Duration::from_secs(first.expires_in_seconds)).await;
         assert_eq!(maintenance.remaining(), None);
-        let second = maintenance.reserve()?;
+        let second = maintenance.reserve(MaintenanceScope::Configuration)?;
         assert!(maintenance.check(Some(expired)).is_err());
         assert!(maintenance.release(expired).is_err());
         assert!(maintenance.check(None).is_err());
         maintenance.release(second.id.parse().map_err(|_| Problem::unavailable())?)?;
-        maintenance.check(None)
+        maintenance.check_configuration(None)
     }
 }

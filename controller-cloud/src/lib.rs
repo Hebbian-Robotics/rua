@@ -14,7 +14,7 @@ pub mod wire {
 use std::{error::Error, io};
 
 use hebbian_rua_controller::controller_transport::{
-    ControllerEvent, ControllerMessage, ControllerRequestId,
+    ControllerEvent, ControllerMessage, ControllerRequestId, MotorRuntimeId,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -39,7 +39,9 @@ impl TryFrom<&ControllerMessage> for ControllerFrame {
     fn try_from(message: &ControllerMessage) -> io::Result<Self> {
         use controller_frame::Message;
         let message = match message {
-            ControllerMessage::Ready => Message::Ready(wire::Ready {}),
+            ControllerMessage::Ready(id) => Message::Ready(wire::Ready {
+                motor_runtime_id: id.map(|id| id.0.to_vec()),
+            }),
             ControllerMessage::Answer { request_id, answer } => Message::Reply(wire::Reply {
                 request_id: request_id.0,
                 payload: encode_payload(answer)?,
@@ -69,7 +71,17 @@ impl TryFrom<ControllerFrame> for ControllerMessage {
     fn try_from(frame: ControllerFrame) -> io::Result<Self> {
         use controller_frame::Message;
         match frame.message {
-            Some(Message::Ready(_)) => Ok(Self::Ready),
+            Some(Message::Ready(ready)) => Ok(Self::Ready(
+                ready
+                    .motor_runtime_id
+                    .map(|bytes| {
+                        bytes
+                            .try_into()
+                            .map(MotorRuntimeId)
+                            .map_err(|_| unexpected_frame())
+                    })
+                    .transpose()?,
+            )),
             Some(Message::Reply(reply)) => Ok(Self::Answer {
                 request_id: ControllerRequestId(reply.request_id),
                 answer: decode_payload(&reply.payload)?,
@@ -100,7 +112,7 @@ impl TryFrom<&ControllerMessage> for ServerFrame {
                 arm: arm.clone(),
                 payload: encode_payload(request)?,
             }),
-            ControllerMessage::Ready
+            ControllerMessage::Ready(_)
             | ControllerMessage::Answer { .. }
             | ControllerMessage::Event(_) => {
                 return Err(unexpected_frame());
@@ -385,6 +397,27 @@ pub async fn connect_controller(
     arms: Vec<String>,
     configuration_id: uuid::Uuid,
 ) -> anyhow::Result<GrpcConnection<ServerFrame, ControllerFrame>> {
+    let stream = attach_controller(endpoint, credential, instance, arms, configuration_id).await?;
+    Ok(GrpcConnection::new(
+        stream.incoming,
+        stream.outgoing,
+        instance,
+    ))
+}
+
+// WHY: Forward authenticated frames to a separate motor runtime without decoding and re-encoding JSON.
+pub struct ControllerStream {
+    pub incoming: Streaming<ServerFrame>,
+    pub outgoing: mpsc::Sender<ControllerFrame>,
+}
+
+pub async fn attach_controller(
+    endpoint: tonic::transport::Endpoint,
+    credential: &str,
+    instance: ControllerInstanceId,
+    arms: Vec<String>,
+    configuration_id: uuid::Uuid,
+) -> anyhow::Result<ControllerStream> {
     let endpoint = endpoint
         .connect_timeout(HANDSHAKE_TIMEOUT)
         // WHY: Arm feedback and the hardware guard enforce their own deadlines.
@@ -406,5 +439,5 @@ pub async fn connect_controller(
     let incoming = tokio::time::timeout(HANDSHAKE_TIMEOUT, client.attach(request))
         .await??
         .into_inner();
-    Ok(GrpcConnection::new(incoming, outgoing, instance))
+    Ok(ControllerStream { incoming, outgoing })
 }

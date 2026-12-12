@@ -64,6 +64,20 @@ pub(crate) enum Command {
     },
     /// Run the motor controller and attach it to a RUA server.
     Controller(ControllerArguments),
+    /// Supervise the motor loop separately from a replaceable controller.
+    MotorRuntime {
+        /// Private directory shared with one controller (owned by the service user, mode 0700).
+        #[arg(long, required_unless_present = "protocol")]
+        directory: Option<PathBuf>,
+        /// Open the configured hardware backends. Without this flag only stand-ins are accepted.
+        #[arg(long, conflicts_with = "protocol")]
+        hardware: bool,
+        /// Print the local protocol version and exit without opening devices.
+        #[arg(long, conflicts_with = "directory")]
+        protocol: bool,
+        #[arg(long, hide = true, requires = "directory")]
+        managed_child: bool,
+    },
     /// Issue a one-time code for a remote controller group.
     PairingCode {
         /// The `pairing_code_file` configured for the controller group.
@@ -248,6 +262,9 @@ fn parse_arm(text: &str) -> Result<(String, PathBuf), String> {
 
 #[derive(clap::Args)]
 pub(crate) struct ControllerArguments {
+    /// Use the independently supervised motor runtime in this private directory.
+    #[arg(long, conflicts_with_all = ["arms", "server_pid", "instance", "socket_directory", "hardware", "managed_child", "plant_lag_seconds"])]
+    pub(crate) motor_runtime: Option<PathBuf>,
     /// Use a local arm configuration. With no arm arguments, fetch the assigned configuration over HTTPS.
     #[arg(long = "arm", value_parser = parse_arm)]
     pub(crate) arms: Vec<(String, PathBuf)>,

@@ -192,7 +192,7 @@ fn write_controller_messages(
                     startup_events.push(message);
                 }
             },
-            ControllerMessage::Ready
+            ControllerMessage::Ready(_)
             | ControllerMessage::Shutdown
             | ControllerMessage::Request { .. }
             | ControllerMessage::Answer { .. } => {
@@ -212,7 +212,8 @@ fn write_controller_messages(
         }
         if awaiting.is_empty() {
             ready_to_accept.store(true, Ordering::Release);
-            transport.send_message(instance, &ControllerMessage::Ready)?;
+            let readiness = ControllerMessage::Ready(transport.motor_runtime_id());
+            transport.send_message(instance, &readiness)?;
             for event in startup_events.drain(..) {
                 transport.send_message(instance, &event)?;
             }

@@ -206,6 +206,21 @@ impl ConfigurationClient {
         json(self.mutation(Method::POST, &["maintenance"], expected, None)?).await
     }
 
+    /// Fence new work while replacing the network controller of a settled, supervised group.
+    /// The motor runtime must stay running. This reservation cannot authorize configuration changes.
+    ///
+    /// # Errors
+    /// Refuses stale, offline, busy or unsettled groups and returns connection failures.
+    pub async fn reserve_controller_update(&self, expected: u64) -> Result<MaintenanceReservation> {
+        json(self.mutation(
+            Method::POST,
+            &["maintenance", "controller-update"],
+            expected,
+            None,
+        )?)
+        .await
+    }
+
     /// Release using the revision active after the change.
     ///
     /// # Errors

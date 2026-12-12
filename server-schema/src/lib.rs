@@ -486,6 +486,15 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            "reserve_controller_update",
+            "post",
+            "/v1/controllers/{controller_id}/configuration/maintenance/controller-update",
+            "Reserve a settled group to replace its controller while the motor runtime stays active. Configuration writes are forbidden.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::MaintenanceReservation>),
+            false,
+        ),
+        route(
             "release_group_maintenance",
             "delete",
             "/v1/controllers/{controller_id}/configuration/maintenance",
@@ -623,7 +632,10 @@ fn management_contract(operation: &mut Value, responses: &mut Value, method: &st
     } else {
         json!([{"management": []}])
     };
-    let reserve = operation["operationId"] == "reserve_group_maintenance";
+    let reserve = matches!(
+        operation["operationId"].as_str(),
+        Some("reserve_group_maintenance" | "reserve_controller_update")
+    );
     let status = operation["operationId"] == "get_group_configuration_status";
     if let Some(parameters) = operation["parameters"].as_array_mut() {
         if method != "get" {

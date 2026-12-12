@@ -1967,6 +1967,13 @@
               "null"
             ]
           },
+          "motor_runtime_id": {
+            "description": "Identity of the independently supervised motor loop, stable across controller updates.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "provisioned_arms": {
             "items": {
               "type": "string"
@@ -9673,6 +9680,79 @@
           }
         ],
         "summary": "Reserve an idle group for a bounded operator change.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/configuration/maintenance/controller-update": {
+      "post": {
+        "operationId": "reserve_controller_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong entity tag for the reviewed configuration revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "example": "\"7\"",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceReservation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request refused. Refresh observations before retrying a stale change."
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Reserve a settled group to replace its controller while the motor runtime stays active. Configuration writes are forbidden.",
         "x-sdk": false,
         "x-server": "server"
       }

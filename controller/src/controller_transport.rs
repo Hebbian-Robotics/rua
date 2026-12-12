@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 pub struct ControllerInstanceId(pub [u8; 16]);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct MotorRuntimeId(pub [u8; 16]);
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct ControllerRequestId(pub u64);
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -48,7 +51,7 @@ pub enum ControllerAnswer {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub enum ControllerMessage {
-    Ready,
+    Ready(Option<MotorRuntimeId>),
     Shutdown,
     Request {
         request_id: ControllerRequestId,
@@ -161,6 +164,10 @@ impl<Stream: Read> ControllerTransport<Stream> {
 // CONSTRAINT: Clones share one blocking connection. Closing any clone must wake
 // a reader blocked on another clone. The caller authenticates the connected peer.
 pub trait ControllerConnection: Send + 'static {
+    fn motor_runtime_id(&self) -> Option<MotorRuntimeId> {
+        None
+    }
+
     fn send_message(
         &mut self,
         instance: ControllerInstanceId,
