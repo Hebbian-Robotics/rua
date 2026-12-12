@@ -495,14 +495,14 @@ impl OperatorApi {
                 "Configuration is incompatible with the provisioned arms, cameras or host".into(),
             )
         })?;
-        let mut current = self.reserve()?;
+        let current = self.reserve()?;
         let active = current.as_ref();
         let _attachment = self.reserve_idle(active)?;
         self.group.maintenance.check(conditions.maintenance)?;
         let committed = self.commit(active, conditions, &desired, target, revision)?;
         if let Err(error) = self
             .group
-            .install(&mut current, candidate, &desired, committed.clone())
+            .install(current, candidate, &desired, committed.clone())
         {
             tracing::error!(group = self.id, revision, %error, "Committed controller configuration could not start");
             return Err(Problem(StatusCode::SERVICE_UNAVAILABLE, "Configuration committed but not applied. Retry the current desired revision to finish the change.".into()));

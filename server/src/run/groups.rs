@@ -15,12 +15,12 @@ use hebbian_contracts::{ArmDescriptor, ConfigurationRevision, ControllerDescript
 use hebbian_rua_core::server_api::{self, HttpScope};
 use hebbian_rua_server::web;
 use tokio::runtime::Handle;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, RwLockWriteGuard, watch};
 use tower::ServiceExt;
 
 use super::{
-    ApiDeployment, ControllerMembership, Management, RunningApi, check_expected_controller_arms,
-    management,
+    ApiDeployment, ControllerActivation, ControllerMembership, Management, RunningApi,
+    check_expected_controller_arms, management,
 };
 use crate::media::MediaSupervisor;
 
@@ -43,6 +43,21 @@ pub(super) struct Installed {
     pub(super) authority: Arc<Authority>,
     media: Option<MediaSupervisor>,
     routes: Router,
+}
+
+struct PendingInstallation {
+    installed: Installed,
+    publication: watch::Sender<bool>,
+}
+
+impl PendingInstallation {
+    fn publish(self, mut current: RwLockWriteGuard<'_, Option<Installed>>) {
+        *current = Some(self.installed);
+        // INVARIANT: The assignment check must be able to read the published
+        // installation before the first waiting controller is released.
+        drop(current);
+        self.publication.send_replace(true);
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -120,18 +135,22 @@ impl Installed {
             MediaSupervisor,
             hebbian_rua_server::media_status::MediaStatus,
         )>,
-    ) -> Result<Self> {
+    ) -> Result<PendingInstallation> {
         if let Some((_, status)) = &retained {
             deployment.web.media_status = status.clone();
         }
         let authority = Arc::new(Authority::default());
-        let assignment = revision
+        let (publication, published) = watch::channel(false);
+        let parked = revision
             .as_ref()
-            .map(|current| -> server_api::AssignmentCheck {
-                let assigned = Arc::clone(&authority);
-                let parked = current.configuration.parked;
-                let group = Arc::downgrade(group);
-                Arc::new(move || {
+            .is_some_and(|current| current.configuration.parked);
+        let activation = revision.as_ref().map(|current| {
+            let assigned = Arc::clone(&authority);
+            let group = Arc::downgrade(group);
+            ControllerActivation {
+                revision: current.revision,
+                published,
+                check: Arc::new(move || {
                     if parked {
                         return Err("The controller is intentionally parked");
                     }
@@ -139,16 +158,18 @@ impl Installed {
                         .upgrade()
                         .ok_or(ASSIGNMENT_UNAVAILABLE)?
                         .confirm(&assigned)
-                })
-            });
-        let api = RunningApi::start(deployment, revision.as_ref(), assignment.as_ref())?;
+                }),
+            }
+        });
+        let api = RunningApi::start(deployment, parked, activation.as_ref())?;
         let (routes, mounted, scope) = api.mount(
             &group.runtime,
             group.address,
             group.capabilities.clone(),
-            assignment.as_ref(),
+            activation.as_ref().map(|active| &active.check),
         )?;
-        if let Some(check) = assignment {
+        if let Some(activation) = activation {
+            let check = activation.check;
             let maintenance = Arc::clone(&group.maintenance);
             let admitting: server_api::AssignmentCheck = Arc::new(move || {
                 check()?;
@@ -184,7 +205,10 @@ impl Installed {
             routes,
         };
         installed.ensure_media(group);
-        Ok(installed)
+        Ok(PendingInstallation {
+            installed,
+            publication,
+        })
     }
 
     fn ensure_media(&mut self, group: &Group) {
@@ -230,6 +254,9 @@ impl Group {
     // INVARIANT: A store lookup can outlive a replacement or a camera-only edit.
     // Compare the exact installation and revision on both sides of the read.
     fn confirm(&self, authority: &Arc<Authority>) -> Result<(), &'static str> {
+        if self.shutdown_requested.load(Ordering::Acquire) {
+            return Err(ASSIGNMENT_UNAVAILABLE);
+        }
         let (store, id) = self.source.as_ref().ok_or(ASSIGNMENT_UNAVAILABLE)?;
         let expected = {
             let current = self
@@ -299,7 +326,7 @@ impl Group {
     // after the desired revision has been durably committed.
     pub(super) fn install(
         self: &Arc<Self>,
-        current: &mut Option<Installed>,
+        mut current: RwLockWriteGuard<'_, Option<Installed>>,
         deployment: ApiDeployment,
         previous: &ConfigurationRevision,
         target: ConfigurationRevision,
@@ -343,7 +370,7 @@ impl Group {
             !self.shutdown_requested.load(Ordering::Acquire),
             "Server shutdown cancelled controller activation"
         );
-        *current = Some(Installed::start(self, deployment, Some(target), retained)?);
+        Installed::start(self, deployment, Some(target), retained)?.publish(current);
         Ok(())
     }
 
@@ -583,7 +610,8 @@ pub(super) fn mount(
                 )
             })
             .transpose()?;
-        let installed = Installed::start(&group, deployment, revision, None)?;
+        let pending = Installed::start(&group, deployment, revision, None)?;
+        let installed = &pending.installed;
         let prefix = installed.api.prefix.clone();
         let participant_routes = group.routes();
         if let Some(id) = id {
@@ -623,7 +651,7 @@ pub(super) fn mount(
         if prefix.is_none() {
             listener = listener.fallback_service(participant_routes);
         }
-        *group.current.blocking_write() = Some(installed);
+        pending.publish(group.current.blocking_write());
         group.watch_assignment();
         groups.push(group);
     }

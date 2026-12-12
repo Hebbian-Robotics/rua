@@ -760,11 +760,107 @@ async fn a_camera_change_keeps_the_controller_but_needs_live_frames_to_verify() 
     Ok(())
 }
 
+fn controller_endpoint(address: std::net::SocketAddr) -> Result<tonic::transport::Endpoint> {
+    use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
+
+    let certificate = Certificate::from_pem(include_bytes!(
+        "../fixtures/controller-loopback-test-cert.pem"
+    ));
+    Ok(
+        Endpoint::from_shared(format!("https://localhost:{}", address.port()))?
+            .tls_config(ClientTlsConfig::new().ca_certificate(certificate))?,
+    )
+}
+
+fn lock_history(directory: &Path) -> Result<rusqlite::Connection> {
+    let folder = directory.join("recordings/api-groups/recordings/pair");
+    std::fs::create_dir_all(&folder)?;
+    let history = rusqlite::Connection::open(folder.join("history.sqlite3"))?;
+    // WHY: WAL permits concurrent readers. Hold the initial schema read until
+    // the TLS request is waiting, then let the server switch back to WAL.
+    history.execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE")?;
+    Ok(history)
+}
+
+async fn early_manifest(
+    address: std::net::SocketAddr,
+    credential: &str,
+    history: rusqlite::Connection,
+) -> Result<Vec<String>> {
+    use hebbian_rua_controller_cloud::{
+        authenticated_request,
+        wire::{ConfigurationRequest, controller_link_client::ControllerLinkClient},
+    };
+
+    let endpoint = controller_endpoint(address)?;
+    let channel = timeout(STARTUP, async {
+        loop {
+            if let Ok(channel) = endpoint.connect().await {
+                break channel;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    // INVARIANT: Establish one TLS connection and send one RPC before the
+    // server can finish mounting history. No request retry hides a refusal.
+    let mut controller = ControllerLinkClient::new(channel);
+    let request = authenticated_request(
+        ConfigurationRequest {
+            manifest_only: true,
+        },
+        credential,
+    )?;
+    let mut first = Box::pin(controller.get_configuration(request));
+    if let Ok(response) = timeout(Duration::from_millis(150), &mut first).await {
+        anyhow::bail!(
+            "Manifest request completed before history was ready: {:?}",
+            response.map(|_| ())
+        );
+    }
+    drop(history);
+    let manifest = timeout(STARTUP, first).await??.into_inner();
+    Ok(manifest.arms.into_iter().map(|arm| arm.name).collect())
+}
+
+#[tokio::test]
+async fn an_enrolled_controller_waits_for_the_first_installation() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let directory = temporary.path();
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let (server, arms) = tokio::try_join!(
+        Server::start(directory, Some((address, &credential))),
+        early_manifest(address, &credential, lock_history(directory)?),
+    )?;
+    assert_eq!(arms, ["left", "right"]);
+    assert_eq!(server.group.status().await?.applied_revision, Some(1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_aborted_installation_never_gives_a_waiting_controller_its_manifest() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let directory = temporary.path();
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let history = lock_history(directory)?;
+    // WHY: A schema that cannot be mounted aborts startup after binding TLS.
+    history
+        .execute_batch("CREATE TABLE agent_events (unexpected INTEGER); COMMIT; BEGIN EXCLUSIVE")?;
+    let (server, manifest) = tokio::join!(
+        Server::start(directory, Some((address, &credential))),
+        early_manifest(address, &credential, history),
+    );
+    assert!(server.is_err());
+    assert!(manifest.unwrap_err().is::<tonic::Status>());
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifest() -> Result<()> {
     use hebbian_rua_controller_cloud::{connect_controller, fetch_controller_manifest};
     use hebbian_rua_core::controller_transport::ControllerInstanceId;
-    use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
 
     let temporary = tempfile::tempdir()?;
     let other = tempfile::tempdir()?;
@@ -778,11 +874,7 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
         false,
     )
     .await?;
-    let certificate = Certificate::from_pem(include_bytes!(
-        "../fixtures/controller-loopback-test-cert.pem"
-    ));
-    let endpoint = Endpoint::from_shared(format!("https://localhost:{}", address.port()))?
-        .tls_config(ClientTlsConfig::new().ca_certificate(certificate))?;
+    let endpoint = controller_endpoint(address)?;
     let manifest = fetch_controller_manifest(endpoint.clone(), &credential).await?;
     let writer = Server::configured(other.path(), &authority, None, false).await?;
     let mut single = writer
@@ -894,12 +986,13 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
     let credential = Uuid::new_v4().to_string();
     let server = Server::start(temporary.path(), Some((address, &credential))).await?;
-    let desired = server.group.read().await?.configuration;
+    let mut desired = server.group.read().await?.configuration;
     let mut parked = desired.clone();
     parked.parked = true;
     let park = server.group.plan(parked).await?;
     server.group.apply(&park, CONFIRMED, None).await?;
     let obstruction = TcpListener::bind(address).await?;
+    desired.arms.remove("right");
     let restore = server.group.plan(desired).await?;
     assert!(server.group.apply(&restore, CONFIRMED, None).await.is_err());
     let blocked = server.group.status().await?;
@@ -915,8 +1008,12 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
         StatusCode::SERVICE_UNAVAILABLE
     );
     drop(obstruction);
-    let retry = server.group.apply(&restore, CONFIRMED, None).await?;
-    assert_eq!(retry.revision, 3);
+    let (retry, arms) = tokio::join!(
+        server.group.apply(&restore, CONFIRMED, None),
+        early_manifest(address, &credential, lock_history(temporary.path())?),
+    );
+    assert_eq!(retry?.revision, 3);
+    assert_eq!(arms?, ["left"]);
     assert_eq!(server.group.status().await?.applied_revision, Some(3));
     Ok(())
 }

@@ -59,6 +59,7 @@ mimalloc = { version = "0.1.52", features = ["v2"] }
 
 
 [dev-dependencies]
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 flate2 = "1"
 mcap = { version = "=0.26.0", default-features = false }
