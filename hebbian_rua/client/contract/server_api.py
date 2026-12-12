@@ -1539,6 +1539,22 @@ class Sample(BaseModel):
     ]
 
 
+class ServerCapabilities(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    recording: Annotated[
+        bool,
+        Field(
+            description="Whether the server is configured to capture new recordings."
+        ),
+    ]
+    remote_cameras: Annotated[
+        bool, Field(description="Whether the remote camera service is enabled.")
+    ]
+
+
 class ServerInstance(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

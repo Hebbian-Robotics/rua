@@ -1,6 +1,7 @@
 mod camera_publish;
 mod commands;
 mod configuration;
+mod doctor;
 mod hosted;
 mod hosted_session;
 mod oauth;
@@ -53,6 +54,7 @@ async fn main() -> ExitCode {
     let arguments = configuration.into_iter().chain(arguments);
     let mut matches = Cli::command()
         .subcommand(version::command())
+        .subcommand(doctor::command())
         .subcommand(configuration::Configuration::command())
         .subcommand(hosted::auth_command())
         .subcommand(hosted::arms_command())
@@ -63,6 +65,12 @@ async fn main() -> ExitCode {
             .get_one::<String>("server")
             .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
         return version::run(version, server).await;
+    }
+    if let Some(diagnostics) = matches.subcommand_matches("doctor") {
+        let server = matches
+            .get_one::<String>("server")
+            .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+        return doctor::run(diagnostics, server).await;
     }
     if let Some(configuration) = matches.subcommand_matches("configuration") {
         let server = matches
@@ -125,6 +133,16 @@ async fn execute(cli: Cli) -> Result<Value, Failure> {
         server: cli.server.clone(),
         run_after: None,
     };
+    with_server_client(options, async |server| {
+        execute_with_client(server, cli).await
+    })
+    .await
+}
+
+async fn with_server_client<T, E: From<Error>>(
+    options: ConnectOptions,
+    request: impl AsyncFnOnce(&RuaClient) -> Result<T, E>,
+) -> Result<T, E> {
     let explicit_token = read_bearer_token()?;
     if explicit_token.is_none()
         && let Some(origin) = hosted_session::signed_in_robot_origin(&options.server).await?
@@ -136,7 +154,7 @@ async fn execute(cli: Cli) -> Result<Value, Failure> {
             async move { provider.bearer().await }
         });
         let result = match connection {
-            Ok(server) => execute_with_client(&server, cli).await,
+            Ok(server) => request(&server).await,
             Err(error) => Err(error.into()),
         };
         credentials.finish_refresh().await;
@@ -144,7 +162,7 @@ async fn execute(cli: Cli) -> Result<Value, Failure> {
     }
 
     let server = RuaClient::open_with_token(options, explicit_token.as_deref())?;
-    execute_with_client(&server, cli).await
+    request(&server).await
 }
 
 async fn execute_with_client(server: &RuaClient, cli: Cli) -> Result<Value, Failure> {
@@ -170,6 +188,7 @@ async fn dispatch(
 ) -> Result<Value, Failure> {
     let options = || session.options.clone();
     match command {
+        Command::Capabilities => json_value(&server.get_server_capabilities().await?),
         Command::Describe => json_value(&server.describe_robot().await?),
         Command::State => json_value(&server.get_state().await?),
         Command::Observation {

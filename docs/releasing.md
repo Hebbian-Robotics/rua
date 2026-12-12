@@ -39,6 +39,10 @@ Custom builds can set `RUA_BUILD_COMMIT` to the full checkout SHA when compiling
 Builds without that variable display `(local build)` and report a JSON commit of
 `null`.
 
+Run `rua version --server-only --json --server http://127.0.0.1:8792` to get
+just the server's build metadata. The command succeeds even if the server has
+no recorded commit. Omit `--json` for a human-readable version.
+
 Run `rua version --check-server --server http://127.0.0.1:8792` to compare
 the local CLI and server source commits. Add `--json` for machine-readable
 output. The check exits with code 0 for matching commits, 1 for different

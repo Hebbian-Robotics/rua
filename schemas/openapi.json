@@ -6238,6 +6238,24 @@
         ],
         "type": "object"
       },
+      "ServerCapabilities": {
+        "description": "Optional features configured for this server or controller.",
+        "properties": {
+          "recording": {
+            "description": "Whether the server is configured to capture new recordings.",
+            "type": "boolean"
+          },
+          "remote_cameras": {
+            "description": "Whether the remote camera service is enabled.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "remote_cameras",
+          "recording"
+        ],
+        "type": "object"
+      },
       "ServerInstance": {
         "additionalProperties": false,
         "description": "Identifies one server process for retry and event-cursor fencing.",
@@ -6910,6 +6928,44 @@
           }
         },
         "summary": "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
+        "x-sdk": true,
+        "x-server": "server"
+      }
+    },
+    "/capabilities": {
+      "get": {
+        "operationId": "get_server_capabilities",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerCapabilities"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Report configured optional features for this server or controller.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -9283,6 +9339,54 @@
           }
         },
         "summary": "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/capabilities": {
+      "get": {
+        "operationId": "controller_get_server_capabilities",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerCapabilities"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Report configured optional features for this server or controller.",
         "x-sdk": false,
         "x-server": "server"
       }
@@ -12302,7 +12406,7 @@
           }
         },
         "summary": "Return the running server's package version and source revision.",
-        "x-sdk": false,
+        "x-sdk": true,
         "x-server": "server"
       }
     }

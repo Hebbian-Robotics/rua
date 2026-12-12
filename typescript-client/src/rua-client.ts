@@ -28,6 +28,8 @@ import {
   type RecordingStatusSchemaType,
   type RobotDescriptionSchemaType,
   runSpansRequestSchema,
+  type ServerCapabilitiesSchemaType,
+  type ServerVersionSchemaType,
   submitJobRunRequestSchema,
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
@@ -148,6 +150,8 @@ export interface JobRunHandle {
 export interface RuaClient extends JobRequests, LiveServer {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
+  getServerCapabilities(): Promise<ServerCapabilitiesSchemaType>;
+  getServerVersion(): Promise<ServerVersionSchemaType>;
   recordingEnabled(): Promise<boolean>;
   startRecording(): Promise<string>;
   ensureRecording(): Promise<string>;
@@ -535,6 +539,10 @@ export function createRuaClient(
     ...jobRequests,
     baseUrl,
     ...live,
+    getServerCapabilities: () =>
+      runServerEffect(api.getServerCapabilities(), requestSignal()),
+    getServerVersion: () =>
+      runServerEffect(api.getServerVersion(), requestSignal()),
     recordingEnabled: () =>
       runServerEffect(api.getRecordingEnabled(), requestSignal()),
     startRecording: () =>

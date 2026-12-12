@@ -4,21 +4,34 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use hebbian_rua::Error;
 use hebbian_rua::contracts::ServerVersion;
+use hebbian_rua::{ConnectOptions, Error};
 use serde_json::json;
 
 use super::commands::{CLI_BUILD_COMMIT, CLI_PACKAGE_VERSION, CLI_VERSION};
 use super::output::Failure;
 
+#[derive(Clone, Copy)]
+enum ServerVersionMode {
+    ServerOnly,
+    Compare { local_commit: Option<&'static str> },
+}
+
 pub(super) fn command() -> Command {
     Command::new("version")
-        .about("Print the local CLI build version")
+        .about("Print or compare CLI and server build versions")
         .arg(
             Arg::new("json")
                 .long("json")
                 .action(ArgAction::SetTrue)
                 .help("Print machine-readable build metadata"),
+        )
+        .arg(
+            Arg::new("server-only")
+                .long("server-only")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("check-server")
+                .help("Print build metadata for the server selected by --server"),
         )
         .arg(
             Arg::new("check-server")
@@ -30,16 +43,22 @@ pub(super) fn command() -> Command {
 
 pub(super) async fn run(arguments: &ArgMatches, server_url: &str) -> ExitCode {
     let print_json = arguments.get_flag("json");
-    if !arguments.get_flag("check-server") {
+    let mode = if arguments.get_flag("check-server") {
+        ServerVersionMode::Compare {
+            local_commit: CLI_BUILD_COMMIT,
+        }
+    } else if arguments.get_flag("server-only") {
+        ServerVersionMode::ServerOnly
+    } else {
         if print_json {
             println!("{}", local_build(CLI_BUILD_COMMIT));
         } else {
             println!("rua {}", CLI_VERSION.as_str());
         }
         return ExitCode::SUCCESS;
-    }
+    };
 
-    match check_server(server_url, CLI_BUILD_COMMIT, print_json).await {
+    match server_version_output(server_url, mode, print_json).await {
         Ok((exit_code, output)) => {
             println!("{output}");
             exit_code
@@ -55,12 +74,32 @@ fn local_build(commit: Option<&str>) -> serde_json::Value {
     json!({ "version": CLI_PACKAGE_VERSION, "commit": commit })
 }
 
-async fn check_server(
+async fn server_version_output(
     server_url: &str,
-    local_commit: Option<&str>,
+    mode: ServerVersionMode,
     print_json: bool,
 ) -> Result<(ExitCode, String), Failure> {
-    let server = fetch_server_version(server_url).await?;
+    let server = fetch_server_version(server_url)
+        .await
+        .map_err(|error| match error {
+            Error::Http { status, .. } => Error::Connection(format!("HTTP {status} from /version")),
+            other => other,
+        })?;
+    let server_build = || {
+        format!(
+            "Server  {} (commit {})",
+            server.version,
+            server.commit.as_deref().unwrap_or("unknown"),
+        )
+    };
+    let ServerVersionMode::Compare { local_commit } = mode else {
+        let output = if print_json {
+            json!(server).to_string()
+        } else {
+            server_build()
+        };
+        return Ok((ExitCode::SUCCESS, output));
+    };
     let comparison = match (local_commit, server.commit.as_deref()) {
         (Some(cli_commit), Some(server_commit)) if cli_commit == server_commit => "match",
         (Some(_), Some(_)) => "mismatch",
@@ -72,33 +111,25 @@ async fn check_server(
             .to_string()
     } else {
         format!(
-            "CLI     {}\nServer  {} (commit {})\nSource commits: {comparison}",
+            "CLI     {}\n{}\nSource commits: {comparison}",
             CLI_VERSION.as_str(),
-            server.version,
-            server.commit.as_deref().unwrap_or("unknown"),
+            server_build(),
         )
     };
     Ok((ExitCode::from(u8::from(comparison != "match")), output))
 }
 
-async fn fetch_server_version(server_url: &str) -> Result<ServerVersion, Error> {
-    let mut endpoint = reqwest::Url::parse(server_url)
-        .map_err(|error| Error::Connection(format!("Invalid server URL: {error}")))?;
-    endpoint
-        .path_segments_mut()
-        .map_err(|()| Error::Connection("Expected an HTTP server URL".into()))?
-        .pop_if_empty()
-        .push("version");
-    endpoint.set_fragment(None);
-    Ok(reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()?
-        .get(endpoint)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?)
+pub(super) async fn fetch_server_version(server_url: &str) -> Result<ServerVersion, Error> {
+    let options = ConnectOptions {
+        server: server_url.to_owned(),
+        ..ConnectOptions::default()
+    };
+    super::with_server_client(options, async |client| {
+        tokio::time::timeout(Duration::from_secs(5), client.get_server_version())
+            .await
+            .map_err(|_| Error::Timeout("server version"))?
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -108,8 +139,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn server_check_reports_source_commit_outcomes() -> Result<(), Box<dyn std::error::Error>>
-    {
+    async fn server_version_modes_report_metadata_and_source_commit_outcomes()
+    -> Result<(), Box<dyn std::error::Error>> {
         const LOCAL_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
         const OTHER_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let app = Router::new().route(
@@ -148,10 +179,13 @@ mod tests {
             ("missing", Some(LOCAL_COMMIT), None, "unknown", 1),
             ("matching", None, Some(LOCAL_COMMIT), "unknown", 1),
         ] {
-            let (actual_exit_code, output) =
-                check_server(&format!("{origin}/{build}"), local_commit, true)
-                    .await
-                    .map_err(|failure| failure.to_json().to_string())?;
+            let (actual_exit_code, output) = server_version_output(
+                &format!("{origin}/{build}"),
+                ServerVersionMode::Compare { local_commit },
+                true,
+            )
+            .await
+            .map_err(|failure| failure.to_json().to_string())?;
             assert_eq!(actual_exit_code, ExitCode::from(exit_code));
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&output)?,
@@ -163,17 +197,37 @@ mod tests {
             );
         }
 
-        let Err(failure) = check_server(&origin, Some(LOCAL_COMMIT), true).await else {
-            return Err("expected HTTP 404 to fail the version check".into());
-        };
-        assert_eq!(failure.exit_code(), ExitCode::from(3));
-        let error = failure.to_json();
-        assert_eq!(error["error"]["kind"], "connection");
-        assert!(
-            error["error"]["detail"]
-                .as_str()
-                .is_some_and(|detail| detail.contains("404"))
+        let (exit_code, output) = server_version_output(
+            &format!("{origin}/missing"),
+            ServerVersionMode::ServerOnly,
+            true,
+        )
+        .await
+        .map_err(|failure| failure.to_json().to_string())?;
+        assert_eq!(exit_code, ExitCode::SUCCESS);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&output)?,
+            json!({ "version": "1.2.3", "commit": null, "binary_commit": null }),
         );
+
+        for mode in [
+            ServerVersionMode::ServerOnly,
+            ServerVersionMode::Compare {
+                local_commit: Some(LOCAL_COMMIT),
+            },
+        ] {
+            let Err(failure) = server_version_output(&origin, mode, true).await else {
+                return Err("expected HTTP 404 to fail the version request".into());
+            };
+            assert_eq!(failure.exit_code(), ExitCode::from(3));
+            let error = failure.to_json();
+            assert_eq!(error["error"]["kind"], "connection");
+            assert!(
+                error["error"]["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("404"))
+            );
+        }
         server.abort();
         Ok(())
     }

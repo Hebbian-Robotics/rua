@@ -21,7 +21,8 @@ use axum::{Json, Router};
 use crate::recording::{RecordingConfiguration, RecordingManager, SharedRecordingNotice};
 use crate::web_types::{Refusal, ServedArms, refusal};
 use hebbian_contracts::{
-    CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, SharedCameraAccess,
+    CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, ServerCapabilities,
+    SharedCameraAccess,
 };
 use hebbian_rua_controller::control_link::LinkHandle;
 use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime, confirm_assignment};
@@ -405,7 +406,10 @@ pub fn mount_with_telemetry(
         }),
         _ => None,
     };
-    let recording_enabled = recording.is_some();
+    let server_capabilities = ServerCapabilities {
+        remote_cameras: capabilities.remote_cameras(),
+        recording: recording.is_some(),
+    };
     let media_connect_address = settings.media_address.map(connectable_local_address);
     // WHY: The manager spawns its recording announcer, so it needs the server's runtime.
     let _runtime = runtime.enter();
@@ -450,8 +454,17 @@ pub fn mount_with_telemetry(
             assignment,
         )
         .route(
+            "/capabilities",
+            get(move || async move {
+                (
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(server_capabilities),
+                )
+            }),
+        )
+        .route(
             "/recording/enabled",
-            get(move || async move { Json(recording_enabled) }),
+            get(move || async move { Json(server_capabilities.recording) }),
         )
         .route(
             "/media/status",

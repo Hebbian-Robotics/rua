@@ -2,7 +2,11 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { createRuaHttpClient, ruaRequest } from "../src/index.js";
+import {
+  createRuaClient,
+  createRuaHttpClient,
+  ruaRequest,
+} from "../src/index.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -24,6 +28,35 @@ function stubFetch(answer: (url: URL) => Response) {
   );
   return requested;
 }
+
+test("both public clients read metadata from a scoped server", async () => {
+  const capabilities = { remote_cameras: false, recording: true };
+  const version = { version: "1.2.3", commit: null, binary_commit: null };
+  const baseUrl = "http://server:8792/v1/controllers/main";
+  const requested = stubFetch((url) => {
+    if (url.href === `${baseUrl}/capabilities`)
+      return Response.json(capabilities);
+    if (url.href === `${baseUrl}/version`) return Response.json(version);
+    return new Response(null, { status: 404 });
+  });
+  const live = createRuaClient(baseUrl);
+  try {
+    for (const client of [createRuaHttpClient({ serverUrl: baseUrl }), live]) {
+      await expect(client.getServerCapabilities()).resolves.toEqual(
+        capabilities,
+      );
+      await expect(client.getServerVersion()).resolves.toEqual(version);
+    }
+    expect(requested.map(({ method }) => method)).toEqual([
+      "GET",
+      "GET",
+      "GET",
+      "GET",
+    ]);
+  } finally {
+    live.close();
+  }
+});
 
 test("cameras list only the available ones and snapshots carry the capture time", async () => {
   const requested = stubFetch((url) =>

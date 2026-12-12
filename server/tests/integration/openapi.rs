@@ -105,6 +105,19 @@ async fn the_openapi_document_matches_the_routers() {
     .await
     .expect("The server starts within ten seconds");
 
+    let capabilities = reqwest::get(format!("http://{address}/capabilities"))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        capabilities,
+        serde_json::json!({"remote_cameras": false, "recording": false}),
+    );
+
     let document: Value = serde_json::from_str(&openapi_json(env!("CARGO_PKG_VERSION"))).unwrap();
     let mut documented = BTreeMap::new();
     for (path, operations) in document["paths"].as_object().unwrap() {

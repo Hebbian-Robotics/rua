@@ -3027,6 +3027,24 @@ export const runSpansRequestSchema = z
 export type RunSpansRequestSchemaType = z.infer<typeof runSpansRequestSchema>;
 
 /**
+ * Optional features configured for this server or controller.
+ */
+export const serverCapabilitiesSchema = z
+  .object({
+    recording: z
+      .boolean()
+      .describe("Whether the server is configured to capture new recordings."),
+    remote_cameras: z
+      .boolean()
+      .describe("Whether the remote camera service is enabled."),
+  })
+  .describe("Optional features configured for this server or controller.");
+
+export type ServerCapabilitiesSchemaType = z.infer<
+  typeof serverCapabilitiesSchema
+>;
+
+/**
  * Identifies one server process for retry and event-cursor fencing.
  */
 export const serverInstanceSchema = z

@@ -127,6 +127,15 @@ pub struct ServerVersion {
     pub binary_commit: Option<String>,
 }
 
+/// Optional features configured for this server or controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerCapabilities {
+    /// Whether the remote camera service is enabled.
+    pub remote_cameras: bool,
+    /// Whether the server is configured to capture new recordings.
+    pub recording: bool,
+}
+
 /// A position in one server process's retained event stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

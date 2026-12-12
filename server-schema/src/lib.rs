@@ -5,8 +5,8 @@ use hebbian_contracts::{
     MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
     PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
     ReconnectRequest, RecordingStatus, Recordings, RobotState, RoomAccess, RunEvent,
-    RunSpansRequest, ServerInstance, ServerMessage, ServerVersion, SimPlantContract,
-    SubmitJobRunRequest, TraceFile,
+    RunSpansRequest, ServerCapabilities, ServerInstance, ServerMessage, ServerVersion,
+    SimPlantContract, SubmitJobRunRequest, TraceFile,
 };
 use schemars::generate::SchemaSettings;
 use schemars::transform::RemoveRefSiblings;
@@ -123,7 +123,16 @@ fn routes() -> Vec<Route> {
             "Return the running server's package version and source revision.",
             None,
             Reply::Json(schema_of::<ServerVersion>),
-            false,
+            true,
+        ),
+        route(
+            "get_server_capabilities",
+            "get",
+            "/capabilities",
+            "Report configured optional features for this server or controller.",
+            None,
+            Reply::Json(schema_of::<ServerCapabilities>),
+            true,
         ),
         route(
             "list_traces",
