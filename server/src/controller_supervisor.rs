@@ -394,14 +394,8 @@ pub fn start(
 }
 
 #[derive(Clone)]
-pub struct ControllerActivation {
-    pub revision: u64,
-    pub check: AssignmentCheck,
-}
-
-#[derive(Clone)]
 pub struct RemoteControllerListener {
-    pub activation: Option<ControllerActivation>,
+    pub activation: Option<crate::controller_grpc::ControllerActivation>,
     pub address: std::net::SocketAddr,
     pub credential: uuid::Uuid,
     pub identity: tonic::transport::Identity,
@@ -442,12 +436,9 @@ pub fn start_remote(
         &configuration.usb_serials,
     )?;
     let configuration_id = published.id;
-    let (published, check) = match configuration.activation {
-        Some(activation) => (
-            published.activate(activation.revision),
-            Some(activation.check),
-        ),
-        None => (published, None),
+    let published = match &configuration.activation {
+        Some(activation) => published.activate(activation.revision),
+        None => published,
     };
     let (ingress, accepted) = ControllerIngress::new(
         configuration.credential.to_string(),
@@ -455,7 +446,7 @@ pub fn start_remote(
         links.keys().cloned().collect(),
     );
     let ingress = ingress
-        .with_assignment_check(check)
+        .with_activation(configuration.activation)
         .with_pairing_code_file(configuration.pairing_code_file)
         .with_trace_directories(configuration.trace_directories, configuration.trace_archive);
     let mut server =

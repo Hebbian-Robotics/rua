@@ -27,10 +27,17 @@ pub(crate) enum ControllerAssignment {
 
 use crate::controller_bootstrap::PublishedConfiguration;
 
+#[derive(Clone)]
+pub struct ControllerActivation {
+    pub revision: u64,
+    pub check: AssignmentCheck,
+    pub published: tokio::sync::watch::Receiver<bool>,
+}
+
 pub struct ControllerIngress {
     credential: String,
     assignment: ControllerAssignment,
-    assignment_check: Option<AssignmentCheck>,
+    activation: Option<ControllerActivation>,
     arms: std::collections::BTreeSet<String>,
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
     pub(crate) admissions: RemoteAdmissions,
@@ -58,7 +65,7 @@ impl ControllerIngress {
             Self {
                 credential,
                 assignment,
-                assignment_check: None,
+                activation: None,
                 arms,
                 accepted: sender,
                 admissions: RemoteAdmissions {
@@ -78,14 +85,21 @@ impl ControllerIngress {
         self
     }
 
-    pub(crate) fn with_assignment_check(mut self, check: Option<AssignmentCheck>) -> Self {
-        self.assignment_check = check;
+    pub(crate) fn with_activation(mut self, activation: Option<ControllerActivation>) -> Self {
+        self.activation = activation;
         self
     }
 
     async fn require_assignment(&self) -> Result<(), Status> {
-        if let Some(check) = &self.assignment_check {
-            confirm_assignment(check)
+        if let Some(activation) = &self.activation {
+            // INVARIANT: The port is bound before history and media are ready.
+            // Wait asynchronously for this installation, then recheck authority.
+            let mut published = activation.published.clone();
+            published
+                .wait_for(|visible| *visible)
+                .await
+                .map_err(|_| Status::unavailable("Controller activation was cancelled"))?;
+            confirm_assignment(&activation.check)
                 .await
                 .map_err(Status::unavailable)?;
         }

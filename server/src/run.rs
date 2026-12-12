@@ -25,7 +25,7 @@ use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::{CommunicationFailure, NoPhysicsStandIn, Pacing, Plant};
 use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
 use hebbian_rua_core::sim_plant::SocketPlant;
-use hebbian_rua_server::controller_grpc::{connect_controller, wire};
+use hebbian_rua_server::controller_grpc::{ControllerActivation, connect_controller, wire};
 use hebbian_rua_server::controller_process::{
     ControllerLaunch, ENROLLED_CONTROLLER_RETRY, PlantSelection, supervise_enrolled_controller,
 };
@@ -269,8 +269,8 @@ fn start_controller_groups(
     groups: Vec<ControllerGroup>,
     archive: Option<&recordings::RecordingArchive>,
     shutdown: &Arc<AtomicBool>,
-    activation: Option<&ConfigurationRevision>,
-    assignment: Option<&server_api::AssignmentCheck>,
+    parked: bool,
+    activation: Option<&ControllerActivation>,
 ) -> anyhow::Result<ControllerGroups> {
     let motion_authority = Arc::new(MotionAuthority::for_controller_groups(
         groups.iter().map(|group| Arc::from(group.name.as_str())),
@@ -283,7 +283,7 @@ fn start_controller_groups(
         shutdown: Arc::clone(shutdown),
     };
     for mut group in groups {
-        if activation.is_some_and(|revision| revision.configuration.parked) {
+        if parked {
             running.supervisors.insert(
                 group.name,
                 controller_supervisor::ControllerSupervisor::parked(),
@@ -295,12 +295,7 @@ fn start_controller_groups(
         let mut handoffs = BTreeMap::new();
         let mut assignments = Vec::new();
         if let ControllerDeployment::Remote(configuration) = &mut group.deployment {
-            configuration.activation = activation.zip(assignment).map(|(active, check)| {
-                controller_supervisor::ControllerActivation {
-                    revision: active.revision,
-                    check: Arc::clone(check),
-                }
-            });
+            configuration.activation = activation.cloned();
             configuration.trace_archive = archive.map(recordings::RecordingArchive::traces);
             configuration.trace_directories = group
                 .arms
@@ -448,8 +443,8 @@ fn configured_recording_archive(
 impl RunningApi {
     fn start(
         mut deployment: ApiDeployment,
-        activation: Option<&ConfigurationRevision>,
-        assignment: Option<&server_api::AssignmentCheck>,
+        parked: bool,
+        activation: Option<&ControllerActivation>,
     ) -> anyhow::Result<Self> {
         deployment.web.recording_archive =
             configured_recording_archive(deployment.group_scope.as_deref())?;
@@ -473,7 +468,7 @@ impl RunningApi {
                 arm_ids: group
                     .arms
                     .iter()
-                    .filter(|_| !activation.is_some_and(|active| active.configuration.parked))
+                    .filter(|_| !parked)
                     .map(|arm| arm.name.as_str().into())
                     .collect(),
             })
@@ -488,8 +483,8 @@ impl RunningApi {
                 deployment.groups,
                 deployment.web.recording_archive.as_ref(),
                 &Arc::new(AtomicBool::new(false)),
+                parked,
                 activation,
-                assignment,
             )?,
             web: deployment.web,
             media: deployment.media,
