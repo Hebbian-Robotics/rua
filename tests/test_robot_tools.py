@@ -131,7 +131,7 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
     assert all(result.is_error for result in results)
     assert "fly" in results[0].text
     assert "orientation" in results[1].text
-    assert "opening" in results[2].text
+    assert "half" in results[2].text
     ambiguous_units = asyncio.run(
         robot.execute(
             [
