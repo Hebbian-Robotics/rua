@@ -1,4 +1,5 @@
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages";
+import OpenAI from "openai";
 import type { Response } from "openai/resources/responses/responses";
 import { expect, test, vi } from "vitest";
 import { claudeTurn, claudeUsage } from "../src/providers/claude.js";
@@ -12,7 +13,11 @@ import {
   geminiTurn,
   geminiUsage,
 } from "../src/providers/gemini.js";
-import { openaiTurn, openaiUsage } from "../src/providers/openai.js";
+import {
+  OpenAIConversation,
+  openaiTurn,
+  openaiUsage,
+} from "../src/providers/openai.js";
 import { estimateModelCost } from "../src/usage.js";
 
 function claudeMessage(overrides: Record<string, unknown>): BetaMessage {
@@ -238,3 +243,99 @@ test("provider failures are recognised so the loop can stop the arm", () => {
   expect(isProviderError(new GeminiInteractionError("x"))).toBe(true);
   expect(isProviderError(new Error("x"))).toBe(false);
 });
+
+test.each(["completed", "poll error", "aborted"] as const)(
+  "persistent OpenAI request handles a background response that is %s",
+  async (outcome) => {
+    const controller = new AbortController();
+    const requests: string[] = [];
+    const requestBodies: unknown[] = [];
+    const client = new OpenAI({
+      apiKey: "test",
+      baseURL: "https://openai.test/v1",
+      maxRetries: 0,
+      fetch: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        requests.push(`${init?.method} ${path}`);
+        if (path === "/v1/responses") {
+          requestBodies.push(JSON.parse(String(init?.body)));
+          return Response.json(openaiResponse({ status: "queued" }));
+        }
+        if (path.endsWith("/cancel"))
+          return Response.json(openaiResponse({ status: "cancelled" }));
+        if (outcome === "poll error")
+          return Response.json(
+            { error: { message: "Poll failed" } },
+            { status: 500 },
+          );
+        if (outcome === "aborted") {
+          controller.abort();
+          throw controller.signal.reason;
+        }
+        return Response.json(
+          openaiResponse({
+            output: [
+              {
+                type: "reasoning",
+                summary: [
+                  { type: "summary_text", text: "Checked the workspace" },
+                ],
+              },
+              {
+                type: "function_call",
+                name: "observe_robot",
+                call_id: "observe",
+                arguments: "{}",
+              },
+            ],
+          }),
+        );
+      },
+    });
+    const conversation = new OpenAIConversation(
+      {
+        model: "gpt-6.3-astra",
+        systemPrompt: "Inspect the robot.",
+        tools: [
+          {
+            name: "observe_robot",
+            description: "Observe",
+            parametersSchema: { type: "object" },
+          },
+        ],
+        firstObservation: { text: "Observe the workspace", cameras: {} },
+        reasoningEffort: "persistent",
+      },
+      client,
+    );
+    const turn = conversation.nextTurn(controller.signal);
+    if (outcome === "completed") {
+      expect(await turn).toMatchObject({
+        toolCalls: [{ id: "observe", name: "observe_robot", arguments: {} }],
+        reasoningSummaries: ["Checked the workspace"],
+      });
+    } else {
+      await expect(turn).rejects.toThrow(
+        outcome === "poll error" ? "Poll failed" : /abort/i,
+      );
+    }
+
+    expect(requestBodies).toMatchObject([
+      {
+        model: "gpt-6.3-astra",
+        background: true,
+        tools: [{ type: "function", name: "observe_robot" }, { type: "clock" }],
+        reasoning: {
+          summary: "auto",
+          experimental: { persistent: { deadline: "24h" } },
+        },
+      },
+    ]);
+    expect(requestBodies[0]).not.toHaveProperty("reasoning.effort");
+    expect(requests).toEqual([
+      "POST /v1/responses",
+      "GET /v1/responses/resp_1",
+      ...(outcome === "completed" ? [] : ["POST /v1/responses/resp_1/cancel"]),
+    ]);
+  },
+);

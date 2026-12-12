@@ -425,7 +425,12 @@ async def run_openai(
     tools = robot_tools.tools
     request_tools = [*tools, {"type": "clock"}] if persistent_reasoning else tools
     persistent_settings = (
-        {"reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}}
+        {
+            "reasoning": {
+                "summary": "auto",
+                "experimental": {"persistent": {"deadline": "24h"}},
+            }
+        }
         if persistent_reasoning
         else {}
     )
@@ -455,12 +460,12 @@ async def run_openai(
                     while response.status in ("queued", "in_progress"):
                         await asyncio.sleep(1)
                         response = await client.responses.retrieve(response.id)
-                except asyncio.CancelledError:
-                    with suppress(Exception):
-                        await client.with_options(
-                            timeout=5, max_retries=0
-                        ).responses.cancel(response.id)
-                    raise
+                finally:
+                    if response.status in ("queued", "in_progress"):
+                        with suppress(Exception):
+                            await client.with_options(
+                                timeout=5, max_retries=0
+                            ).responses.cancel(response.id)
                 if response.status in ("failed", "incomplete", "cancelled"):
                     detail = response.incomplete_details or response.error
                     raise RuntimeError(f"OpenAI response {response.status}: {detail}")

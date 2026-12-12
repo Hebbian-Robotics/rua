@@ -153,7 +153,10 @@ export class OpenAIConversation implements ModelConversation {
             ...request,
             background: true,
             tools: [...this.tools, { type: "clock" }],
-            reasoning: { experimental: { persistent: { deadline: "24h" } } },
+            reasoning: {
+              summary: "auto",
+              experimental: { persistent: { deadline: "24h" } },
+            },
           }
         : null;
     // CONSTRAINT: The pinned SDK does not yet type the beta clock and deadline fields.
@@ -175,10 +178,7 @@ export class OpenAIConversation implements ModelConversation {
         });
       }
     } finally {
-      if (
-        signal?.aborted &&
-        (response.status === "queued" || response.status === "in_progress")
-      )
+      if (response.status === "queued" || response.status === "in_progress")
         await this.client.responses
           .cancel(response.id, { timeout: 5000, maxRetries: 0 })
           .catch(() => undefined);
