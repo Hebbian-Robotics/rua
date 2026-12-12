@@ -9,9 +9,9 @@ use hebbian_rua_core::control_link::Link;
 use hebbian_rua_core::control_loop::{ArmSetup, run_arms};
 use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::Plant;
-use hebbian_rua_core::profile::{JointLimitSource, controller_config, load_robot_profile};
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::media_status::MediaStatus;
+use hebbian_rua_server::profile::{JointLimitSource, controller_config, load_robot_profile};
 use hebbian_rua_server::run_telemetry::LiveRunStore;
 use hebbian_rua_server::web::{self, WebSettings};
 

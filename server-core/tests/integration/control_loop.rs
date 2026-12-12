@@ -402,8 +402,8 @@ fn sim_config(reply_timeout_seconds: f64) -> ControllerConfig {
 fn sim_setups(
     directory: &Path,
     reply_timeout_seconds: f64,
-) -> Vec<(ArmSetup<hebbian_rua_core::sim_plant::SocketPlant>, Link)> {
-    use hebbian_rua_core::sim_plant::{SimTimeouts, SocketPlant};
+) -> Vec<(ArmSetup<hebbian_rua_simulator::SocketPlant>, Link)> {
+    use hebbian_rua_simulator::{SimTimeouts, SocketPlant};
     let control = control();
     let listeners: Vec<_> = ["left", "right"]
         .into_iter()

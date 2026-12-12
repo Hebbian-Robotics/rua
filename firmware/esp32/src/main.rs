@@ -13,13 +13,14 @@ use esp_idf_svc::{
     io::vfs::{BlockingStdIo, MountedEventfs},
     nvs::{EspDefaultNvsPartition, EspNvs},
 };
+use hebbian_rua_controller::{
+    config::ControllerConfig, controller_session::run_arm_session,
+    controller_transport::ControllerInstanceId, plant::Plant,
+};
 use hebbian_rua_controller_cloud::{
     assets::install_assets, connect_controller, fetch_configuration_with_limit,
 };
-use hebbian_rua_core::{
-    config::ControllerConfig, controller_session::run_arm_session,
-    controller_transport::ControllerInstanceId, plant::Plant, so101::open_uart_plant,
-};
+use hebbian_rua_so101::open_uart_plant;
 
 use crate::{
     platform::{ASSET_DIRECTORY, AssetVolume, Settings},

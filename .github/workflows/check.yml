@@ -196,6 +196,8 @@ jobs:
         env:
           # Cargo builds the CLI alongside the SDK's integration test.
           HEBBIAN_RUA_TEST_CLI: ${{ github.workspace }}/target/debug/rua
+      - run: cargo test --locked -p hebbian-rua-controller --no-default-features
+        if: needs.changes.outputs.rust_full == 'true'
       - run: cargo test --locked -p hebbian-rua-core --no-default-features
         if: needs.changes.outputs.rust_full == 'true'
       - run: cargo test --locked -p hebbian-rua-core --no-default-features --features host --test integration job_runtime

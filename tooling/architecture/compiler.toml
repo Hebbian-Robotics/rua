@@ -5,6 +5,7 @@ deny = [
     "hebbian-rua",
     "hebbian-rua-core",
     "hebbian-rua-server",
+    "hebbian-rua-controller",
     "hebbian-rua-controller-cloud",
     "hebbian-so101",
     "recordings",

@@ -47,10 +47,17 @@ def check_runtime_dependencies() -> None:
         ],
         text=True,
     )
-    unexpected = {"axum", "recordings"}.intersection(libraries.splitlines())
+    unexpected = {
+        "axum",
+        "recordings",
+        "hebbian_rua_so101",
+        "hebbian_rua_simulator",
+        "hebbian_so101",
+        "serialport",
+    }.intersection(libraries.splitlines())
     if unexpected:
         raise SystemExit(
-            "Job runtime depends on HTTP services through "
+            "Job runtime depends on HTTP services or plant adapters through "
             + ", ".join(sorted(unexpected))
         )
 
@@ -83,6 +90,8 @@ def check_rust_architecture() -> None:
     manifests = [
         ("compiler/Cargo.toml", "compiler"),
         ("controller-cloud/Cargo.toml", "controller"),
+        ("adapters/so101/Cargo.toml", "adapter"),
+        ("adapters/simulator/Cargo.toml", "adapter"),
         ("server-core/Cargo.toml", "server"),
         ("server/Cargo.toml", "server"),
         *(

@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.92"
 authors = ["Hebbian Robotics"]
 license = "MIT"
-description = "Robot control, profile resolution, and server HTTP services."
+description = "Robot job runtime and HTTP services."
 publish = false
 
 [features]
@@ -18,15 +18,11 @@ http = [
     "dep:tokio-stream",
 ]
 host = [
+    "hebbian-rua-controller/host",
     "hebbian-contracts/server",
     "dep:hebbian-rua-compiler",
-    "hebbian-so101/local-arm-discovery-and-commissioning",
-    "dep:nix",
-    "dep:ort",
-    "dep:serialport",
     "dep:sha2",
     "dep:tokio-util",
-    "dep:toml",
     "dep:uuid",
     "dep:rusqlite",
     "dep:tempfile",
@@ -36,34 +32,22 @@ host = [
 ]
 
 [dependencies]
+hebbian-rua-controller = { path = "../controller", default-features = false }
 recordings = { optional = true, path = "../recordings" }
 tracing.workspace = true
-hebbian-robot-geometry = { path = "../robot-geometry" }
 hebbian-rua-compiler = { optional = true, path = "../compiler" }
-hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "85c2675e8a4aadbadd14e2d4871df112eb420876", features = ["schema"] }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false }
 anyhow = "1.0.105"
 async-compression = { optional = true, version = "0.4.52", features = ["tokio", "gzip"] }
 axum = { version = "0.8.9", optional = true }
-hdrhistogram = { version = "7.6.0", default-features = false }
-libc = "0.2"
-nix = { optional = true, version = "0.31", features = ["fs", "process", "signal"] }
 nalgebra = "0.35.0"
-portable-atomic = "1.15.0"
-# The experimental policy loads its ONNX runtime only when selected. Ordinary
-# servers do not need the runtime or its platform-specific native libraries.
-ort = { optional = true, version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-31"] }
-rsruckig = "3.3.0"
-schemars = "1"
 serde = { version = "1", features = ["derive"] }
 # WHY: Motion targets must retain their exact joint-limit values across JSON boundaries.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-serialport = { optional = true, version = "4.10.1", default-features = false }
 sha2 = { optional = true, version = "0.10.9" }
 tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
 tokio-stream = { version = "0.1.19", optional = true }
 tokio-util = { optional = true, version = "0.7.20", features = ["io"] }
-toml = { version = "0.9.12", optional = true }
 urdf-rs.workspace = true
 uuid = { optional = true, version = "1", features = ["serde", "v4"] }
 rusqlite = { optional = true, version = "0.43.0", default-features = false, features = ["bundled"] }
@@ -76,6 +60,8 @@ sqlx-postgres = { optional = true, version = "0.8.6", default-features = false, 
 tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
+hebbian-rua-simulator = { path = "../adapters/simulator" }
+libc = "0.2"
 tempfile = "3"
 flate2 = "1.1.11"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }

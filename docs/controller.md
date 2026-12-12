@@ -281,11 +281,12 @@ normal torque-off startup check. Start a fresh run after reconnecting.
 ## Adding an arm backend
 
 Start with the [robot integration layout](../robots/README.md#adding-a-model).
-Register the backend in [`controller_backend.rs`](../server/src/controller_backend.rs).
-The registry owns backend-specific validation, and startup validates each arm
-before opening a device.
+Put the device implementation in a crate under [adapters](../adapters).
+Depend on the [controller](../controller/Cargo.toml) and register the backend
+in [`controller_backend.rs`](../server/src/controller_backend.rs).
+The registry calls the adapter's validation for each arm before opening a device.
 
-- For feedback only, implement [`ObservationSource`](../server-core/src/plant.rs)
+- For feedback only, implement [`ObservationSource`](../controller/src/plant.rs)
   and register an `ObservationOnly` backend. Open the device using read-only
   operations. The controller wraps the source and refuses enable and actuator
   commands. The adapter supplies feedback and has no actuator command methods.
@@ -293,7 +294,7 @@ before opening a device.
   provide an independent guard. The plant must confirm torque is off before
   startup and wire its guard into the plant lifecycle.
 
-The [fixed feedback adapter](../server/src/controller_backend/fixed_feedback.rs)
+The [fixed feedback adapter](../adapters/simulator/src/fixed_feedback.rs)
 is a runnable example that uses no hardware. Its deployment mode is
 `hardware` because that mode selects a registered backend. Run it from a
 prepared source checkout.
@@ -352,10 +353,10 @@ independently of it.
 
 | Input | Final reference owner |
 | --- | --- |
-| Planned joint-space sections | [Trajectory execution](../server-core/src/control_loop/activity/trajectory.rs) and [scalar path generator](../server-core/src/corner_path.rs) |
-| Single-arm pass-through waypoints | [Local Ruckig waypoint solver](../server-core/src/corner_path/continuous.rs) |
-| Changing joint destinations and normal braking | [Reference filter](../server-core/src/reference_filter.rs) |
-| Learned pose goals | [Learned reach and stream handling](../server-core/src/control_loop/activity/learned.rs) |
+| Planned joint-space sections | [Trajectory execution](../controller/src/control_loop/activity/trajectory.rs) and [scalar path generator](../controller/src/corner_path.rs) |
+| Single-arm pass-through waypoints | [Local Ruckig waypoint solver](../controller/src/corner_path/continuous.rs) |
+| Changing joint destinations and normal braking | [Reference filter](../controller/src/reference_filter.rs) |
+| Learned pose goals | [Learned reach and stream handling](../controller/src/control_loop/activity/learned.rs) |
 
 Direct moves follow straight joint-space sections. The scalar trajectory
 targets the actual section endpoint and retains commanded velocity and
@@ -374,8 +375,8 @@ waypoint jaw command after confirmation and a successful arm setpoint write.
 It waits for the final jaw command before completing the move.
 
 Grouped trajectories share a progress gate and use feedback from the same cycle.
-The [group implementation](../server-core/src/control_loop/group.rs) handles member
-failure and coordinated stopping. All paths share the [final setpoint guards](../server-core/src/motion_guards.rs).
+The [group implementation](../controller/src/control_loop/group.rs) handles member
+failure and coordinated stopping. All paths share the [final setpoint guards](../controller/src/motion_guards.rs).
 Planning uses a snapshot, so the loop still checks live feedback. A protective
 trip can override normal trajectory braking.
 
@@ -396,7 +397,7 @@ The SO-101 ONNX adapter converts pose goals and recent joint feedback into
 joint targets. The runner evaluates the policy synchronously when the cycle
 requests it, then passes the result through the usual setpoint guards. See
 [learned-policy setup](hardware.md#learned-policies) for profile configuration.
-The [adapter](../server-core/src/so101/policy.rs) defines the model's inputs,
+The [SO-101 pose policy](../controller/src/policy/so101.rs) defines the model's inputs,
 observation history, action scaling and required metadata. Set
 `ORT_DYLIB_PATH` if the server needs an explicit path to ONNX Runtime.
 
@@ -406,8 +407,8 @@ with a compatible model.
 ### Previewing a policy pose
 
 A preview reports planned IK joints for an IK arm and the rehearsal endpoint
-for a policy arm. [Preview](../server-core/src/preview.rs) uses the shared
-[reach assessment](../server-core/src/policy/reach.rs) with its own policy history
+for a policy arm. [Preview](../controller/src/preview.rs) uses the shared
+[reach assessment](../controller/src/policy/reach.rs) with its own policy history
 and a stand-in with no physics. It leaves live commands and policy state untouched.
 The stand-in has no load, backlash, table or contact, so the result only estimates
 policy behavior without them. Apply the [physical arm guide](hardware.md) when
@@ -415,7 +416,7 @@ operating hardware.
 
 ## The cycle trace
 
-The [trace writer](../server-core/src/trace.rs) defines the JSONL fields, queue
+The [trace writer](../controller/src/trace.rs) defines the JSONL fields, queue
 capacity and drop accounting. The writer publishes a trace segment after 6,000 records or when it closes
 successfully. The local trace API also exposes the current segment. If the
 controller exits before closing the trace, the
@@ -468,7 +469,7 @@ traces may report nominal cycle intervals, so use hardware traces for hardware
 timing comparisons.
 
 To investigate a slow cycle, separate request admission, feedback read,
-reference computation and writes using the timing fields. The [motor loop](../server-core/src/control_loop/mod.rs) defines phase order and
+reference computation and writes using the timing fields. The [motor loop](../controller/src/control_loop/mod.rs) defines phase order and
 where admission yields. A batch budget cannot preempt an individual request or serial
 operation. Use the [SO-101 dependency guide](development.md#so-101-dependency) to locate the
 pinned runtime that owns servo retries and environmental checks. Retain both the

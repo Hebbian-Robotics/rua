@@ -13,7 +13,7 @@ pub mod wire {
 
 use std::{error::Error, io};
 
-use hebbian_rua_core::controller_transport::{
+use hebbian_rua_controller::controller_transport::{
     ControllerEvent, ControllerMessage, ControllerRequestId,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -132,8 +132,8 @@ impl TryFrom<ServerFrame> for ControllerMessage {
 use std::sync::Arc;
 use std::time::Duration;
 
-use hebbian_rua_core::controller_transport::ControllerConnection;
-use hebbian_rua_core::controller_transport::ControllerInstanceId;
+use hebbian_rua_controller::controller_transport::ControllerConnection;
+use hebbian_rua_controller::controller_transport::ControllerInstanceId;
 use tokio::{
     runtime::Handle,
     sync::{Mutex, mpsc, watch},

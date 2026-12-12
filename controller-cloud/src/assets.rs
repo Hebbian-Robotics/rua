@@ -1,5 +1,5 @@
 use anyhow::ensure;
-use hebbian_rua_core::config::ControllerConfigInput;
+use hebbian_rua_controller::config::ControllerConfigInput;
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
 

@@ -1,9 +1,20 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::Context;
-use hebbian_rua_core::config::ControllerConfig;
+use anyhow::{Context, bail, ensure};
+use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
+use hebbian_rua_controller_cloud::{
+    CONFIGURATION_LIMIT, fetch_controller_manifest, fetch_controller_model,
+    wire::{AssignedArm, ControllerModel},
+};
+use hebbian_rua_server::controller_bootstrap::model_digest;
+use hebbian_rua_server::profile::discovery::{
+    ControllerMatch, ControllerSerial, default_arm_config_directory, discover,
+};
+use prost::Message;
+use std::fmt::Write as _;
+use std::io::{Read, Write};
 
 pub(crate) const DEFAULT_STAND_IN_LAG_SECONDS: f64 = 0.05;
 
@@ -19,29 +30,16 @@ pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
         .with_context(|| format!("Cannot read the config {}", path.display()))?;
     let mut config: ControllerConfigInput = serde_json::from_str(&text)
         .with_context(|| format!("Invalid config {}", path.display()))?;
-    if let Some(feetech) = &mut config.feetech
-        && let Some(expected) = feetech.port.strip_prefix(USB_REFERENCE)
-    {
-        feetech.port = assigned_port(Some(expected), None)?;
+    if config.feetech.is_some() {
+        hebbian_rua_so101::config::resolve_port(&mut config, |port| {
+            match port.strip_prefix(USB_REFERENCE) {
+                Some(expected) => assigned_port(Some(expected), None),
+                None => Ok(port.to_owned()),
+            }
+        })?;
     }
     ControllerConfig::try_from(config).with_context(|| format!("Invalid config {}", path.display()))
 }
-
-use std::path::PathBuf;
-
-use anyhow::{bail, ensure};
-use hebbian_rua_controller_cloud::{
-    CONFIGURATION_LIMIT, fetch_controller_manifest, fetch_controller_model,
-    wire::{AssignedArm, ControllerModel},
-};
-use hebbian_rua_core::config::{ControllerConfigInput, FeetechConfig};
-use hebbian_rua_core::so101::discovery::{
-    ControllerMatch, ControllerSerial, default_arm_config_directory, discover,
-};
-use hebbian_rua_server::controller_bootstrap::model_digest;
-use prost::Message;
-use std::fmt::Write as _;
-use std::io::{Read, Write};
 
 pub(crate) struct DownloadedArms {
     pub arms: Vec<(String, PathBuf)>,
@@ -60,7 +58,7 @@ pub(crate) fn download_arms(
     let mut configuration = runtime
         .block_on(fetch_controller_manifest(endpoint.clone(), credential))
         .context("Cannot fetch the assigned controller configuration")?;
-    hebbian_rua_core::profile::validate_arm_names(
+    hebbian_rua_server::profile::validate_arm_names(
         configuration.arms.iter().map(|arm| arm.name.as_str()),
     )?;
     ensure!(
@@ -194,16 +192,14 @@ fn resolve_usb(
     expected: Option<&str>,
     wait_for_usb: Option<&AtomicBool>,
 ) -> anyhow::Result<()> {
-    if let Some(backend) = &mut input.backend {
+    if let Some(backend) = &input.backend {
         ensure!(
-            backend.name == "feetech",
+            backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME,
             "Automatic setup supports Feetech hardware; supply --arm for this backend"
         );
-        let mut config: FeetechConfig = serde_json::from_value(backend.settings.clone())?;
-        config.port = assigned_port(expected, wait_for_usb)?;
-        backend.settings = serde_json::to_value(config)?;
-    } else if let Some(config) = &mut input.feetech {
-        config.port = assigned_port(expected, wait_for_usb)?;
+    }
+    if input.backend.is_some() || input.feetech.is_some() {
+        hebbian_rua_so101::config::resolve_port(input, |_| assigned_port(expected, wait_for_usb))?;
     }
     Ok(())
 }
@@ -282,12 +278,11 @@ fn select_usb_port<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_rua_core::{
-        profile::{JointLimitSource, controller_config_input, load_robot_profile},
-        so101::discovery::UsbController,
-    };
     use hebbian_rua_server::controller_bootstrap::mesh_paths;
     use hebbian_rua_server::controller_grpc::wire::ModelAsset;
+    use hebbian_rua_server::profile::{
+        JointLimitSource, controller_config_input, discovery::UsbController, load_robot_profile,
+    };
 
     fn bundle() -> anyhow::Result<AssignedArm> {
         let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");

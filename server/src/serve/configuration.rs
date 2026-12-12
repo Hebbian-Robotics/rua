@@ -12,10 +12,10 @@ use anyhow::{Context, ensure};
 use hebbian_contracts::CameraName;
 use hebbian_rua_core::config::{BasePose, SimPlantConfig};
 use hebbian_rua_core::control_loop::validate_group_frequency;
-use hebbian_rua_core::profile::{self, JointLimitSource, RobotProfile};
 use hebbian_rua_server::controller_pairing::PairingIssuer;
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
+use hebbian_rua_server::profile::{self, JointLimitSource, RobotProfile};
 use hebbian_rua_server::recording::SharedRecordingNotice;
 use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRoom, WebSettings};
 use serde::Deserialize;
@@ -419,7 +419,7 @@ impl ServerConfiguration {
                 };
                 if let Some(serial) = serial {
                     let identity =
-                        hebbian_rua_core::so101::discovery::ControllerSerial::parse(serial)?;
+                        hebbian_rua_server::profile::discovery::ControllerSerial::parse(serial)?;
                     ensure!(
                         group_adapters.insert(identity.clone()),
                         "Controller {controller} assigns the same USB serial twice"
@@ -433,7 +433,7 @@ impl ServerConfiguration {
                     // WHY: Independent registries can contain adapters with the same serial.
                     // Resolve aliases before checking exclusive ownership inside one registry.
                     let registry = self.arms[arm].so101_config_directory.as_ref().map_or_else(
-                        hebbian_rua_core::so101::discovery::default_arm_config_directory,
+                        hebbian_rua_server::profile::discovery::default_arm_config_directory,
                         |relative| Ok(config_directory.join(relative)),
                     )?;
                     let registry = registry.canonicalize().unwrap_or(registry);
@@ -633,11 +633,9 @@ fn configured_arm(
     if uses_local_hardware {
         if let Some(serial) = &arm.so101_serial {
             // WHY: Resolve only after this arm is selected and its controller process starts.
-            let config = input
-                .feetech
-                .as_mut()
-                .context("Registered arm needs Feetech settings")?;
-            config.port = crate::controller_setup::assigned_usb_reference(serial)?;
+            hebbian_rua_so101::config::resolve_port(&mut input, |_| {
+                crate::controller_setup::assigned_usb_reference(serial)
+            })?;
         }
         ensure!(
             input.feetech.is_some() || input.backend.is_some(),

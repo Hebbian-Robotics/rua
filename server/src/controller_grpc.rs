@@ -412,9 +412,7 @@ mod tests {
         arm: &str,
         directory: &std::path::Path,
     ) -> anyhow::Result<PublishedConfiguration> {
-        use hebbian_rua_core::profile::{
-            JointLimitSource, controller_config_input, load_robot_profile,
-        };
+        use crate::profile::{JointLimitSource, controller_config_input, load_robot_profile};
         let profiles = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
         let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
         let config = controller_config_input(&profile, arm, JointLimitSource::Urdf, directory)?;

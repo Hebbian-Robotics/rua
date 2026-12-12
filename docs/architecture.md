@@ -27,7 +27,8 @@ flowchart TB
     end
 
     Admission -->|"Prepared step and fencing tokens"| Controller["Motor controller process"]
-    Controller --> Robot["Robot"]
+    Controller -->|"Plant"| Adapter["SO-101 or simulator adapter"]
+    Adapter --> Robot["Robot or simulator"]
     Controller -.->|"Arm feedback"| Runtime
     Runtime -.->|"State and command outcomes"| API
     API -.->|"State and outcomes"| SDK
@@ -90,7 +91,7 @@ The server supervisor launches local controllers with a fresh credential and
 arm assignment for each launch. They connect over loopback. Remotely launched
 controllers use the same protocol over a TLS endpoint and authenticate with a
 credential obtained through enrollment or configured manually. The
-[controller session](../server-core/src/controller_service.rs) owns readiness,
+[controller session](../controller/src/controller_service.rs) owns readiness,
 feedback deadlines, and disconnect fencing for the group. Local process
 supervision and guard recovery belong to the
 [server supervisor](../server/src/controller_supervisor.rs). On the client side,
@@ -106,9 +107,11 @@ inference is available on the Unix controller.
 Local and separately launched controllers resolve each arm's hardware backend
 through the [controller registry](../server/src/controller_backend.rs). The
 server uses the profile's model and limits for planning and passes each arm's
-configuration to its controller. The [SO-101 adapter](../server-core/src/so101/driver.rs)
-opens the plant, supplies bus timing, and connects the independent guard to
-the servo bus. The shared guard manages readiness, takeover, and torque release.
+configuration to its controller. The [SO-101 adapter](../adapters/so101/src/plant.rs)
+connects the same servo driver to embedded UART and to the
+[host serial bus](../adapters/so101/src/driver.rs). The host supplies bus timing
+and connects the independent guard to the servo bus. The shared guard manages
+readiness, takeover, and torque release.
 See [adding an arm backend](controller.md#adding-an-arm-backend) for registration
 and profile configuration. The media companion owns snapshots and live video
 publishing. See the
@@ -130,15 +133,18 @@ Use a trusted network because reachable clients can issue a stop. See the
 | Job runtime | [Runtime](../server-core/src/runtime/mod.rs) | Submission, live step preparation, coordinated admission and recovery |
 | HTTP adapter | [Server API](../server-core/src/server_api/mod.rs) | Request decoding, status codes, response encoding and event streams |
 | Server host | [Server composition](../server/src/serve.rs) | HTTP composition and process supervision |
-| Motor controller | [Motor loop](../server-core/src/control_loop/mod.rs) | Feedback, setpoints, protective checks and plant commands |
-| Profile resolution | [Profile loader](../server-core/src/profile/mod.rs) | Models, per-arm hardware mapping and configured limits |
+| Motor controller | [Motor loop](../controller/src/control_loop/mod.rs) | Feedback, setpoints, protective checks and plant commands |
+| Plant adapters | [SO-101](../adapters/so101/src/lib.rs) and [simulator](../adapters/simulator/src/lib.rs) | Device settings, feedback and commands for each transport |
+| Profile resolution | [Profile loader](../server/src/profile/mod.rs) | Models, per-arm hardware mapping and configured limits |
 | Robot geometry | [Geometry library](../robot-geometry/README.md) | Robot models, kinematics and collision queries used by the planner |
 | Camera access | [Server access](../server-access/README.md) | Camera credentials, token grants and invites |
 | Camera companion | [Media CLI](../livekit-cameras/src/main.rs) | Capture, snapshots, publishing and recording video |
 | Recording library | [Recording library](../recordings/src/library.rs) | Retained recordings and playback access |
 
 The controller commands hardware and simulators through the same
-[plant interface](../server-core/src/plant.rs). The
+[plant interface](../controller/src/plant.rs). Adapters depend on the
+controller. Only the control loop can issue the permit for a plant write.
+The host selects an adapter when it sets up each arm. The
 [controller guide](controller.md) explains which component owns each motion
 path. The [simulator contract](simulators.md) describes how to attach an engine.
 

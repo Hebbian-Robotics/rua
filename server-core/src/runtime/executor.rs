@@ -1209,7 +1209,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_panic_publishes_stopping_and_releases_the_reservation() {
-        let config = crate::config::ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let config = crate::config::ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let authority = Arc::new(MotionAuthority::new());
         let (link, endpoint) =
             crate::control_link::Link::new(&config, Arc::clone(&authority)).unwrap();
@@ -1258,7 +1258,7 @@ mod tests {
 
     #[tokio::test]
     async fn restart_during_a_pre_dispatch_stop_leaves_the_step_unattempted() {
-        let config = crate::config::ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let config = crate::config::ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let authority = Arc::new(MotionAuthority::new());
         let (link, endpoint) =
             crate::control_link::Link::new(&config, Arc::clone(&authority)).unwrap();
@@ -1329,7 +1329,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_required_camera_wakes_a_pending_completion() {
-        let config = crate::config::ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let config = crate::config::ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let authority = Arc::new(MotionAuthority::new());
         let (link, _endpoint) =
             crate::control_link::Link::new(&config, Arc::clone(&authority)).unwrap();
@@ -1487,7 +1487,7 @@ mod tests {
             }
         ));
         assert_eq!(recovered.steps, Vec::<Vec<ArmRecord>>::new());
-        handle.fence_prior_submissions();
+        let _ = handle.fence_prior_submissions();
         let (_cancel, cancellation) = watch::channel(false);
         let result = admit_prepared_step(admission, dispatch, cancellation).await;
         assert!(

@@ -539,7 +539,7 @@ mod tests {
 
     fn test_config() -> ControllerConfig {
         let mut input: crate::config::ControllerConfigInput =
-            serde_json::from_str(crate::config::TEST_CONFIG).unwrap();
+            serde_json::from_str(crate::TEST_CONTROLLER_CONFIG).unwrap();
         input.urdf = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../robots/so101/model/robot.urdf"

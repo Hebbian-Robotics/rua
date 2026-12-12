@@ -165,7 +165,7 @@ selection. [Model output](model-output.md) describes the data shown to models.
 
 Preview checks one or more independent Cartesian targets against the current
 arm configuration. Results stay in input order. See the [tool catalog](../schemas/robot-tools.json)
-for model-facing inputs and the [planner](../server-core/src/planning/mod.rs) for
+for model-facing inputs and the [planner](../controller/src/planning/mod.rs) for
 IK and path checks.
 
 Before planning, the server waits briefly for current arm feedback. It refuses

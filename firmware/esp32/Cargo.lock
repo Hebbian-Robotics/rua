@@ -1013,12 +1013,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "hebbian-rua-controller"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hdrhistogram",
+ "hebbian-robot-geometry",
+ "hebbian-rua-contracts",
+ "libc",
+ "nalgebra",
+ "portable-atomic",
+ "rsruckig",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "hebbian-rua-controller-cloud"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "h2",
- "hebbian-rua-core",
+ "hebbian-rua-controller",
  "prost",
  "ring",
  "serde",
@@ -1033,26 +1051,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hebbian-rua-core"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "hdrhistogram",
- "hebbian-robot-geometry",
- "hebbian-rua-contracts",
- "hebbian-so101",
- "libc",
- "nalgebra",
- "portable-atomic",
- "rsruckig",
- "schemars",
- "serde",
- "serde_json",
- "tracing",
- "urdf-rs",
-]
-
-[[package]]
 name = "hebbian-rua-esp32"
 version = "0.1.0"
 dependencies = [
@@ -1060,13 +1058,25 @@ dependencies = [
  "embuild",
  "esp-idf-hal",
  "esp-idf-svc",
+ "hebbian-rua-controller",
  "hebbian-rua-controller-cloud",
- "hebbian-rua-core",
+ "hebbian-rua-so101",
  "serde",
  "serde_json",
  "tokio",
  "tonic",
  "uuid",
+]
+
+[[package]]
+name = "hebbian-rua-so101"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hebbian-rua-controller",
+ "hebbian-so101",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1077,7 +1087,6 @@ dependencies = [
  "anyhow",
  "hdrhistogram",
  "rustypot",
- "schemars",
  "serde",
  "serde_json",
 ]

@@ -1,0 +1,31 @@
+[package]
+name = "hebbian-rua-so101"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.92"
+authors = ["Hebbian Robotics"]
+license = "MIT"
+description = "SO-101 plant adapter for embedded UART and supervised host serial buses."
+publish = false
+
+[features]
+default = []
+host = [
+    "hebbian-rua-controller/host",
+    "hebbian-so101/local-arm-discovery-and-commissioning",
+    "dep:serialport",
+]
+
+[dependencies]
+anyhow = "1.0.105"
+hebbian-rua-controller = { path = "../../controller", default-features = false }
+hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "85c2675e8a4aadbadd14e2d4871df112eb420876" }
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+serialport = { optional = true, version = "4.10.1", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

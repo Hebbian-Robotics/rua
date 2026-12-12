@@ -11,12 +11,18 @@ before replacing a controller assignment.
 | Build | Includes |
 | --- | --- |
 | No default features | Portable arm loop, motion checks, controller messages and the `Plant` interface |
-| `host` | Portable code plus the job runtime, profile resolution, Unix guard, hardware discovery and learned policy execution |
+| `host` | Portable code plus the job runtime, Unix guard and learned policy execution |
 | `http` (default) | Host code plus HTTP routes, event streams and recording access |
+
+The [controller crate](../controller/Cargo.toml) owns the motor loop and
+controller transport. Firmware and the cloud connection crate depend on it directly.
+The server resolves [profiles](../server/src/profile/mod.rs) and selects the
+[SO-101](../adapters/so101/src/lib.rs) or [simulator](../adapters/simulator/src/lib.rs)
+adapter. The job runtime has no device dependencies.
 
 A controller runner supplies a `Plant` and connects its transport to the loop
 through `ControllerEndpoint`. See [job development](../docs/development.md#where-job-behavior-lives)
 for the runtime checks.
 
 Run the shared controller tests without host services with
-`cargo test --locked -p hebbian-rua-core --no-default-features`.
+`cargo test --locked -p hebbian-rua-controller --no-default-features`.

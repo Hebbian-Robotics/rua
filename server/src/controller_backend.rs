@@ -5,15 +5,14 @@ use hebbian_rua_core::config::ControllerConfig;
 use hebbian_rua_core::control_loop::TrajectoryTracking;
 use hebbian_rua_core::guard::GuardOutcome;
 use hebbian_rua_core::plant::{NoPhysicsStandIn, ObservationOnlyPlant, ObservationSource, Plant};
-use hebbian_rua_core::sim_plant::SocketPlant;
-use hebbian_rua_core::so101::driver::{
-    FEETECH_BACKEND_NAME, HardwarePlant, hardware_bus_timing, open_hardware_plant,
-    run_hardware_guard, validate_hardware_config,
+use hebbian_rua_simulator::{SocketPlant, fixed_feedback};
+use hebbian_rua_so101::FEETECH_BACKEND_NAME;
+use hebbian_rua_so101::driver::{
+    HardwarePlant, hardware_bus_timing, open_hardware_plant, run_hardware_guard,
+    validate_hardware_config,
 };
 
 use crate::timing::bus_timing_json;
-
-mod fixed_feedback;
 
 pub(crate) trait ControllerPlant: Plant {
     fn bus_timing(&self) -> Option<serde_json::Value> {

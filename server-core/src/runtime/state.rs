@@ -106,7 +106,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::config::{ControllerConfig, TEST_CONFIG};
+    use crate::TEST_CONTROLLER_CONFIG as TEST_CONFIG;
+    use crate::config::ControllerConfig;
     use crate::control_link::Link;
     use crate::motion_authority::MotionAuthority;
 
@@ -149,5 +150,38 @@ mod tests {
         for (actual, expected) in coordinates.iter().zip([0.5, -0.161_164_7, 0.1624]) {
             assert!((actual.as_f64().unwrap() - expected).abs() < 1e-6);
         }
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn server_feedback_timestamp_only_changes_with_a_new_sample() {
+        use super::server_state;
+        use crate::{
+            config::ControllerConfig, control_link::Link, motion_authority::MotionAuthority,
+        };
+        use hebbian_contracts::Sample;
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        let config =
+            ControllerConfig::parse(include_str!("../../tests/support/two_joint_config.json"))
+                .unwrap();
+        let (link, _link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let links = BTreeMap::from([("arm".to_owned(), link.handle())]);
+        link.publish_sample(Sample::blank());
+        let first = server_state(&links).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let unchanged = server_state(&links).await.unwrap();
+        let sampled_at = first.arms[0].sampled_unix_nano.unwrap();
+        assert_eq!(unchanged.arms[0].sampled_unix_nano, Some(sampled_at));
+
+        link.publish_sample(Sample::blank());
+        let next = server_state(&links).await.unwrap();
+        assert!(next.arms[0].sampled_unix_nano.unwrap() > sampled_at);
+        link.close();
     }
 }

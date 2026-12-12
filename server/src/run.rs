@@ -25,7 +25,6 @@ use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::{CommunicationFailure, NoPhysicsStandIn, Pacing, Plant};
 use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
 use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
-use hebbian_rua_core::sim_plant::SocketPlant;
 use hebbian_rua_server::controller_grpc::{ControllerActivation, connect_controller, wire};
 use hebbian_rua_server::controller_process::{
     ControllerLaunch, ENROLLED_CONTROLLER_RETRY, PlantSelection, supervise_enrolled_controller,
@@ -33,6 +32,7 @@ use hebbian_rua_server::controller_process::{
 use hebbian_rua_server::controller_supervisor;
 use hebbian_rua_server::run_telemetry::{self, LiveRunStore};
 use hebbian_rua_server::web::{self, WebSettings};
+use hebbian_rua_simulator::SocketPlant;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use uuid::Uuid;
 
@@ -64,7 +64,7 @@ fn shutdown_flag() -> anyhow::Result<Arc<AtomicBool>> {
 
 #[derive(Clone)]
 pub(crate) struct ConfiguredArm {
-    pub name: hebbian_rua_core::profile::ArmName,
+    pub name: hebbian_rua_server::profile::ArmName,
     pub config: ControllerConfig,
     pub config_path: PathBuf,
 }
@@ -211,7 +211,7 @@ fn no_physics_setups(
 
 fn validate_arms(arms: &[ConfiguredArm]) -> anyhow::Result<()> {
     ensure!(!arms.is_empty(), "At least one arm is required");
-    hebbian_rua_core::profile::validate_arm_names(arms.iter().map(|arm| arm.name.as_str()))
+    hebbian_rua_server::profile::validate_arm_names(arms.iter().map(|arm| arm.name.as_str()))
 }
 
 #[derive(Clone)]

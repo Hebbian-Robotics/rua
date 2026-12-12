@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use hebbian_rua_core::profile::{
+use hebbian_rua_server::profile::discovery::{self, ControllerSerial};
+use hebbian_rua_server::profile::{
     RobotProfile, load_robot_profile, load_robot_profile_with_fragments,
 };
-use hebbian_rua_core::so101::calibration::{calibrated_joint_limits, lerobot_calibration_root};
-use hebbian_rua_core::so101::discovery::{self, ControllerSerial};
-use hebbian_rua_core::so101::registry::{CalibrationInstallation, install_calibration};
+use hebbian_rua_so101::calibration::{calibrated_joint_limits, lerobot_calibration_root};
+use hebbian_rua_so101::registry::{CalibrationInstallation, install_calibration};
 
 #[derive(clap::Args, Default)]
 pub(crate) struct SelectionArguments {
@@ -247,7 +247,7 @@ pub(crate) fn print_discovered(config_directory: Option<&Path>) -> anyhow::Resul
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use hebbian_rua_core::profile::load_robot_profile_with_fragments;
+    use hebbian_rua_server::profile::load_robot_profile_with_fragments;
 
     use super::SelectionArguments;
 
