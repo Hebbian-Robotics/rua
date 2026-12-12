@@ -37,7 +37,7 @@ enum Action {
     Diff,
     /// Review an edit. Save stdout as the proposal for apply.
     Plan { configuration: PathBuf },
-    /// Commit a reviewed proposal. Verify separately after the controller connects.
+    /// Commit a reviewed proposal. Verify separately after the server applies it.
     Apply {
         plan: PathBuf,
         /// The physical arm membership, mounts and workspace clearance are correct.
@@ -47,7 +47,7 @@ enum Action {
         #[arg(long)]
         confirm_cameras: bool,
     },
-    /// Record a verified baseline only after independent readiness checks.
+    /// Record the applied configuration as a verified baseline.
     Verify {
         #[arg(long)]
         revision: u64,
