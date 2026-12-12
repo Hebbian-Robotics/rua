@@ -39,7 +39,8 @@ current state. Use `rua describe` for geometry, frames, and cameras.
   opens the gripper before returning to the pose and opening saved at enable.
 
 Use `rua --help` to discover commands and `rua <command> --help` for the
-installed version's arguments, flags, and defaults.
+installed version's arguments, flags, and defaults. For nested commands,
+use `rua <command> <subcommand> --help`.
 
 ## Interpreting motion results
 
