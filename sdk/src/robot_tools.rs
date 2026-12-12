@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hebbian_contracts::{
-    ArmRecord, CommandOutcome, ControlCommand, ExecutionFailure, Job, JobRunPhase,
-    JobToolConfiguration, ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments,
-    RobotCommand, RobotToolDefinition, RobotToolOperation, StopArguments, parse_job_tool_arguments,
+    ArmRecord, CommandOutcome, ExecutionFailure, Job, JobRunPhase, JobToolConfiguration,
+    ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments, RobotCommand,
+    RobotToolDefinition, RobotToolOperation, StopArguments, parse_job_tool_arguments,
     robot_tool_context,
 };
 use serde_json::Value;
@@ -342,10 +342,7 @@ impl RobotTools {
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
             ToolOperation::Stop { arm } => {
-                let outcome = single_command_outcome(
-                    &arm,
-                    server.run_with(&arm, ControlCommand::Stop, options).await,
-                )?;
+                let outcome = single_command_outcome(&arm, server.stop_with(&arm, options).await)?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
             ToolOperation::Rehome { arm } => {

@@ -47,7 +47,7 @@ orientation = GraspOrientation(
     approach=NamedApproach.down,
     jaw_yaw_radians=angular_radians(90, unit="deg"),
 )
-# Example: await server.arm("arm").preview_pose(target, orientation)
+# Use the converted position and orientation in the candidate supplied to preview_poses.
 ```
 
 In TypeScript, use `positionMetres([200, 0, 100], "mm")` and
@@ -62,11 +62,8 @@ radians per second squared.
 
 | Call | Does |
 | --- | --- |
-| `server.arm(name).move_to_pose(position, orientation=None, *, max_joint_speed=None)` | Tool position in metres, world frame. A `GraspOrientation(approach, jaw_yaw_radians)` is an approach (`"down"`, `"forward"` or a vector) plus jaw yaw in radians. Without one, the tool keeps its current orientation. |
-| `server.arm(name).preview_pose(position, orientation=None)` | Moves nothing. Returns a `PoseProjection` whose outcome is `projected` with a pose, `within_tolerance`, pose errors and any constraint reason, or `unavailable` with a reason and no pose. It also includes the available jaw yaws. A request refusal returns `PreviewRefused`. Without an orientation the solver chooses one. |
-| `server.arm(name).move_to_joints(joints, *, max_joint_speed=None)` | Joint targets in radians. |
-| `server.arm(name).rehome()` | Open the gripper at the current position, then return to the joint pose and gripper opening saved at enable time. |
-| `server.arm(name).set_gripper(opening)` | 0 closed, 1 open. Stopping short can indicate contact or a blockage; it does not prove a grasp. |
+| `server.arm(name).run_job(steps, purpose=…)` | Runs ordered motion steps for one arm. Use `JobMove` with a `JobPoseGoal` in world metres or a `JobJointsGoal` in radians, `JobGripper` for jaw motion, or `JobRehome` to return to the saved rest state. |
+| `server.arm(name).preview_poses(candidates)` | Previews independent poses without moving. Pass one or more `PosePreviewCandidate` values with unique UUIDs. Each answer is a projection or a refusal. If a candidate omits orientation, the solver chooses it. |
 | `server.arm(name).stop()` | Stop arm and gripper motion and hold with torque enabled. The agent loop stays active. |
 
 For planned single-arm moves, the SDK also accepts `max_joint_acceleration`
@@ -74,12 +71,11 @@ and `max_joint_jerk` as optional keyword arguments. Use the same caps when
 previewing a pose and check `effective_motion_limits` on the preview or move
 record. See [per-move trajectory caps](control-model.md#per-move-trajectory-caps).
 
-Motion commands return a `CommandResult` with an outcome, a detail and,
-when admitted, a command record. Check `result.completed` and
-`result.was_limited` before sending another action. The
-[control model](control-model.md#command-outcomes) explains what the results
-mean. For pose targets, use the same explicit orientation in preview and move
-to check the intended pose.
+Motion jobs return a `JobRun`. Check `phase` for completion and `steps` for
+arm-specific outcomes and details. Immediate controls such as `stop` return
+a `CommandResult`. Use the same explicit orientation in preview and in a pose
+goal. A gripper obstruction can stop the jaws short without proving a grasp.
+See [command outcomes](control-model.md#command-outcomes).
 
 ## Reading state
 

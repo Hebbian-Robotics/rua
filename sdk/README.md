@@ -33,10 +33,21 @@ server or proxy certificate, trust that CA on the machine running the SDK.
 
 ```rust
 use hebbian_rua::{ConnectOptions, RuaClient};
+use hebbian_rua::contracts::{ArmCommand, Job, JobRunPhase, JobStep, MoveGoal};
 
 let client = RuaClient::open(ConnectOptions::default())?;
 client.enable("arm").await?;
-client.move_to_joints("arm", vec![0.3, -0.4, 0.6, 0.1, 0.0], None).await?;
+let step = JobStep::single("arm", ArmCommand::Move {
+    goal: MoveGoal::Joints { joints: vec![0.3, -0.4, 0.6, 0.1, 0.0] },
+    waypoints: vec![],
+    at_seconds: None,
+    gripper_opening: None,
+    max_joint_speed: None,
+    max_joint_acceleration: None,
+    max_joint_jerk: None,
+});
+let run = client.run_job(Job { steps: vec![step] }, "Check joint motion".into()).await?;
+assert_eq!(run.phase, JobRunPhase::Completed);
 let state = client.state().await?;
 println!("{:?}", state.arms[0].measured_joints);
 ```
@@ -57,12 +68,9 @@ after reconnecting. Supply `JobSubmissionOptions::operation_id` to retry a
 submission with the same ID after losing its response.
 
 - `RuaClient` provides immediate controls such as `enable`, `disable`, `stop`
-  and `approve_recovery`. Its `move_to_joints`, `move_to_pose`, `set_gripper`,
-  `rehome` and `run_arm_group` methods submit one-step jobs. Use
-  `start_motion_command` or `start_arm_group` to obtain the job handle before
-  waiting. Use
-  `GripperOpening::try_from(0.5)?` for a half-open gripper target and
-  `JointSpeed::new(0.5)?` for 0.5 rad/s.
+  and `approve_recovery`. Submit motion as jobs with `run_job` or
+  `start_job_execution`. Group arms in one step when they should move together.
+  The job's `phase` reports the overall outcome and `steps` contains each arm's records.
 - `RuaClient::open(options)?` creates an HTTP client. A live state read,
   subscription or `wait_until_connected().await?` starts one event reader
   shared across clones. `RuaClient::connect(url).await?` waits for that reader
@@ -76,12 +84,12 @@ submission with the same ID after losing its response.
   sequence to reach its state cache. If the stream disconnects, the SDK can
   return the terminal records before its cache reflects the result. See
   [SDK recovery behavior](../docs/reference.md#sdk-recovery-behavior).
-- The commands return the finished `CommandRecord` or a typed error such as
-  `Refused { reason }`, `Incomplete { outcome }`, `Timeout`, or `Connection`.
-  See [command outcomes](../docs/control-model.md#command-outcomes). An accepted motion job continues if its caller stops waiting. Use its job ID to cancel it.
+- Immediate controls return a finished `CommandRecord` or a typed error. An
+  accepted motion job continues if its caller stops waiting. Use its job ID
+  to cancel it. See [command outcomes](../docs/control-model.md#command-outcomes).
 - `RuaClient::connect_with(ConnectOptions { run_after, .. })` also returns the
   run telemetry stream (`RunUpdate`), resumed after a sequence number.
-- The `_with` variants (`move_to_joints_with`, `enable_with`, ...) take `CommandOptions { trace_context,
+- The control `_with` variants (such as `enable_with`) take `CommandOptions { trace_context,
   expected_revisions }` (arm to `ArmState::revision`); once an interlock has been
   raised on an arm since, the command is refused as `StaleRevision`. Motion is
   refused as `Interlocked` while an arm has an interlock.

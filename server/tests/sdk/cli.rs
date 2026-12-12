@@ -394,63 +394,38 @@ async fn job_camera_history_is_saved_after_a_run() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn enable_then_move_to_joints_completes() -> TestResult {
+async fn a_refused_job_preserves_its_reason_for_inspection() -> TestResult {
     let server = TestServer::start().await?;
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(
+        file.path(),
+        serde_json::json!({
+            "steps": [{"arms": {ARM: {"goal": {"joints_degrees": [10, -30, 30, 0, 0]}}}}]
+        })
+        .to_string(),
+    )?;
     let run = cli(
         &server.url,
-        &["move-joints", ARM, "--joints-degrees", "10,-30,30,0,0"],
-    )
-    .await;
-    assert_eq!(
-        run.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&run.output.stderr)
-    );
-    let moved = run.stdout_json();
-    assert_eq!(moved["completion"]["outcome"], "completed");
-    let state = cli(&server.url, &["--raw", "state"]).await.stdout_json();
-    let measured = state["arms"][0]["measured_joints"][0]
-        .as_f64()
-        .expect("state reports the measured joint angle");
-    assert!((measured.to_degrees() - 10.0).abs() < 1.0);
-    assert!(moved.get("trace_context").is_none() && moved.get("accepted_unix_nano").is_none());
-    let run = cli(&server.url, &["rehome", ARM]).await;
-    assert_eq!(
-        run.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&run.output.stderr)
-    );
-    assert_eq!(run.stdout_json()["completion"]["outcome"], "completed");
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_command_exits_1_with_the_reason() -> TestResult {
-    let server = TestServer::start().await?;
-    let run = cli(
-        &server.url,
-        &["move-joints", ARM, "--joints-radians", "0,0,0,0,0"],
+        &[
+            "--raw",
+            "job",
+            "run",
+            &file.path().to_string_lossy(),
+            "--purpose",
+            "Verify refusal reporting",
+        ],
     )
     .await;
     assert_eq!(run.code(), Some(1));
     let error = run.stderr_json();
-    assert_eq!(error["error"]["kind"], "refused");
-    assert_eq!(error["error"]["reason"], "not_enabled");
-    let job_run_id = error["error"]["job_run_id"]
+    let failure = &error["error"]["record"]["phase"]["failure"];
+    assert_eq!(failure["reason"], "not_enabled", "{error}");
+    let id = error["error"]["job_run_id"]
         .as_str()
         .expect("accepted job ID");
-    let inspected = cli(&server.url, &["--raw", "job", "inspect", job_run_id]).await;
+    let inspected = cli(&server.url, &["--raw", "job", "inspect", id]).await;
     assert_eq!(inspected.code(), Some(0));
-    assert_eq!(inspected.stdout_json()["id"], job_run_id);
-    assert!(
-        error["error"]["detail"]
-            .as_str()
-            .is_some_and(|detail| detail.contains("enable"))
-    );
-    assert_eq!(run.output.stdout.as_slice(), b"");
+    assert_eq!(inspected.stdout_json()["phase"]["failure"], *failure);
     Ok(())
 }
 
@@ -460,24 +435,36 @@ async fn detached_motion_returns_while_the_job_is_active() -> TestResult {
 
     let server = TestServer::start().await?;
     assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    let file =
+        std::env::temp_dir().join(format!("hebbian-cli-detached-{}.json", std::process::id()));
+    std::fs::write(
+        &file,
+        serde_json::json!({
+            "steps": [{"arms": {ARM: {
+                "goal": {"joints_degrees": [57, -29, 29, 0, 0]},
+                "max_joint_speed_degrees_per_second": 3
+            }}}]
+        })
+        .to_string(),
+    )?;
     // WHY: This target takes at least 19 seconds at the requested speed.
     let submitted = tokio::time::timeout(
         Duration::from_secs(5),
         cli(
             &server.url,
             &[
-                "move-joints",
-                ARM,
-                "--joints-degrees",
-                "57,-29,29,0,0",
-                "--speed-degrees-per-second",
-                "3",
+                "job",
+                "run",
+                &file.to_string_lossy(),
+                "--purpose",
+                "Verify detached execution",
                 "--no-wait",
             ],
         ),
     )
     .await
     .expect("the CLI exits before the move can finish");
+    std::fs::remove_file(file)?;
     assert_eq!(submitted.code(), Some(0));
     let identity = submitted.stdout_json();
     let job_run_id = identity["job_run_id"].as_str().expect("accepted job ID");
@@ -507,26 +494,27 @@ async fn connecting_to_nothing_exits_3() {
 async fn preview_pose_prints_the_projected_pose() -> TestResult {
     let server = TestServer::start().await?;
     assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
-    let preview_arguments = [
-        "preview-pose",
-        ARM,
-        "--position-mm",
-        "200,0,100",
-        "--approach",
-        "down",
-        "--jaw-yaw-degrees",
-        "90",
-    ];
+    let file = std::env::temp_dir().join(format!(
+        "hebbian-cli-preview-pose-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(&file, serde_json::json!({"arm": ARM, "poses": [{
+        "pose": {"position_mm": [200, 0, 100], "orientation": {"approach": "down", "jaw_yaw_degrees": 90}}
+    }]}).to_string())?;
+    let path = file.to_string_lossy();
+    let preview_arguments = ["preview-pose", &path];
     let compact = cli(&server.url, &preview_arguments).await;
     assert_eq!(compact.code(), Some(0));
-    let result = compact.stdout_json();
+    let output = compact.stdout_json();
+    let result = &output["results"][0]["answer"]["projection"];
     assert_eq!(result["outcome"]["kind"], "projected");
     assert!(result["outcome"]["pose"]["position_mm"].is_array());
 
     let raw_arguments: Vec<_> = ["--raw"].into_iter().chain(preview_arguments).collect();
     let raw = cli(&server.url, &raw_arguments).await;
     assert_eq!(raw.code(), Some(0));
-    let yaw = raw.stdout_json()["requested"]["orientation"]["jaw_yaw_radians"]
+    std::fs::remove_file(file)?;
+    let yaw = raw.stdout_json()["results"][0]["answer"]["projection"]["requested"]["orientation"]["jaw_yaw_radians"]
         .as_f64()
         .expect("native preview includes the requested jaw yaw");
     assert!((yaw - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
@@ -543,17 +531,13 @@ async fn preview_poses_answers_every_pose_in_order() -> TestResult {
     ));
     std::fs::write(
         &file,
-        serde_json::json!([
-            {"label": "near", "position_mm": [200, 0, 100], "orientation": {"approach": [0, 0, -1], "jaw_yaw_degrees": 90}},
-            {"label": "far", "position_mm": [3000, 3000, 3000]}
-        ])
+        serde_json::json!({"arm": ARM, "poses": [
+            {"label": "near", "pose": {"position_mm": [200, 0, 100], "orientation": {"approach": [0, 0, -1], "jaw_yaw_degrees": 90}}},
+            {"label": "far", "pose": {"position_mm": [3000, 3000, 3000]}}
+        ]})
         .to_string(),
     )?;
-    let run = cli(
-        &server.url,
-        &["preview-poses", ARM, &file.to_string_lossy()],
-    )
-    .await;
+    let run = cli(&server.url, &["preview-pose", &file.to_string_lossy()]).await;
     assert_eq!(
         run.code(),
         Some(0),
@@ -561,7 +545,7 @@ async fn preview_poses_answers_every_pose_in_order() -> TestResult {
         String::from_utf8_lossy(&run.output.stderr)
     );
     let results = run.stdout_json();
-    let labels: Vec<_> = results
+    let labels: Vec<_> = results["results"]
         .as_array()
         .unwrap()
         .iter()
@@ -571,22 +555,18 @@ async fn preview_poses_answers_every_pose_in_order() -> TestResult {
         labels,
         [serde_json::json!("near"), serde_json::json!("far")]
     );
-    std::fs::write(&file, r#"[{"label":"native","position":[0.2,0.0,0.1]}]"#)?;
+    std::fs::write(&file, serde_json::json!({"arm": ARM, "poses": [{"label": "native", "pose": {"position": [0.2, 0.0, 0.1]}}]}).to_string())?;
     let path = file.to_string_lossy();
-    let rejected = cli(&server.url, &["preview-poses", ARM, &path]).await;
+    let rejected = cli(&server.url, &["preview-pose", &path]).await;
     assert_eq!(rejected.code(), Some(2));
     assert!(
         rejected.stderr_json()["error"]["detail"]
             .as_str()
             .is_some_and(|detail| detail.contains("use explicit model units for position"))
     );
-    let native = cli(
-        &server.url,
-        &["preview-poses", ARM, "--input-native", &path],
-    )
-    .await;
+    let native = cli(&server.url, &["preview-pose", "--input-native", &path]).await;
     assert_eq!(native.code(), Some(0));
-    assert_eq!(native.stdout_json()[0]["label"], "native");
+    assert_eq!(native.stdout_json()["results"][0]["label"], "native");
 
     for server_orientation in [
         serde_json::json!({"kind": "grasp", "approach": "down", "jaw_yaw_degrees": 90}),
@@ -599,17 +579,13 @@ async fn preview_poses_answers_every_pose_in_order() -> TestResult {
     ] {
         std::fs::write(
             &file,
-            serde_json::json!([{
+            serde_json::json!({"arm": ARM, "poses": [{"pose": {
                 "position": [0.2, 0.0, 0.1],
-                "orientation": server_orientation,
-            }])
+                "orientation": server_orientation
+            }}]})
             .to_string(),
         )?;
-        let rejected = cli(
-            &server.url,
-            &["preview-poses", ARM, "--input-native", &path],
-        )
-        .await;
+        let rejected = cli(&server.url, &["preview-pose", "--input-native", &path]).await;
         assert_eq!(rejected.code(), Some(2));
         assert!(
             rejected.stderr_json()["error"]["detail"]

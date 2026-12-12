@@ -1,10 +1,10 @@
 import { expect, expectTypeOf, test } from "vitest";
+import { armMotionCommands } from "../src/generated/arm-commands.js";
 
-import {
-  armMotionCommands,
-  type armPowerCommands,
-  type ControlCommand,
-  type RobotCommand,
+import type {
+  armPowerCommands,
+  ControlCommand,
+  RobotCommand,
 } from "../src/index.js";
 
 test("the arm helpers distinguish controls from motion", () => {

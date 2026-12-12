@@ -66,9 +66,7 @@ to your Windows PATH to run `rua` from any directory. See
 rua --help
 rua state
 rua enable arm
-rua move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
-rua move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
-rua preview-pose arm --position-mm 200,0,100
+echo '{"arm":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
 ```
 
 ### Other installation methods
@@ -93,16 +91,13 @@ These examples use `arm`, the name assigned by native SO-101 setup. Run
 camera requests. Set
 `HEBBIAN_RUA_SERVER_URL` to change the default server URL. For an authenticated
 gateway, use its HTTPS URL and set `HEBBIAN_RUA_BEARER_TOKEN` in the environment.
-Use `--position-mm` for world positions and `--joints-degrees` for joint
-angles. Speed, acceleration, and jerk flags spell out their degree or radian
-units. For native server input, choose `--position-m` and `--joints-radians`.
 
 The CLI emits the concise model view with millimetres and degrees. Use
 `--raw` for full server output in native units. Gripper opening runs from
-0 (closed) to 1 (open). Jaw yaw uses degrees in CLI flags and model JSON,
+0 (closed) to 1 (open). Jaw yaw uses degrees in model JSON,
 and radians in native RUA server JSON.
 
-For `move-arms`, `preview-poses`, and `job run`, use the SDK model
+For `preview-pose` and `job run`, use the SDK model
 fields `position_mm`, `joints_degrees`, and
 `max_joint_speed_degrees_per_second`. The optional caps are
 `max_joint_acceleration_degrees_per_second_squared` and
@@ -121,13 +116,7 @@ rua approve-recovery
 rua disable
 rua stop
 rua clear-fault
-rua rehome
-rua move-joints
-rua move-pose
-rua move-arms
-rua gripper
 rua preview-pose
-rua preview-poses
 rua job  run | cancel | inspect | trace | images
 rua phone-invite
 rua camera  list | snapshot
@@ -171,6 +160,14 @@ For the full command tree and flags, run `rua --help` or
 also supply that help. To publish a camera, follow the
 [remote camera workflow](../docs/cameras.md#publish-a-camera-from-another-computer).
 
+## Pose previews
+
+Pass a JSON object with `arm` and a `poses` array to `rua preview-pose <file|->`.
+Each entry has a `pose` and an optional `label`. Use one entry for a single
+candidate or several to compare independent endpoints in one request.
+The `results` array contains one answer per candidate in input order.
+The arm stays in place during the preview.
+
 ## Timed jobs
 
 Save this model-unit example as `steps.json` and run
@@ -200,8 +197,7 @@ for how the server applies those times.
 The global `--expected-revision ARM=REV` also applies to `job run`; it is
 merged with revisions in the request, and conflicting values are rejected.
 
-Pass `--no-wait` to `job run`, `debug compilation run`, or a motion shortcut
-(`move-pose`, `move-joints`, `move-arms`, `gripper`, `rehome`) to return
+Pass `--no-wait` to `job run` or `debug compilation run` to return
 `{"job_run_id":"…"}` upon acceptance. Use `job inspect <id>` or
 `job cancel <id>` with that ID. Blocking invocations include the accepted ID
 in errors reported after submission.

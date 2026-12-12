@@ -10,6 +10,13 @@ from cyclopts import App, Parameter
 from openai import AsyncOpenAI
 
 from hebbian_rua import RuaClient
+from hebbian_rua.client.contract.server_api import (
+    JobJointsGoal,
+    JobMove,
+    JobRehome,
+    JobRun,
+    JobRunCompleted,
+)
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.rua_client import Arm
 from hebbian_rua.client.server_types import CommandResult
@@ -78,12 +85,28 @@ async def decide(
 
 async def gesture(moving: Arm, answer: str) -> None:
     joint, swing = (3, NOD_RADIANS) if answer == "YES" else (0, SHAKE_RADIANS)
+    poses = []
     for _ in range(3):
         for offset in (swing, -swing):
             pose = list(VIEW_JOINTS)
             pose[joint] += offset
-            await expect(moving.move_to_joints(pose, max_joint_speed=GESTURE_SPEED))
-    await expect(moving.move_to_joints(VIEW_JOINTS, max_joint_speed=GESTURE_SPEED))
+            poses.append(pose)
+    poses.append(VIEW_JOINTS)
+    await expect_job(
+        moving.run_job(
+            [
+                JobMove(goal=JobJointsGoal(joints=pose), max_joint_speed=GESTURE_SPEED)
+                for pose in poses
+            ],
+            purpose="Gesture the answer",
+        )
+    )
+
+
+async def expect_job(job: Awaitable[JobRun]) -> None:
+    result = await job
+    if not isinstance(result.phase, JobRunCompleted):
+        raise SystemExit(f"Job {result.id} did not complete: {result.phase}")
 
 
 async def expect(command: Awaitable[CommandResult]) -> None:
@@ -108,7 +131,17 @@ async def main(
         arm = server.arm(arm_name, required_cameras=(camera,))
         await expect(arm.enable())  # the rest pose becomes the rehome target
         try:
-            await expect(arm.move_to_joints(VIEW_JOINTS, max_joint_speed=RISE_SPEED))
+            await expect_job(
+                arm.run_job(
+                    [
+                        JobMove(
+                            goal=JobJointsGoal(joints=VIEW_JOINTS),
+                            max_joint_speed=RISE_SPEED,
+                        )
+                    ],
+                    purpose="Move the camera to its viewing position",
+                )
+            )
             while True:
                 # Keep the event loop responsive while waiting for terminal input.
                 question = await asyncio.to_thread(
@@ -128,7 +161,9 @@ async def main(
                 if answer:
                     await gesture(arm, answer)
         finally:
-            await expect(arm.rehome())
+            await expect_job(
+                arm.run_job([JobRehome()], purpose="Return the arm to rest")
+            )
             await expect(arm.disable())  # the rest pose is supported by the table
 
 

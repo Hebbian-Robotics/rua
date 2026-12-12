@@ -7,12 +7,13 @@ import pytest
 from pydantic import ValidationError
 
 from hebbian_rua.client.contract.server_api import (
-    CommandRefused,
     CompiledJob,
     Job,
     JobCompiled,
+    JobGripper,
     JobJointsGoal,
     JobMove,
+    JobRunCompleted,
     JobStep,
     PosePreviewCandidate,
     PreviewPose,
@@ -45,7 +46,11 @@ def test_model_can_return_to_the_enable_time_pose(server: RunningServer) -> None
             assert original is not None
             displaced = list(original)
             displaced[0] += 0.15
-            assert (await client.arm(ARM).move_to_joints(displaced)).completed
+            moved = await client.arm(ARM).run_job(
+                [JobMove(goal=JobJointsGoal(joints=displaced))],
+                purpose="Displace the arm for rehome",
+            )
+            assert isinstance(moved.phase, JobRunCompleted)
             tools = RobotTools(
                 client,
                 ARM,
@@ -142,11 +147,14 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
     async def exercise() -> None:
         async with RuaClient(server.server) as client:
             arm = client.arm(ARM)
-            direct = await arm.set_gripper(0.005, max_joint_speed=0.04)
-            assert direct.completed
-            assert not isinstance(direct.record, CommandRefused)
-            assert direct.record.command.kind == "gripper"
-            assert direct.record.command.joint_speed == pytest.approx(0.04)
+            direct = await arm.run_job(
+                [JobGripper(gripper_opening=0.005, max_joint_speed=0.04)],
+                purpose="Verify the standalone gripper step",
+            )
+            assert isinstance(direct.phase, JobRunCompleted)
+            record = direct.steps[0][0].record
+            assert record.command.kind == "gripper"
+            assert record.command.joint_speed == pytest.approx(0.04)
             joints = (await client.arm(ARM).state()).measured_joints
             combined = await arm.run_job(
                 [

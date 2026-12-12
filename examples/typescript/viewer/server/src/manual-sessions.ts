@@ -182,10 +182,30 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
       case "heartbeat":
         session.lastHeartbeat = Date.now();
         return context.body(null, 204);
-      case "preview":
-        return context.json(
-          await connection.preview(request.arm, request.pose),
+      case "preview": {
+        const id = randomUUID();
+        const response = await connection.previewPoses(
+          {
+            arm: request.arm,
+            poses: [
+              {
+                id,
+                label: null,
+                pose: {
+                  ...request.pose,
+                  orientation: request.pose.orientation ?? null,
+                },
+              },
+            ],
+          },
+          context.req.raw.signal,
         );
+        const result = response.results.find(
+          (candidate) => candidate.id === id,
+        );
+        if (!result) throw new Error("Preview result is missing");
+        return context.json(result.answer);
+      }
       case "power":
         return context.json(
           await connection

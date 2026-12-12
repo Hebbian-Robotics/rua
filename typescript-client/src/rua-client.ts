@@ -35,7 +35,7 @@ import {
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
 import { attempt, startBackground } from "./sdk-effect.js";
-import { RuaConnectionError, RuaTimeoutError } from "./server-errors.js";
+import { RuaTimeoutError } from "./server-errors.js";
 import { createServerLifecycle, type LiveServer } from "./server-lifecycle.js";
 import { type BearerToken, createServerTransport } from "./server-request.js";
 import type {
@@ -43,8 +43,6 @@ import type {
   ControlCommand,
   Job,
   JobRun,
-  PreviewAnswer,
-  PreviewPose,
   TraceContext,
   TraceSpan,
 } from "./server-types.js";
@@ -171,7 +169,6 @@ export interface RuaClient extends JobRequests, LiveServer {
     signal?: AbortSignal,
   ): Promise<ObservationAnswerSchemaType>;
   getOperation(operationId: string): Promise<OperationStatusSchemaType>;
-  preview(arm: string, pose: PreviewPose): Promise<PreviewAnswer>;
   previewPoses(
     body: z.input<typeof posePreviewBatchRequestSchema>,
     signal?: AbortSignal,
@@ -568,28 +565,6 @@ export function createRuaClient(
       waitForJobRun(jobRunId, api.waitJobRunCompletion(jobRunId), options),
     cancelJobRun: (id) =>
       runServerEffect(api.cancelJobRunHttp(id), requestSignal()),
-    preview: (arm, pose) =>
-      runServerEffect(
-        Effect.gen(function* () {
-          const response = yield* previewPoses({
-            arm,
-            poses: [
-              {
-                id: newOperationId(),
-                pose: { ...pose, orientation: pose.orientation ?? null },
-                label: null,
-              },
-            ],
-          });
-          const result = response.results[0];
-          if (!result)
-            return yield* Effect.fail(
-              new RuaConnectionError("Preview result is missing"),
-            );
-          return result.answer;
-        }),
-        requestSignal(),
-      ),
     compileJob: (source) =>
       runServerEffect(
         attempt(() => jobSchema.parse(source)).pipe(
