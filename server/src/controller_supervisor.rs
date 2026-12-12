@@ -319,6 +319,25 @@ impl ControllerSupervisor {
     }
 }
 
+pub struct ControllerWorker(JoinHandle<Option<ControllerProcess>>);
+
+impl ControllerWorker {
+    pub fn join(self, replacing_until_shutdown: Option<&AtomicBool>) -> anyhow::Result<()> {
+        let previous = self
+            .0
+            .join()
+            .map_err(|_| anyhow::anyhow!("Controller worker failed"))?;
+        // INVARIANT: A local replacement must keep its predecessor's launch
+        // files and USB ownership intact until the independent guard exits.
+        if let (Some(mut process), Some(stopping)) = (previous, replacing_until_shutdown) {
+            while !stopping.load(Ordering::Acquire) && !process.guard_released() {
+                thread::sleep(POLL_INTERVAL);
+            }
+        }
+        Ok(())
+    }
+}
+
 // INVARIANT: Keep every handoff fenced until fresh controller feedback confirms readiness.
 #[must_use]
 pub fn start(
@@ -328,7 +347,7 @@ pub fn start(
     links: BTreeMap<String, Arc<Link>>,
     motion_authority: Arc<MotionAuthority>,
     shutdown: Arc<AtomicBool>,
-) -> (ControllerSupervisor, JoinHandle<()>) {
+) -> (ControllerSupervisor, ControllerWorker) {
     let (wake_worker, wakeups) = mpsc::channel();
     let supervisor = ControllerSupervisor {
         group: Some(group),
@@ -352,9 +371,9 @@ pub fn start(
             &motion_authority,
             &shutdown,
             &wakeups,
-        );
+        )
     });
-    (supervisor, thread)
+    (supervisor, ControllerWorker(thread))
 }
 
 #[derive(Clone)]
@@ -378,7 +397,7 @@ pub fn start_remote(
     links: BTreeMap<String, Arc<Link>>,
     motion_authority: Arc<MotionAuthority>,
     shutdown: Arc<AtomicBool>,
-) -> anyhow::Result<(ControllerSupervisor, JoinHandle<()>)> {
+) -> anyhow::Result<(ControllerSupervisor, ControllerWorker)> {
     use crate::controller_grpc::{
         ControllerAssignment, ControllerIngress, wire::controller_link_server::ControllerLinkServer,
     };
@@ -468,8 +487,9 @@ pub fn start_remote(
             worker.set_phase(ControllerPhase::AwaitingRemote { reason });
         }
         listener.abort();
+        None
     });
-    Ok((supervisor, thread))
+    Ok((supervisor, ControllerWorker(thread)))
 }
 
 fn start_connection(
@@ -536,7 +556,7 @@ fn run(
     motion_authority: &MotionAuthority,
     shutdown: &AtomicBool,
     wakeups: &mpsc::Receiver<()>,
-) {
+) -> Option<ControllerProcess> {
     let mut startup_timeout = CONTROLLER_CONNECT_TIMEOUT;
     if matches!(configuration.plant, PlantSelection::Simulator { .. }) {
         // WHY: The child accepts each plant and reads its hello before connecting
@@ -605,6 +625,7 @@ fn run(
         });
         previous = Some(process);
     }
+    previous
 }
 
 fn serve_connected_controller(

@@ -17,6 +17,7 @@ use super::submissions::{
 #[derive(Debug)]
 pub(super) enum SubmissionFailure {
     ArmsUnavailable,
+    AssignmentUnavailable(&'static str),
     AdmissionUnavailable(AdmissionClosed),
     Conflict,
     Expired,
@@ -110,6 +111,15 @@ async fn submit_server_command<
         .into_iter()
         .map(LinkHandle::submission_generation)
         .collect();
+    // INVARIANT: Capture the generation before checking live feedback. A
+    // disconnect or a stop during the check must invalidate this request.
+    // Recovery approval can energize an arm despite its pending recovery.
+    match input.command {
+        ControlCommand::Enable => server.ensure_assignment_ready().await,
+        ControlCommand::ApproveRecovery => server.ensure_current_assignment(),
+        ControlCommand::Disable | ControlCommand::Stop | ControlCommand::ClearFault => Ok(()),
+    }
+    .map_err(SubmissionFailure::AssignmentUnavailable)?;
     let response = server
         .admission
         .clone()

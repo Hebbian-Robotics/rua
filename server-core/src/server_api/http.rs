@@ -1,4 +1,4 @@
-use hebbian_contracts::{ControlCommand, ServerMessage, TraceFile};
+use hebbian_contracts::{ServerMessage, TraceFile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -685,6 +685,9 @@ fn submission_failure_response(failure: SubmissionFailure) -> (StatusCode, Strin
         SubmissionFailure::ArmsUnavailable => {
             (StatusCode::SERVICE_UNAVAILABLE, "Robot arms are not ready")
         }
+        SubmissionFailure::AssignmentUnavailable(reason) => {
+            (StatusCode::SERVICE_UNAVAILABLE, reason)
+        }
         SubmissionFailure::AdmissionUnavailable(error) => return admission_unavailable(error),
         SubmissionFailure::Conflict => (
             StatusCode::CONFLICT,
@@ -715,14 +718,6 @@ async fn submit_command(
     Json(input): Json<hebbian_contracts::CommandSubmissionRequest>,
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, (StatusCode, String)> {
     server.require_server_instance(&input.server_instance_id)?;
-    // INVARIANT: Recovery approval can energize the motors, even though an
-    // arm awaiting approval is not ready for normal motion.
-    match input.command {
-        ControlCommand::Enable => server.ensure_assignment_ready().await,
-        ControlCommand::ApproveRecovery => server.ensure_current_assignment(),
-        ControlCommand::Disable | ControlCommand::Stop | ControlCommand::ClearFault => Ok(()),
-    }
-    .map_err(|reason| (StatusCode::SERVICE_UNAVAILABLE, reason.to_owned()))?;
     let id = parse_operation_id(&input.operation_id)?;
     command_service::submit_command(server, id, input)
         .await

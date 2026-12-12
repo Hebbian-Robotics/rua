@@ -638,10 +638,14 @@ impl RecordingManager {
             let _ = stop.send(());
         }
     }
+    pub fn close_admission(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+    }
+
     // INVARIANT: Close admission and finish recording/announcement work before dropping the
     // server runtime so pending finalization is not abandoned.
     pub async fn shutdown(&self) {
-        self.shutting_down.store(true, Ordering::Release);
+        self.close_admission();
         self.stop_recording();
         self.wait_until_inactive().await;
         let _ = self

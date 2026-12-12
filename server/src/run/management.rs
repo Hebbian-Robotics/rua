@@ -495,7 +495,8 @@ impl OperatorApi {
             {
                 committed
             }
-            _ => return Err(self.failed_write(active, &desired)),
+            Ok(_) => return Err(self.failed_write(active, &desired, None)),
+            Err(error) => return Err(self.failed_write(active, &desired, Some(&error))),
         };
         if let Err(error) = self
             .group
@@ -513,13 +514,30 @@ impl OperatorApi {
         &self,
         active: Option<&Installed>,
         previous: &ConfigurationRevision,
+        error: Option<&anyhow::Error>,
     ) -> Problem {
+        use crate::serve::ConfigurationDenial;
         if let Some(active) = active {
             active.authority.lose_confirmation();
         }
         match self.read(active) {
             Ok(latest) if !same_target(&latest, previous) => Problem::stale(),
-            _ => Problem::unavailable(),
+            Err(_) => Problem::unavailable(),
+            Ok(_) => match error.and_then(anyhow::Error::downcast_ref::<ConfigurationDenial>) {
+                Some(ConfigurationDenial::Forbidden) => Problem(
+                    StatusCode::FORBIDDEN,
+                    "A workspace operator is required to change this controller".into(),
+                ),
+                Some(ConfigurationDenial::InvalidBinding) => Problem(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "The requested binding is not valid for this controller".into(),
+                ),
+                Some(ConfigurationDenial::Occupied) => {
+                    Problem::blocked("Another assignment already owns a requested device or port")
+                }
+                Some(ConfigurationDenial::Stale) => Problem::stale(),
+                None => Problem::unavailable(),
+            },
         }
     }
 
@@ -556,7 +574,7 @@ impl OperatorApi {
         self.group.maintenance.check(conditions.maintenance)?;
         self.store
             .verify(&self.id, conditions.expected, conditions.actor.as_deref())
-            .map_err(|_| self.failed_write(active, &desired))
+            .map_err(|error| self.failed_write(active, &desired, Some(&error)))
     }
 
     fn supervisor<'a>(&self, installed: &'a Installed) -> Result<&'a ControllerSupervisor> {

@@ -20,6 +20,7 @@ use hebbian_contracts::{
     CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, SharedCameraAccess,
 };
 use hebbian_rua_core::control_link::LinkHandle;
+use hebbian_rua_core::server_api::AssignmentCheck;
 use server_access::{CameraLifetime, Credentials, WatcherRole, new_room_name};
 use subtle::ConstantTimeEq;
 
@@ -370,6 +371,7 @@ pub fn mount(
         local_http_url(address),
         settings,
         capabilities,
+        None,
         controller_available,
     )
 }
@@ -379,6 +381,7 @@ pub fn mount_at_url(
     server_url: String,
     settings: WebSettings,
     capabilities: MediaCapabilities,
+    assignment: Option<AssignmentCheck>,
     controller_available: impl Fn() -> bool + Send + Sync + 'static,
 ) -> (Router, Mounted) {
     let room = settings.room.unwrap_or_else(new_room_name);
@@ -439,18 +442,18 @@ pub fn mount_at_url(
     let media_status = settings.media_status;
     let proxy = crate::camera_proxy::camera_proxy(media_connect_address);
     let status_proxy = proxy.clone();
-    let router = Router::new()
+    let router =
+        live_camera_routes(
+            access,
+            arms.clone(),
+            proxy.clone(),
+            settings.disable_camera_forwarding,
+            assignment,
+        )
         .route(
             "/recording/enabled",
             get(move || async move { Json(recording_enabled) }),
         )
-        .route("/media/access-token", get(create_token))
-        .route("/media/phone-invites", post(create_phone_invite))
-        .route(
-            "/media/camera-publish-token",
-            post(create_camera_publish_token),
-        )
-        .with_state(access)
         .route(
             "/media/status",
             get(move || async move {
@@ -459,16 +462,6 @@ pub fn mount_at_url(
         )
         .merge(crate::recording::router(manager.clone()))
         .merge(recordings::router(recording_library));
-    let router = if settings.disable_camera_forwarding {
-        router.merge(crate::camera_proxy::observation_router(arms.clone(), None))
-    } else {
-        router
-            .merge(crate::camera_proxy::observation_router(
-                arms.clone(),
-                proxy.clone(),
-            ))
-            .merge(crate::camera_proxy::router(proxy.clone()))
-    };
     (
         router,
         Mounted {
@@ -477,6 +470,48 @@ pub fn mount_at_url(
             camera_proxy: proxy,
         },
     )
+}
+
+fn live_camera_routes(
+    access: Arc<Access>,
+    arms: ServedArms,
+    proxy: Option<Arc<crate::camera_proxy::CameraProxy>>,
+    disable_camera_forwarding: bool,
+    assignment: Option<AssignmentCheck>,
+) -> Router {
+    let grants = Router::new()
+        .route("/media/access-token", get(create_token))
+        .route("/media/phone-invites", post(create_phone_invite))
+        .route(
+            "/media/camera-publish-token",
+            post(create_camera_publish_token),
+        )
+        .with_state(access);
+    let camera_routes = if disable_camera_forwarding {
+        grants.merge(crate::camera_proxy::observation_router(arms, None))
+    } else {
+        grants
+            .merge(crate::camera_proxy::observation_router(arms, proxy.clone()))
+            .merge(crate::camera_proxy::router(proxy))
+    };
+    // WHY: A parked group keeps its room assignment and historical data. Only
+    // a current assignment may issue new grants or expose live captures.
+    match assignment {
+        Some(check) => camera_routes.route_layer(axum::middleware::from_fn_with_state(
+            check,
+            require_camera_assignment,
+        )),
+        None => camera_routes,
+    }
+}
+
+async fn require_camera_assignment(
+    State(check): State<AssignmentCheck>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, Refusal> {
+    check().map_err(|reason| refusal(StatusCode::SERVICE_UNAVAILABLE, reason))?;
+    Ok(next.run(request).await)
 }
 
 #[cfg(test)]

@@ -230,7 +230,7 @@ impl ControllerDeployment {
         shutdown: Arc<AtomicBool>,
     ) -> anyhow::Result<(
         controller_supervisor::ControllerSupervisor,
-        std::thread::JoinHandle<()>,
+        controller_supervisor::ControllerWorker,
     )> {
         match self {
             Self::Local(plant) => Ok(controller_supervisor::start(
@@ -342,23 +342,27 @@ fn start_controller_groups(
 struct ControllerGroups {
     motion_authority: Arc<MotionAuthority>,
     supervisors: BTreeMap<String, controller_supervisor::ControllerSupervisor>,
-    threads: Vec<std::thread::JoinHandle<()>>,
+    threads: Vec<controller_supervisor::ControllerWorker>,
     links: BTreeMap<String, Arc<Link>>,
     shutdown: Arc<AtomicBool>,
 }
 
 impl ControllerGroups {
-    fn join(&mut self) {
+    fn join(&mut self, replacing_until_shutdown: Option<&AtomicBool>) -> anyhow::Result<()> {
         self.shutdown.store(true, Ordering::Release);
+        let mut result = Ok(());
         for thread in self.threads.drain(..) {
-            let _ = thread.join();
+            result = result.and(thread.join(replacing_until_shutdown));
         }
+        result
     }
 }
 
 impl Drop for ControllerGroups {
     fn drop(&mut self) {
-        self.join();
+        if let Err(error) = self.join(None) {
+            tracing::error!(%error, "Controller shutdown failed");
+        }
         for link in std::mem::take(&mut self.links).into_values() {
             if let Ok(link) = Arc::try_unwrap(link) {
                 link.close();
@@ -498,6 +502,7 @@ impl RunningApi {
         runtime: &tokio::runtime::Handle,
         address: std::net::SocketAddr,
         capabilities: web::MediaCapabilities,
+        assignment: Option<server_api::AssignmentCheck>,
     ) -> anyhow::Result<(axum::Router, web::Mounted, HttpScope)> {
         let live_run = Arc::new(LiveRunStore::default());
         let scope = HttpScope::new(
@@ -520,6 +525,7 @@ impl RunningApi {
             self.url(address),
             self.web.clone(),
             capabilities,
+            assignment,
             move || availability.iter().all(|available| available()),
         );
         let recording = mounted.recording.clone();
@@ -645,6 +651,9 @@ pub(crate) fn run_supervised(
     eprintln!("HTTP on http://{}", server.local_address());
     while !shutdown_requested.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
+    }
+    for group in &groups {
+        group.begin_shutdown();
     }
     for group in groups {
         group.shutdown();

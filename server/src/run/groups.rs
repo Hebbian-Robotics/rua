@@ -113,19 +113,31 @@ impl Installed {
         }
         let api = RunningApi::start(deployment, revision.as_ref())?;
         let authority = Arc::new(Authority::default());
-        let (routes, mounted, scope) =
-            api.mount(&group.runtime, group.address, group.capabilities.clone())?;
-        if let Some(current) = &revision {
+        let assignment = revision
+            .as_ref()
+            .map(|current| -> server_api::AssignmentCheck {
+                let assigned = Arc::clone(&authority);
+                let parked = current.configuration.parked;
+                Arc::new(move || {
+                    if parked {
+                        return Err("The controller is intentionally parked");
+                    }
+                    if !assigned.current() {
+                        return Err("Waiting for the current controller configuration");
+                    }
+                    Ok(())
+                })
+            });
+        let (routes, mounted, scope) = api.mount(
+            &group.runtime,
+            group.address,
+            group.capabilities.clone(),
+            assignment.clone(),
+        )?;
+        if let Some(check) = assignment {
             let maintenance = Arc::clone(&group.maintenance);
-            let assigned = Arc::clone(&authority);
-            let parked = current.configuration.parked;
             let admitting: server_api::AssignmentCheck = Arc::new(move || {
-                if parked {
-                    return Err("The controller is intentionally parked");
-                }
-                if !assigned.current() {
-                    return Err("Waiting for the current controller configuration");
-                }
+                check()?;
                 if maintenance.remaining().is_some() {
                     return Err("The controller is reserved for maintenance");
                 }
@@ -184,12 +196,17 @@ impl Installed {
         }
     }
 
-    fn retire(mut self, runtime: &Handle) {
+    fn retire(
+        mut self,
+        runtime: &Handle,
+        replacing_until_shutdown: Option<&AtomicBool>,
+    ) -> Result<()> {
         self.authority.observe(false);
         self.scope.retire();
-        self.api.controllers.join();
+        let retired = self.api.controllers.join(replacing_until_shutdown);
         runtime.block_on(self.mounted.recording.shutdown());
         self.stop_media(runtime);
+        retired
     }
 }
 
@@ -236,16 +253,48 @@ impl Group {
                     .take()
                     .map(|media| (media, old.api.web.media_status.clone()));
             }
-            old.retire(&self.runtime);
+            old.retire(&self.runtime, Some(&self.shutdown_requested))?;
         }
+        anyhow::ensure!(
+            !self.shutdown_requested.load(Ordering::Acquire),
+            "Server shutdown cancelled controller activation"
+        );
         *current = Some(Installed::start(self, deployment, Some(target), retained)?);
         Ok(())
     }
 
-    pub(super) fn shutdown(&self) {
+    pub(super) fn begin_shutdown(&self) {
+        if let Some(active) = self.current.blocking_read().as_ref() {
+            active
+                .api
+                .controllers
+                .shutdown
+                .store(true, Ordering::Release);
+            active.authority.observe(false);
+            active.mounted.recording.close_admission();
+            active.scope.retire();
+        }
         self.draining.send_replace(());
-        if let Some(active) = self.current.blocking_write().take() {
-            active.retire(&self.runtime);
+    }
+
+    pub(super) fn shutdown(&self) {
+        // WHY: Keep the current HTTP scope mounted while controllers drain.
+        // The admission layer rejects new work but can replay prior outcomes.
+        let workers = self
+            .current
+            .blocking_write()
+            .as_mut()
+            .map(|active| std::mem::take(&mut active.api.controllers.threads))
+            .unwrap_or_default();
+        for worker in workers {
+            if let Err(error) = worker.join(None) {
+                tracing::error!(%error, "Controller shutdown failed");
+            }
+        }
+        if let Some(active) = self.current.blocking_write().take()
+            && let Err(error) = active.retire(&self.runtime, None)
+        {
+            tracing::error!(%error, "Controller shutdown failed");
         }
     }
 
@@ -278,13 +327,16 @@ fn expected_revision_matches(headers: &HeaderMap, active: Option<u64>) -> bool {
 
 async fn dispatch(State(group): State<Arc<Group>>, request: Request) -> Response {
     let mut draining = group.draining.subscribe();
-    if group.shutdown_requested.load(Ordering::Acquire) {
-        return maintenance();
-    }
+    let shutting_down = group.shutdown_requested.load(Ordering::Acquire);
     // INVARIANT: Every mutation enters through this read guard, including recovery and
     // recording APIs. An exclusive change never waits behind an active command.
-    let Ok(current) = group.current.try_read() else {
-        return maintenance();
+    let current = if shutting_down {
+        group.current.read().await
+    } else {
+        let Ok(current) = group.current.try_read() else {
+            return maintenance();
+        };
+        current
     };
     let Some(active) = current.as_ref() else {
         return maintenance();
@@ -294,12 +346,20 @@ async fn dispatch(State(group): State<Arc<Group>>, request: Request) -> Response
         return participant_error(StatusCode::CONFLICT, "Controller revision changed");
     }
     let routes = active.routes.clone();
+    if shutting_down {
+        active
+            .api
+            .controllers
+            .shutdown
+            .store(true, Ordering::Release);
+    }
     // WHY: SSE, history downloads and completion polling must not hold up a handoff.
-    if request.method().is_safe() || request.uri().path().ends_with("/completion") {
+    if shutting_down || request.method().is_safe() || request.uri().path().ends_with("/completion")
+    {
         drop(current);
     }
     tokio::select! {
-        _ = draining.changed() => maintenance(),
+        _ = draining.changed(), if !shutting_down => maintenance(),
         Ok(response) = routes.oneshot(request) => tagged_response(response, revision),
     }
 }

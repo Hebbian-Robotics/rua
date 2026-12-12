@@ -23,6 +23,7 @@ const STARTUP: Duration = Duration::from_secs(15);
 struct Server {
     _child: Child,
     root: String,
+    media_address: std::net::SocketAddr,
     token: String,
     http: Client,
     group: ConfigurationClient,
@@ -93,6 +94,7 @@ impl Server {
         });
         Ok(Self {
             _child: child,
+            media_address: media.local_addr()?,
             token: token.clone(),
             group: ConfigurationClient::new(&root, "pair", &token)?,
             root,
@@ -164,6 +166,16 @@ impl Server {
             }))
             .send()
             .await?)
+    }
+
+    fn rehome(&self, instance: &Value, cameras: &[&str]) -> reqwest::RequestBuilder {
+        self.http.post(self.url("job-runs")).json(&json!({
+            "request_id":Uuid::new_v4(),
+            "server_instance_id":instance["id"],
+            "purpose":"Rehome the simulated left arm",
+            "required_cameras":cameras,
+            "program":{"kind":"source","job":{"steps":[{"arms":{"left":{"kind":"rehome"}}}]}},
+        }))
     }
 
     async fn wait_mode(&self, mode: ArmMode) -> Result<()> {
@@ -286,20 +298,7 @@ async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()
     let plan = server.group.plan(parked).await?;
     server.group.apply(&plan, CONFIRMED, None).await?;
     server.group.verify(3, None).await?;
-    let parked_status = server.group.status().await?;
-    assert_eq!(parked_status.desired.verified_revision, Some(3));
-    assert!(parked_status.configuration_id.is_none());
-    assert_eq!(parked_status.active_arms, Vec::<String>::new());
-    assert!(parked_status.feedback_age_ms.is_empty());
-    let parked_instance = server.get("instance").await?;
-    assert_eq!(
-        server.control("enable", &parked_instance).await?.status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(
-        server.get("v1/controllers").await?,
-        json!([{"id":"pair","arm_ids":[]}])
-    );
+    assert_parked(&server).await?;
     let history: Value = server
         .http
         .post(server.url("history/search"))
@@ -326,6 +325,42 @@ async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()
             .await?,
         bench_instance
     );
+    Ok(())
+}
+
+async fn assert_parked(server: &Server) -> Result<()> {
+    let status = server.group.status().await?;
+    assert_eq!(status.desired.verified_revision, Some(3));
+    assert!(status.configuration_id.is_none());
+    assert_eq!(status.active_arms, Vec::<String>::new());
+    assert!(status.feedback_age_ms.is_empty());
+    let instance = server.get("instance").await?;
+    assert_eq!(
+        server.control("enable", &instance).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    for request in [
+        server.rehome(&instance, &[]),
+        server.http.get(server.url("media/access-token")),
+        server.http.post(server.url("media/phone-invites")),
+        server.http.post(server.url("media/camera-publish-token")),
+        server.http.get(server.url("cameras")),
+        server.http.get(server.url("cameras/wrist")),
+    ] {
+        let response = request.send().await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            response.url()
+        );
+        assert!(response.text().await?.contains("parked"));
+    }
+    assert_eq!(
+        server.get("v1/controllers").await?,
+        json!([{"id":"pair","arm_ids":[]}])
+    );
+    server.get("recordings").await?;
     Ok(())
 }
 
@@ -390,6 +425,9 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
+    let blocked = server.rehome(&instance, &[]).send().await?;
+    assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(blocked.text().await?.contains("reserved for maintenance"));
     server
         .control("disable", &instance)
         .await?
@@ -408,6 +446,79 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
             .maintenance_remaining_seconds
             .is_none()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    server
+        .control("enable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Holding).await?;
+
+    let media = TcpListener::bind(server.media_address).await?;
+    let pending = std::sync::Arc::new(tokio::sync::Notify::new());
+    let resume = std::sync::Arc::new(tokio::sync::Notify::new());
+    let inventory = {
+        let pending = pending.clone();
+        let resume = resume.clone();
+        axum::Router::new().route(
+            "/cameras",
+            axum::routing::get(move || {
+                let pending = pending.clone();
+                let resume = resume.clone();
+                async move {
+                    pending.notify_one();
+                    resume.notified().await;
+                    axum::Json(json!([{"name":"wrist","available":true}]))
+                }
+            }),
+        )
+    };
+    let media = tokio::spawn(async move { axum::serve(media, inventory).await });
+    let job = tokio::spawn(server.rehome(&instance, &["wrist"]).send());
+    timeout(STARTUP, pending.notified()).await?;
+    server
+        .control("stop", &instance)
+        .await?
+        .error_for_status()?;
+    resume.notify_one();
+    let result = job.await??;
+    assert_eq!(result.status(), StatusCode::CONFLICT);
+    assert!(result.text().await?.contains("superseded by a stop"));
+    media.abort();
+    server.wait_mode(ArmMode::Holding).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    server
+        .control("enable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Holding).await?;
+    std::fs::rename(
+        temporary.path().join("configurations"),
+        temporary.path().join("unavailable"),
+    )?;
+    assert!(server.group.read().await.is_err());
+    for command in ["stop", "disable"] {
+        server
+            .control(command, &instance)
+            .await?
+            .error_for_status()?;
+    }
+    server.wait_mode(ArmMode::Disabled).await?;
     Ok(())
 }
 
