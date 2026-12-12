@@ -42,6 +42,10 @@ verification runs on Namespace without publishing credentials. Manual runs on
    `cargo publish --locked -p hebbian-rua`. Publish the tested SDK tarball from
    `rua-sdk-packages` to npm with `npm publish <tarball> --access public`.
 
+Published CLI binaries print the package version and full source commit with
+`rua --version`. Custom builds can set `RUA_BUILD_COMMIT` to the full checkout
+SHA when compiling. Builds without that variable display `(local build)`.
+
 ## Configure Trusted Publishing
 
 Register a GitHub Actions trusted publisher for each package. Use GitHub owner
