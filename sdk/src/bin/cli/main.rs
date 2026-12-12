@@ -58,22 +58,35 @@ async fn main() -> ExitCode {
         .subcommand(hosted::arms_command())
         .no_binary_name(true)
         .get_matches_from(arguments);
+    let selected_server = match select_special_command_server(&matches).await {
+        Ok(server) => server,
+        Err(failure) => {
+            eprintln!("{}", print_compactable(failure.to_json(), true));
+            return failure.exit_code();
+        }
+    };
     if let Some(version) = matches.subcommand_matches("version") {
-        let server = matches
-            .get_one::<String>("server")
-            .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+        let server = selected_server.as_deref().unwrap_or_else(|| {
+            matches
+                .get_one::<String>("server")
+                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
+        });
         return version::run(version, server).await;
     }
     if let Some(diagnostics) = matches.subcommand_matches("doctor") {
-        let server = matches
-            .get_one::<String>("server")
-            .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+        let server = selected_server.as_deref().unwrap_or_else(|| {
+            matches
+                .get_one::<String>("server")
+                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
+        });
         return doctor::run(diagnostics, server).await;
     }
     if let Some(configuration) = matches.subcommand_matches("configuration") {
-        let server = matches
-            .get_one::<String>("server")
-            .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+        let server = selected_server.as_deref().unwrap_or_else(|| {
+            matches
+                .get_one::<String>("server")
+                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
+        });
         return configuration::run(configuration, server).await;
     }
     if let Some(auth) = matches.subcommand_matches("auth") {
@@ -82,6 +95,8 @@ async fn main() -> ExitCode {
     if let Some(arms) = matches.subcommand_matches("arms") {
         return hosted::run_arms_matches(arms).await;
     }
+    let server_is_explicit =
+        matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
     let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
     if let Some(arm) = duplicate_expected_revision(&cli.expected_revision) {
         eprintln!("error: duplicate --expected-revision for arm {arm:?}");
@@ -100,7 +115,7 @@ async fn main() -> ExitCode {
             )
         );
     let invite_url_only = matches!(cli.command, Command::PhoneInvite { .. }) && !raw;
-    match execute(cli).await {
+    match execute(cli, server_is_explicit).await {
         Ok(value) => {
             if invite_url_only && let Some(url) = value.get("url").and_then(Value::as_str) {
                 println!("{url}");
@@ -116,6 +131,42 @@ async fn main() -> ExitCode {
     }
 }
 
+async fn select_special_command_server(
+    matches: &clap::ArgMatches,
+) -> Result<Option<String>, Failure> {
+    if matches.subcommand_name() == Some("configuration")
+        && matches.get_one::<String>("robot").is_some()
+    {
+        return Err(Failure::Usage(
+            "Configuration requires its management origin and group. Omit --robot and --workspace."
+                .into(),
+        ));
+    }
+    if !matches!(matches.subcommand_name(), Some("version" | "doctor")) {
+        return Ok(None);
+    }
+    if let Some(version) = matches.subcommand_matches("version")
+        && !version.get_flag("server-only")
+        && !version.get_flag("check-server")
+    {
+        return Ok(None);
+    }
+    let (Some(robot), Some(workspace)) = (
+        matches.get_one::<String>("robot"),
+        matches.get_one::<uuid::Uuid>("workspace"),
+    ) else {
+        return Ok(None);
+    };
+    let server = matches
+        .get_one::<String>("server")
+        .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+    let server_is_explicit =
+        matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
+    hosted::resolve_robot(server, server_is_explicit, *workspace, robot)
+        .await
+        .map(Some)
+}
+
 fn read_bearer_token() -> Result<Option<String>, Error> {
     std::env::var_os("HEBBIAN_RUA_BEARER_TOKEN")
         .map(|token| {
@@ -126,7 +177,11 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
         .transpose()
 }
 
-async fn execute(cli: Cli) -> Result<Value, Failure> {
+async fn execute(mut cli: Cli, server_is_explicit: bool) -> Result<Value, Failure> {
+    if let (Some(robot), Some(workspace)) = (&cli.robot, cli.workspace) {
+        cli.server =
+            hosted::resolve_robot(&cli.server, server_is_explicit, workspace, robot).await?;
+    }
     let options = ConnectOptions {
         server: cli.server.clone(),
         run_after: None,

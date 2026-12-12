@@ -26,6 +26,23 @@ struct HostedArms {
 
 #[derive(Subcommand)]
 enum ArmsCommand {
+    /// List robots and your aliases in a workspace.
+    Robots {
+        #[arg(long)]
+        workspace: Uuid,
+        #[arg(long, env = "RUA_API_URL")]
+        api_url: Option<String>,
+    },
+    /// Set your personal alias for a robot.
+    Alias {
+        #[arg(long)]
+        workspace: Uuid,
+        #[arg(long)]
+        robot: Uuid,
+        alias: String,
+        #[arg(long, env = "RUA_API_URL")]
+        api_url: Option<String>,
+    },
     /// List the arms available to the signed-in account.
     List {
         /// The hosted RUA API origin.
@@ -51,12 +68,22 @@ pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
     let arguments = HostedArms::from_arg_matches(parsed).unwrap_or_else(|error| error.exit());
     let result: Result<_, Failure> = async {
         let api_url = match &arguments.command {
-            ArmsCommand::List { api_url } | ArmsCommand::Controllers { api_url } => {
-                api_url.as_deref()
-            }
+            ArmsCommand::List { api_url }
+            | ArmsCommand::Controllers { api_url }
+            | ArmsCommand::Robots { api_url, .. }
+            | ArmsCommand::Alias { api_url, .. } => api_url.as_deref(),
         };
         let (origin, bearer) = hosted_session::resolve_account(api_url).await?;
         match arguments.command {
+            ArmsCommand::Robots { workspace, .. } => {
+                robot_api(origin, &bearer, workspace, None).await
+            }
+            ArmsCommand::Alias {
+                workspace,
+                robot,
+                alias,
+                ..
+            } => robot_api(origin, &bearer, workspace, Some((robot, alias))).await,
             ArmsCommand::List { .. } => {
                 json_value(&list_assigned_arms(origin.as_str(), &bearer).await?)
             }
@@ -265,4 +292,181 @@ pub(super) fn auth_command() -> clap::Command {
 
 pub(super) fn arms_command() -> clap::Command {
     HostedArms::command()
+}
+
+#[derive(serde::Deserialize)]
+struct WorkspaceRobot {
+    id: Uuid,
+    controller_id: String,
+    alias: Option<String>,
+    location_name: Option<String>,
+}
+
+pub(super) async fn resolve_robot(
+    api_url: &str,
+    server_is_explicit: bool,
+    workspace: Uuid,
+    selection: &str,
+) -> Result<String, Failure> {
+    let configured_api = std::env::var("RUA_API_URL")
+        .ok()
+        .map(|value| hebbian_rua::hosted::parse_origin(&value))
+        .transpose()?;
+    let server_origin = if server_is_explicit {
+        let mut server = reqwest::Url::parse(api_url)
+            .map_err(|_| Error::Connection("Invalid server URL".into()))?;
+        if !server.username().is_empty()
+            || server.password().is_some()
+            || server.query().is_some()
+            || server.fragment().is_some()
+        {
+            return Err(Error::Connection("Invalid server URL".into()).into());
+        }
+        server.set_path("/");
+        Some(hebbian_rua::hosted::parse_origin(server.as_str())?)
+    } else {
+        None
+    };
+    if let (Some(server), Some(configured)) = (&server_origin, &configured_api)
+        && server != configured
+    {
+        return Err(
+            Error::Connection("The server and RUA_API_URL use different origins".into()).into(),
+        );
+    }
+    let requested_origin = server_origin
+        .as_ref()
+        .or(configured_api.as_ref())
+        .map(reqwest::Url::as_str);
+    let (mut origin, bearer) = hosted_session::resolve_account(requested_origin).await?;
+    origin
+        .path_segments_mut()
+        .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?
+        .pop_if_empty()
+        .extend(["v1", "workspaces", &workspace.to_string(), "robots"]);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(Policy::none())
+        .build()
+        .map_err(Error::from)?;
+    let response = client
+        .get(origin.clone())
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .map_err(Error::from)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(Error::Http {
+            status: status.as_u16(),
+            body: "Unable to list workspace robots".into(),
+        }
+        .into());
+    }
+    let robots = response
+        .json::<Vec<WorkspaceRobot>>()
+        .await
+        .map_err(Error::from)?;
+    let robot = select_robot(&robots, selection)?;
+    origin.set_path("");
+    origin
+        .path_segments_mut()
+        .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?
+        .pop_if_empty()
+        .extend(["v1", "controllers", &robot.controller_id]);
+    Ok(origin.into())
+}
+
+fn select_robot<'a>(
+    robots: &'a [WorkspaceRobot],
+    selection: &str,
+) -> Result<&'a WorkspaceRobot, Error> {
+    let mut matches = robots.iter().filter(|robot| {
+        robot.alias.as_deref() == Some(selection)
+            || robot.location_name.as_deref() == Some(selection)
+            || robot.id.to_string() == selection
+    });
+    let robot = matches.next().ok_or_else(|| {
+        Error::Connection("Robot alias, location or ID not found in workspace".into())
+    })?;
+    if matches.next().is_some() {
+        return Err(Error::Connection(
+            "Robot selection is ambiguous. Change the conflicting alias or location name.".into(),
+        ));
+    }
+    Ok(robot)
+}
+
+async fn robot_api(
+    mut origin: reqwest::Url,
+    bearer: &str,
+    workspace: Uuid,
+    update: Option<(Uuid, String)>,
+) -> Result<Value, Failure> {
+    {
+        let mut path = origin
+            .path_segments_mut()
+            .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?;
+        path.pop_if_empty()
+            .extend(["v1", "workspaces", &workspace.to_string(), "robots"]);
+        if let Some((robot, _)) = &update {
+            path.extend([&robot.to_string(), "alias"]);
+        }
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(Policy::none())
+        .build()
+        .map_err(Error::from)?;
+    let request = match update {
+        Some((_, alias)) => client.post(origin).json(&json!({"alias": alias})),
+        None => client.get(origin),
+    };
+    let response = request
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .map_err(Error::from)?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.json::<Value>().await.ok().and_then(|body| {
+            body.get("detail")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+        return Err(Error::Http {
+            status: status.as_u16(),
+            body: detail.unwrap_or_else(|| "Robot request failed".into()),
+        }
+        .into());
+    }
+    Ok(response.json().await.map_err(Error::from)?)
+}
+
+#[cfg(test)]
+mod robot_selection_tests {
+    use super::{WorkspaceRobot, select_robot};
+    use uuid::Uuid;
+
+    #[test]
+    fn ambiguous_names_never_select_a_robot() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let robots = [
+            WorkspaceRobot {
+                id: first,
+                controller_id: "one".into(),
+                alias: Some("monet".into()),
+                location_name: None,
+            },
+            WorkspaceRobot {
+                id: second,
+                controller_id: "two".into(),
+                alias: None,
+                location_name: Some("monet".into()),
+            },
+        ];
+        assert!(select_robot(&robots, "monet").is_err());
+        assert_eq!(select_robot(&robots, &first.to_string()).unwrap().id, first);
+    }
 }
