@@ -339,16 +339,7 @@ pub(super) async fn resolve_robot(
         .json::<Vec<WorkspaceRobot>>()
         .await
         .map_err(Error::from)?;
-    let robot = robots
-        .iter()
-        .find(|robot| {
-            robot.alias.as_deref() == Some(selection)
-                || robot.location_name.as_deref() == Some(selection)
-                || robot.id.to_string() == selection
-        })
-        .ok_or_else(|| {
-            Error::Connection("Robot alias, location or ID not found in workspace".into())
-        })?;
+    let robot = select_robot(&robots, selection)?;
     origin.set_path("");
     origin
         .path_segments_mut()
@@ -356,6 +347,54 @@ pub(super) async fn resolve_robot(
         .pop_if_empty()
         .extend(["v1", "controllers", &robot.controller_id]);
     Ok(origin.into())
+}
+
+fn select_robot<'a>(
+    robots: &'a [WorkspaceRobot],
+    selection: &str,
+) -> Result<&'a WorkspaceRobot, Error> {
+    let mut matches = robots.iter().filter(|robot| {
+        robot.alias.as_deref() == Some(selection)
+            || robot.location_name.as_deref() == Some(selection)
+            || robot.id.to_string() == selection
+    });
+    let robot = matches.next().ok_or_else(|| {
+        Error::Connection("Robot alias, location or ID not found in workspace".into())
+    })?;
+    if matches.next().is_some() {
+        return Err(Error::Connection(
+            "Robot selection is ambiguous. Use a UUID that identifies one robot.".into(),
+        ));
+    }
+    Ok(robot)
+}
+
+#[cfg(test)]
+mod robot_selection_tests {
+    use super::{WorkspaceRobot, select_robot};
+    use uuid::Uuid;
+
+    #[test]
+    fn ambiguous_names_never_select_a_robot() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let robots = [
+            WorkspaceRobot {
+                id: first,
+                controller_id: "one".into(),
+                alias: Some("monet".into()),
+                location_name: None,
+            },
+            WorkspaceRobot {
+                id: second,
+                controller_id: "two".into(),
+                alias: None,
+                location_name: Some("monet".into()),
+            },
+        ];
+        assert!(select_robot(&robots, "monet").is_err());
+        assert_eq!(select_robot(&robots, &first.to_string()).unwrap().id, first);
+    }
 }
 
 async fn robot_api(
