@@ -112,6 +112,10 @@ export function createRuaHttpClient(
     });
   }
   return {
+    /** Optional features configured on this server or controller. */
+    getServerCapabilities: () => runServerEffect(api.getServerCapabilities()),
+    /** The running server's package version and source commit. */
+    getServerVersion: () => runServerEffect(api.getServerVersion()),
     /** Names of the cameras streaming now. */
     cameraNames(): Promise<string[]> {
       return runServerEffect(

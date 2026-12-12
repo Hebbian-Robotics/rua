@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use hebbian_rua::contracts::ServerVersion;
-use hebbian_rua::{ConnectOptions, Error, RuaClient};
+use hebbian_rua::{ConnectOptions, Error};
 use serde_json::json;
 
 use super::commands::{CLI_BUILD_COMMIT, CLI_PACKAGE_VERSION, CLI_VERSION};
@@ -120,13 +120,16 @@ async fn server_version_output(
 }
 
 pub(super) async fn fetch_server_version(server_url: &str) -> Result<ServerVersion, Error> {
-    let client = RuaClient::open(ConnectOptions {
+    let options = ConnectOptions {
         server: server_url.to_owned(),
         ..ConnectOptions::default()
-    })?;
-    tokio::time::timeout(Duration::from_secs(5), client.get_server_version())
-        .await
-        .map_err(|_| Error::Timeout("server version"))?
+    };
+    super::with_server_client(options, async |client| {
+        tokio::time::timeout(Duration::from_secs(5), client.get_server_version())
+            .await
+            .map_err(|_| Error::Timeout("server version"))?
+    })
+    .await
 }
 
 #[cfg(test)]

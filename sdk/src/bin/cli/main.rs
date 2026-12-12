@@ -133,6 +133,16 @@ async fn execute(cli: Cli) -> Result<Value, Failure> {
         server: cli.server.clone(),
         run_after: None,
     };
+    with_server_client(options, async |server| {
+        execute_with_client(server, cli).await
+    })
+    .await
+}
+
+async fn with_server_client<T, E: From<Error>>(
+    options: ConnectOptions,
+    request: impl AsyncFnOnce(&RuaClient) -> Result<T, E>,
+) -> Result<T, E> {
     let explicit_token = read_bearer_token()?;
     if explicit_token.is_none()
         && let Some(origin) = hosted_session::signed_in_robot_origin(&options.server).await?
@@ -144,7 +154,7 @@ async fn execute(cli: Cli) -> Result<Value, Failure> {
             async move { provider.bearer().await }
         });
         let result = match connection {
-            Ok(server) => execute_with_client(&server, cli).await,
+            Ok(server) => request(&server).await,
             Err(error) => Err(error.into()),
         };
         credentials.finish_refresh().await;
@@ -152,7 +162,7 @@ async fn execute(cli: Cli) -> Result<Value, Failure> {
     }
 
     let server = RuaClient::open_with_token(options, explicit_token.as_deref())?;
-    execute_with_client(&server, cli).await
+    request(&server).await
 }
 
 async fn execute_with_client(server: &RuaClient, cli: Cli) -> Result<Value, Failure> {
