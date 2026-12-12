@@ -116,6 +116,8 @@ export class GeminiConversation implements ModelConversation {
   }
 
   async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
+    if (this.settings.reasoningEffort === "persistent")
+      throw new Error("Persistent reasoning requires OpenAI");
     const request: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming =
       {
         model: this.settings.model,

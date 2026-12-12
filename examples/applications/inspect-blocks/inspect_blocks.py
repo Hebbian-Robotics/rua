@@ -167,7 +167,7 @@ command_line = App(help=CLI_HELP, version_flags=())
 async def main(
     *,
     camera: Annotated[str, Parameter(help="Name of the server's wrist camera.")],
-    model: Annotated[str, Parameter(help="OpenAI model ID.")] = "gpt-6.2-astra",
+    model: Annotated[str, Parameter(help="OpenAI model ID.")] = "gpt-6.3-astra",
     workspace: Annotated[
         str, Parameter(help="Where questions apply. Objects elsewhere are ignored.")
     ] = DEFAULT_WORKSPACE,

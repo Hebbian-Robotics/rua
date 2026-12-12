@@ -1,9 +1,11 @@
+import { DEFAULT_OPENAI_MODEL } from "../../../agent/src/providers/types.js";
 import type { Provider } from "../../shared/run-api.js";
 
 export const viewerModelCatalog = {
   openai: {
     label: "OpenAI",
     models: [
+      { id: DEFAULT_OPENAI_MODEL, label: "GPT-6.3 Astra" },
       { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
       { id: "gpt-6-astra", label: "GPT-6 Astra" },
     ],

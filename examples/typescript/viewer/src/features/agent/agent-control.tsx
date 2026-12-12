@@ -17,7 +17,10 @@ import {
   NativeSelectOption,
 } from "@/components/ui/native-select.js";
 import { Tooltip } from "@/components/ui/tooltip.js";
-import { DEFAULT_INFERENCE_MODE } from "../../../../agent/src/providers/types.js";
+import {
+  DEFAULT_INFERENCE_MODE,
+  DEFAULT_OPENAI_MODEL,
+} from "../../../../agent/src/providers/types.js";
 import {
   inferenceModeSchema,
   MAX_RUN_REQUEST_BYTES,
@@ -116,9 +119,11 @@ export function AgentControl({
   const selectedProvider = currentProvider?.provider;
   const customModelSelected =
     currentProvider !== undefined && modelSelection?.custom === true;
+  const requestedPreset =
+    modelSelection?.model ??
+    (selectedProvider === "openai" ? DEFAULT_OPENAI_MODEL : undefined);
   const presetModel =
-    currentProvider?.models.find(({ id }) => id === modelSelection?.model)
-      ?.id ?? "";
+    currentProvider?.models.find(({ id }) => id === requestedPreset)?.id ?? "";
   const model = customModelSelected
     ? (modelSelection.model ?? "")
     : presetModel;
@@ -654,7 +659,7 @@ export function AgentControl({
                 <legend className="sr-only">Run options</legend>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label htmlFor="agent-reasoning">
-                    Reasoning effort
+                    Reasoning
                     <NativeSelect
                       id="agent-reasoning"
                       value={reasoning}
@@ -674,6 +679,15 @@ export function AgentControl({
                       <NativeSelectOption value="high">High</NativeSelectOption>
                       <NativeSelectOption value="xhigh">
                         Extra high
+                      </NativeSelectOption>
+                      <NativeSelectOption
+                        value="persistent"
+                        disabled={
+                          selectedProvider !== "openai" ||
+                          model !== DEFAULT_OPENAI_MODEL
+                        }
+                      >
+                        Persistent
                       </NativeSelectOption>
                     </NativeSelect>
                   </label>

@@ -44,13 +44,17 @@ If hardware is unavailable, use the [simulation quickstart](../../docs/simulatio
 Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` in the environment
 or `.env`. Configure LiveKit on the server for the normal camera workflow.
 [`agent_quickstart.py`](agent_quickstart.py) enables the arm and gives the model
-motion tools. Pass both the provider and model ID.
+motion tools. Pass the provider. OpenAI defaults to GPT-6.3 Astra. Other providers require a model ID.
 
 ```sh
-uv run agent_quickstart.py --provider openai --model gpt-6.2-astra \
+uv run agent_quickstart.py --provider openai \
     --camera wrist --camera overhead \
     "Describe what you see. Keep the arm still."
 ```
+
+Add `--persistent-reasoning` to opt in on GPT-6.3 Astra. The example polls
+OpenAI in background mode and includes the hosted clock on each turn. The
+deadline is 24 hours and includes time spent waiting on robot tools.
 
 Run `uv run agent_quickstart.py --help` for arm, camera, server, and model
 options. See [Write your own loop](../../docs/write-your-own-loop.md) and
@@ -115,7 +119,7 @@ OTLP HTTP receiver, then run the agent with the trace endpoint:
 
 ```sh
 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces \
-  uv run agent_quickstart.py --provider openai --model gpt-6.2-astra \
+  uv run agent_quickstart.py --provider openai \
     "Describe the robot state. Keep the arm still."
 ```
 

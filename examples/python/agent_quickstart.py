@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -10,7 +11,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from functools import partial
 from itertools import count
 from typing import Annotated, Literal, TypedDict, cast
@@ -401,8 +402,16 @@ class AgentRobotTools(RobotTools):
             ]
 
 
+DEFAULT_OPENAI_MODEL = "gpt-6.3-astra"
+
+
 async def run_openai(
-    robot: AgentRobotTools, task: str, model: str, instructions: str
+    robot: AgentRobotTools,
+    task: str,
+    model: str,
+    instructions: str,
+    *,
+    persistent_reasoning: bool = False,
 ) -> None:
     from openai import AsyncOpenAI
     from openai.types.responses import ResponseInputItemParam
@@ -414,6 +423,12 @@ async def run_openai(
     previous_response_id: str | None = None
     prompt_cache_key = f"hebbian-agent-{uuid4()}"
     tools = robot_tools.tools
+    request_tools = [*tools, {"type": "clock"}] if persistent_reasoning else tools
+    persistent_settings = (
+        {"reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}}
+        if persistent_reasoning
+        else {}
+    )
     async with AsyncOpenAI() as client:
         revisions: Mapping[str, int] | None = None
         for turn_number in count(1):
@@ -426,12 +441,29 @@ async def run_openai(
                     model=model,
                     instructions=instructions,
                     tools=tools,
+                    background=persistent_reasoning or None,
+                    extra_body={"tools": request_tools, **persistent_settings}
+                    if persistent_reasoning
+                    else None,
                     input=pending_input,
                     previous_response_id=previous_response_id,
                     context_management=[{"type": "compaction"}],
                     store=True,
                     prompt_cache_key=prompt_cache_key,
                 )
+                try:
+                    while response.status in ("queued", "in_progress"):
+                        await asyncio.sleep(1)
+                        response = await client.responses.retrieve(response.id)
+                except asyncio.CancelledError:
+                    with suppress(Exception):
+                        await client.with_options(
+                            timeout=5, max_retries=0
+                        ).responses.cancel(response.id)
+                    raise
+                if response.status in ("failed", "incomplete", "cancelled"):
+                    detail = response.incomplete_details or response.error
+                    raise RuntimeError(f"OpenAI response {response.status}: {detail}")
             async with robot.record_model_turn(
                 provider="openai",
                 model=response.model,
@@ -439,7 +471,7 @@ async def run_openai(
                 model_input={
                     "input": pending_input,
                     "instructions": instructions,
-                    "tools": tools,
+                    "tools": request_tools,
                     "previous_response_id": previous_response_id,
                 },
                 output=response.model_dump(mode="json"),
@@ -447,6 +479,7 @@ async def run_openai(
                     "model": model,
                     "context_management": [{"type": "compaction"}],
                     "store": True,
+                    **persistent_settings,
                     "prompt_cache_key": prompt_cache_key,
                 },
                 calls=robot_tools.tool_calls(response),
@@ -630,6 +663,7 @@ async def run_task(
     *,
     optional_cameras: Sequence[str] = (),
     tracer_provider: trace.TracerProvider,
+    persistent_reasoning: bool = False,
 ) -> None:
     async with agent_task(
         server, task, report_error=lambda message: print(message, file=sys.stderr)
@@ -669,7 +703,13 @@ async def run_task(
                 raise RuntimeError(f"Could not enable the arm: {enabled}")
         match provider:
             case "openai":
-                await run_openai(robot, task, model, instructions)
+                await run_openai(
+                    robot,
+                    task,
+                    model,
+                    instructions,
+                    persistent_reasoning=persistent_reasoning,
+                )
             case "anthropic":
                 await run_anthropic(robot, task, model, instructions)
             case "gemini":
@@ -699,7 +739,12 @@ async def main(
     /,
     *,
     provider: Annotated[Provider, Parameter(help="Model provider.")],
-    model: Annotated[str, Parameter(help="Model ID.")],
+    model: Annotated[
+        str | None, Parameter(help="Model ID. OpenAI defaults to GPT-6.3 Astra.")
+    ] = None,
+    persistent_reasoning: Annotated[
+        bool, Parameter(help="Use GPT-6.3 Astra persistent reasoning.", negative=False)
+    ] = False,
     arm: Annotated[
         str | None, Parameter(help="Arm name. Defaults to the server's sole arm.")
     ] = None,
@@ -728,9 +773,18 @@ async def main(
         flush=True,
     )
     load_environment()
-    model = model.strip()
+    model = (
+        model.strip()
+        if model is not None
+        else (DEFAULT_OPENAI_MODEL if provider == "openai" else None)
+    )
     if not model:
         command_line.error_console.print("Pass a nonempty model ID with --model")
+        return 2
+    if persistent_reasoning and (provider != "openai" or model != DEFAULT_OPENAI_MODEL):
+        command_line.error_console.print(
+            "Persistent reasoning requires GPT-6.3 Astra on OpenAI"
+        )
         return 2
     if configured_api_key(provider, os.environ) is None:
         command_line.error_console.print(
@@ -770,6 +824,7 @@ async def main(
                 list(camera),
                 optional_cameras=optional_camera,
                 tracer_provider=tracer_provider,
+                persistent_reasoning=persistent_reasoning,
             )
     return None
 
