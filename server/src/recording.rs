@@ -448,13 +448,15 @@ impl RecordingManager {
     }
 
     fn start(&self, request: RecordingStart, run_id: Option<&str>) -> Result<String, String> {
+        // WHY: The store check can wait on persistence and may revoke an
+        // existing session. Stop and finalization must still acquire the lock.
+        if let Some(check) = self.admission.get() {
+            check()?;
+        }
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(check) = self.admission.get() {
-            check()?;
-        }
         match state.decide_start(
             request,
             self.shutting_down.load(Ordering::Acquire),
@@ -751,13 +753,24 @@ async fn recording_status(State(manager): State<RecordingManager>) -> Json<Recor
 }
 
 async fn start_recording(State(manager): State<RecordingManager>) -> Result<Json<String>, Refusal> {
-    manager.start_recording().map(Json).map_err(conflict)
+    launch_recording(manager, RecordingStart::New).await
 }
 
 async fn ensure_recording(
     State(manager): State<RecordingManager>,
 ) -> Result<Json<String>, Refusal> {
-    manager.ensure_recording().map(Json).map_err(conflict)
+    launch_recording(manager, RecordingStart::StartOrJoin).await
+}
+
+async fn launch_recording(
+    manager: RecordingManager,
+    request: RecordingStart,
+) -> Result<Json<String>, Refusal> {
+    tokio::task::spawn_blocking(move || manager.start(request, None))
+        .await
+        .map_err(|_| conflict("Recording service unavailable".to_owned()))?
+        .map(Json)
+        .map_err(conflict)
 }
 
 #[derive(serde::Deserialize)]

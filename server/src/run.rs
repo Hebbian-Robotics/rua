@@ -270,6 +270,7 @@ fn start_controller_groups(
     archive: Option<&recordings::RecordingArchive>,
     shutdown: &Arc<AtomicBool>,
     activation: Option<&ConfigurationRevision>,
+    assignment: Option<&server_api::AssignmentCheck>,
 ) -> anyhow::Result<ControllerGroups> {
     let motion_authority = Arc::new(MotionAuthority::for_controller_groups(
         groups.iter().map(|group| Arc::from(group.name.as_str())),
@@ -294,7 +295,12 @@ fn start_controller_groups(
         let mut handoffs = BTreeMap::new();
         let mut assignments = Vec::new();
         if let ControllerDeployment::Remote(configuration) = &mut group.deployment {
-            configuration.activation_revision = activation.map(|active| active.revision);
+            configuration.activation = activation.zip(assignment).map(|(active, check)| {
+                controller_supervisor::ControllerActivation {
+                    revision: active.revision,
+                    check: Arc::clone(check),
+                }
+            });
             configuration.trace_archive = archive.map(recordings::RecordingArchive::traces);
             configuration.trace_directories = group
                 .arms
@@ -395,13 +401,13 @@ pub(crate) trait Management: Send + Sync {
         group: &str,
         expected: u64,
         configuration: &GroupConfiguration,
-        actor: Option<&str>,
+        operator_proof: Option<&str>,
     ) -> anyhow::Result<ConfigurationRevision>;
     fn verify(
         &self,
         group: &str,
         expected: u64,
-        actor: Option<&str>,
+        operator_proof: Option<&str>,
     ) -> anyhow::Result<ConfigurationRevision>;
 }
 
@@ -443,6 +449,7 @@ impl RunningApi {
     fn start(
         mut deployment: ApiDeployment,
         activation: Option<&ConfigurationRevision>,
+        assignment: Option<&server_api::AssignmentCheck>,
     ) -> anyhow::Result<Self> {
         deployment.web.recording_archive =
             configured_recording_archive(deployment.group_scope.as_deref())?;
@@ -482,6 +489,7 @@ impl RunningApi {
                 deployment.web.recording_archive.as_ref(),
                 &Arc::new(AtomicBool::new(false)),
                 activation,
+                assignment,
             )?,
             web: deployment.web,
             media: deployment.media,
@@ -502,7 +510,7 @@ impl RunningApi {
         runtime: &tokio::runtime::Handle,
         address: std::net::SocketAddr,
         capabilities: web::MediaCapabilities,
-        assignment: Option<server_api::AssignmentCheck>,
+        assignment: Option<&server_api::AssignmentCheck>,
     ) -> anyhow::Result<(axum::Router, web::Mounted, HttpScope)> {
         let live_run = Arc::new(LiveRunStore::default());
         let scope = HttpScope::new(
@@ -525,7 +533,7 @@ impl RunningApi {
             self.url(address),
             self.web.clone(),
             capabilities,
-            assignment,
+            assignment.cloned(),
             move || availability.iter().all(|available| available()),
         );
         let recording = mounted.recording.clone();
@@ -562,6 +570,9 @@ impl RunningApi {
         });
         for supervisor in self.controllers.supervisors.values() {
             supervisor.attach_recording(&mounted.recording);
+            if let Some(check) = assignment {
+                supervisor.attach_assignment(Arc::clone(check));
+            }
         }
         let handles = self
             .controllers

@@ -510,7 +510,9 @@ async fn require_camera_assignment(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Result<Response, Refusal> {
-    check().map_err(|reason| refusal(StatusCode::SERVICE_UNAVAILABLE, reason))?;
+    hebbian_rua_core::server_api::confirm_assignment(&check)
+        .await
+        .map_err(|reason| refusal(StatusCode::SERVICE_UNAVAILABLE, reason))?;
     Ok(next.run(request).await)
 }
 

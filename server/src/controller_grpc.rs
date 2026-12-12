@@ -6,6 +6,7 @@ pub use hebbian_rua_controller_cloud::{
     connect_controller, fetch_controller_configuration, redeem_controller_pairing_code, wire,
 };
 use hebbian_rua_core::controller_transport::ControllerInstanceId;
+use hebbian_rua_core::server_api::{AssignmentCheck, confirm_assignment};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
@@ -29,6 +30,7 @@ use crate::controller_bootstrap::PublishedConfiguration;
 pub struct ControllerIngress {
     credential: String,
     assignment: ControllerAssignment,
+    assignment_check: Option<AssignmentCheck>,
     arms: std::collections::BTreeSet<String>,
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
     pub(crate) admissions: RemoteAdmissions,
@@ -56,6 +58,7 @@ impl ControllerIngress {
             Self {
                 credential,
                 assignment,
+                assignment_check: None,
                 arms,
                 accepted: sender,
                 admissions: RemoteAdmissions {
@@ -73,6 +76,20 @@ impl ControllerIngress {
     pub(crate) fn with_pairing_code_file(mut self, path: Option<std::path::PathBuf>) -> Self {
         self.pairing_code_file = path;
         self
+    }
+
+    pub(crate) fn with_assignment_check(mut self, check: Option<AssignmentCheck>) -> Self {
+        self.assignment_check = check;
+        self
+    }
+
+    async fn require_assignment(&self) -> Result<(), Status> {
+        if let Some(check) = &self.assignment_check {
+            confirm_assignment(check)
+                .await
+                .map_err(Status::unavailable)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn with_trace_directories(
@@ -131,6 +148,7 @@ impl ControllerLink for ControllerIngress {
         })?;
         let code = uuid::Uuid::parse_str(&request.into_inner().code)
             .map_err(|_| Status::unauthenticated("Invalid, expired, or used pairing code"))?;
+        self.require_assignment().await?;
         let redeemed = tokio::task::spawn_blocking(move || crate::controller_pairing::redeem_code(&path, code))
             .await
             .map_err(|_| Status::internal("Pairing service stopped"))?
@@ -153,6 +171,7 @@ impl ControllerLink for ControllerIngress {
         request: Request<wire::ConfigurationRequest>,
     ) -> Result<Response<wire::ControllerConfiguration>, Status> {
         self.authenticate(request.metadata())?;
+        self.require_assignment().await?;
         match &self.assignment {
             ControllerAssignment::Provisioned(configuration) => Ok(Response::new(
                 configuration.bundle(request.into_inner().manifest_only),
@@ -172,6 +191,7 @@ impl ControllerLink for ControllerIngress {
         if digest.len() != 32 {
             return Err(Status::invalid_argument("Invalid controller model digest"));
         }
+        self.require_assignment().await?;
         match &self.assignment {
             ControllerAssignment::Provisioned(configuration) => configuration
                 .model(&digest)
@@ -225,6 +245,7 @@ impl ControllerLink for ControllerIngress {
                 "Controller identity or arm assignment mismatch",
             ));
         }
+        self.require_assignment().await?;
         // INVARIANT: Serialize publication of a new session with the operator's idle check.
         let _admission = self
             .admissions

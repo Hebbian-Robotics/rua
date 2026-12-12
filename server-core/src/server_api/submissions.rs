@@ -217,6 +217,7 @@ pub(super) type AdmissionResponse = Result<CommandAnswer, AdmissionFailure>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AdmissionFailure {
+    AssignmentUnavailable(&'static str),
     Expired,
     LedgerUnavailable,
     OutcomeUnknown(CommandOutcomeUnknown),

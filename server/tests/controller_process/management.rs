@@ -157,11 +157,21 @@ impl Server {
     }
 
     async fn control(&self, command: &str, instance: &Value) -> Result<Response> {
+        self.control_with_id(command, instance, Uuid::new_v4())
+            .await
+    }
+
+    async fn control_with_id(
+        &self,
+        command: &str,
+        instance: &Value,
+        operation_id: Uuid,
+    ) -> Result<Response> {
         Ok(self
             .http
             .post(self.url("commands"))
             .json(&json!({
-                "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
+                "operation_id":operation_id, "server_instance_id":instance["id"],
                 "arm":"left", "command":{"kind":command},
             }))
             .send()
@@ -414,7 +424,7 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
     assert!(
         server
             .group
-            .status()
+            .status_in_maintenance(&held)
             .await?
             .maintenance_remaining_seconds
             .is_some()
@@ -438,6 +448,10 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
     server.ready(&["left"]).await?;
     server.group.verify(applied.revision, Some(&held)).await?;
     server.group.release(applied.revision, &held).await?;
+    assert!(matches!(
+        server.group.status_in_maintenance(&held).await,
+        Err(hebbian_rua::Error::Http { status: 409, .. })
+    ));
     assert!(
         server
             .group
@@ -445,6 +459,49 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
             .await?
             .maintenance_remaining_seconds
             .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn retained_control_ids_replay_or_conflict_before_new_work_checks() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    let id = Uuid::new_v4();
+    let enable = || server.control_with_id("enable", &instance, id);
+    let accepted = enable().await?.error_for_status()?.json::<Value>().await?;
+    assert_eq!(accepted["status"], "accepted");
+    server.wait_mode(ArmMode::Holding).await?;
+    server
+        .control("disable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Disabled).await?;
+    let reservation = server.group.reserve(1).await?;
+    assert_eq!(
+        enable().await?.error_for_status()?.json::<Value>().await?,
+        accepted
+    );
+    assert_eq!(
+        server
+            .control_with_id("approve_recovery", &instance, id)
+            .await?
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        server.control("enable", &instance).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        server
+            .group
+            .status_in_maintenance(&reservation)
+            .await?
+            .arm_modes["left"],
+        ArmMode::Disabled
     );
     Ok(())
 }
@@ -512,6 +569,10 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         temporary.path().join("unavailable"),
     )?;
     assert!(server.group.read().await.is_err());
+    assert_eq!(
+        server.rehome(&instance, &[]).send().await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     for command in ["stop", "disable"] {
         server
             .control(command, &instance)
@@ -519,6 +580,19 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
             .error_for_status()?;
     }
     server.wait_mode(ArmMode::Disabled).await?;
+    assert_eq!(
+        server.control("enable", &instance).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    std::fs::rename(
+        temporary.path().join("unavailable"),
+        temporary.path().join("configurations"),
+    )?;
+    server
+        .control("enable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Holding).await?;
     Ok(())
 }
 
@@ -603,16 +677,26 @@ async fn an_interrupted_assignment_cannot_keep_the_session_when_the_original_lay
     single.arms.remove("right");
     let change = writer.group.plan(single).await?;
     writer.group.apply(&change, CONFIRMED, None).await?;
+    // INVARIANT: A participant cannot depend on an operator reading status
+    // first to revoke the previous assignment.
+    assert_eq!(
+        original.control("enable", &old_instance).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    for request in [
+        original.rehome(&old_instance, &[]),
+        original.http.get(original.url("media/access-token")),
+    ] {
+        assert_eq!(
+            request.send().await?.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
     writer.ready(&["left"]).await?;
     let stale = original.group.status().await?;
     assert_eq!(stale.desired.revision, 2);
     assert_eq!(stale.applied_revision, Some(1));
     assert!(original.group.verify(2, None).await.is_err());
-    assert_eq!(
-        original.control("enable", &old_instance).await?.status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-
     let restore = writer.group.plan(pair.clone()).await?;
     writer.group.apply(&restore, CONFIRMED, None).await?;
     let refresh = original.group.plan(pair).await?;
@@ -625,6 +709,32 @@ async fn an_interrupted_assignment_cannot_keep_the_session_when_the_original_lay
         original.control("enable", &old_instance).await?.status(),
         StatusCode::CONFLICT
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_idle_peer_retires_streams_after_a_shared_assignment_changes() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let authority = temporary.path().join("configurations");
+    let original = Server::configured(temporary.path(), &authority, None, false).await?;
+    let mut single = original
+        .ready(&["left", "right"])
+        .await?
+        .desired
+        .configuration;
+    let writer = Server::configured(other.path(), &authority, None, false).await?;
+    writer.ready(&["left", "right"]).await?;
+    let mut stream = original.stream("events").await?;
+    single.arms.remove("right");
+    let change = writer.group.plan(single).await?;
+    writer.group.apply(&change, CONFIRMED, None).await?;
+    timeout(Duration::from_secs(10), async {
+        while stream.chunk().await?.is_some() {}
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    original.get("recordings").await?;
     Ok(())
 }
 
@@ -647,6 +757,63 @@ async fn a_camera_change_keeps_the_controller_but_needs_live_frames_to_verify() 
     assert!(server.group.verify(committed.revision, None).await.is_err());
     assert_eq!(server.group.status().await?.desired.verified_revision, None);
     assert_eq!(server.get("instance").await?, instance);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifest() -> Result<()> {
+    use hebbian_rua_controller_cloud::{connect_controller, fetch_controller_manifest};
+    use hebbian_rua_core::controller_transport::ControllerInstanceId;
+    use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
+
+    let temporary = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let authority = temporary.path().join("configurations");
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let _original = Server::configured(
+        temporary.path(),
+        &authority,
+        Some((address, &credential)),
+        false,
+    )
+    .await?;
+    let certificate = Certificate::from_pem(include_bytes!(
+        "../fixtures/controller-loopback-test-cert.pem"
+    ));
+    let endpoint = Endpoint::from_shared(format!("https://localhost:{}", address.port()))?
+        .tls_config(ClientTlsConfig::new().ca_certificate(certificate))?;
+    let manifest = fetch_controller_manifest(endpoint.clone(), &credential).await?;
+    let writer = Server::configured(other.path(), &authority, None, false).await?;
+    let mut single = writer
+        .ready(&["left", "right"])
+        .await?
+        .desired
+        .configuration;
+    single.arms.remove("right");
+    let change = writer.group.plan(single).await?;
+    writer.group.apply(&change, CONFIRMED, None).await?;
+    let rejected = connect_controller(
+        endpoint.clone(),
+        &credential,
+        ControllerInstanceId([3; 16]),
+        manifest.arms.into_iter().map(|arm| arm.name).collect(),
+        Uuid::from_slice(&manifest.configuration_id)?,
+    )
+    .await
+    .err()
+    .context("An old assignment accepted a controller")?;
+    assert_eq!(
+        rejected.downcast::<tonic::Status>()?.code(),
+        tonic::Code::Unavailable
+    );
+    let rejected = fetch_controller_manifest(endpoint, &credential)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        rejected.downcast::<tonic::Status>()?.code(),
+        tonic::Code::Unavailable
+    );
     Ok(())
 }
 
@@ -704,8 +871,12 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
     timeout(STARTUP, async {
         loop {
             let status = server.group.status().await?;
-            if matches!(status.controller, ControllerStatus::Unavailable { .. }) {
+            if matches!(status.controller, ControllerStatus::Unavailable { .. })
+                && status.feedback_age_ms.is_empty()
+            {
                 assert!(status.configuration_id.is_none());
+                assert_eq!(status.arm_modes.get("left"), Some(&ArmMode::Disabled));
+                assert_eq!(status.arm_modes.len(), 1);
                 return Ok::<_, anyhow::Error>(());
             }
             sleep(Duration::from_millis(30)).await;

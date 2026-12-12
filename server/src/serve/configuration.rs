@@ -156,7 +156,7 @@ impl DeploymentConfiguration {
                     .transpose()?;
                 return Ok(ControllerDeployment::Remote(Box::new(
                     RemoteControllerListener {
-                        activation_revision: None,
+                        activation: None,
                         address,
                         credential,
                         usb_serials,

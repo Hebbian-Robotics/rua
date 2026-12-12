@@ -31,6 +31,7 @@ pub(super) struct SnapshotSubscription {
 pub(super) struct ServerHttpState {
     shutdown_requested: Arc<AtomicBool>,
     pub(super) retired: CancellationToken,
+    pub(super) live_streams: CancellationToken,
     pub(super) current_assignment: OnceLock<super::AssignmentCheck>,
     pub(super) jobs: Arc<JobService>,
     pub(super) camera_inventory: OnceLock<CameraInventorySource>,
@@ -59,9 +60,11 @@ impl ServerHttpState {
     ) -> Self {
         let events = Arc::new(EventJournal::default());
         let jobs = Arc::new(JobService::new(runtime, Arc::clone(&shutdown_requested)));
+        let retired = CancellationToken::new();
         Self {
             shutdown_requested,
-            retired: CancellationToken::new(),
+            live_streams: retired.child_token(),
+            retired,
             current_assignment: OnceLock::new(),
             jobs,
             camera_inventory: OnceLock::new(),
@@ -97,10 +100,11 @@ impl ServerHttpState {
         self.retired.is_cancelled() || self.shutdown_requested.load(Ordering::Acquire)
     }
 
-    pub(super) fn ensure_current_assignment(&self) -> Result<(), &'static str> {
-        self.current_assignment
-            .get()
-            .map_or(Ok(()), |check| check())
+    pub(super) async fn ensure_current_assignment(&self) -> Result<(), &'static str> {
+        if let Some(check) = self.current_assignment.get() {
+            super::confirm_assignment(check).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn ensure_assignment_ready(&self) -> Result<(), &'static str> {
@@ -108,7 +112,7 @@ impl ServerHttpState {
         if self.current_assignment.get().is_none() {
             return Ok(());
         }
-        self.ensure_current_assignment()?;
+        self.ensure_current_assignment().await?;
         let unavailable = "Waiting for fresh feedback from the assigned controller";
         let Some(arms) = self.arms().filter(|arms| !arms.is_empty()) else {
             return Err(unavailable);

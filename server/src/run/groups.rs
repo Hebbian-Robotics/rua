@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::extract::{Path, Request, State};
@@ -28,6 +29,7 @@ pub(super) struct Group {
     pub(super) maintenance: Arc<management::Maintenance>,
     pub(super) shutdown_requested: Arc<AtomicBool>,
     pub(super) runtime: Handle,
+    source: Option<(Arc<dyn Management>, String)>,
     draining: tokio::sync::watch::Sender<()>,
     address: SocketAddr,
     capabilities: web::MediaCapabilities,
@@ -74,13 +76,15 @@ impl Authority {
 
     // INVARIANT: Reads can complete out of order. Once superseded, this
     // assignment cannot regain authority from an earlier matching response.
-    pub(super) fn observe(&self, matches: bool) {
+    fn observe(&self, matches: bool) -> bool {
         let mut state = self.state();
-        if !matches {
+        if !matches && *state != Assignment::Superseded {
             *state = Assignment::Superseded;
+            return true;
         } else if *state == Assignment::Unconfirmed {
             *state = Assignment::Current;
         }
+        false
     }
 }
 
@@ -99,8 +103,17 @@ fn earlier_observations_cannot_restore_a_superseded_assignment() {
 }
 
 impl Installed {
+    pub(super) fn observe_assignment(&self, matches: bool) {
+        if self.authority.observe(matches) {
+            self.scope.invalidate_assignment();
+            self.mounted.recording.close_admission();
+            self.mounted.recording.mark_controller_interruption();
+            self.mounted.recording.stop_recording();
+        }
+    }
+
     fn start(
-        group: &Group,
+        group: &Arc<Group>,
         mut deployment: ApiDeployment,
         revision: Option<ConfigurationRevision>,
         retained: Option<(
@@ -111,28 +124,29 @@ impl Installed {
         if let Some((_, status)) = &retained {
             deployment.web.media_status = status.clone();
         }
-        let api = RunningApi::start(deployment, revision.as_ref())?;
         let authority = Arc::new(Authority::default());
         let assignment = revision
             .as_ref()
             .map(|current| -> server_api::AssignmentCheck {
                 let assigned = Arc::clone(&authority);
                 let parked = current.configuration.parked;
+                let group = Arc::downgrade(group);
                 Arc::new(move || {
                     if parked {
                         return Err("The controller is intentionally parked");
                     }
-                    if !assigned.current() {
-                        return Err("Waiting for the current controller configuration");
-                    }
-                    Ok(())
+                    group
+                        .upgrade()
+                        .ok_or(ASSIGNMENT_UNAVAILABLE)?
+                        .confirm(&assigned)
                 })
             });
+        let api = RunningApi::start(deployment, revision.as_ref(), assignment.as_ref())?;
         let (routes, mounted, scope) = api.mount(
             &group.runtime,
             group.address,
             group.capabilities.clone(),
-            assignment.clone(),
+            assignment.as_ref(),
         )?;
         if let Some(check) = assignment {
             let maintenance = Arc::clone(&group.maintenance);
@@ -210,11 +224,81 @@ impl Installed {
     }
 }
 
+const ASSIGNMENT_UNAVAILABLE: &str = "Waiting for the current controller configuration";
+
 impl Group {
+    // INVARIANT: A store lookup can outlive a replacement or a camera-only edit.
+    // Compare the exact installation and revision on both sides of the read.
+    fn confirm(&self, authority: &Arc<Authority>) -> Result<(), &'static str> {
+        let (store, id) = self.source.as_ref().ok_or(ASSIGNMENT_UNAVAILABLE)?;
+        let expected = {
+            let current = self
+                .current
+                .try_read()
+                .map_err(|_| ASSIGNMENT_UNAVAILABLE)?;
+            current
+                .as_ref()
+                .filter(|active| Arc::ptr_eq(&active.authority, authority))
+                .and_then(|active| active.revision.as_ref())
+                .map(|applied| applied.revision)
+                .ok_or(ASSIGNMENT_UNAVAILABLE)?
+        };
+        let desired = store.read(id).map_err(|_| ASSIGNMENT_UNAVAILABLE)?;
+        let current = self
+            .current
+            .try_read()
+            .map_err(|_| ASSIGNMENT_UNAVAILABLE)?;
+        let active = current
+            .as_ref()
+            .filter(|active| Arc::ptr_eq(&active.authority, authority))
+            .filter(|active| {
+                active
+                    .revision
+                    .as_ref()
+                    .is_some_and(|applied| applied.revision == expected)
+            })
+            .ok_or(ASSIGNMENT_UNAVAILABLE)?;
+        active.observe_assignment(management::installed_matches(active, &desired));
+        authority
+            .current()
+            .then_some(())
+            .ok_or(ASSIGNMENT_UNAVAILABLE)
+    }
+
+    // WHY: Admissions read the authority directly. A low-frequency check also
+    // invalidates a quiet peer's existing streams, jobs and recording sessions.
+    fn watch_assignment(self: &Arc<Self>) {
+        if self.source.is_none() {
+            return;
+        }
+        let group = Arc::downgrade(self);
+        let mut draining = self.draining.subscribe();
+        self.runtime.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = draining.changed() => return,
+                    () = tokio::time::sleep(Duration::from_secs(5)) => {}
+                }
+                let Some(group) = group.upgrade() else {
+                    return;
+                };
+                let authority = group.current.try_read().ok().and_then(|current| {
+                    current
+                        .as_ref()
+                        .filter(|active| active.authority.current())
+                        .map(|active| Arc::clone(&active.authority))
+                });
+                if let Some(authority) = authority {
+                    let _ = tokio::task::spawn_blocking(move || group.confirm(&authority)).await;
+                }
+            }
+        });
+    }
+
     // INVARIANT: Called off the async workers with exclusive admission and only
     // after the desired revision has been durably committed.
     pub(super) fn install(
-        &self,
+        self: &Arc<Self>,
         current: &mut Option<Installed>,
         deployment: ApiDeployment,
         previous: &ConfigurationRevision,
@@ -477,19 +561,20 @@ pub(super) fn mount(
     let mut listener = Router::new();
     let mut groups = Vec::new();
     for deployment in deployments {
+        let id = match deployment.groups.as_slice() {
+            [controller] => Some(controller.name.clone()),
+            _ => None,
+        };
         let group = Arc::new(Group {
             current: RwLock::new(None),
             maintenance: Arc::default(),
             shutdown_requested: Arc::clone(shutdown_requested),
             runtime: runtime.clone(),
+            source: management.cloned().zip(id.clone()),
             draining: tokio::sync::watch::Sender::new(()),
             address,
             capabilities: capabilities.clone(),
         });
-        let id = match deployment.groups.as_slice() {
-            [controller] => Some(controller.name.clone()),
-            _ => None,
-        };
         let revision = management
             .map(|store| {
                 store.initial(
@@ -539,6 +624,7 @@ pub(super) fn mount(
             listener = listener.fallback_service(participant_routes);
         }
         *group.current.blocking_write() = Some(installed);
+        group.watch_assignment();
         groups.push(group);
     }
     if !require_gateway_membership {

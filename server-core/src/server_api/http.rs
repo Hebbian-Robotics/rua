@@ -55,6 +55,19 @@ impl HttpScope {
         self.server_state.retired.cancel();
     }
 
+    // ROBOT-SAFETY: Invalidate queued and running work if a different authority
+    // supersedes this assignment. Keep feedback and explicit disable available.
+    pub fn invalidate_assignment(&self) {
+        self.server_state.live_streams.cancel();
+        if let Some(arms) = self.server_state.arms() {
+            for (arm, link) in arms {
+                if let Err(error) = link.interrupt(None) {
+                    tracing::warn!(%arm, detail = %error.detail, "Cannot queue stop on superseded controller");
+                }
+            }
+        }
+    }
+
     // INVARIANT: Check behind queued admission decisions while the caller excludes new requests.
     pub async fn ready_for_maintenance(&self) -> bool {
         self.server_state
@@ -332,7 +345,7 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
             Arc::clone(&server_state.job_history),
             server_state.instance_id.clone(),
             Arc::clone(&server_state.agent_task_observer),
-            server_state.retired.clone(),
+            server_state.live_streams.clone(),
         ))
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
         .route(
@@ -941,7 +954,7 @@ async fn stream_events(
     let (sender, receiver) = tokio::sync::mpsc::channel(64);
     let server_instance = axum::http::HeaderValue::from_str(&server_state.instance_id)
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    tokio::spawn(server_state.retired.clone().run_until_cancelled_owned(async move {
+    tokio::spawn(server_state.live_streams.clone().run_until_cancelled_owned(async move {
         for event in initial {
             if sender.send(Ok(event)).await.is_err() {
                 return;

@@ -140,18 +140,13 @@ pub(crate) async fn inspect_compiled_job(
 
 // INVARIANT: A stop or a controller replacement during compilation, camera
 // checks, or a history write must not authorize the request on a new session.
-async fn capture_generations(
+fn capture_generations(
     server: &ServerHttpState,
 ) -> Result<SubmissionGenerations, JobSubmissionError> {
-    let generations = server_links(server)?
+    Ok(server_links(server)?
         .iter()
         .map(|(name, link)| (name.clone(), link.submission_generation()))
-        .collect();
-    server
-        .ensure_assignment_ready()
-        .await
-        .map_err(JobSubmissionError::Unavailable)?;
-    Ok(generations)
+        .collect())
 }
 
 pub(crate) async fn submit_job(
@@ -181,7 +176,7 @@ pub(crate) async fn submit_job(
     }
     // INVARIANT: Start the worker in the reservation decision so a lost HTTP caller
     // cannot leave the reserved operation without a worker.
-    let generations = capture_generations(&server_state).await;
+    let generations = capture_generations(&server_state);
     let replay_server = Arc::clone(&server_state);
     let replay_request = request.clone();
     let response = server_state
@@ -388,6 +383,10 @@ async fn execute_submission(
     generations: SubmissionGenerations,
 ) -> Result<String, JobSubmissionError> {
     server_state.jobs.check_accepting_jobs()?;
+    server_state
+        .ensure_assignment_ready()
+        .await
+        .map_err(JobSubmissionError::Unavailable)?;
     let links = server_links(&server_state)?.clone();
     let required_cameras = request.required_cameras.clone();
     let await_first_admission = request.await_first_admission;

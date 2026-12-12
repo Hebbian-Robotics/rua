@@ -203,6 +203,18 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
     ))
 }
 
+fn maintenance_id(headers: &HeaderMap) -> Result<Option<uuid::Uuid>> {
+    single(headers, "x-rua-maintenance")?
+        .map(uuid::Uuid::parse_str)
+        .transpose()
+        .map_err(|_| {
+            Problem(
+                StatusCode::BAD_REQUEST,
+                "Invalid maintenance reservation".into(),
+            )
+        })
+}
+
 async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) -> Response {
     let supplied = single(request.headers(), "authorization")
         .ok()
@@ -227,7 +239,7 @@ async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) 
 
 struct Conditions {
     expected: u64,
-    actor: Option<String>,
+    operator_proof: Option<String>,
     layout: bool,
     cameras: bool,
     maintenance: Option<uuid::Uuid>,
@@ -254,18 +266,10 @@ impl Conditions {
             })?;
         Ok(Self {
             expected,
-            actor: single(headers, "x-rua-operator")?.map(str::to_owned),
+            operator_proof: single(headers, "x-rua-operator-proof")?.map(str::to_owned),
             layout: single(headers, "x-rua-confirm-layout")? == Some("true"),
             cameras: single(headers, "x-rua-confirm-cameras")? == Some("true"),
-            maintenance: single(headers, "x-rua-maintenance")?
-                .map(uuid::Uuid::parse_str)
-                .transpose()
-                .map_err(|_| {
-                    Problem(
-                        StatusCode::BAD_REQUEST,
-                        "Invalid maintenance reservation".into(),
-                    )
-                })?,
+            maintenance: maintenance_id(headers)?,
         })
     }
 
@@ -317,7 +321,8 @@ async fn desired(State(api): State<Arc<OperatorApi>>) -> Result<Response> {
     .await
 }
 
-async fn status(State(api): State<Arc<OperatorApi>>) -> Result<Response> {
+async fn status(State(api): State<Arc<OperatorApi>>, headers: HeaderMap) -> Result<Response> {
+    let maintenance = maintenance_id(&headers)?;
     blocking(move || {
         let current = api.group.current.blocking_read();
         let desired = api.read(current.as_ref())?;
@@ -325,6 +330,9 @@ async fn status(State(api): State<Arc<OperatorApi>>) -> Result<Response> {
             .group
             .runtime
             .block_on(api.observe(current.as_ref(), desired));
+        if maintenance.is_some() {
+            api.group.maintenance.check(maintenance)?;
+        }
         Ok(Json(status).into_response())
     })
     .await
@@ -392,7 +400,7 @@ fn same_target(left: &ConfigurationRevision, right: &ConfigurationRevision) -> b
     left.revision == right.revision && left.configuration == right.configuration
 }
 
-fn installed_matches(active: &Installed, target: &ConfigurationRevision) -> bool {
+pub(super) fn installed_matches(active: &Installed, target: &ConfigurationRevision) -> bool {
     active
         .revision
         .as_ref()
@@ -418,7 +426,7 @@ impl OperatorApi {
             .map_err(|_| Problem::unavailable())?;
         if let Some(active) = active {
             let matches = installed_matches(active, &desired);
-            active.authority.observe(matches);
+            active.observe_assignment(matches);
             if matches && !active.authority.current() {
                 return Err(Problem::unavailable());
             }
@@ -462,7 +470,14 @@ impl OperatorApi {
                     .as_ref()
                     .is_some_and(|active| installed_matches(active, &desired))
             {
-                return Ok(desired);
+                // INVARIANT: Idempotence skips reactivation, never authorization.
+                return self.commit(
+                    current.as_ref(),
+                    conditions,
+                    &desired,
+                    target,
+                    desired.revision,
+                );
             }
             conditions.require_confirmations(&desired.configuration, target)?;
             if let Some(applied) = current.as_ref().and_then(|active| active.revision.as_ref()) {
@@ -484,20 +499,7 @@ impl OperatorApi {
         let active = current.as_ref();
         let _attachment = self.reserve_idle(active)?;
         self.group.maintenance.check(conditions.maintenance)?;
-        let committed = match self.store.commit(
-            &self.id,
-            conditions.expected,
-            target,
-            conditions.actor.as_deref(),
-        ) {
-            Ok(committed)
-                if committed.revision == revision && &committed.configuration == target =>
-            {
-                committed
-            }
-            Ok(_) => return Err(self.failed_write(active, &desired, None)),
-            Err(error) => return Err(self.failed_write(active, &desired, Some(&error))),
-        };
+        let committed = self.commit(active, conditions, &desired, target, revision)?;
         if let Err(error) = self
             .group
             .install(&mut current, candidate, &desired, committed.clone())
@@ -506,6 +508,30 @@ impl OperatorApi {
             return Err(Problem(StatusCode::SERVICE_UNAVAILABLE, "Configuration committed but not applied. Retry the current desired revision to finish the change.".into()));
         }
         Ok(committed)
+    }
+
+    fn commit(
+        &self,
+        active: Option<&Installed>,
+        conditions: &Conditions,
+        desired: &ConfigurationRevision,
+        target: &GroupConfiguration,
+        revision: u64,
+    ) -> Result<ConfigurationRevision> {
+        match self.store.commit(
+            &self.id,
+            conditions.expected,
+            target,
+            conditions.operator_proof.as_deref(),
+        ) {
+            Ok(committed)
+                if committed.revision == revision && &committed.configuration == target =>
+            {
+                Ok(committed)
+            }
+            Ok(_) => Err(self.failed_write(active, desired, None)),
+            Err(error) => Err(self.failed_write(active, desired, Some(&error))),
+        }
     }
 
     // WHY: A failed database round trip may still have committed. Never continue
@@ -517,16 +543,19 @@ impl OperatorApi {
         error: Option<&anyhow::Error>,
     ) -> Problem {
         use crate::serve::ConfigurationDenial;
-        if let Some(active) = active {
+        let denial = error.and_then(anyhow::Error::downcast_ref::<ConfigurationDenial>);
+        if let Some(active) = active
+            && matches!(denial, None | Some(ConfigurationDenial::Stale))
+        {
             active.authority.lose_confirmation();
         }
         match self.read(active) {
             Ok(latest) if !same_target(&latest, previous) => Problem::stale(),
             Err(_) => Problem::unavailable(),
-            Ok(_) => match error.and_then(anyhow::Error::downcast_ref::<ConfigurationDenial>) {
+            Ok(_) => match denial {
                 Some(ConfigurationDenial::Forbidden) => Problem(
                     StatusCode::FORBIDDEN,
-                    "A workspace operator is required to change this controller".into(),
+                    "Use the authenticated operator endpoint or supply a valid proof for this revision and operation".into(),
                 ),
                 Some(ConfigurationDenial::InvalidBinding) => Problem(
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -573,7 +602,11 @@ impl OperatorApi {
         }
         self.group.maintenance.check(conditions.maintenance)?;
         self.store
-            .verify(&self.id, conditions.expected, conditions.actor.as_deref())
+            .verify(
+                &self.id,
+                conditions.expected,
+                conditions.operator_proof.as_deref(),
+            )
             .map_err(|error| self.failed_write(active, &desired, Some(&error)))
     }
 

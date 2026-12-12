@@ -172,8 +172,20 @@ async fn record_agent_event(
     let event_id = warnings.as_ref().map(|_| event.event_id.clone());
     match history.append_agent_event(event).await {
         Ok(AgentEventReceipt::Recorded) => {
-            let recording_warning = task_activity
-                .and_then(|(observer, task_id, activity)| observer(&task_id, activity));
+            let recording_warning = match task_activity {
+                Some((
+                    observer,
+                    task_id,
+                    activity @ AgentTaskActivity::Started { record: true },
+                )) => {
+                    let observer = Arc::clone(observer);
+                    tokio::task::spawn_blocking(move || observer(&task_id, activity))
+                        .await
+                        .unwrap_or_else(|_| Some("Recording service unavailable".to_owned()))
+                }
+                Some((observer, task_id, activity)) => observer(&task_id, activity),
+                None => None,
+            };
             if let Some((warnings, event_id)) = warnings.as_mut().zip(event_id)
                 && let Some(warning) = &recording_warning
             {

@@ -18,6 +18,7 @@ use hebbian_rua_core::controller_service::{
 };
 use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::motion_authority::MotionAuthority;
+use hebbian_rua_core::server_api::{AssignmentCheck, confirm_assignment};
 
 use hebbian_contracts::{ControllerStatus, ReconnectRequest};
 
@@ -186,6 +187,7 @@ impl ControllerPhase {
 #[derive(Clone)]
 pub struct ControllerSupervisor {
     group: Option<Arc<str>>,
+    assignment: Arc<std::sync::OnceLock<AssignmentCheck>>,
     remote: Option<crate::controller_grpc::RemoteAdmissions>,
     pairing_issuer: Option<PairingIssuer>,
     phase: Arc<Mutex<ControllerPhase>>,
@@ -245,6 +247,7 @@ impl ControllerSupervisor {
         let (wake_worker, _receiver) = mpsc::channel();
         Self {
             group: None,
+            assignment: Arc::default(),
             remote: None,
             pairing_issuer: None,
             phase: Arc::new(Mutex::new(ControllerPhase::Unmanaged)),
@@ -295,6 +298,19 @@ impl ControllerSupervisor {
         } else {
             motion_authority.controller_lost();
         }
+    }
+
+    pub fn attach_assignment(&self, check: AssignmentCheck) {
+        let _ = self.assignment.set(check);
+    }
+
+    async fn require_assignment(&self) -> Result<(), crate::web_types::Refusal> {
+        if let Some(check) = self.assignment.get() {
+            confirm_assignment(check).await.map_err(|reason| {
+                crate::web_types::refusal(StatusCode::SERVICE_UNAVAILABLE, reason)
+            })?;
+        }
+        Ok(())
     }
 
     pub fn attach_recording(&self, recording: &RecordingManager) {
@@ -351,6 +367,7 @@ pub fn start(
     let (wake_worker, wakeups) = mpsc::channel();
     let supervisor = ControllerSupervisor {
         group: Some(group),
+        assignment: Arc::default(),
         remote: None,
         pairing_issuer: None,
         phase: Arc::new(Mutex::new(ControllerPhase::Starting)),
@@ -377,8 +394,14 @@ pub fn start(
 }
 
 #[derive(Clone)]
+pub struct ControllerActivation {
+    pub revision: u64,
+    pub check: AssignmentCheck,
+}
+
+#[derive(Clone)]
 pub struct RemoteControllerListener {
-    pub activation_revision: Option<u64>,
+    pub activation: Option<ControllerActivation>,
     pub address: std::net::SocketAddr,
     pub credential: uuid::Uuid,
     pub identity: tonic::transport::Identity,
@@ -419,9 +442,12 @@ pub fn start_remote(
         &configuration.usb_serials,
     )?;
     let configuration_id = published.id;
-    let published = match configuration.activation_revision {
-        Some(revision) => published.activate(revision),
-        None => published,
+    let (published, check) = match configuration.activation {
+        Some(activation) => (
+            published.activate(activation.revision),
+            Some(activation.check),
+        ),
+        None => (published, None),
     };
     let (ingress, accepted) = ControllerIngress::new(
         configuration.credential.to_string(),
@@ -429,6 +455,7 @@ pub fn start_remote(
         links.keys().cloned().collect(),
     );
     let ingress = ingress
+        .with_assignment_check(check)
         .with_pairing_code_file(configuration.pairing_code_file)
         .with_trace_directories(configuration.trace_directories, configuration.trace_archive);
     let mut server =
@@ -436,6 +463,7 @@ pub fn start_remote(
     let (wake_worker, _) = mpsc::channel();
     let supervisor = ControllerSupervisor {
         group: Some(group),
+        assignment: Arc::default(),
         remote: Some(ingress.admissions.clone()),
         pairing_issuer: configuration.pairing_issuer,
         phase: Arc::new(Mutex::new(ControllerPhase::AwaitingInitialRemote)),
@@ -570,6 +598,7 @@ fn run(
         }
     }
     let mut previous: Option<ControllerProcess> = None;
+    let mut first_launch = true;
     while !shutdown.load(Ordering::Acquire) {
         let observation = previous.as_mut().map(GuardObservation::read);
         let decision = supervisor
@@ -586,6 +615,20 @@ fn run(
         if shutdown.load(Ordering::Acquire) {
             break;
         }
+        // WHY: A queued relaunch may wait for the previous guard after
+        // the operator's request has returned. Recheck before opening USB.
+        if !first_launch
+            && let Some(check) = supervisor.assignment.get()
+            && let Err(reason) = check()
+        {
+            supervisor.set_phase(ControllerPhase::Unavailable {
+                reason: reason.to_owned(),
+                guard_released: true,
+                reports: Vec::new(),
+            });
+            continue;
+        }
+        first_launch = false;
         previous = None;
         let mut process = match ControllerProcess::start(configuration) {
             Ok(process) => process,
@@ -733,10 +776,14 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         Path(group): Path<String>,
         headers: axum::http::HeaderMap,
     ) -> Result<axum::response::Response, crate::web_types::Refusal> {
-        let issuer = supervisors
+        let supervisor = supervisors
             .get(&group)
-            .and_then(|supervisor| supervisor.pairing_issuer.as_ref())
             .ok_or_else(unknown_controller_group)?;
+        let issuer = supervisor
+            .pairing_issuer
+            .as_ref()
+            .ok_or_else(unknown_controller_group)?;
+        supervisor.require_assignment().await?;
         issuer.issue(&headers).await
     }
 
@@ -754,6 +801,7 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
                 "Support the arm before reconnecting",
             ));
         }
+        supervisor.require_assignment().await?;
         supervisor
             .reconnect()
             .map_err(|reason| refusal(StatusCode::CONFLICT, reason))?;
