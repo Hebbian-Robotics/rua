@@ -8,19 +8,12 @@ use super::compiled_jobs::CompilationRetention;
 use super::history::JobEvent;
 use super::submissions::{JobReservation, OperationId, SubmissionCompletion, wait_for_outcome};
 use super::{
-    ArmAssignment, ExecutionRefusal, JobCompilation, JobError, JobHistory, JobRuntime,
-    RetainedJobArtifact,
+    ExecutionRefusal, JobCompilation, JobError, JobHistory, JobRuntime, RetainedJobArtifact,
 };
 
 type SubmissionGenerations = BTreeMap<String, crate::motion_authority::GenerationTicket>;
 
 impl JobRuntime {
-    fn assigned_arms(&self) -> Result<&ArmAssignment, JobError> {
-        self.assignment
-            .get()
-            .ok_or(JobError::Unavailable("Robot arms are not ready"))
-    }
-
     // INVARIANT: A stop or a controller replacement during compilation, camera
     // checks, or a history write must not authorize the request on a new session.
     fn capture_generations(&self) -> Result<SubmissionGenerations, JobError> {
@@ -348,10 +341,7 @@ fn prepare_submission(runtime: &JobRuntime, program: JobProgram) -> Result<Prepa
             });
         }
     };
-    match runtime
-        .compile_source(source, CompilationRetention::InMemory)
-        .map_err(|error| JobError::Internal(format!("{error:#}")))?
-    {
+    match runtime.compile_source(source, CompilationRetention::InMemory)? {
         JobCompilation::Ready(artifact) => Ok(PreparedJob {
             artifact,
             prior_job,

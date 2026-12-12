@@ -391,7 +391,7 @@ async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Res
     };
     let targets = match server_state.runtime.compilation_targets() {
         Ok(targets) => targets,
-        Err(error) => return (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
+        Err(error) => return HttpFailure::from(error).into_response(),
     };
     let arms = targets
         .iter()

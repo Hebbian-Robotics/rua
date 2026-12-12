@@ -93,21 +93,21 @@ impl From<RequestError> for JobError {
 impl JobRuntime {
     pub fn compile_job(&self, source: Job) -> Result<JobCompilation, JobError> {
         self.compile_source(source, CompilationRetention::WithInspectionFiles)
-            .map_err(|error| JobError::Internal(error.to_string()))
     }
 
     pub(super) fn compile_source(
         &self,
         source: Job,
         retention: CompilationRetention,
-    ) -> anyhow::Result<JobCompilation> {
-        let targets = self.compilation_targets().map_err(anyhow::Error::msg)?;
+    ) -> Result<JobCompilation, JobError> {
+        let targets = self.compilation_targets()?;
         self.compiled_jobs
             .compile(&self.instance_id, targets, source, retention)
+            .map_err(|error| JobError::Internal(format!("{error:#}")))
     }
 
     pub fn lookup_compilation(&self, id: &str) -> Result<Arc<RetainedJobArtifact>, JobError> {
-        let targets = self.compilation_targets().map_err(JobError::Internal)?;
+        let targets = self.compilation_targets()?;
         match self.compiled_jobs.lookup(id, targets) {
             ArtifactLookup::Found(artifact) => Ok(artifact),
             ArtifactLookup::Missing => Err(JobError::MissingCompilation),
@@ -115,14 +115,14 @@ impl JobRuntime {
         }
     }
 
-    pub fn compilation_targets(&self) -> Result<&BTreeMap<String, CompilationTarget>, String> {
-        let arms = self.arms().ok_or("Robot arms are not ready")?;
+    pub fn compilation_targets(&self) -> Result<&BTreeMap<String, CompilationTarget>, JobError> {
+        let arms = &self.assigned_arms()?.links;
         self.compilation_targets
             .get_or_init(|| {
                 super::compiled_jobs::server_targets(arms).map_err(|error| error.to_string())
             })
             .as_ref()
-            .map_err(Clone::clone)
+            .map_err(|detail| JobError::Internal(detail.clone()))
     }
 
     pub async fn latest_job_run(&self) -> Result<Option<JobRun>, JobError> {

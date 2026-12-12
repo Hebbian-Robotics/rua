@@ -265,6 +265,12 @@ impl JobRuntime {
         self.assignment.get().map(|assignment| &assignment.links)
     }
 
+    fn assigned_arms(&self) -> Result<&ArmAssignment, JobError> {
+        self.assignment
+            .get()
+            .ok_or(JobError::Unavailable("Robot arms are not ready"))
+    }
+
     // INVARIANT: Publish the links and their shared authority as one assignment.
     fn install_arms(
         &self,
