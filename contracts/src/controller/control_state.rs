@@ -1,18 +1,8 @@
-//! Operator attribution and motion interlocks.
+//! Motion interlocks.
 //! See `docs/control-model.md`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-
-/// The role attributed to a job in execution history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum OperatorRole {
-    /// A model loop, started from the terminal or the agent server.
-    Agent,
-    /// A person driving the arms from the viewer's manual controls.
-    Manual,
-}
 
 /// A condition on an arm that refuses motion until it clears.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

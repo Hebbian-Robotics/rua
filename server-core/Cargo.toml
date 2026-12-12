@@ -11,6 +11,7 @@ publish = false
 [features]
 default = ["host"]
 host = [
+    "hebbian-contracts/server",
     "dep:recordings",
     "dep:async-compression",
     "dep:axum",
@@ -35,7 +36,7 @@ recordings = { optional = true, path = "../recordings" }
 tracing.workspace = true
 hebbian-robot-geometry = { path = "../robot-geometry" }
 hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "85c2675e8a4aadbadd14e2d4871df112eb420876", features = ["schema"] }
-hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts" }
+hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false }
 anyhow = "1.0.105"
 async-compression = { optional = true, version = "0.4.52", features = ["tokio", "gzip"] }
 axum = { version = "0.8.9", optional = true }

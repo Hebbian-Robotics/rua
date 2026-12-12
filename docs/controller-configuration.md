@@ -199,7 +199,7 @@ a database write returns HTTP 403.
 ### Database contract
 
 Provide these functions in the `rua_configuration` schema. All return a
-JSONB [configuration revision](../contracts/src/configuration.rs).
+JSONB [configuration revision](../contracts/src/server/configuration.rs).
 
 | Function | Arguments, in order |
 | --- | --- |

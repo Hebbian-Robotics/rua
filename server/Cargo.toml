@@ -28,7 +28,7 @@ axum = "0.8.9"
 clap = { version = "4.6.9", features = ["derive", "env"] }
 hdrhistogram = { version = "7.6.0", default-features = false }
 dotenvy = "0.15"
-hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts" }
+hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["server"] }
 hebbian-rua-core = { path = "../server-core" }
 hebbian-rua-schema = { path = "../server-schema" }
 recordings = { path = "../recordings" }

@@ -48,6 +48,7 @@ def check_rust_architecture() -> None:
         check=True,
     )
     manifests = [
+        ("controller-cloud/Cargo.toml", "controller"),
         ("server-core/Cargo.toml", "server"),
         ("server/Cargo.toml", "server"),
         *(

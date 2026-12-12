@@ -70,7 +70,7 @@ where their compilation overlapped.
 | Parse submissions, deduplicate request IDs, and resolve continuations | [Job HTTP handlers](../server-core/src/server_api/job_http.rs) |
 | Reserve arms, admit steps, and settle a cancellation | [Execution runtime](../server-core/src/server_api/runtime.rs) |
 | Persist acceptance, controller receipts, and terminal outcomes for recovery | [Job history](../server-core/src/server_api/job_history.rs) |
-| Define the public job state machine | [Job contracts](../contracts/src/job.rs) |
+| Define the public job state machine | [Job contracts](../contracts/src/execution/job.rs) |
 
 See [durable job runs](reference.md#durable-job-runs) for the public contract.
 Keep the following invariants when changing the runtime or an SDK:
@@ -110,6 +110,22 @@ to exercise a TLS Postgres test database initialized with the hosted history
 schema.
 
 ## Generated contracts and SDKs
+
+The [contracts crate](../contracts/src/lib.rs) re-exports the same names for
+SDKs and the schema generators. Each feature adds to the previous layer.
+
+| Cargo features on `hebbian-rua-contracts` | Contracts added |
+| --- | --- |
+| No default features | [Controller commands, configuration and feedback](../contracts/src/controller/mod.rs) |
+| `execution` | [Job programs, plans, submissions and outcomes](../contracts/src/execution/mod.rs) |
+| `server` | [Server API, configuration management and telemetry](../contracts/src/server/mod.rs) |
+| `agent-tools` (default) | [Model-facing tools, output fields and unit conversion](../contracts/src/agent.rs) |
+
+Cargo combines features across workspace members. Run
+`uv run rua-dev check-architecture` to check the controller and server dependency
+graphs separately. A server must be able to run saved jobs without loading the
+tool catalog. A controller should receive prepared actions without interpreting
+jobs.
 
 Edit the owning Rust types or the [server route table](../server-schema/src/lib.rs),
 then regenerate the schemas and SDKs from the repository root. The generator

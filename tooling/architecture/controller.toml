@@ -1,0 +1,8 @@
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+deny = ["hebbian-rua", "hebbian-rua-server", "recordings", "livekit-cameras"]
+
+[[bans.features]]
+crate = "hebbian-rua-contracts"
+deny = ["execution", "server", "agent-tools"]

@@ -124,7 +124,7 @@ def test_release_workflow_changes_keep_wheel_checks_without_unrelated_suites(
         ("server-core/src/lib.rs", "false"),
         ("livekit-cameras/src/main.rs", "false"),
         ("recordings/src/archive.rs", "false"),
-        ("contracts/src/job.rs", "true"),
+        ("contracts/src/execution/job.rs", "true"),
         ("sdk/tests/config.rs", "true"),
         ("Cargo.toml", "true"),
         ("Cargo.lock", "true"),

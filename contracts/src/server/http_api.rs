@@ -54,55 +54,6 @@ pub struct RobotArmCapabilities {
     pub has_gripper: bool,
 }
 
-/// Submission fields retained in job history.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct RecordedJobRequest {
-    #[serde(flatten)]
-    pub program: crate::JobProgram,
-    #[serde(default)]
-    pub expected_revisions: std::collections::BTreeMap<String, u64>,
-    #[serde(default)]
-    pub await_first_admission: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capture_cameras: Vec<crate::SnapshotName>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_cameras: Vec<crate::SnapshotName>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct JobSubmissionRecord {
-    /// Digest of the canonical submission for replay across server restarts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_fingerprint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
-    pub request: RecordedJobRequest,
-    pub operator: Option<crate::JobOperator>,
-    pub demonstration_label: Option<String>,
-    #[serde(default)]
-    pub trace_context: Option<crate::JobTraceContext>,
-}
-
-/// A reference to the recording active when a run entered a saved state.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct JobRecordingReference {
-    pub name: String,
-    pub captured_unix_nano: crate::UnixNanos,
-}
-
-/// Durable submission, compilation, execution outcome, and recording references for one job run.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ExecutionTrace {
-    pub run_id: String,
-    pub server_instance_id: String,
-    pub submitted_unix_nano: crate::UnixNanos,
-    pub submission: Option<JobSubmissionRecord>,
-    pub compilation: Option<crate::CompiledJob>,
-    pub run: Option<crate::JobRun>,
-    pub rejection: Option<String>,
-    pub recordings: Vec<JobRecordingReference>,
-}
-
 /// Search durable task and job history. Text searches task descriptions,
 /// reasoning summaries, operator labels, demonstration labels, and diagnostics.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
