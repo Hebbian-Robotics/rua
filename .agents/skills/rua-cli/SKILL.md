@@ -18,11 +18,6 @@ current state. Use `rua describe` for geometry, frames, and cameras.
 
 ## Choosing a command
 
-Use Cartesian targets and gripper actions for the SO-101. The CLI defaults
-to millimetres and degrees. In the standard SO-101 world frame, +X is
-forward, +Y is left when facing +X, and +Z is up. Camera image directions
-depend on camera pose.
-
 - Use `rua preview-pose <arm>` to answer a feasibility question without
   moving. Omit orientation to let the solver choose it. Use `rua preview-poses`
   to compare independent targets. A point preview covers the endpoint only.
@@ -54,6 +49,3 @@ may already have run.
   where the arm went, and a reachable alternative.
 - A `stopped_short` move settled outside tolerance. The completion detail
   shows the remaining error. The error alone cannot tell you why it stopped.
-
-Use the outcome and observations to decide whether to revise the target,
-continue from the achieved state, or finish.
