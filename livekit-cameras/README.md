@@ -6,8 +6,8 @@ See [camera setup](../docs/cameras.md) for the web preview.
 
 ## Build and verification
 
-See [camera setup](../docs/cameras.md#rua-configuration) for prerequisites and
-build instructions. Recording additionally needs [FFmpeg](../docs/recording.md).
+See [Build the media companion](../docs/install-from-source.md#build-the-media-companion)
+for prerequisites and build instructions. Recording also needs [FFmpeg](../docs/recording.md#install-ffmpeg).
 
 The server starts one media service. By default the service publishes native
 cameras and reads snapshot frames from the LiveKit room. Start the server with

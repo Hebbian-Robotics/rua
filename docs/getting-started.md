@@ -1,89 +1,66 @@
 # Get started with an SO-101
 
-If you already have an assigned arm, start with the
-[RUA Cloud Quickstart](cloud-quickstart.md). Follow the steps below to set up
-and run your own arm locally.
-
-Use the browser viewer to verify manual control and run your first agent.
-Follow [Install from source](install-from-source.md) to build the server, media companion and viewer at the same revision.
-
-If you need to calibrate your arm, follow the [SO-101 calibration guide](so101-calibration.md).
+Use the browser viewer to check your own SO-101 and run your first agent.
+For an assigned arm, follow the [RUA Cloud Quickstart](cloud-quickstart.md).
 
 ## Before you start
 
-- New or uncalibrated arm: calibrate it first with the [SO-101 calibration guide](so101-calibration.md).
-- Reusing a LeRobot calibration: complete [step 1](#1-install-rua) as written, then in [section 2](#2-verify-manual-control) start the server with the configuration from [Use an existing LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration) instead of the default `cargo run --locked -p hebbian-rua-server -- serve` command. Continue with the viewer and manual-control checks there.
-- Clear objects and other arms from the arm's reach, and keep a physical power cutoff accessible.
-- Supervise the first motions. [Section 2](#2-verify-manual-control) covers manual control before you enable the arm.
-
-An arm already calibrated and configured for RUA can follow the steps as written.
+Clear the arm's reach, keep a physical power cutoff accessible and supervise
+the first motions. If your arm is new, [calibrate it](so101-calibration.md)
+with the arm supported and torque off. If you already have a RUA or LeRobot
+calibration, continue to installation.
 
 ## 1. Install RUA
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), check out
-the examples below, and build the viewer from that checkout.
-See [Windows with WSL2](windows-wsl.md) for Windows setup considerations.
-
-### Check out the examples
-
-Choose a tag from the [RUA releases](https://github.com/Hebbian-Robotics/rua/releases)
-and enter that tag when prompted.
-
-```sh
-git clone https://github.com/Hebbian-Robotics/rua.git
-cd rua
-printf 'RUA release tag: '
-read -r rua_release
-git switch --detach "$rua_release"
-```
-
-[Prepare the checkout](install-from-source.md#prepare-the-checkout), [build the media companion](cameras.md#rua-configuration), and [build the viewer](install-from-source.md#build-the-viewer)
-so it uses the matching workspace SDK.
+[Check out a release](install-from-source.md#check-out-a-release) and
+[prepare the checkout](install-from-source.md#prepare-the-checkout).
+Build the [media companion](install-from-source.md#build-the-media-companion)
+and [viewer](install-from-source.md#build-the-viewer) from that same checkout.
+On Windows, follow the [WSL2 setup](windows-wsl.md).
 
 ## 2. Verify manual control
 
-Support the arm before disabling it. Verify clearance from objects and other
-arms, supervise the first motions, and keep a physical power cutoff accessible.
+Choose the startup instructions for your calibration. For a first check
+without LiveKit or FFmpeg, use the [local snapshots option](install-from-source.md#choose-camera-and-recording-options).
 
-Configure LiveKit with `lk cloud auth` or set the three [LiveKit variables](cameras.md#connect-a-usb-camera). [Install FFmpeg](recording.md#install-ffmpeg) for recording, or add `--no-recording` to the command below. Then run the server from the repository root:
+- **RUA setup** — [Start the server](install-from-source.md#start-the-server) with automatic arm discovery.
+- **LeRobot** — [Create a profile and start the server with it](hardware.md#use-an-existing-lerobot-calibration).
 
-```sh
-cargo run --locked -p hebbian-rua-server -- serve
-```
+1. From the checkout root in a second terminal, run `pnpm start:viewer`.
+   Manual control needs no model key.
+2. Wait for `measured_joints` in [server state](http://127.0.0.1:8792/state).
+   The API can respond before feedback arrives. With torque off, open the
+   [viewer](http://127.0.0.1:8793/viewer/) and
+   [check that the 3D model matches the arm](so101-manual-control.md#check-the-model-before-enabling).
+   Resolve any mismatch before enabling torque.
+3. Verify clearance and keep the power cutoff within reach. Choose **Manual**,
+   then **Enable arm** to hold the current pose.
+4. Select **Set goal to current position** to preview a goal. Use **Move to goal**
+   only after checking the preview and physical clearance.
 
-Start the viewer in a second terminal with `pnpm start:viewer`. Manual control needs no model key.
-Wait for `measured_joints` to populate in [server state](http://127.0.0.1:8792/state).
-The API can respond before arm feedback arrives. With torque off, open the
-[viewer](http://127.0.0.1:8793/viewer/) and
-[check that its 3D view matches the arm](so101-manual-control.md#set-up-each-so-101).
-Choose **Manual**, then select **Enable arm** to hold its current pose and
-acquire manual control.
-Select **Use current position** to preview a goal, and use **Move to goal**
-only after checking the preview and physical clearance.
 See [viewer controls](so101-manual-control.md#controls) for details and
 [fault recovery](so101-manual-control.md#recovering-from-a-fault) if needed.
 
 ## 3. Run your first agent
 
-Choose a provider in Agent Run. If it needs a key, open **Settings**, save the key in this browser, and return to the workspace. You can also supply the key in the viewer environment or `.env`.
-
 ### Enable the arm in Agent mode
 
-If the arm is enabled in **Manual**, follow the
+If the arm is enabled in **Manual**, support it, follow the
 [disable procedure](so101-manual-control.md#controls) and wait for the arm to
 show **disabled**.
 
-Under **Control mode**, select **Agent**, then select **Enable arm** and wait
-for the arm to show **holding**.
+Under **Control mode**, select **Agent**. In **Run a task**, choose your
+provider and model. If needed, add a [model API key](../examples/typescript/viewer/README.md#model-api-keys)
+in **Settings**. Confirm any camera feeds and select the views to share under
+**Run options**.
+
+Check clearance, select **Enable arm** and wait for **holding**.
 
 ### Start a task in the viewer
 
-1. In **Run a task**, choose your provider and model. If you set up cameras,
-   confirm their live feeds and select the views to share under **Run options**.
-2. With the arm enabled and holding, enter “Describe what you can observe. Keep
-   the arm and gripper still.” Select **Send** and check the reply. The
-   agent can move the arm, so supervise the run and keep **Stop run** and the
-   physical power cutoff accessible.
+The agent can move the arm. Supervise the run and keep **Stop run** and the
+physical power cutoff accessible. Enter “Describe what you can observe. Keep
+the arm and gripper still.” Select **Send** and check the reply.
 
 Use **Attach image** to send one JPEG, PNG, or WebP reference with the prompt.
 The viewer shows a thumbnail before the run and saves the filename in the run

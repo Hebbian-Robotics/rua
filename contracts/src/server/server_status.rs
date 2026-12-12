@@ -67,7 +67,7 @@ impl CameraStatus {
             Self::Starting => "Waiting for the first local frame",
             Self::Disconnected => "USB camera disconnected (no matching device)",
             Self::Ambiguous => {
-                "USB camera is ambiguous (multiple matching devices). Use rua camera-devices and pass --camera NAME=DEVICE"
+                "USB camera is ambiguous (multiple matching devices). Run hebbian-rua-server camera devices and pass --camera NAME=DEVICE at startup"
             }
             Self::Stalled => "Local camera capture stalled. Retrying",
             Self::Failed { detail } => detail,

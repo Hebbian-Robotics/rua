@@ -1,17 +1,13 @@
 # Architecture
 
-RUA helps you build robot-use agents. An LLM observes robot state and camera
-images, chooses actions through robot tools, and uses the outcomes to decide
-what to do next. Your application owns the model loop. RUA provides the SDKs,
-compiler, runtime and motor control that execute its actions on the robot.
+Your application owns the model loop. The server compiles and tracks jobs,
+controllers run the motor cycles, and the media companion handles cameras.
 
 ## Job system, compiler and runtime
 
-A job describes a bounded sequence of steps. Each step contains one action per
-participating arm. A step is a barrier: all of its actions must reach an outcome
-that allows advancement before the next step can run. The server owns the job
-lifecycle. Agents, scripts, and other SDK clients submit jobs over the same
-HTTP API.
+The server owns [job execution](control-model.md#jobs). Agents, scripts and
+other clients submit work over the same HTTP API. Each step waits for all
+participating arms before the next step can begin.
 
 ```mermaid
 flowchart TB
@@ -31,8 +27,8 @@ flowchart TB
     Adapter --> Robot["Robot or simulator"]
     Controller -.->|"Arm feedback"| Runtime
     Runtime -.->|"State and command outcomes"| API
-    API -.->|"State and outcomes"| SDK
-    Media["Camera service"] -.->|"Camera snapshots"| SDK
+    API -.->|"State, outcomes and snapshots"| SDK
+    Media["Camera service"] -.->|"Camera snapshots"| API
     SDK -.->|"Observations and tool results"| Agent
 ```
 
@@ -70,12 +66,10 @@ history, and stream change notifications.
 
 ## Server and companion processes
 
-The server owns the HTTP API, job reservations, compilation artifacts and
-recording sessions.  Each of its controllers owns the motor buses and
-coordinated control loop for its assigned arms. Controller setup selects whether measured tracking lag
-slows an active trajectory and includes that pacing in its fault diagnostics.
-SO-101 hardware uses slowdown. Simulator and stand-in trajectories advance
-at their planned rate. All three retain tracking fault limits.
+Each controller owns the motor buses and control loop for its assigned
+arms. SO-101 hardware slows trajectories when tracking lags. Simulators and
+stand-ins keep the planned pace. All three enforce tracking limits and
+report pacing in fault diagnostics.
 
 ### Controller server and client
 
@@ -155,22 +149,17 @@ path. The [simulator contract](simulators.md) describes how to attach an engine.
 
 ## Client SDKs
 
-The [Python SDK](../hebbian_rua/client/README.md) uses [PyO3 bindings](../python-bindings/src/lib.rs) to the [Rust client](../sdk/README.md). Both share server transport, job submission, command execution and telemetry. The [TypeScript SDK](../typescript-client/README.md) uses the same contracts and runs on browsers and Node.js, with Promises and `AbortSignal` at the public boundary.
+The [Python SDK](../hebbian_rua/client/README.md) uses [PyO3 bindings](../python-bindings/src/lib.rs)
+to the [Rust client](../sdk/README.md), which also powers the [CLI](../cli/README.md).
+The [TypeScript SDK](../typescript-client/README.md) implements the same contracts
+in browsers and Node.js with Promises and `AbortSignal`.
 
-Each client owns one resumable event reader for live observations. The
+Each client shares one resumable reader for live observations. The
 [TypeScript lifecycle](../typescript-client/src/server-lifecycle.ts) and
-[Rust reader](../sdk/src/connection.rs) own retries, replay cursors and
-cache invalidation. HTTP calls can run without a reader. The server owns
-accepted jobs and [recordings](recording.md#start-a-recording) across
-disconnects. Start waits for the first recorded snapshot. Stop waits for
-local finalization and optionally checks the recording name.
+[Rust reader](../sdk/src/connection.rs) own retries, replay cursors and cache
+invalidation. HTTP calls work without a reader. See [SDK recovery](reference.md#sdk-recovery-behavior).
 
-Provider adapters handle model-specific messages. See the
+Keep the server independent of SDKs and model providers. The
 [Python adapters](../hebbian_rua/client/llm/) and
-[TypeScript agent](../examples/typescript/agent/README.md). Rust applications
-assemble provider messages from SDK tool results.
-
-The [command-line client](../cli/README.md) uses the Rust SDK. Keep server code
-independent of SDKs and provider adapters. Use the
-[source setup](install-from-source.md) and [contributing guide](../CONTRIBUTING.md)
-for validation commands.
+[TypeScript agent](../examples/typescript/agent/README.md) handle provider messages.
+Rust applications assemble them from SDK tool results.

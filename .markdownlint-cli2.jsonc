@@ -1,4 +1,5 @@
 {
+  "customRules": ["./scripts/lint-json-examples.ts"],
   "ignores": [
     "**/node_modules/**",
     "**/.venv/**",
@@ -11,6 +12,7 @@
   ],
   "config": {
     "default": false,
+    "rua-json-examples": true,
     "MD001": true,
     "MD005": true,
     "MD011": true,

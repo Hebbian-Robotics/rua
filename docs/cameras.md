@@ -4,73 +4,64 @@ Set up cameras with LiveKit to watch live video, add a phone camera, or use
 frames from the room in the CLI and SDK examples. The server publishes
 configured USB cameras to its LiveKit room and serves JPEG snapshots by name.
 
+## Configure LiveKit
+
+Install the [LiveKit CLI](https://docs.livekit.io/reference/developer-tools/livekit-cli/).
+As the user who runs the server, run `lk cloud auth` and choose your project
+in the browser. RUA reads the default project from `~/.livekit/cli-config.yaml`.
+Use `lk project set-default PROJECT` to switch projects.
+
+For manual setup, copy the WebSocket URL from the [LiveKit Cloud dashboard](https://cloud.livekit.io/)
+and the key and secret from **API keys**. Create a key if you no longer
+have the secret and save it when shown. Set all three variables in the
+server environment or its `.env` file. These override CLI credentials.
+Phone cameras need a reachable `wss://` URL.
+
+```dotenv
+LIVEKIT_URL=wss://your-project.livekit.cloud
+LIVEKIT_API_KEY=your-api-key
+LIVEKIT_API_SECRET=your-api-secret
+```
+
+Restart the server after changing credentials. Support and disable any
+connected arm first.
+
 ## Connect a USB camera
 
-1. If you run RUA from source, [build the media companion](#rua-configuration)
-   once. On Raspberry Pi OS, install the
-   TurboJPEG runtime when setting up the camera publisher.
+1. [Build the media companion](install-from-source.md#build-the-media-companion)
+   and [configure LiveKit](#configure-livekit). On Linux, see the
+   [optional TurboJPEG runtime](#rua-configuration).
+2. [Install FFmpeg](recording.md#install-ffmpeg) for recording, or pass
+   `--no-recording`. Connect the cameras and [start the server](install-from-source.md#start-the-server).
+3. With the arm disabled, briefly cover the wrist lens and confirm that the
+   `wrist` feed darkens in the [viewer](#watch-a-usb-camera).
 
-   ```sh
-   sudo apt install libturbojpeg0
-   ```
-
-   On Ubuntu, install `libturbojpeg`. The camera continues using the Rust
-   decoder if TurboJPEG is unavailable.
-2. We recommend installing the [LiveKit CLI](https://docs.livekit.io/reference/developer-tools/livekit-cli/).
-   Run `lk cloud auth` as the OS user who runs the server
-   and choose your project in the browser. Restart the server after setup.
-   RUA reads the default project's credentials from `~/.livekit/cli-config.yaml`.
-   If you have several projects, select one with `lk project set-default PROJECT`.
-   See [LiveKit CLI authentication](https://docs.livekit.io/reference/developer-tools/livekit-cli/auth/).
-
-   For manual setup, open your project in the [LiveKit Cloud dashboard](https://cloud.livekit.io/),
-   copy its WebSocket URL, and open the project’s **API keys** page for the key and secret.
-   If you missed the secret when creating your account or key, you may need to
-   create a new API key. Save its secret when it is shown.
-   Set all three variables in the server environment or its
-   `.env` file. These take precedence over the CLI configuration. A partial
-   set reports the missing variables. For a self-hosted server, use a URL
-   reachable over `wss://` for phone cameras.
-
-   ```dotenv
-   LIVEKIT_URL=wss://your-project.livekit.cloud
-   LIVEKIT_API_KEY=your-api-key
-   LIVEKIT_API_SECRET=your-api-secret
-   ```
-
-3. [Install FFmpeg](recording.md#install-ffmpeg) or pass
-   `--no-recording` to keep LiveKit streaming without recording. Connect the
-   cameras and start the server using the
-   [source start command](install-from-source.md#start-the-server).
-   For a registered arm whose config includes a wrist-camera selector, RUA
-   finds the capture device by USB vendor, product and serial. It waits if
-   the camera is disconnected or if several physical devices match. A replug
-   can be picked up while the server and viewer are running.
+For a [registered wrist camera](#registered-arm-camera-selectors), RUA selects
+the device by USB vendor, product and serial. It waits while the camera is
+disconnected or multiple devices match. You can reconnect the camera while
+the server and viewer are running.
 
 If an active capture stops delivering frames for five seconds, RUA releases
 the stale capture process and looks up the USB camera again. LiveKit retries
 its connection separately, so a room outage leaves healthy capture running.
 
-Use `cargo run --locked -p hebbian-rua-server -- status --camera wrist` to see if a wrist snapshot is available.
-The CLI and viewer distinguish a disconnected camera, multiple USB matches,
-stalled capture, and a healthy capture waiting for LiveKit. To add cameras or
-override an automatic selection, run these commands on the server host.
+Use the [server status check](reference.md#check-a-running-server) to test
+the wrist snapshot. The CLI and viewer distinguish a disconnected camera,
+multiple matches, stalled capture and a healthy capture waiting for LiveKit.
+
+### Select a USB camera
+
+To override automatic selection or add cameras, list devices on the server host.
 
 ```sh
-cargo run --locked -p hebbian-rua-server -- camera-devices
-cargo run --locked -p hebbian-rua-server -- serve --camera wrist=2 --camera overhead=4
+cargo run --locked -p hebbian-rua-server -- camera devices
 ```
 
-Replace `2` and `4` with the `device` values returned for your cameras. Repeat
-`--camera NAME=DEVICE` with a distinct name for each device. On Linux, you can
-also use a device path or persistent symlink. Pass `--camera wrist=none` to
-turn off an automatic camera. The server publishes each configured USB camera
-to the same LiveKit room.
-
-From a source checkout with the media companion built, use
-`uv run cargo run -p hebbian-rua-server -- camera-devices` and append the
-`--camera` options to the source start command. With the arm disabled, briefly
-cover the wrist lens and confirm that the `wrist` feed darkens.
+Support and disable any connected arm before restarting the server. Append
+`--camera wrist=2 --camera overhead=4` to your [startup command](install-from-source.md#start-the-server),
+replacing `2` and `4` with the listed `device` values. Give each camera a
+distinct name. Linux also accepts a device path or persistent symlink.
+Pass `--camera wrist=none` to turn off an automatic camera.
 
 ### Registered arm camera selectors
 
@@ -93,15 +84,13 @@ precedence over these files.
 
 ## Publish a camera from another computer
 
-On the camera computer, [prepare the checkout](install-from-source.md#prepare-the-checkout), [build the media companion](#rua-configuration), and run `cargo build --locked -p hebbian-rua --bin rua`. From that checkout, list local devices and inspect the publisher options:
+On the camera computer, [prepare the checkout](install-from-source.md#prepare-the-checkout),
+[build the media companion](install-from-source.md#build-the-media-companion)
+and run `cargo build --locked -p hebbian-rua --bin rua`. Use the
+[device list](#select-a-usb-camera) on that computer to identify `DEVICE`.
 
-```sh
-cargo run --locked -p hebbian-rua-server -- camera devices
-cargo run --locked -p hebbian-rua-server -- camera livekit --help
-```
-
-To publish to a hosted arm from that checkout, sign in with `target/debug/rua auth login`, then find its ID with
-`target/debug/rua arms list`. Use the device identifier from `cargo run --locked -p hebbian-rua-server -- camera devices`:
+To publish to a hosted arm, sign in with `target/debug/rua auth login` and
+find its ID with `target/debug/rua arms list`.
 
 ```sh
 cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_ID --name wrist --device DEVICE
@@ -123,15 +112,16 @@ LiveKit room receive one publication in that room.
 cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_A --arm ARM_B --name overview --device DEVICE
 ```
 
-
 For a RUA server with LiveKit configured on the same computer, omit `--arm`.
 Use `--server http://127.0.0.1:PORT` if it listens on a different port.
 
-For a room outside RUA, use the bundled LiveKit command directly. Set
-`LIVEKIT_URL` and `LIVEKIT_TOKEN` to the LiveKit server URL and a publishing
-token issued for that room. Then run `cargo run --locked -p hebbian-rua-server -- camera livekit --name wrist --device DEVICE`
-with the identifier returned by `cargo run --locked -p hebbian-rua-server -- camera devices`. Keep the publishing token
-private and prefer the environment variable over passing it on the command line.
+For a room outside RUA, set `LIVEKIT_URL` and `LIVEKIT_TOKEN` to the server
+URL and a publishing token issued for that room. Keep the token private and
+out of command-line arguments.
+
+```sh
+cargo run --locked -p hebbian-rua-server -- camera livekit --name wrist --device DEVICE
+```
 
 ### Share a camera across arm groups
 
@@ -316,15 +306,14 @@ values and restart the server when the service returns.
 
 ### Preview local cameras during an outage
 
-Restart the server with `cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras` and keep
-your existing `--camera NAME=DEVICE` arguments. Open or reload the
+Support and disable any connected arm, then restart with
+`--local-only-no-remote-cameras`. Keep your existing `--camera NAME=DEVICE`
+arguments. Open or reload the
 [example viewer](http://127.0.0.1:8793/viewer/) to see the local feeds under
-**Cameras**. You can watch while a CLI command or Python agent controls the arm.
-You can watch cameras without configuring a model provider.
-[Example viewer setup](../examples/typescript/viewer/README.md)
+**Cameras**. You can [run the viewer](../examples/typescript/viewer/README.md)
+without a model provider while another client controls the arm.
 
 Phone camera invites, remote feeds, and recording are disabled in this mode.
-To keep LiveKit streaming on a host without FFmpeg, use `cargo run --locked -p hebbian-rua-server -- serve --no-recording`.
 
 The viewer previews each camera by fetching its latest JPEG snapshot several
 times a second, from the same USB capture used for model snapshots. Custom
@@ -347,26 +336,16 @@ SDK clients use the robot server URL for cameras, observations, and job image hi
 
 ## RUA configuration
 
-For source builds, install the [native prerequisites](https://github.com/Hebbian-Robotics/livekit-cameras/blob/main/CONTRIBUTING.md#native-rust)
-and build `hebbian-rua-media` from the checkout root. RUA finds the companion
-beside the server binary.
-
-```sh
-# Linux
-CC=clang-21 CXX=clang++-21 cargo build -p livekit-cameras
-
-# macOS
-CC=clang CXX=clang++ cargo build -p livekit-cameras
-```
+See [source setup](install-from-source.md#build-the-media-companion) for
+the media build and server startup options.
 
 On Linux, the embedded camera worker automatically enables direct decoding for
 eligible MJPEG 4:2:2 frames when the TurboJPEG runtime is installed. Use
-`libturbojpeg0` on Debian or `libturbojpeg` on Ubuntu. RUA's Linux server image
-includes the runtime.
+`libturbojpeg0` on Debian or Raspberry Pi OS and `libturbojpeg` on Ubuntu.
+Without it, the worker uses the Rust decoder.
 
-Restart the server after changing credentials. Each start creates a new room
-unless you pass `--room NAME`. Give each running server a distinct room.
-Recording also needs [FFmpeg](recording.md).
+Each server start creates a new room unless you pass `--room NAME`.
+Give each running server a distinct room.
 
 For a custom application, use SDK snapshots or publish compatible tracks to
 the server’s LiveKit room for discovery, required-camera checks and recording.

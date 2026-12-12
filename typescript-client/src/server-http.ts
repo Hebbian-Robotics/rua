@@ -40,7 +40,7 @@ function snapshotProblem(
     case "disconnected":
       return "USB camera disconnected (no matching device)";
     case "ambiguous":
-      return "USB camera is ambiguous (multiple matching devices). Use rua camera-devices and pass --camera NAME=DEVICE";
+      return "USB camera is ambiguous (multiple matching devices). Run hebbian-rua-server camera devices and pass --camera NAME=DEVICE at startup";
     case "stalled":
       return "Local camera capture stalled. Retrying";
     case "failed":
