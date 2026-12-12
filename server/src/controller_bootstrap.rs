@@ -3,7 +3,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use hebbian_rua_core::config::ControllerConfigInput;
+use hebbian_contracts::ControllerConfigInput;
 use prost::Message;
 use sha2::{Digest, Sha256};
 
@@ -246,7 +246,7 @@ fn build_arm(
         fingerprints.push(storage.collect("policy.onnx", Path::new(&policy.onnx), &mut assets)?);
         policy.onnx = "policy.onnx".into();
     }
-    config.trace_directory = hebbian_rua_core::config::default_trace_directory();
+    config.trace_directory = hebbian_rua_controller::config::default_trace_directory();
     let arm = AssignedArm {
         name: name.into(),
         config_json: serde_json::to_vec(&config)?,

@@ -22,7 +22,7 @@ use tokio::io::BufReader;
 use tokio::sync::oneshot;
 use tokio_util::io::ReaderStream;
 
-use crate::control_link::LinkHandle;
+use hebbian_rua_controller::control_link::LinkHandle;
 
 use super::http_state::ServerHttpState;
 use super::job_http;
@@ -142,7 +142,7 @@ impl HttpScope {
     pub fn attach_arms(
         &self,
         arms: BTreeMap<String, LinkHandle>,
-        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
+        motion_authority: Arc<hebbian_rua_controller::motion_authority::MotionAuthority>,
     ) {
         self.server_state
             .runtime
@@ -211,7 +211,7 @@ impl HttpServer {
     pub fn attach_arms(
         &self,
         arms: BTreeMap<String, LinkHandle>,
-        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
+        motion_authority: Arc<hebbian_rua_controller::motion_authority::MotionAuthority>,
     ) {
         self.scope.attach_arms(arms, motion_authority);
     }
@@ -915,7 +915,12 @@ async fn download_trace(
 }
 
 pub fn controller_trace_directories<'a>(
-    arms: impl ExactSizeIterator<Item = (&'a str, &'a crate::config::ControllerConfig)>,
+    arms: impl ExactSizeIterator<
+        Item = (
+            &'a str,
+            &'a hebbian_rua_controller::config::ControllerConfig,
+        ),
+    >,
 ) -> Vec<PathBuf> {
     let arm_count = arms.len();
     // WHY: Include traces from earlier single-arm runs in the base directory.

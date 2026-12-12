@@ -184,28 +184,13 @@ mod tests {
     const TEST_CONFIG: &str =
         include_str!("../../../controller/tests/support/minimal_controller.json");
 
-    fn feetech_formats(legacy: serde_json::Value) -> [(&'static str, serde_json::Value); 2] {
-        let mut named = legacy.clone();
-        named["backend"] = serde_json::json!({
-            "name": FEETECH_BACKEND_NAME,
-            "settings": named["feetech"].take(),
-        });
-        [("legacy", legacy), ("named", named)]
-    }
-
-    fn validate_feetech_config_formats(
-        legacy: serde_json::Value,
-        expected_valid: bool,
-        case: &str,
-    ) {
-        for (format, config) in feetech_formats(legacy) {
-            let config = ControllerConfig::parse(&config.to_string()).unwrap();
-            assert_eq!(
-                validate_hardware_config(&config).is_ok(),
-                expected_valid,
-                "{format}: {case}"
-            );
-        }
+    fn assert_hardware_config(config: &serde_json::Value, expected_valid: bool, case: &str) {
+        let config = ControllerConfig::parse(&config.to_string()).unwrap();
+        assert_eq!(
+            validate_hardware_config(&config).is_ok(),
+            expected_valid,
+            "{case}"
+        );
     }
 
     fn feetech_config_json() -> serde_json::Value {
@@ -217,10 +202,13 @@ mod tests {
             })
         };
         let mut config = serde_json::from_str::<serde_json::Value>(TEST_CONFIG).unwrap();
-        config["feetech"] = serde_json::json!({
-            "port": "unused", "joints": [motor(1, 1), motor(2, -1)], "gripper": null,
-            "passive_motor_ids": [], "max_temperature_celsius": 65.0,
-            "min_voltage_volts": 10.5, "max_voltage_volts": 13.0
+        config["backend"] = serde_json::json!({
+            "name": FEETECH_BACKEND_NAME,
+            "settings": {
+                "port": "unused", "joints": [motor(1, 1), motor(2, -1)], "gripper": null,
+                "passive_motor_ids": [], "max_temperature_celsius": 65.0,
+                "min_voltage_volts": 10.5, "max_voltage_volts": 13.0
+            }
         });
         config["guard"] = serde_json::json!({
             "heartbeat_timeout_seconds": 0.5, "poll_seconds": 0.1, "hold_limit_seconds": 60.0
@@ -232,29 +220,23 @@ mod tests {
     }
 
     #[test]
-    fn assigning_a_serial_port_preserves_the_calibrated_bus_and_config_format() -> anyhow::Result<()>
-    {
-        for (format, config) in feetech_formats(feetech_config_json()) {
-            let mut input = ControllerConfig::parse(&config.to_string())?.into_input();
-            let mut expected = crate::config::settings(&input)?;
-            expected.port = "assigned-port".into();
-            crate::config::resolve_port(&mut input, |_| Ok("assigned-port".into()))?;
-
-            let stored = serde_json::to_string(&input)?;
-            let loaded = ControllerConfig::parse(&stored)?;
-            assert_eq!(loaded.feetech.is_some(), format == "legacy");
-            assert_eq!(loaded.backend.is_some(), format == "named");
-            assert_eq!(
-                serde_json::to_value(hardware_bus(&loaded)?)?,
-                serde_json::to_value(expected)?
-            );
-        }
+    fn assigning_a_serial_port_preserves_the_calibrated_bus() -> anyhow::Result<()> {
+        let config = feetech_config_json();
+        let mut input = ControllerConfig::parse(&config.to_string())?.into_input();
+        let mut expected = crate::config::settings(&input)?;
+        expected.port = "assigned-port".into();
+        crate::config::resolve_port(&mut input, |_| Ok("assigned-port".into()))?;
+        let loaded = ControllerConfig::parse(&serde_json::to_string(&input)?)?;
+        assert_eq!(
+            serde_json::to_value(hardware_bus(&loaded)?)?,
+            serde_json::to_value(expected)?
+        );
         Ok(())
     }
 
     #[test]
     fn a_feetech_configuration_with_its_guard_and_checks_is_accepted() {
-        validate_feetech_config_formats(feetech_config_json(), true, "valid settings");
+        assert_hardware_config(&feetech_config_json(), true, "valid settings");
     }
 
     #[test]
@@ -262,30 +244,31 @@ mod tests {
         for missing in ["guard", "enable_checks"] {
             let mut config = feetech_config_json();
             config[missing] = serde_json::Value::Null;
-            validate_feetech_config_formats(config, false, missing);
+            assert_hardware_config(&config, false, missing);
         }
     }
 
     #[test]
-    fn a_feetech_section_with_a_bad_motor_or_range_is_refused() {
+    fn a_backend_with_a_bad_motor_or_range_is_refused() {
         let mut wrong_count = feetech_config_json();
-        wrong_count["feetech"]["joints"]
+        wrong_count["backend"]["settings"]["joints"]
             .as_array_mut()
             .unwrap()
             .pop();
         let mut bad_sign = feetech_config_json();
-        bad_sign["feetech"]["joints"][0]["sign"] = serde_json::json!(2);
+        bad_sign["backend"]["settings"]["joints"][0]["sign"] = serde_json::json!(2);
         let mut bad_range = feetech_config_json();
-        bad_range["feetech"]["joints"][0]["calibration"]["range_min"] = serde_json::json!(4000);
+        bad_range["backend"]["settings"]["joints"][0]["calibration"]["range_min"] =
+            serde_json::json!(4000);
         let mut bad_voltage = feetech_config_json();
-        bad_voltage["feetech"]["min_voltage_volts"] = serde_json::json!(14.0);
+        bad_voltage["backend"]["settings"]["min_voltage_volts"] = serde_json::json!(14.0);
         for (name, config) in [
             ("motor count", wrong_count),
             ("sign", bad_sign),
             ("range", bad_range),
             ("voltage", bad_voltage),
         ] {
-            validate_feetech_config_formats(config, false, name);
+            assert_hardware_config(&config, false, name);
         }
     }
 
@@ -341,7 +324,8 @@ mod tests {
     fn a_disappearing_startup_port_is_a_communication_failure() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let mut config = feetech_config_json();
-        config["feetech"]["port"] = serde_json::json!(directory.path().join("missing-tty"));
+        config["backend"]["settings"]["port"] =
+            serde_json::json!(directory.path().join("missing-tty"));
         let config = ControllerConfig::parse(&config.to_string())?;
         let failure = open_hardware_plant(&config, Path::new("unused-config.json"))
             .err()
@@ -359,7 +343,7 @@ mod tests {
         let path = adapter.name().context("Missing pseudo-terminal path")?;
         drop(adapter);
         let mut config = feetech_config_json();
-        config["feetech"]["port"] = serde_json::json!(path);
+        config["backend"]["settings"]["port"] = serde_json::json!(path);
         let config = ControllerConfig::parse(&config.to_string())?;
         let mut hardware = open_hardware_plant(&config, Path::new("unused-config.json"))?;
         let failure = hardware

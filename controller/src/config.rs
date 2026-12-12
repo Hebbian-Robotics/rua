@@ -8,13 +8,9 @@ use crate::numeric::positive_clock_duration;
 
 pub use hebbian_contracts::default_trace_directory;
 pub use hebbian_contracts::{
-    BasePose, EnableChecks, GripperLimits, GuardConfig, MotionLimits, PolicyConfig,
-    RobotSetupDescription, SelfCollisionConfig, SimPlantConfig,
+    BackendConfig, BasePose, ControllerConfigInput, EnableChecks, GripperLimits, GuardConfig,
+    MotionLimits, PolicyConfig, RobotSetupDescription, SelfCollisionConfig, SimPlantConfig,
 };
-// WHY: Keep legacy driver settings intact for configuration identities and let the
-// selected adapter decode them, just as it decodes a named backend's settings.
-pub type ControllerConfigInput =
-    hebbian_contracts::ControllerConfigInput<Box<serde_json::value::RawValue>>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SimTimeouts {
@@ -338,18 +334,8 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
         })?;
     }
     validate_policy_settings(input)?;
-    let plant_sources = [
-        input.sim_plant.is_some(),
-        input.feetech.is_some(),
-        input.backend.is_some(),
-    ];
-    if plant_sources
-        .into_iter()
-        .filter(|configured| *configured)
-        .count()
-        > 1
-    {
-        bail!("An arm can configure only one of sim_plant, feetech, or backend");
+    if input.sim_plant.is_some() && input.backend.is_some() {
+        bail!("An arm cannot configure both sim_plant and backend");
     }
     Ok(recovery_limits)
 }

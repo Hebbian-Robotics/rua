@@ -1094,10 +1094,7 @@ mod tests {
 
     #[test]
     fn cleanup_for_an_old_execution_leaves_the_next_command_admissible() {
-        let config = ControllerConfig::parse(include_str!(
-            "../../server-core/tests/support/two_joint_config.json"
-        ))
-        .unwrap();
+        let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
         let (link, _link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let handle = link.handle();
         let previous_execution = handle.fence_prior_submissions();

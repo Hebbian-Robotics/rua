@@ -10,12 +10,12 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use hebbian_contracts::{ArmMode, Command, Event};
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_loop::run;
-use hebbian_rua_core::controller_bridge::LoopArm;
-use hebbian_rua_core::controller_endpoint::ControllerEndpoint;
-use hebbian_rua_core::controller_transport::{ControllerAnswer, ControllerRequest};
-use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_loop::run;
+use hebbian_rua_controller::controller_bridge::LoopArm;
+use hebbian_rua_controller::controller_endpoint::ControllerEndpoint;
+use hebbian_rua_controller::controller_transport::{ControllerAnswer, ControllerRequest};
+use hebbian_rua_controller::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 
 const FAULT: &str = "servo overtemperature";
 
@@ -95,7 +95,7 @@ fn submit(arm: &LoopArm, command: Command) {
 #[test]
 fn the_controller_endpoint_drives_motion_and_reports_a_persistent_fault_until_shutdown() {
     let trace_directory = tempfile::tempdir().unwrap();
-    let mut input = ControllerConfig::parse(include_str!("../support/two_joint_config.json"))
+    let mut input = ControllerConfig::parse(include_str!("../support/minimal_controller.json"))
         .unwrap()
         .into_input();
     input.trace_directory = trace_directory.path().to_str().unwrap().to_owned();

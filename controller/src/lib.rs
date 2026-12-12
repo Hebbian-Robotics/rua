@@ -1,8 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 pub mod action_step;
 pub mod arm;
-#[doc(hidden)]
-pub mod arm_requests;
+mod arm_requests;
 pub mod config;
 #[cfg(feature = "host")]
 pub mod control_link;

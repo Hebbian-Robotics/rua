@@ -2,9 +2,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use hebbian_rua_controller::kinematics::pose_from_xyzw;
 use hebbian_rua_controller::policy::so101::{self as policy, Policy};
-use hebbian_rua_core::kinematics::pose_from_xyzw;
-use hebbian_rua_core::robot::Robot;
+use hebbian_rua_controller::robot::Robot;
 use hebbian_rua_server::profile;
 use hebbian_rua_so101::driver::{HardwareInspection, inspect_hardware, release_hardware};
 use serde::Deserialize;
@@ -145,9 +145,8 @@ pub(crate) fn disable_arm(config_path: &Path) -> anyhow::Result<()> {
 
 pub(crate) fn check_config(config_path: &Path) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
-    crate::controller_backend::backend_for(&config)
+    crate::controller_backend::validate_backend(&config)
         .with_context(|| format!("Invalid config {}", config_path.display()))
-        .map(drop)
 }
 
 pub(crate) fn print_profile_config(
@@ -173,9 +172,7 @@ pub(crate) fn print_profile_config(
         joint_limits,
         &profile::lerobot_calibration_root(),
     )?;
-    if config.feetech.is_some() {
-        crate::controller_backend::backend_for(&config)?;
-    }
+    crate::controller_backend::validate_backend(&config)?;
     println!("{}", serde_json::to_string_pretty(&config)?);
     Ok(())
 }

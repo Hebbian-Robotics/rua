@@ -350,7 +350,7 @@ async fn observe(
 }
 
 type ObservationResult = Result<ObservationAnswer, (StatusCode, String)>;
-type ObservationLinks = BTreeMap<String, hebbian_rua_core::control_link::LinkHandle>;
+type ObservationLinks = BTreeMap<String, hebbian_rua_controller::control_link::LinkHandle>;
 
 async fn wait_for_observation(
     source: &ObservationSource,

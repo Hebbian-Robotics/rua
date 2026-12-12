@@ -7,8 +7,7 @@ use crate::arm_requests::{ArmInbox, arm_channel};
 use crate::controller_bridge::LoopArm;
 
 pub struct ControllerEndpoint {
-    #[doc(hidden)]
-    pub inbox: ArmInbox,
+    pub(crate) inbox: ArmInbox,
     pub(crate) samples: SampleRecycler,
     pub(crate) publish_sample: Box<dyn Fn(Sample) + Send>,
     pub(crate) publish_log: Arc<dyn Fn(LoggedEvent) + Send + Sync>,

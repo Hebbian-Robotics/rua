@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
 use hebbian_contracts::CameraName;
-use hebbian_rua_core::config::{BasePose, SimPlantConfig};
-use hebbian_rua_core::control_loop::validate_group_frequency;
+use hebbian_rua_controller::config::{BasePose, SimPlantConfig};
+use hebbian_rua_controller::control_loop::validate_group_frequency;
 use hebbian_rua_server::controller_pairing::PairingIssuer;
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
@@ -23,9 +23,9 @@ use server_access::new_room_name;
 use sha2::{Digest, Sha256};
 
 use crate::commands::ServeArguments;
-use crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS;
+use crate::controller_setup::{ConfiguredArm, DEFAULT_STAND_IN_LAG_SECONDS};
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
-use crate::run::{ApiDeployment, ConfiguredArm, ControllerDeployment, ControllerGroup};
+use crate::run::{ApiDeployment, ControllerDeployment, ControllerGroup};
 use crate::so101::SelectionArguments;
 
 use super::{
@@ -638,7 +638,7 @@ fn configured_arm(
             })?;
         }
         ensure!(
-            input.feetech.is_some() || input.backend.is_some(),
+            input.backend.is_some(),
             "A hardware group needs a hardware backend in each arm profile"
         );
     }

@@ -90,6 +90,7 @@ DIRECTORY_LANES = (
     ("server/tests", RUST_TEST_LANES),
     ("server", SERVER_LANES),
     ("adapters", SERVER_LANES),
+    ("controller/tests", RUST_TEST_LANES),
     ("controller", SERVER_LANES),
     ("server-core/tests", RUST_TEST_LANES),
     ("server-core", SERVER_LANES),

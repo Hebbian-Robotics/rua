@@ -15,9 +15,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hebbian_rua_core::config::{ControllerConfig, GuardConfig};
-use hebbian_rua_core::guard::{GuardedArm, guard};
-use hebbian_rua_core::plant::Feedback;
+use hebbian_rua_controller::config::{ControllerConfig, GuardConfig};
+use hebbian_rua_controller::guard::{GuardedArm, guard};
+use hebbian_rua_controller::plant::Feedback;
 
 const ROLE_VARIABLE: &str = "HEBBIAN_GUARD_PROCESS_TEST_ROLE";
 const DIRECTORY_VARIABLE: &str = "HEBBIAN_GUARD_PROCESS_TEST_DIRECTORY";

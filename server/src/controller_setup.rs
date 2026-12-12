@@ -30,7 +30,11 @@ pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
         .with_context(|| format!("Cannot read the config {}", path.display()))?;
     let mut config: ControllerConfigInput = serde_json::from_str(&text)
         .with_context(|| format!("Invalid config {}", path.display()))?;
-    if config.feetech.is_some() {
+    if config
+        .backend
+        .as_ref()
+        .is_some_and(|backend| backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME)
+    {
         hebbian_rua_so101::config::resolve_port(&mut config, |port| {
             match port.strip_prefix(USB_REFERENCE) {
                 Some(expected) => assigned_port(Some(expected), None),
@@ -39,6 +43,25 @@ pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
         })?;
     }
     ControllerConfig::try_from(config).with_context(|| format!("Invalid config {}", path.display()))
+}
+
+#[derive(Clone)]
+pub(crate) struct ConfiguredArm {
+    pub name: hebbian_rua_server::profile::ArmName,
+    pub config: ControllerConfig,
+    pub config_path: PathBuf,
+}
+
+pub(crate) fn load_arms(arms: &[(String, PathBuf)]) -> anyhow::Result<Vec<ConfiguredArm>> {
+    arms.iter()
+        .map(|(name, path)| {
+            Ok(ConfiguredArm {
+                name: name.parse()?,
+                config: load_config(path).with_context(|| format!("Arm {name}"))?,
+                config_path: path.clone(),
+            })
+        })
+        .collect()
 }
 
 pub(crate) struct DownloadedArms {
@@ -180,7 +203,7 @@ fn install_arm(
     let directory = directory.join(&arm.name);
     let usb_serial = arm.usb_serial.clone();
     let mut input = hebbian_rua_controller_cloud::assets::install_assets(arm, &directory)?;
-    input.trace_directory = hebbian_rua_core::config::default_trace_directory();
+    input.trace_directory = hebbian_rua_controller::config::default_trace_directory();
     resolve_usb(&mut input, usb_serial.as_deref(), wait_for_usb)?;
     let config_path = directory.join("arm.json");
     std::fs::write(&config_path, serde_json::to_vec(&input)?)?;
@@ -197,8 +220,6 @@ fn resolve_usb(
             backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME,
             "Automatic setup supports Feetech hardware; supply --arm for this backend"
         );
-    }
-    if input.backend.is_some() || input.feetech.is_some() {
         hebbian_rua_so101::config::resolve_port(input, |_| assigned_port(expected, wait_for_usb))?;
     }
     Ok(())

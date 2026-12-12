@@ -3,7 +3,7 @@ use std::process::Output;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use hebbian_rua_core::plant::NoPhysicsStandIn;
+use hebbian_rua_controller::plant::NoPhysicsStandIn;
 use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

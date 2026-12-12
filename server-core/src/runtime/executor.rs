@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tracing::Instrument as _;
 
-use crate::action_step::PreparedArmAction;
-use crate::control_link::LinkHandle;
-use crate::motion_authority::{ArmGate, GenerationTicket, MotionAuthority};
 use hebbian_contracts::{
     ArmMode, ArmRecord, CommandOutcome, CommandRecord, CompiledStep, ExecutionFailure,
     JobContinuation, JobRun, JobRunPhase, RejectionReason,
 };
+use hebbian_rua_controller::action_step::PreparedArmAction;
+use hebbian_rua_controller::control_link::{LinkHandle, SubmissionAuthority};
+use hebbian_rua_controller::motion_authority::{ArmGate, GenerationTicket, MotionAuthority};
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Duration, Instant, sleep_until};
 
@@ -214,7 +214,7 @@ async fn admit_prepared_step(
                 .action_step_async(
                     actions,
                     fencing_tokens,
-                    crate::control_link::SubmissionAuthority {
+                    SubmissionAuthority {
                         reservation: Some(&admission.reservation),
                         generation: &admission.reservation,
                     },
@@ -1168,11 +1168,13 @@ fn continuation_lineage(prior: &JobRun) -> Result<(JobContinuation, bool), Execu
 mod tests {
     use super::super::execution_registry::{ActiveExecution, ExecutionRegistry};
     use super::*;
+    use hebbian_rua_controller::config::ControllerConfig;
 
-    use crate::action_step::PreparedGripper;
     use hebbian_contracts::{
         CommandCompletion, CommandPhase, CommandPose, KnownCommandOutcome, RecordedCommand,
     };
+    use hebbian_rua_controller::action_step::PreparedGripper;
+    use hebbian_rua_controller::control_link::Link;
 
     fn reserve_test_arm(
         handle: &LinkHandle,
@@ -1209,10 +1211,9 @@ mod tests {
 
     #[tokio::test]
     async fn worker_panic_publishes_stopping_and_releases_the_reservation() {
-        let config = crate::config::ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let authority = Arc::new(MotionAuthority::new());
-        let (link, endpoint) =
-            crate::control_link::Link::new(&config, Arc::clone(&authority)).unwrap();
+        let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
         let handle = link.handle();
         let directory = tempfile::tempdir().unwrap();
         let admission = admission_for_one_arm(&handle, &authority, &directory);
@@ -1258,10 +1259,9 @@ mod tests {
 
     #[tokio::test]
     async fn restart_during_a_pre_dispatch_stop_leaves_the_step_unattempted() {
-        let config = crate::config::ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let authority = Arc::new(MotionAuthority::new());
-        let (link, endpoint) =
-            crate::control_link::Link::new(&config, Arc::clone(&authority)).unwrap();
+        let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let admission = admission_for_one_arm(&link.handle(), &authority, &directory);
         let (mut run, _) = pending_sequence_step();
@@ -1329,10 +1329,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_required_camera_wakes_a_pending_completion() {
-        let config = crate::config::ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let authority = Arc::new(MotionAuthority::new());
-        let (link, _endpoint) =
-            crate::control_link::Link::new(&config, Arc::clone(&authority)).unwrap();
+        let (link, _endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
         let handle = link.handle();
         let directory = tempfile::tempdir().unwrap();
         let mut admission = admission_for_one_arm(&handle, &authority, &directory);
@@ -1375,13 +1374,9 @@ mod tests {
 
     #[tokio::test]
     async fn losing_the_controller_wakes_a_step_waiting_for_holding() {
-        let config = crate::config::ControllerConfig::parse(include_str!(
-            "../../tests/support/two_joint_config.json"
-        ))
-        .unwrap();
-        let motion_authority = Arc::new(crate::motion_authority::MotionAuthority::new());
-        let (link, _endpoint) =
-            crate::control_link::Link::new(&config, Arc::clone(&motion_authority)).unwrap();
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        let motion_authority = Arc::new(MotionAuthority::new());
+        let (link, _endpoint) = Link::new(&config, Arc::clone(&motion_authority)).unwrap();
         let handle = link.handle();
         let arms = vec!["arm".into()];
         let directory = tempfile::tempdir().unwrap();
@@ -1414,13 +1409,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_prepared_step_is_refused_if_stopped_before_handoff() {
-        let config = crate::config::ControllerConfig::parse(include_str!(
-            "../../tests/support/two_joint_config.json"
-        ))
-        .unwrap();
-        let motion_authority = Arc::new(crate::motion_authority::MotionAuthority::new());
-        let (link, _endpoint) =
-            crate::control_link::Link::new(&config, Arc::clone(&motion_authority)).unwrap();
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        let motion_authority = Arc::new(MotionAuthority::new());
+        let (link, _endpoint) = Link::new(&config, Arc::clone(&motion_authority)).unwrap();
         let handle = link.handle();
         let directory = tempfile::tempdir().unwrap();
         let admission = admission_for_one_arm(&handle, &motion_authority, &directory);
@@ -1506,18 +1497,14 @@ mod tests {
 
     #[tokio::test]
     async fn continuation_records_a_possible_attempt_when_the_controller_disconnects() {
-        use crate::controller_bridge::ServerSession;
-        use crate::controller_transport::{
+        use hebbian_rua_controller::controller_bridge::ServerSession;
+        use hebbian_rua_controller::controller_transport::{
             ControllerAnswer, ControllerInstanceId, ControllerMessage, ControllerRequest,
         };
 
-        let config = crate::config::ControllerConfig::parse(include_str!(
-            "../../tests/support/two_joint_config.json"
-        ))
-        .unwrap();
-        let motion_authority = Arc::new(crate::motion_authority::MotionAuthority::new());
-        let (link, server_arm) =
-            crate::control_link::Link::for_server(&config, Arc::clone(&motion_authority)).unwrap();
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        let motion_authority = Arc::new(MotionAuthority::new());
+        let (link, server_arm) = Link::for_server(&config, Arc::clone(&motion_authority)).unwrap();
         let mut session = ServerSession::new(BTreeMap::from([("arm".into(), server_arm)]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();

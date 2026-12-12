@@ -5,10 +5,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ArmMode, BasePose, CameraName, CameraStatus, ControllerStatus};
-
-/// Controller evidence beyond this age cannot establish readiness.
-pub const MAX_LIVE_FEEDBACK_AGE: std::time::Duration = std::time::Duration::from_secs(1);
+use crate::{ArmMode, BasePose, CameraName, CameraStatus, ControllerStatus, MAX_LIVE_FEEDBACK_AGE};
 
 /// Active arms, mount positions and camera roles within one provisioned controller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

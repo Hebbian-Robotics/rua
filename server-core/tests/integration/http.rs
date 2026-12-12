@@ -66,7 +66,7 @@ fn server_without_arms_reports_unavailable() {
     .unwrap();
     server.attach_arms(
         std::collections::BTreeMap::new(),
-        Arc::new(hebbian_rua_core::motion_authority::MotionAuthority::new()),
+        Arc::new(hebbian_rua_controller::motion_authority::MotionAuthority::new()),
     );
     assert_eq!(get(server.local_address(), "/state").0, 503);
     assert_eq!(get(server.local_address(), "/events").0, 503);

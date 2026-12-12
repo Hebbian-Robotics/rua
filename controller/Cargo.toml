@@ -11,7 +11,6 @@ publish = false
 [features]
 default = []
 host = [
-    "hebbian-contracts/server",
     "dep:nix",
     "dep:ort",
     "dep:tokio",
@@ -35,7 +34,7 @@ rsruckig = "3.3.0"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 # WHY: Motion targets must retain their exact joint-limit values across JSON boundaries.
-serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = { optional = true, version = "0.10.9" }
 tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
 

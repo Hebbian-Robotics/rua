@@ -14,11 +14,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use hebbian_contracts::RecordingStatus;
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::control_loop::run;
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::plant::{
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::control_loop::run;
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::plant::{
     Feedback, NoPhysicsStandIn, Plant, PlantWritePermit, RecoveryObservation,
 };
 use hebbian_rua_core::server_api::HttpServer;

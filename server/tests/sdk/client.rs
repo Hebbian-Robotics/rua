@@ -12,7 +12,7 @@ use hebbian_rua::{
     CommandOptions, ConnectOptions, Error, HistoryTool, RobotToolCall, RobotToolOutcome,
     RobotTools, RuaClient, RunUpdate,
 };
-use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
+use hebbian_rua_controller::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

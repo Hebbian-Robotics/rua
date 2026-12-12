@@ -95,7 +95,7 @@ credential obtained through enrollment or configured manually. The
 feedback deadlines, and disconnect fencing for the group. Local process
 supervision and guard recovery belong to the
 [server supervisor](../server/src/controller_supervisor.rs). On the client side,
-the [controller command](../server/src/run.rs) owns startup and retry.
+the [controller command](../server/src/run/controller.rs) owns startup and retry.
 [Connection setup](../server/src/controller_connection.rs) resolves endpoints
 and credentials and acquires the saved-connection lock held during supervision.
 See [server configuration](controller.md#configuring-the-server) for group
@@ -105,7 +105,11 @@ uses the same protocol for a single assigned SO-101 arm. Learned policy
 inference is available on the Unix controller.
 
 Local and separately launched controllers resolve each arm's hardware backend
-through the [controller registry](../server/src/controller_backend.rs). The
+through the [controller registry](../server/src/controller_backend.rs).
+[Plant setup](../server/src/controller_backend/setup.rs) validates every arm
+before opening a device. The controller binds all simulator sockets before
+waiting for any simulator. For hardware, it connects to the server first so
+it can report a delay in obtaining motor feedback. The
 server uses the profile's model and limits for planning and passes each arm's
 configuration to its controller. The [SO-101 adapter](../adapters/so101/src/plant.rs)
 connects the same servo driver to embedded UART and to the
@@ -132,7 +136,8 @@ Use a trusted network because reachable clients can issue a stop. See the
 | Artifact store | [Compiled jobs](../server-core/src/runtime/compiled_jobs.rs) | Saved compilations, validity, retention and inspection |
 | Job runtime | [Runtime](../server-core/src/runtime/mod.rs) | Submission, live step preparation, coordinated admission and recovery |
 | HTTP adapter | [Server API](../server-core/src/server_api/mod.rs) | Request decoding, status codes, response encoding and event streams |
-| Server host | [Server composition](../server/src/serve.rs) | HTTP composition and process supervision |
+| Server host | [Configuration](../server/src/serve.rs) and [server startup](../server/src/run.rs) | Connect each runtime to history, cameras, HTTP and controller supervisors |
+| Controller host | [Controller startup](../server/src/run/controller.rs) | Connect configured arms, run the motor loop and manage reconnection |
 | Motor controller | [Motor loop](../controller/src/control_loop/mod.rs) | Feedback, setpoints, protective checks and plant commands |
 | Plant adapters | [SO-101](../adapters/so101/src/lib.rs) and [simulator](../adapters/simulator/src/lib.rs) | Device settings, feedback and commands for each transport |
 | Profile resolution | [Profile loader](../server/src/profile/mod.rs) | Models, per-arm hardware mapping and configured limits |

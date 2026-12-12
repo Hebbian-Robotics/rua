@@ -1,9 +1,7 @@
-use hebbian_rua_core::{
-    config::ControllerConfig,
-    control_link::Link,
-    motion_authority::MotionAuthority,
-    server_api::{HttpListener, HttpScope, HttpServer},
+use hebbian_rua_controller::{
+    config::ControllerConfig, control_link::Link, motion_authority::MotionAuthority,
 };
+use hebbian_rua_core::server_api::{HttpListener, HttpScope, HttpServer};
 use hebbian_rua_server::run_telemetry::LiveRunStore;
 use hebbian_rua_server::web::{self, MediaCapabilities, WebSettings};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -116,7 +114,7 @@ async fn recorder_marks_controller_loss_even_if_telemetry_was_not_received()
 
 fn start_scoped_recording_server(
     directory: &std::path::Path,
-    handle: hebbian_rua_core::control_link::LinkHandle,
+    handle: hebbian_rua_controller::control_link::LinkHandle,
     authority: Arc<MotionAuthority>,
 ) -> Result<(HttpListener, web::Mounted), Box<dyn std::error::Error>> {
     let executable = directory.join("start-recorder");
@@ -379,8 +377,8 @@ async fn unreachable_livekit_and_server_reconnect_preserve_recording()
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let loop_shutdown_requested = Arc::clone(&shutdown_requested);
     let loop_thread = std::thread::spawn(move || {
-        let mut plant = hebbian_rua_core::plant::NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02);
-        hebbian_rua_core::control_loop::run(
+        let mut plant = hebbian_rua_controller::plant::NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02);
+        hebbian_rua_controller::control_loop::run(
             &mut plant,
             &mut link_endpoint,
             &config,

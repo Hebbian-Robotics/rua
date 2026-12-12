@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn circular_waypoints_do_not_reverse_inside_a_section() {
         let knots: Vec<Vec<f64>> = serde_json::from_str(include_str!(
-            "../../../server-core/tests/support/so101_circle_waypoints.json"
+            "../../tests/support/so101_circle_waypoints.json"
         ))
         .unwrap();
         let segments = knots

@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::{JobError, JobRuntime};
-use crate::sync::LockUnpoisoned;
+use hebbian_rua_controller::sync::LockUnpoisoned;
 
 pub(super) const MAX_RETAINED_SUBMISSIONS: usize = 10_000;
 const MAX_EARLY_JOB_CANCELLATIONS: usize = 1024;

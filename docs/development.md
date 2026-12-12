@@ -39,6 +39,20 @@ checkpoint at `.cache/so101-policy-assets/policy.onnx`, then run:
 cargo test --locked -p hebbian-rua-core --test integration -- preview:: --include-ignored
 ```
 
+### Controller and plant adapters
+
+For a controller or plant change, check each target independently. The
+simulator needs only the portable controller. The SO-101 adapter adds
+serial discovery and guard supervision on the host. Both host and
+embedded builds use only the controller layer of the shared contracts.
+
+```sh
+cargo test --locked -p hebbian-rua-controller --no-default-features
+cargo test --locked -p hebbian-rua-simulator
+cargo check --locked -p hebbian-rua-so101 --no-default-features
+cargo test --locked -p hebbian-rua-so101 --features host
+```
+
 ### CI and local feedback
 
 The [Check workflow](../.github/workflows/check.yml) and
@@ -111,7 +125,7 @@ Exercise the [job runtime](../server-core/src/runtime/mod.rs) with a simulated
 controller and SQLite history, with the HTTP adapter disabled.
 
 ```sh
-cargo test --locked -p hebbian-rua-core --no-default-features --features host --test integration job_runtime
+cargo test --locked -p hebbian-rua-core --no-default-features --test integration job_runtime
 ```
 
 With the server binary and SDK built, run the two-arm restart test.

@@ -11,7 +11,8 @@ use super::{
     ExecutionRefusal, JobCompilation, JobError, JobHistory, JobRuntime, RetainedJobArtifact,
 };
 
-type SubmissionGenerations = BTreeMap<String, crate::motion_authority::GenerationTicket>;
+type SubmissionGenerations =
+    BTreeMap<String, hebbian_rua_controller::motion_authority::GenerationTicket>;
 
 impl JobRuntime {
     // INVARIANT: A stop or a controller replacement during compilation, camera

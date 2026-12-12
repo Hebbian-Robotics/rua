@@ -994,10 +994,9 @@ mod tests {
 
     #[test]
     fn so101_circle_remains_smooth_when_tracking_requests_slowdown() {
-        let knots: Vec<Vec<f64>> = serde_json::from_str(include_str!(
-            "../../server-core/tests/support/so101_circle_waypoints.json"
-        ))
-        .unwrap();
+        let knots: Vec<Vec<f64>> =
+            serde_json::from_str(include_str!("../tests/support/so101_circle_waypoints.json"))
+                .unwrap();
         let segments = knots
             .windows(2)
             .enumerate()

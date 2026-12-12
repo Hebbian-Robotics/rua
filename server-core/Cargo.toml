@@ -11,32 +11,19 @@ publish = false
 [features]
 default = ["http"]
 http = [
-    "host",
+    "dep:urdf-rs",
     "dep:recordings",
     "dep:async-compression",
     "dep:axum",
     "dep:tokio-stream",
 ]
-host = [
-    "hebbian-rua-controller/host",
-    "hebbian-contracts/server",
-    "dep:hebbian-rua-compiler",
-    "dep:sha2",
-    "dep:tokio-util",
-    "dep:uuid",
-    "dep:rusqlite",
-    "dep:tempfile",
-    "dep:sqlx-core",
-    "dep:sqlx-postgres",
-    "dep:tokio",
-]
 
 [dependencies]
-hebbian-rua-controller = { path = "../controller", default-features = false }
+hebbian-rua-controller = { path = "../controller", features = ["host"] }
 recordings = { optional = true, path = "../recordings" }
 tracing.workspace = true
-hebbian-rua-compiler = { optional = true, path = "../compiler" }
-hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false }
+hebbian-rua-compiler = { path = "../compiler" }
+hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["server"] }
 anyhow = "1.0.105"
 async-compression = { optional = true, version = "0.4.52", features = ["tokio", "gzip"] }
 axum = { version = "0.8.9", optional = true }
@@ -44,25 +31,23 @@ nalgebra = "0.35.0"
 serde = { version = "1", features = ["derive"] }
 # WHY: Motion targets must retain their exact joint-limit values across JSON boundaries.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = { optional = true, version = "0.10.9" }
-tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
+sha2 = "0.10.9"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
 tokio-stream = { version = "0.1.19", optional = true }
-tokio-util = { optional = true, version = "0.7.20", features = ["io"] }
-urdf-rs.workspace = true
-uuid = { optional = true, version = "1", features = ["serde", "v4"] }
-rusqlite = { optional = true, version = "0.43.0", default-features = false, features = ["bundled"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+urdf-rs = { workspace = true, optional = true }
+uuid = { version = "1", features = ["serde", "v4"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 # Depend on the Postgres driver directly so the SQLx SQLite driver cannot
 # introduce another version of the native SQLite library. Its TLS handshake uses
 # the rustls backend enabled on sqlx-core below.
-sqlx-core = { optional = true, version = "0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
-sqlx-postgres = { optional = true, version = "0.8.6", default-features = false, features = ["json", "uuid"] }
+sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
+sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json", "uuid"] }
 
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 
 [dev-dependencies]
 hebbian-rua-simulator = { path = "../adapters/simulator" }
-libc = "0.2"
-tempfile = "3"
 flate2 = "1.1.11"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

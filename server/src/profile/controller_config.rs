@@ -94,14 +94,23 @@ pub fn controller_config(
 }
 
 fn backend_config(
-    driver: &Driver,
+    profile: &RobotProfile,
     arm: &str,
+    calibration_root: &Path,
 ) -> anyhow::Result<Option<hebbian_contracts::BackendConfig>> {
-    match driver {
+    match &profile.driver {
+        Driver::Simulator => Ok(None),
         Driver::Backend(backends) => Ok(Some(
             backends.get(arm).context("Missing arm backend")?.clone(),
         )),
-        Driver::Feetech(_) | Driver::Simulator => Ok(None),
+        Driver::Feetech(settings) => {
+            let force = profile
+                .gripper
+                .as_ref()
+                .map(|gripper| gripper.force_fraction);
+            hebbian_rua_so101::config::calibrated_backend(force, settings, arm, calibration_root)
+                .map(Some)
+        }
     }
 }
 
@@ -131,17 +140,8 @@ pub fn controller_config_input(
         profile.name
     );
     let limits = arm_joint_limits(profile, arm, joint_limits, calibration_root)?;
-    let feetech = profile
-        .feetech()
-        .map(|settings| {
-            let force = profile
-                .gripper
-                .as_ref()
-                .map(|gripper| gripper.force_fraction);
-            hebbian_rua_so101::config::profile_settings(force, settings, arm, calibration_root)
-        })
-        .transpose()?;
-    let uses_hardware = !matches!(&profile.driver, Driver::Simulator);
+    let backend = backend_config(profile, arm, calibration_root)?;
+    let uses_hardware = backend.is_some();
     let config = ControllerConfigInput {
         urdf: std::fs::canonicalize(&profile.urdf)
             .with_context(|| format!("Cannot find the URDF {}", profile.urdf.display()))?
@@ -162,8 +162,7 @@ pub fn controller_config_input(
                 allowed_collision_pairs: profile.allowed_collision_pairs.clone(),
             },
         ),
-        feetech,
-        backend: backend_config(&profile.driver, arm)?,
+        backend,
         sim_plant: None,
         simulation_model: simulation_model_config(profile),
         enable_checks: uses_hardware.then_some(EnableChecks {

@@ -13,18 +13,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::control_loop::{ArmSetup, run, run_arms};
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::control_loop::{ArmSetup, run, run_arms};
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 use serde_json::{Value, json};
 
 use super::support::{LinkClient, RunningArms};
 use hebbian_contracts::{
     ArmMode, ArmMove, Command, CommandOutcome, CommandRecord, CornerPlan, Event, Sample, Segment,
 };
-use hebbian_rua_core::controller_transport::{ControllerAnswer, ControllerRequest};
+use hebbian_rua_controller::controller_transport::{ControllerAnswer, ControllerRequest};
 
 const CONFIG: &str = include_str!("../support/two_joint_config.json");
 
@@ -247,7 +247,10 @@ fn move_arms(client: &LinkClient, targets: [[f64; 2]; 2]) -> Vec<CommandRecord> 
             pose_limited: None,
         })
         .map(|part| {
-            hebbian_rua_core::action_step::PreparedArmAction::from_group_move("move_arms", part)
+            hebbian_rua_controller::action_step::PreparedArmAction::from_group_move(
+                "move_arms",
+                part,
+            )
         })
         .collect();
     match client.submit(ControllerRequest::ActionStep {
@@ -391,7 +394,7 @@ fn fake_simulator(
 
 fn sim_config(reply_timeout_seconds: f64) -> ControllerConfig {
     let mut config = test_config().into_input();
-    config.sim_plant = Some(hebbian_rua_core::config::SimPlantConfig {
+    config.sim_plant = Some(hebbian_rua_controller::config::SimPlantConfig {
         connect_timeout_seconds: 5.0,
         reply_timeout_seconds,
         real_time: true,

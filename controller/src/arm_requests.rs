@@ -7,14 +7,14 @@ use crate::arm::{Now, Rejection};
 use crate::sync::LockUnpoisoned;
 use hebbian_contracts::{ArmRecord, Command, CommandRecord, RejectionReason, TraceContext};
 
-pub enum CommandReply<T> {
+pub(crate) enum CommandReply<T> {
     Blocking(Sender<T>),
     #[cfg(feature = "host")]
     Async(tokio::sync::oneshot::Sender<T>),
 }
 
 impl<T> CommandReply<T> {
-    pub fn send(self, value: T) {
+    pub(crate) fn send(self, value: T) {
         match self {
             Self::Blocking(sender) => {
                 let _ = sender.send(value);
@@ -27,12 +27,12 @@ impl<T> CommandReply<T> {
     }
 }
 
-pub enum ArmRequest {
+pub(crate) enum ArmRequest {
     Single(SingleArmRequest),
     Group(GroupRequest),
 }
 
-pub enum SingleArmRequest {
+pub(crate) enum SingleArmRequest {
     ControlHandoffReadiness {
         reply: Sender<Result<bool, Rejection>>,
     },
@@ -49,7 +49,7 @@ pub enum SingleArmRequest {
     },
 }
 
-pub enum GroupRequest {
+pub(crate) enum GroupRequest {
     ActionStep {
         actions: Vec<PreparedArmAction>,
         fencing_tokens: BTreeMap<String, u64>,
@@ -65,7 +65,7 @@ pub(crate) struct ArmHandle {
     available: Arc<Mutex<bool>>,
 }
 
-pub struct ArmInbox {
+pub(crate) struct ArmInbox {
     requests: Receiver<ArmRequest>,
     available: Arc<Mutex<bool>>,
 }
@@ -201,8 +201,7 @@ impl ArmInbox {
         *self.available.lock_unpoisoned() = available;
     }
 
-    #[must_use]
-    pub fn next(&self) -> Option<ArmRequest> {
+    pub(crate) fn next(&self) -> Option<ArmRequest> {
         self.requests.try_recv().ok()
     }
 }

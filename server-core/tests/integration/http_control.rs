@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::control_loop::ArmSetup;
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Plant, PlantWritePermit};
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::control_loop::ArmSetup;
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::plant::{Feedback, NoPhysicsStandIn, Plant, PlantWritePermit};
 use hebbian_rua_core::server_api::DiscardTelemetry;
 use hebbian_rua_core::server_api::HttpServer;
 use serde_json::{Value, json};

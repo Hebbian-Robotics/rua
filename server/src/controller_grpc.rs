@@ -1,3 +1,4 @@
+use hebbian_rua_controller::controller_transport::ControllerInstanceId;
 use hebbian_rua_controller_cloud::wait_for_close;
 use hebbian_rua_controller_cloud::{
     GrpcConnection, HANDSHAKE_TIMEOUT, STREAM_BUFFER, authenticated_request,
@@ -5,7 +6,6 @@ use hebbian_rua_controller_cloud::{
 pub use hebbian_rua_controller_cloud::{
     connect_controller, fetch_controller_configuration, redeem_controller_pairing_code, wire,
 };
-use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
 use std::sync::Arc;
 use std::time::Duration;
@@ -403,7 +403,7 @@ async fn ship_arm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_rua_core::controller_transport::ControllerConnection;
+    use hebbian_rua_controller::controller_transport::ControllerConnection;
     use tokio_stream::wrappers::TcpListenerStream;
     use tonic::transport::{Endpoint, Server};
     use wire::controller_link_server::ControllerLinkServer;
@@ -490,7 +490,7 @@ mod tests {
         assert_eq!(assigned.configuration_id, configuration_id.as_bytes());
         assert_eq!(assigned.arms.len(), 1);
         assert_eq!(assigned.arms[0].name, arm);
-        let packaged: hebbian_rua_core::config::ControllerConfigInput =
+        let packaged: hebbian_rua_controller::config::ControllerConfigInput =
             serde_json::from_slice(&assigned.arms[0].config_json)?;
         assert_eq!(packaged.urdf, "model.urdf");
         let manifest =
@@ -836,7 +836,7 @@ mod tests {
     #[tokio::test]
     async fn portable_controller_serves_feedback_and_commands_over_grpc() -> anyhow::Result<()> {
         use hebbian_contracts::{ArmMode, Command, Event};
-        use hebbian_rua_core::{
+        use hebbian_rua_controller::{
             config::ControllerConfig,
             controller_session::run_arm_session,
             controller_transport::{

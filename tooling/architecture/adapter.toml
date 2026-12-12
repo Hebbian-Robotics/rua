@@ -14,4 +14,4 @@ deny = [
 
 [[bans.features]]
 crate = "hebbian-rua-contracts"
-deny = ["agent-tools"]
+deny = ["execution", "server", "agent-tools"]

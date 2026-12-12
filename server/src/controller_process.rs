@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, ensure};
-use hebbian_rua_core::controller_transport::ControllerInstanceId;
+use hebbian_rua_controller::controller_transport::ControllerInstanceId;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use uuid::Uuid;

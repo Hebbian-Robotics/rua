@@ -1,4 +1,6 @@
 use anyhow::{Context, ensure};
+#[cfg(feature = "host")]
+use hebbian_rua_controller::config::BackendConfig;
 use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
 use hebbian_so101::config::FeetechConfig;
 use serde::Deserialize;
@@ -6,30 +8,36 @@ use serde::Deserialize;
 pub const FEETECH_BACKEND_NAME: &str = "feetech";
 
 pub fn settings(input: &ControllerConfigInput) -> anyhow::Result<FeetechConfig> {
-    match (&input.feetech, &input.backend) {
-        (Some(legacy), None) => serde_json::from_str(legacy.get()),
-        (None, Some(backend)) if backend.name == FEETECH_BACKEND_NAME => {
-            FeetechConfig::deserialize(&backend.settings)
-        }
-        _ => anyhow::bail!("This command needs a Feetech backend"),
-    }
-    .context("Invalid Feetech settings")
+    let backend = input
+        .backend
+        .as_ref()
+        .filter(|backend| backend.name == FEETECH_BACKEND_NAME)
+        .context("This command needs a Feetech backend")?;
+    FeetechConfig::deserialize(&backend.settings).context("Invalid Feetech settings")
 }
 
 #[cfg(feature = "host")]
-pub fn profile_settings(
+pub fn calibrated_backend(
     gripper_force_fraction: Option<f64>,
     settings: &hebbian_so101::settings::FeetechSettings,
     arm: &str,
     calibration_root: &std::path::Path,
-) -> anyhow::Result<Box<serde_json::value::RawValue>> {
+) -> anyhow::Result<BackendConfig> {
     let bus = hebbian_so101::config::load_arm_config(
         gripper_force_fraction,
         settings,
         arm,
         calibration_root,
     )?;
-    Ok(serde_json::value::to_raw_value(&bus)?)
+    backend_config(bus)
+}
+
+#[cfg(feature = "host")]
+fn backend_config(bus: FeetechConfig) -> anyhow::Result<BackendConfig> {
+    Ok(BackendConfig {
+        name: FEETECH_BACKEND_NAME.to_owned(),
+        settings: serde_json::to_value(bus)?,
+    })
 }
 
 #[cfg(feature = "host")]
@@ -39,11 +47,7 @@ pub fn resolve_port(
 ) -> anyhow::Result<()> {
     let mut bus = settings(input)?;
     bus.port = resolve(&bus.port)?;
-    if let Some(backend) = &mut input.backend {
-        backend.settings = serde_json::to_value(bus)?;
-    } else {
-        input.feetech = Some(serde_json::value::to_raw_value(&bus)?);
-    }
+    input.backend = Some(backend_config(bus)?);
     Ok(())
 }
 

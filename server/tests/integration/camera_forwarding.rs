@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use axum::routing::get;
 use hebbian_contracts::{CameraListing, CommandAnswer, MediaState, ServerInstance};
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::plant::NoPhysicsStandIn;
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::plant::NoPhysicsStandIn;
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::media_status::MediaStatus;
 use hebbian_rua_server::web::{self, WebSettings};
@@ -101,7 +101,7 @@ fn stalled_snapshots_shed_load_and_leave_control_responsive() {
     let shutdown = Arc::new(AtomicBool::new(false));
     let controller_shutdown = shutdown.clone();
     let controller = std::thread::spawn(move || {
-        hebbian_rua_core::control_loop::run(
+        hebbian_rua_controller::control_loop::run(
             &mut NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02),
             &mut link_endpoint,
             &config,

@@ -859,8 +859,8 @@ async fn an_aborted_installation_never_gives_a_waiting_controller_its_manifest()
 
 #[tokio::test]
 async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifest() -> Result<()> {
+    use hebbian_rua_controller::controller_transport::ControllerInstanceId;
     use hebbian_rua_controller_cloud::{connect_controller, fetch_controller_manifest};
-    use hebbian_rua_core::controller_transport::ControllerInstanceId;
 
     let temporary = tempfile::tempdir()?;
     let other = tempfile::tempdir()?;

@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::arm::{Rejection, rejection};
-use crate::config::ControllerConfig;
-use crate::control_link::LinkHandle;
 use hebbian_contracts::{JointSpeed, PoseProjection, PreviewPose, RejectionReason};
+use hebbian_rua_controller::arm::{Rejection, rejection};
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::LinkHandle;
 
 use super::JobRuntime;
 use super::step_preparation::fresh_sample;
@@ -91,7 +91,7 @@ fn resolve_trajectory_limits(
     acceleration: Option<f64>,
     jerk: Option<f64>,
 ) -> Result<hebbian_contracts::TrajectoryLimits, Rejection> {
-    crate::motion_values::resolve_trajectory_limits(
+    hebbian_rua_controller::motion_values::resolve_trajectory_limits(
         config.motion.trajectory_limits(),
         acceleration,
         jerk,

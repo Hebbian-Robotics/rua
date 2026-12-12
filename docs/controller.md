@@ -323,11 +323,10 @@ settings = { device = "example-device" }
 
 The generated per-arm controller JSON carries that entry as `backend`. The
 same JSON works for a separately launched controller with `--hardware`.
-Existing `driver = "feetech"` profiles still generate `feetech` settings
-and select the Feetech backend. For a named Feetech backend, put the controller
-bus settings under `settings` and use the backend name `feetech`. Feetech
-profiles must use `percent_of_rated_load` for effort limits. Named backend
-profiles use joint limits from the URDF. Ensure they reflect the installed arm.
+The stock SO-101 profile resolves its calibration and motor mapping into
+`backend.name = "feetech"` and `backend.settings`. Hardware profiles must use
+`percent_of_rated_load` for Feetech effort limits. For explicit per-arm
+backends, joint limits come from the URDF. Check them against the installed arm.
 
 Report joint positions in radians and velocities in radians per second, in the
 configured arm joint order. Effort feedback must use the same scale as the
@@ -344,7 +343,7 @@ arm names and settings before connecting to a simulator.
 
 The server, controller and media process write timestamped diagnostics to
 stderr. Set `RUST_LOG` when starting the server to choose levels by module.
-For example, `RUST_LOG=warn,hebbian_rua_core::guard=debug` shows guard
+For example, `RUST_LOG=warn,hebbian_rua_controller::guard=debug` shows guard
 startup details alongside warnings and errors. The server's child processes
 inherit the filter. Guard reports and the bound HTTP address are emitted
 independently of it.
@@ -361,7 +360,7 @@ independently of it.
 Direct moves follow straight joint-space sections. The scalar trajectory
 targets the actual section endpoint and retains commanded velocity and
 acceleration between updates. Sending those setpoints through the destination
-filter again would change the checked path. [Tracking regressions](../server-core/tests/integration/tracking.rs)
+filter again would change the checked path. [Tracking regressions](../controller/tests/integration/tracking.rs)
 exercise bounds, path geometry and stuck-arm behavior.
 
 A continuous move uses Ruckig to compute section durations and share velocity

@@ -117,8 +117,8 @@ impl AdmissionOwner {
         &self,
         progress: ExecutionProgress,
         checkpoint: JobRun,
-        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
-        reservation: Arc<[crate::motion_authority::GenerationTicket]>,
+        motion_authority: Arc<hebbian_rua_controller::motion_authority::MotionAuthority>,
+        reservation: Arc<[hebbian_rua_controller::motion_authority::GenerationTicket]>,
     ) -> Result<(), AdmissionClosed> {
         self.decide(move |state| {
             if progress.subscribe().borrow().phase.is_active() {

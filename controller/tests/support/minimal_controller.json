@@ -1,5 +1,5 @@
 {
-  "urdf": "unused.urdf", "driven_joints": ["a", "b"], "surface_guard": null, "self_collision": null, "feetech": null,
+  "urdf": "unused.urdf", "driven_joints": ["a", "b"], "surface_guard": null, "self_collision": null,
   "joint_count": 2, "frequency_hertz": 100.0, "loop_deadline_seconds": 0.1,
   "lower_limits": [-2.0, -2.0], "upper_limits": [2.0, 2.0],
   "joint_effort_limits": [10.0, 10.0], "tracking_following_lag_seconds": 0.04, "tracking_static_margin_radians": 1.5,

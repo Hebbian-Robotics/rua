@@ -10,8 +10,9 @@ use hebbian_rua_server::media_status::MediaStatus;
 use hebbian_rua_server::web::MediaCapabilities;
 
 use crate::commands::ServeArguments;
+use crate::controller_setup::ConfiguredArm;
 use crate::run::{
-    ApiDeployment, ConfiguredArm, ControllerDeployment, ControllerGroup, Management, run_supervised,
+    ApiDeployment, ControllerDeployment, ControllerGroup, Management, run_supervised,
 };
 use crate::serve::write_arm_config;
 

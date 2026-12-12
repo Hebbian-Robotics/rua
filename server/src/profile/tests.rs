@@ -275,6 +275,34 @@ fn a_feetech_arm_takes_its_limits_and_motors_from_its_calibration() {
 }
 
 #[test]
+fn configuration_id_ignores_json_formatting_but_tracks_motor_calibration() -> anyhow::Result<()> {
+    use crate::controller_bootstrap::local_configuration_id;
+
+    let directory = tempfile::tempdir()?;
+    let profile = load_robot_profile(&bundled_profiles(), "so101")?;
+    write_calibration(directory.path(), "arm");
+    let config = controller_config_input(
+        &profile,
+        "arm",
+        JointLimitSource::Calibration,
+        directory.path(),
+    )?;
+    let path = directory.path().join("arm.json");
+    let arms = [("arm".to_owned(), path.clone())];
+    std::fs::write(&path, serde_json::to_vec(&config)?)?;
+    let original = local_configuration_id(&arms)?;
+
+    let mut edited = serde_json::to_value(config)?;
+    std::fs::write(&path, serde_json::to_vec_pretty(&edited)?)?;
+    assert_eq!(local_configuration_id(&arms)?, original);
+
+    edited["backend"]["settings"]["joints"][0]["calibration"]["homing_offset"] = 11.into();
+    std::fs::write(&path, serde_json::to_vec_pretty(&edited)?)?;
+    assert_ne!(local_configuration_id(&arms)?, original);
+    Ok(())
+}
+
+#[test]
 fn a_feetech_arm_without_its_calibration_is_refused() {
     let profile = load_robot_profile(&bundled_profiles(), "so101").unwrap();
     let error = controller_config(
