@@ -39,6 +39,11 @@ Custom builds can set `RUA_BUILD_COMMIT` to the full checkout SHA when compiling
 Builds without that variable display `(local build)` and report a JSON commit of
 `null`.
 
+Run `rua version --check-server --server http://127.0.0.1:8792` to compare
+the local CLI and server source commits. Add `--json` for machine-readable
+output. The check exits with code 0 for matching commits, 1 for different
+or unavailable commit metadata, and 3 if the server version cannot be fetched.
+
 The server's `GET /version` endpoint returns the package version and commit.
 Deployments that reuse compiled binaries can set `RUA_DEPLOYMENT_REVISION` to
 the deployed image's source commit. Otherwise the endpoint uses the build-time
