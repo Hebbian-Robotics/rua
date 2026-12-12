@@ -9,10 +9,11 @@ use archive::RecordingArchive;
 use clap::Parser;
 pub use error::RecorderError;
 use hebbian_contracts::{CONTROLLER_INTERRUPTION_MARKER, RecordingWarning, unix_nanoseconds};
-use livekit_camera_recorder::{VideoOutput, hardware_encoder_available, record_room};
+use livekit_camera_recorder::{VideoOutput, record_room};
 use serde_json::json;
 use std::{
     path::PathBuf,
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -148,15 +149,39 @@ fn recording_verdict(
     }
 }
 
+async fn probe_hardware_encoder() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    // WHY: The synchronous encoder check would keep the runtime alive after
+    // cancellation. Own the FFmpeg child so ending capture also ends the probe.
+    let probe = tokio::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(["-vaapi_device", "/dev/dri/renderD128"])
+        .args(["-f", "lavfi", "-i", "color=size=640x480:rate=15"])
+        .args(["-frames:v", "1", "-vf", "format=nv12,hwupload"])
+        .args(["-c:v", "h264_vaapi", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), probe).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
 async fn record_camera_rooms(
     rooms: impl Iterator<Item = String>,
     archive: &RecordingArchive,
     stopped: &CancellationToken,
 ) -> Result<(), RecorderError> {
-    let hardware = tokio::task::spawn_blocking(hardware_encoder_available).await?;
-    if stopped.is_cancelled() {
-        return Ok(());
-    }
+    let hardware = tokio::select! {
+        biased;
+        () = stopped.cancelled() => return Ok(()),
+        available = probe_hardware_encoder() => available,
+    };
     let encoder = if hardware {
         "Intel VAAPI"
     } else {
