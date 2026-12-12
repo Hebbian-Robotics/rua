@@ -13,7 +13,7 @@ use axum::{Json, Router};
 use hebbian_contracts::MAX_LIVE_FEEDBACK_AGE;
 use hebbian_contracts::{
     ConfigurationPlan, ConfigurationRevision, ConfigurationStatus, ControllerStatus,
-    DesiredConfiguration, GroupConfiguration, MaintenanceReservation,
+    DesiredConfiguration, GroupConfiguration, MaintenanceReservation, Sample,
 };
 use hebbian_rua_server::controller_supervisor::ControllerSupervisor;
 use subtle::ConstantTimeEq;
@@ -836,10 +836,7 @@ async fn require_idle_feedback(
         // WHY: A disconnected servo bus is an idle state for configuration.
         if scope == MaintenanceScope::Configuration
             && view.active_record.is_none()
-            && view.sample.as_ref().is_some_and(|sample| {
-                sample.mode == hebbian_contracts::ArmMode::Disconnected
-                    && sample.active_command.is_none()
-            })
+            && view.sample.as_ref().is_some_and(idle_disconnected)
         {
             continue;
         }
@@ -880,9 +877,29 @@ async fn require_idle_feedback(
     Ok(())
 }
 
+fn idle_disconnected(sample: &Sample) -> bool {
+    sample.mode == hebbian_contracts::ArmMode::Disconnected
+        && sample.active_command.is_none()
+        && sample.recovery_issue.is_none()
+        && sample.active_trip.is_none()
+        && sample.fault.is_none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_arm_with_unresolved_recovery_is_not_idle() {
+        let mut sample = Sample::blank();
+        sample.mode = hebbian_contracts::ArmMode::Disconnected;
+        assert!(idle_disconnected(&sample));
+        sample.recovery_issue = Some(hebbian_contracts::ArmRecoveryIssue {
+            motors_without_torque: vec![1],
+            detail: "Motor requires recovery".into(),
+        });
+        assert!(!idle_disconnected(&sample));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn expired_maintenance_cannot_modify_a_new_reservation() -> Result<()> {
