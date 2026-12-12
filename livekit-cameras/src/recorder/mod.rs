@@ -81,13 +81,8 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
             }
         })
     });
-    let hardware = tokio::task::spawn_blocking(hardware_encoder_available).await?;
-    let encoder = if hardware {
-        "Intel VAAPI"
-    } else {
-        "software H.264"
-    };
-    tracing::info!(encoder, "Selected recording encoder");
+    // WHY: The first telemetry snapshot confirms startup. Probing the video
+    // encoder can take longer than the server's readiness deadline.
     let state_archive = archive.clone();
     let state_stopped = stopped.clone();
     let state_task = tokio::spawn(async move {
@@ -100,26 +95,8 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         state_stopped.cancel();
         result
     });
-    let mut camera_tasks = tokio::task::JoinSet::new();
-    for room in std::iter::once(arguments.room).chain(arguments.camera_rooms) {
-        let camera_archive = archive.clone();
-        let camera_stopped = stopped.clone();
-        camera_tasks.spawn(async move {
-            record_cameras(&room, &camera_archive, hardware, camera_stopped).await
-        });
-    }
-    let mut result = Ok(());
-    while let Some(completed) = camera_tasks.join_next().await {
-        if let Err(error) = completed
-            .map_err(RecorderError::from)
-            .and_then(|result| result)
-        {
-            stopped.cancel();
-            if result.is_ok() {
-                result = Err(error);
-            }
-        }
-    }
+    let rooms = std::iter::once(arguments.room).chain(arguments.camera_rooms);
+    let result = record_camera_rooms(rooms, &archive, &stopped).await;
     stopped.cancel();
     let state_result = state_task.await;
     signal_task.abort();
@@ -171,7 +148,45 @@ fn recording_verdict(
     }
 }
 
-async fn record_cameras(
+async fn record_camera_rooms(
+    rooms: impl Iterator<Item = String>,
+    archive: &RecordingArchive,
+    stopped: &CancellationToken,
+) -> Result<(), RecorderError> {
+    let hardware = tokio::task::spawn_blocking(hardware_encoder_available).await?;
+    if stopped.is_cancelled() {
+        return Ok(());
+    }
+    let encoder = if hardware {
+        "Intel VAAPI"
+    } else {
+        "software H.264"
+    };
+    tracing::info!(encoder, "Selected recording encoder");
+    let mut camera_tasks = tokio::task::JoinSet::new();
+    for room in rooms {
+        let camera_archive = archive.clone();
+        let camera_stopped = stopped.clone();
+        camera_tasks.spawn(async move {
+            record_camera_room(&room, &camera_archive, hardware, camera_stopped).await
+        });
+    }
+    let mut result = Ok(());
+    while let Some(completed) = camera_tasks.join_next().await {
+        if let Err(error) = completed
+            .map_err(RecorderError::from)
+            .and_then(|result| result)
+        {
+            stopped.cancel();
+            if result.is_ok() {
+                result = Err(error);
+            }
+        }
+    }
+    result
+}
+
+async fn record_camera_room(
     room: &str,
     archive: &RecordingArchive,
     hardware: bool,
