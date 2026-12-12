@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::ensure;
+use hebbian_contracts::{ArmMode, MAX_LIVE_FEEDBACK_AGE, Sample};
 use hebbian_rua_controller::control_link::{Link, LinkHandle};
 use hebbian_rua_controller::control_loop::{Report, run_arms, validate_group_pacing};
 use hebbian_rua_controller::controller_service::{controller_connection_closed, serve_controller};
@@ -17,6 +18,13 @@ use hebbian_rua_server::controller_process::{
     ENROLLED_CONTROLLER_RETRY, supervise_enrolled_controller,
 };
 use uuid::Uuid;
+
+mod motor;
+mod network;
+mod socket;
+
+pub(crate) use motor::run_motor_runtime;
+pub(crate) use socket::MOTOR_PROTOCOL;
 
 use super::shutdown_flag;
 use crate::commands::ControllerArguments;
@@ -41,6 +49,7 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
         plant_lag_seconds,
         hardware,
         managed_child,
+        motor_runtime,
     } = arguments;
     ensure!(
         plant_lag_seconds.is_finite() && plant_lag_seconds > 0.0,
@@ -56,6 +65,15 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
     } else {
         connection_file
     };
+    if let Some(directory) = motor_runtime {
+        let _connection_lock = connection_file
+            .as_deref()
+            .map(|path| claim_saved_connection(path, pair, server_endpoint.clone()))
+            .transpose()?;
+        let address = if pair { None } else { server_endpoint };
+        let target = ControllerTarget::load(address, None, connection_file)?;
+        return network::run(&target, &directory, shutdown_flag()?.as_ref());
+    }
     if let Some(path) = connection_file
         .as_deref()
         .filter(|_| !managed_child && (pair || server_endpoint.is_none()))
@@ -139,110 +157,215 @@ fn retry_connection(result: anyhow::Result<()>, managed: bool) -> anyhow::Result
 type ControllerSocket =
     hebbian_rua_controller_cloud::GrpcConnection<wire::ServerFrame, wire::ControllerFrame>;
 
-struct ConnectedController {
-    target: ControllerTarget,
+struct Session<Connection> {
+    instance: ControllerInstanceId,
+    socket: Connection,
+    activation: Option<Arc<AtomicBool>>,
+}
+
+const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(super) fn ready_for_update(sample: &Sample) -> bool {
+    matches!(sample.mode, ArmMode::Holding | ArmMode::Disabled)
+        && sample.active_command.is_none()
+        && sample.recovery_issue.is_none()
+        && sample.active_trip.is_none()
+        && sample.fault.is_none()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    Guard,
+    ReconnectOnce,
+    ReplaceController,
+}
+
+impl Recovery {
+    fn handoff_deadline(
+        self,
+        error: &std::io::Error,
+        arms: &BTreeMap<String, LinkHandle>,
+        detached: Instant,
+    ) -> anyhow::Result<Instant> {
+        ensure!(
+            self != Self::Guard && controller_connection_closed(error),
+            "Controller session ended: {error}"
+        );
+        let planned = self == Self::ReplaceController
+            && error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<socket::ControllerUpdate>())
+                .is_some()
+            && arms.values().all(|arm| {
+                matches!(
+                    arm.current_mode(),
+                    Some(ArmMode::Disabled | ArmMode::Holding)
+                )
+            });
+        settle_group(arms, detached + RECONNECT_TIMEOUT)?;
+        // ROBOT-SAFETY: Recheck the live loop locally before extending the ordinary
+        // disconnect deadline. No command can enter between this check and reattachment.
+        if planned
+            && arms.values().all(|arm| {
+                arm.wait_for_fresh_sample(
+                    MAX_LIVE_FEEDBACK_AGE.min(RECONNECT_TIMEOUT.saturating_sub(detached.elapsed())),
+                )
+                .as_ref()
+                .is_some_and(ready_for_update)
+            })
+        {
+            Ok(detached + UPDATE_TIMEOUT)
+        } else {
+            Ok(detached + RECONNECT_TIMEOUT)
+        }
+    }
+}
+
+fn settle_group(arms: &BTreeMap<String, LinkHandle>, deadline: Instant) -> anyhow::Result<()> {
+    std::thread::scope(|scope| {
+        // ROBOT-SAFETY: Stop all arms before waiting for any one arm to settle.
+        let settling: Vec<_> = arms
+            .iter()
+            .map(|(name, arm)| {
+                (
+                    name,
+                    scope.spawn(move || arm.settle_for_controller_reconnect(deadline)),
+                )
+            })
+            .collect();
+        for (name, readiness) in settling {
+            ensure!(
+                matches!(readiness.join(), Ok(true)),
+                "Arm {name} did not settle for reconnect"
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+}
+
+// INVARIANT: The same motor loop owns the group across sessions. Only the transport
+// thread can attach a successor, after fencing every arm in the previous session.
+struct ConnectedController<Connection> {
     arms: BTreeMap<String, LinkHandle>,
-    configuration_id: Uuid,
-    managed: bool,
-    runtime: tokio::runtime::Handle,
-    stop_socket: Arc<Mutex<ControllerSocket>>,
-    shutting_down: Arc<AtomicBool>,
+    stop_socket: Arc<Mutex<Connection>>,
     shutdown_requested: Arc<AtomicBool>,
 }
 
-impl ConnectedController {
+impl<Connection: ControllerConnection> ConnectedController<Connection> {
     fn stopping(&self) -> bool {
-        self.shutting_down.load(Ordering::Acquire)
-            || self.shutdown_requested.load(Ordering::Acquire)
+        self.shutdown_requested.load(Ordering::Acquire)
     }
 
-    fn serve(self, socket: ControllerSocket) {
-        let result = serve_controller(
-            socket,
-            self.target.instance,
-            &self.arms,
-            &self.shutdown_requested,
-        );
-        if self.stopping() {
-            return;
-        }
-        tracing::error!(?result, "Server connection lost");
-        let result = match result {
-            Err(error) if self.managed && controller_connection_closed(&error) => {
-                self.reconnect_while_holding()
+    fn serve(
+        &self,
+        mut session: Session<Connection>,
+        mut recovery: Recovery,
+        mut reconnect: impl FnMut(Instant) -> anyhow::Result<Session<Connection>>,
+    ) -> anyhow::Result<()> {
+        let mut pending_deadline = None;
+        loop {
+            let result = serve_controller(
+                session.socket,
+                session.instance,
+                &self.arms,
+                &self.shutdown_requested,
+            );
+            if self.stopping() {
+                return Ok(());
             }
-            _ => self.exit_to_guard(),
-        };
-        if !self.stopping() {
-            tracing::warn!(?result, "Powered reconnect ended");
-            self.exit_to_guard();
-        }
-    }
-
-    fn reconnect_while_holding(&self) -> anyhow::Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        std::thread::scope(|scope| {
-            // ROBOT-SAFETY: Stop all arms before waiting for any one arm to settle.
-            let settling: Vec<_> = self
-                .arms
-                .iter()
-                .map(|(name, arm)| {
-                    (
-                        name,
-                        scope.spawn(move || arm.settle_for_controller_reconnect(deadline)),
-                    )
-                })
-                .collect();
-            for (name, readiness) in settling {
-                ensure!(
-                    matches!(readiness.join(), Ok(true)),
-                    "Arm {name} did not settle for reconnect"
-                );
+            let error = result
+                .err()
+                .ok_or_else(|| anyhow::anyhow!("Controller connection ended unexpectedly"))?;
+            let detached = Instant::now();
+            // ROBOT-SAFETY: Opening a socket, sending Hello or even writing Ready locally
+            // cannot renew the handoff. Only the server's activation acknowledges success.
+            let acknowledged = session
+                .activation
+                .is_some_and(|state| state.load(Ordering::Acquire));
+            let deadline = match pending_deadline {
+                Some(end) if !acknowledged => {
+                    ensure!(
+                        detached < end,
+                        "Controller replacement did not activate: {error}"
+                    );
+                    end
+                }
+                _ => recovery.handoff_deadline(&error, &self.arms, detached)?,
+            };
+            if recovery == Recovery::ReplaceController {
+                pending_deadline = Some(deadline);
             }
-            Ok::<_, anyhow::Error>(())
-        })?;
-        let reconnect_instance = ControllerInstanceId(*Uuid::new_v4().as_bytes());
-        let socket = self.runtime.block_on(async {
-            tokio::time::timeout(
-                deadline.saturating_duration_since(Instant::now()),
-                connect_controller(
-                    self.target.endpoint.clone(),
-                    &self.target.credential,
-                    reconnect_instance,
-                    self.arms.keys().cloned().collect(),
-                    self.configuration_id,
-                ),
-            )
-            .await?
-        })?;
-        {
+            if recovery == Recovery::ReconnectOnce {
+                recovery = Recovery::Guard;
+            }
+            if self.stopping() {
+                return Ok(());
+            }
+            tracing::info!(%error, window_seconds = (deadline - detached).as_secs(), "Waiting for a controller session");
+            session = reconnect(deadline)?;
+            tracing::info!(
+                elapsed_ms = detached.elapsed().as_millis(),
+                "Controller reattached to motor runtime"
+            );
             let mut stop_socket = self
                 .stop_socket
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.stopping() {
-                socket.close()?;
+                session.socket.close()?;
                 return Ok(());
             }
-            *stop_socket = socket.duplicate()?;
+            *stop_socket = session.socket.duplicate()?;
         }
-        serve_controller(
-            socket,
-            reconnect_instance,
-            &self.arms,
-            &self.shutdown_requested,
-        )?;
-        Ok(())
     }
+}
 
-    fn exit_to_guard(&self) -> ! {
-        // ROBOT-SAFETY: The guard takes over after the controller exits.
-        std::process::exit(if self.managed {
-            ENROLLED_CONTROLLER_RETRY
-        } else {
-            1
-        });
-    }
+fn run_supervised<Connection: ControllerConnection>(
+    setups: &mut [ControllerArm],
+    links: &[Link],
+    session: Session<Connection>,
+    shutdown_requested: &Arc<AtomicBool>,
+    recovery: Recovery,
+    reconnect: impl FnMut(Instant) -> anyhow::Result<Session<Connection>> + Send + 'static,
+) -> anyhow::Result<Vec<(String, Report)>> {
+    validate_group_pacing(
+        setups
+            .iter()
+            .map(|setup| (setup.name.as_str(), setup.plant().pacing())),
+    )?;
+    let arms = setups
+        .iter()
+        .zip(links)
+        .map(|(setup, link)| (setup.name.clone(), link.handle()))
+        .collect();
+    let stop_socket = Arc::new(Mutex::new(session.socket.duplicate()?));
+    let controller = ConnectedController {
+        arms,
+        stop_socket: Arc::clone(&stop_socket),
+        shutdown_requested: Arc::clone(shutdown_requested),
+    };
+    let service = std::thread::spawn(move || {
+        if let Err(error) = controller.serve(session, recovery, reconnect)
+            && !controller.stopping()
+        {
+            // ROBOT-SAFETY: A failed handoff must leave the bus to the independent guard.
+            tracing::error!(%error, "Controller session ended");
+            std::process::exit(if recovery == Recovery::Guard {
+                1
+            } else {
+                ENROLLED_CONTROLLER_RETRY
+            });
+        }
+    });
+    let reports = run_arms(setups, None, shutdown_requested);
+    shutdown_requested.store(true, Ordering::Release);
+    let _ = stop_socket
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .close();
+    let _ = service.join();
+    Ok(reports)
 }
 
 fn run_connected(
@@ -254,30 +377,7 @@ fn run_connected(
     connection: (tokio::runtime::Runtime, ControllerSocket),
     shutdown_requested: &Arc<AtomicBool>,
 ) -> anyhow::Result<Vec<(String, Report)>> {
-    validate_group_pacing(
-        setups
-            .iter()
-            .map(|setup| (setup.name.as_str(), setup.plant().pacing())),
-    )?;
     let (runtime, socket) = connection;
-    let arms: BTreeMap<String, LinkHandle> = setups
-        .iter()
-        .zip(links)
-        .map(|(setup, link)| (setup.name.clone(), link.handle()))
-        .collect();
-    let stop_socket = Arc::new(Mutex::new(socket.duplicate()?));
-    let shutting_down = Arc::new(AtomicBool::new(false));
-    let session = ConnectedController {
-        target: target.clone(),
-        arms,
-        configuration_id,
-        managed,
-        runtime: runtime.handle().clone(),
-        stop_socket: Arc::clone(&stop_socket),
-        shutting_down: Arc::clone(&shutting_down),
-        shutdown_requested: Arc::clone(shutdown_requested),
-    };
-    let service = std::thread::spawn(move || session.serve(socket));
     let mut trace_directories = Vec::new();
     let trace_shipping = if target.endpoint.uri().scheme_str() == Some("https") {
         let arm_count = setups.len();
@@ -304,13 +404,45 @@ fn run_connected(
     } else {
         None
     };
-    let reports = run_arms(setups, None, shutdown_requested);
-    shutting_down.store(true, Ordering::Release);
-    let _ = stop_socket
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .close();
-    let _ = service.join();
+    let reconnect_target = target.clone();
+    let handle = runtime.handle().clone();
+    let arm_names: Vec<_> = setups.iter().map(|arm| arm.name.clone()).collect();
+    let reports = run_supervised(
+        setups,
+        links,
+        Session {
+            instance: target.instance,
+            socket,
+            activation: None,
+        },
+        shutdown_requested,
+        if managed {
+            Recovery::ReconnectOnce
+        } else {
+            Recovery::Guard
+        },
+        move |deadline| {
+            let instance = ControllerInstanceId(*Uuid::new_v4().as_bytes());
+            let socket = handle.block_on(async {
+                tokio::time::timeout(
+                    deadline.saturating_duration_since(Instant::now()),
+                    connect_controller(
+                        reconnect_target.endpoint.clone(),
+                        &reconnect_target.credential,
+                        instance,
+                        arm_names.clone(),
+                        configuration_id,
+                    ),
+                )
+                .await?
+            })?;
+            Ok(Session {
+                instance,
+                socket,
+                activation: None,
+            })
+        },
+    )?;
     if let Some(trace_shipping) = trace_shipping {
         trace_shipping.abort();
         runtime.block_on(async {
@@ -352,8 +484,8 @@ fn connect_for_startup(
 
 fn wait_for_hardware(
     hardware: &HardwareGroup<'_>,
-    target: &ControllerTarget,
-    socket: &mut ControllerSocket,
+    instance: ControllerInstanceId,
+    socket: &mut impl ControllerConnection,
     managed: bool,
     shutdown: &AtomicBool,
 ) -> anyhow::Result<Option<ReadyArms>> {
@@ -367,7 +499,7 @@ fn wait_for_hardware(
                 // CONSTRAINT: The startup report describes the group and is routed through one assigned arm.
                 socket
                     .send_message(
-                        target.instance,
+                        instance,
                         &ControllerMessage::Event(ControllerEvent::new(
                             hardware.report_arm.to_owned(),
                             event,
@@ -426,8 +558,13 @@ fn run_configured(
     let setups_and_links = match startup {
         PlantStartup::Ready(setups) => setups,
         PlantStartup::Hardware(hardware) => {
-            let Some(setups) =
-                wait_for_hardware(&hardware, target, &mut socket, managed, &shutdown_requested)?
+            let Some(setups) = wait_for_hardware(
+                &hardware,
+                target.instance,
+                &mut socket,
+                managed,
+                &shutdown_requested,
+            )?
             else {
                 return Ok(());
             };

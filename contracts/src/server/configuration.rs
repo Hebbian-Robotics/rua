@@ -79,6 +79,8 @@ pub struct ConfigurationStatus {
     pub active_arms: Vec<String>,
     pub controller: ControllerStatus,
     pub configuration_id: Option<String>,
+    /// Identity of the independently supervised motor loop, stable across controller updates.
+    pub motor_runtime_id: Option<String>,
     /// Last reported mode for each arm. Check feedback age before acting on it.
     pub arm_modes: BTreeMap<String, ArmMode>,
     pub feedback_age_ms: BTreeMap<String, u64>,
@@ -570,6 +572,7 @@ mod tests {
             active_arms: vec!["left".into()],
             controller: ControllerStatus::Online,
             configuration_id: Some("bundle".into()),
+            motor_runtime_id: None,
             arm_modes: BTreeMap::from([("left".into(), ArmMode::Disabled)]),
             feedback_age_ms: BTreeMap::from([("left".into(), 10)]),
             cameras: BTreeMap::new(),

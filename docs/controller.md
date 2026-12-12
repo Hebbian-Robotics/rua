@@ -167,8 +167,8 @@ multiple controller groups. Each enrolled process waits for its assigned
 adapter, retries bus communication failures while the arm starts, and
 reconnects after a transient connection failure. Configuration errors and
 failed motor safety checks require operator intervention. A reconnect
-uses a new controller session and fresh disabled feedback. Enable motion
-again when the arm is ready. Interrupted commands are never replayed.
+uses a fresh session. Check the reported mode of each arm before starting
+new work. Interrupted commands are never replayed.
 
 To launch automatically at login, run the source-built `hebbian-rua-server` executable with
 the single argument `controller` in a macOS LaunchAgent or a Linux systemd
@@ -227,13 +227,71 @@ for manual setup and supported model files.
 The controller initiates the connection, so it needs outbound TCP access to the
 TLS listener. With the explicit `--server-endpoint` launch above, the controller
 exits if it loses the server connection. Follow the arm recovery procedure
-before restarting it. A controller started from a saved enrollment also ends
-its motor session on disconnect, and its supervisor retries transient failures.
-The server waits for fresh disabled feedback before accepting new work for that controller.
+before restarting it. A controller started from a saved enrollment can
+reconnect while supervising a hold. Its supervisor retries transient failures.
 
 Keep model meshes under the URDF directory. The assignment transfer supports
 self-contained ONNX policy files. The Unix client uses the
 [shared configuration size limit](../controller-cloud/src/lib.rs).
+
+### Update a controller while holding
+
+Use separate services on a Unix host when you need to update the network
+controller while a group stays stationary. The ordinary `controller` command
+still runs both parts together. First install the two services with all
+arms disabled and the old controller stopped.
+
+Create a private directory for each group. Run both commands as its owner
+in separate terminals or service units. Give only the motor runtime access
+to the USB adapters and only the network controller the saved enrollment.
+
+```sh
+install -d -m 0700 "$HOME/.local/share/rua/pair"
+hebbian-rua-server motor-runtime --directory "$HOME/.local/share/rua/pair" --hardware
+```
+
+```sh
+hebbian-rua-server controller --motor-runtime "$HOME/.local/share/rua/pair" --connection-file "$HOME/.config/rua/pair.json"
+```
+
+The shared directory contains the local socket, model cache and trace spool.
+Protect it as control access. The controller downloads the assigned configuration
+and opens the authenticated stream. The motor runtime resolves the adapters,
+runs coordinated trajectories, holds position and monitors feedback. Keep
+that process and its guards running throughout a controller update.
+
+1. Stage the replacement and keep the previous executable available. Compare
+   `hebbian-rua-server motor-runtime --protocol` on both builds. A mismatch
+   requires a disabled installation.
+2. On a [managed group](controller-configuration.md#enable-local-configuration-management),
+   read `GET /v1/controllers/{id}/configuration/status`. Record the revision,
+   configuration ID, motor runtime ID and arm modes. Wait for all work and
+   recording to finish. Each arm must be holding or disabled. Independently
+   check the host's motor service and its active lock on `motor.lock` in the
+   shared directory. The file holds two space-separated UUIDs. The first
+   identifies the motor process and must match status. The second confirms
+   the server activated this connection. Keep it private. A runtime ID from
+   status alone cannot establish who owns the motors.
+3. Reserve `POST /v1/controllers/{id}/configuration/maintenance/controller-update`
+   with the management credential, the quoted revision in `If-Match` and
+   the second UUID from the locked file in `X-Rua-Motor-Attachment`.
+   This blocks new work and cannot authorize configuration writes.
+4. Send `SIGTERM` to the network controller only. Start the replacement
+   immediately with the same arguments and enrollment. Remote control and
+   telemetry pause while it reconnects. Allow up to 30 seconds from detach
+   for a compatible session, including any retry with the previous executable.
+   The motor runtime checks that the group has settled before granting that window.
+5. Read the locked file again. Require the same motor process and a new
+   attachment. Check status with that new UUID in `X-Rua-Motor-Attachment`
+   and the reservation ID in `X-Rua-Maintenance`. Require fresh
+   feedback, unchanged arm modes and matching configuration and motor runtime IDs.
+   Release with `DELETE /v1/controllers/{id}/configuration/maintenance` using
+   the same ID and revision. Start a fresh run when ready.
+
+If the window expires, the guard takes over. Follow the
+[hardware recovery guidance](hardware.md) before resuming work. Replacing the
+motor runtime, changing the assignment or rebooting the host requires disabling
+the arms first. An accidental disconnect keeps the usual short recovery deadline.
 
 ### Run a remote controller on ESP32-S3
 
@@ -272,11 +330,11 @@ Read each group's status at `GET /controllers/{group}`, or list them with
 `GET /controllers`. To reconnect a local controller after supporting its arms,
 post `{"supported": true}` to `/controllers/{group}/reconnect`.
 
-When an enrolled single-arm controller loses its cloud stream, it can stop
-motion and attempt one quick reconnect while the same process owns the bus.
-The replacement session waits for healthy hold or disabled feedback before
-it accepts commands. A failed attempt falls back to guard recovery and the
-normal torque-off startup check. Start a fresh run after reconnecting.
+When an enrolled controller loses its cloud stream, it can stop the group
+and attempt a quick reconnect while the same process owns the bus. The
+replacement session waits for fresh feedback from every arm. A failed
+attempt falls back to guard recovery and normal startup checks. Start a
+fresh run after reconnecting.
 
 ## Adding an arm backend
 

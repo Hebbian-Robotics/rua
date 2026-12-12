@@ -1470,6 +1470,12 @@ export const configurationStatusSchema = z
     ),
     feedback_age_ms: z.record(z.string(), z.int().min(0)),
     maintenance_remaining_seconds: z.int().min(0).nullish(),
+    motor_runtime_id: z
+      .string()
+      .nullish()
+      .describe(
+        "Identity of the independently supervised motor loop, stable across controller updates.",
+      ),
     provisioned_arms: z.array(z.string()),
   })
   .describe(
