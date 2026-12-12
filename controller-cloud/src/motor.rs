@@ -1,12 +1,22 @@
+#[cfg(unix)]
 use crate::{
-    CONFIGURATION_LIMIT, STREAM_BUFFER, unexpected_frame,
-    wire::{self, MotorInput, motor_input::Message, motor_runtime_client::MotorRuntimeClient},
+    CONFIGURATION_LIMIT, STREAM_BUFFER,
+    wire::{MotorInput, motor_runtime_client::MotorRuntimeClient},
 };
-use anyhow::Context;
-use hebbian_rua_controller::controller_transport::{ControllerInstanceId, ControllerMessage};
+use crate::{
+    unexpected_frame,
+    wire::{self, motor_input::Message},
+};
+#[cfg(unix)]
+use hebbian_rua_controller::controller_transport::ControllerInstanceId;
+use hebbian_rua_controller::controller_transport::ControllerMessage;
 use sha2::{Digest, Sha256};
-use std::{io, path::Path};
+use std::io;
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(unix)]
 use tokio::sync::mpsc;
+#[cfg(unix)]
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Endpoint;
 
@@ -25,22 +35,29 @@ pub fn motor_enrollment(endpoint: &Endpoint, credential: &str) -> [u8; 32] {
     enrollment.finalize().into()
 }
 
+#[cfg(unix)]
 pub struct MotorStream {
     pub requests: mpsc::Sender<MotorInput>,
     pub feedback: tonic::Streaming<wire::ControllerFrame>,
 }
 
+#[cfg(unix)]
 pub async fn attach_motor(
     address: &Path,
     instance: ControllerInstanceId,
     configuration: wire::ControllerConfiguration,
     enrollment: [u8; 32],
 ) -> anyhow::Result<MotorStream> {
-    let path = address
-        .to_str()
-        .context("Motor socket path must be UTF-8")?;
-    let channel = Endpoint::from_shared(format!("unix://{path}"))?
-        .connect()
+    let socket_path = address.to_path_buf();
+    let channel = Endpoint::from_static("http://localhost")
+        .connect_with_connector(tower::service_fn(move |_| {
+            let socket_path = socket_path.clone();
+            async move {
+                tokio::net::UnixStream::connect(socket_path)
+                    .await
+                    .map(hyper_util::rt::TokioIo::new)
+            }
+        }))
         .await?;
     let (requests, frames) = mpsc::channel(STREAM_BUFFER);
     requests

@@ -1150,7 +1150,7 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
         motor::{attach_motor, motor_enrollment},
         wire::controller_frame,
     };
-    let temporary = tempfile::tempdir()?;
+    let temporary = tempfile::Builder::new().prefix("rua motor ").tempdir()?;
     let SupervisedPair {
         server,
         mut motor,
