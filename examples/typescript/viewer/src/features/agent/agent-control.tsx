@@ -20,6 +20,7 @@ import { Tooltip } from "@/components/ui/tooltip.js";
 import {
   DEFAULT_INFERENCE_MODE,
   DEFAULT_OPENAI_MODEL,
+  DEFAULT_REASONING_EFFORT,
 } from "../../../../agent/src/providers/types.js";
 import {
   inferenceModeSchema,
@@ -104,7 +105,11 @@ export function AgentControl({
   });
   const sendBlockerNotice = useRef<HTMLParagraphElement>(null);
   const lastCompositionEnd = useRef<number | null>(null);
-  const { reasoning, preferredInferenceMode, cameras } = runOptions;
+  const {
+    reasoning: preferredReasoning,
+    preferredInferenceMode,
+    cameras,
+  } = runOptions;
   const [preparingImages, setPreparingImages] = useState(0);
   const preparingPromptImage = preparingImages > 0;
   const [promptImageError, setPromptImageError] = useState("");
@@ -127,6 +132,12 @@ export function AgentControl({
   const model = customModelSelected
     ? (modelSelection.model ?? "")
     : presetModel;
+  const supportsPersistent =
+    selectedProvider === "openai" && model === DEFAULT_OPENAI_MODEL;
+  const reasoning =
+    preferredReasoning === "persistent" && !supportsPersistent
+      ? DEFAULT_REASONING_EFFORT
+      : preferredReasoning;
   const inferenceModes = inferenceModeOptions(currentProvider?.provider);
   // WHY: A mode the current provider lacks, such as ultrafast after leaving OpenAI, falls back to standard.
   const inferenceMode = inferenceModes.some(
@@ -682,10 +693,7 @@ export function AgentControl({
                       </NativeSelectOption>
                       <NativeSelectOption
                         value="persistent"
-                        disabled={
-                          selectedProvider !== "openai" ||
-                          model !== DEFAULT_OPENAI_MODEL
-                        }
+                        disabled={!supportsPersistent}
                       >
                         Persistent
                       </NativeSelectOption>
