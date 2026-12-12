@@ -20,8 +20,6 @@ from examples.python.agent_quickstart import (
     run_task,
 )
 from hebbian_rua import (
-    ModelContent,
-    RobotOutput,
     RobotToolCall,
     RobotTools,
     RuaClient,
@@ -222,47 +220,49 @@ def test_finish_reports_completion_and_rejects_combined_robot_actions(
 
 
 def provider_reply(provider: Provider, first_turn: bool) -> dict[str, object]:
+    calls = (
+        [
+            ("live", "observe_robot", {}),
+            ("progress", "task_progress", {}),
+            ("missing-history", "observe_robot", {"source": "last_job_run"}),
+        ]
+        if first_turn
+        else []
+    )
     match provider:
         case "openai":
-            output = (
-                [
-                    {
-                        "type": "function_call",
-                        "call_id": "observe-1",
-                        "name": "observe_robot",
-                        "arguments": "{}",
-                    }
-                ]
-                if first_turn
-                else []
-            )
             return {
                 "id": "resp_first" if first_turn else "resp_second",
                 "object": "response",
                 "model": "gpt-6.2-astra",
                 "status": "completed",
-                "output": output,
+                "output": [
+                    {
+                        "type": "function_call",
+                        "call_id": call_id,
+                        "name": name,
+                        "arguments": json.dumps(arguments),
+                    }
+                    for call_id, name, arguments in calls
+                ],
             }
         case "anthropic":
-            content = (
-                [
-                    {
-                        "type": "tool_use",
-                        "id": "observe-1",
-                        "name": "observe_robot",
-                        "input": {},
-                    }
-                ]
-                if first_turn
-                else [{"type": "text", "text": "Done"}]
-            )
             return {
                 "id": "msg_first" if first_turn else "msg_second",
                 "type": "message",
                 "role": "assistant",
                 "model": "claude-fable-5-2",
                 "stop_reason": "tool_use" if first_turn else "end_turn",
-                "content": content,
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": call_id,
+                        "name": name,
+                        "input": arguments,
+                    }
+                    for call_id, name, arguments in calls
+                ]
+                or [{"type": "text", "text": "Done"}],
                 "usage": {"input_tokens": 10, "output_tokens": 1},
             }
         case "gemini":
@@ -272,13 +272,12 @@ def provider_reply(provider: Provider, first_turn: bool) -> dict[str, object]:
                 "steps": [
                     {
                         "type": "function_call",
-                        "id": "observe-1",
-                        "name": "observe_robot",
-                        "arguments": {},
+                        "id": call_id,
+                        "name": name,
+                        "arguments": arguments,
                     }
-                ]
-                if first_turn
-                else [],
+                    for call_id, name, arguments in calls
+                ],
             }
 
 
@@ -297,6 +296,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests: list[str] = []
+    expected_ids = ["live", "progress", "missing-history"]
 
     async def respond(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -336,11 +336,6 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             "missing_optional_cameras": [],
         }
 
-    def format_observation(output: RobotOutput) -> ModelContent:
-        assert isinstance(output.data, dict)
-        sample = output.data["arms"][0]["sampled_unix_nano"]
-        return ModelContent(f"{output.kind} at {sample}", output.cameras)
-
     model_id = {
         "openai": "gpt-6.2-astra",
         "gemini": "gemini-4-neon",
@@ -366,82 +361,91 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
                     task_id="provider-fixture-task",
                 ) as task:
                     robot = task.robot_tools(
-                        AgentRobotTools(
-                            client, "follower", cameras=["table"]
-                        ).with_output_formatter(format_observation)
+                        AgentRobotTools(client, "follower", cameras=["table"])
                     )
                     robot.task = task
                     await run_agent(robot, "initial task", model_id, "instructions")
                 assert all(
                     event["task_id"] == task.id for event in server.history_events
                 )
-                started, first_turn, result, second_turn, finished = [
+                started, first_turn, *results, second_turn, finished = [
                     event["event"] for event in server.history_events
                 ]
                 assert started["kind"] == "task_started"
                 assert finished["kind"] == "task_finished"
-                assert first_turn["kind"] == second_turn["kind"] == "model_turn"
-                assert first_turn["provider"] == second_turn["provider"] == provider
+                input_key = "messages" if provider == "anthropic" else "input"
+                for turn, first in ((first_turn, True), (second_turn, False)):
+                    assert turn["kind"] == "model_turn"
+                    assert turn["provider"] == provider
+                    assert (
+                        turn["provider_response_id"]
+                        == provider_reply(provider, first)["id"]
+                    )
                 assert (
-                    first_turn["provider_response_id"]
-                    == provider_reply(provider, True)["id"]
+                    first_turn["input"][input_key] == json.loads(requests[0])[input_key]
                 )
                 assert (
-                    second_turn["provider_response_id"]
-                    == provider_reply(provider, False)["id"]
+                    second_turn["input"][input_key][-1]
+                    == json.loads(requests[1])[input_key][-1]
                 )
-                assert (
-                    first_turn["input"][
-                        "messages" if provider == "anthropic" else "input"
-                    ]
-                    == json.loads(requests[0])[
-                        "messages" if provider == "anthropic" else "input"
-                    ]
-                )
-                assert first_turn["tool_calls"][0]["tool_call_id"] == "observe-1"
-                assert result["tool_call_id"] == "observe-1"
-                assert result["turn_id"] == first_turn["turn_id"]
-                assert result["result"]["cameras"] == {"table": "ZnJlc2ggZnJhbWU="}
+                assert [
+                    call["tool_call_id"] for call in first_turn["tool_calls"]
+                ] == expected_ids
                 assert second_turn["tool_calls"] == []
-                assert "ZnJlc2ggZnJhbWU=" in json.dumps(second_turn["input"])
+                assert [result["tool_call_id"] for result in results] == expected_ids
+                assert all(
+                    result["turn_id"] == first_turn["turn_id"] for result in results
+                )
+                assert [result["result"]["is_error"] for result in results] == [
+                    False,
+                    False,
+                    True,
+                ]
+                assert results[0]["result"]["cameras"] == {"table": "ZnJlc2ggZnJhbWU="}
 
     asyncio.run(exercise())
 
     first, second = requests
     assert "initial task" in first
-    assert "observation at 1000000000" in first
+    assert "1000000000" in first
     assert "aW5pdGlhbCBmcmFtZQ==" in first
     assert "initial task" not in second
-    assert "observation at" not in second
+    assert "1000000000" not in second
     assert "aW5pdGlhbCBmcmFtZQ==" not in second
-    assert "ZnJlc2ggZnJhbWU=" in second
+    assert second.count("ZnJlc2ggZnJhbWU=") == 1
 
     follow_up = json.loads(second)
     match provider:
         case "openai":
             assert follow_up["previous_response_id"] == "resp_first"
-            assert follow_up["input"][0] == {
-                "type": "function_call_output",
-                "call_id": "observe-1",
-                "output": "result at 2000000000",
-            }
+            *outputs, images = follow_up["input"]
+            assert images["role"] == "user"
+            assert all(output["type"] == "function_call_output" for output in outputs)
+            assert [output["call_id"] for output in outputs] == expected_ids
+            observation = outputs[0]["output"]
+            assert outputs[-1]["output"].startswith("Error:")
         case "anthropic":
             assert follow_up["thread"] == {
                 "type": "continue",
                 "previous_message_id": "msg_first",
             }
-            assert follow_up["messages"][0]["content"][0] == {
-                "type": "tool_result",
-                "tool_use_id": "observe-1",
-                "content": "result at 2000000000",
-                "is_error": False,
-            }
+            [message] = follow_up["messages"]
+            assert message["role"] == "user"
+            outputs = [
+                block for block in message["content"] if block["type"] == "tool_result"
+            ]
+            assert [output["tool_use_id"] for output in outputs] == expected_ids
+            observation = outputs[0]["content"]
+            assert [output["is_error"] for output in outputs] == [False, False, True]
         case "gemini":
             assert follow_up["previous_interaction_id"] == "interaction_first"
-            assert follow_up["input"][0] == {
-                "type": "function_result",
-                "name": "observe_robot",
-                "call_id": "observe-1",
-                "result": [{"type": "text", "text": "result at 2000000000"}],
-                "is_error": False,
-            }
+            *outputs, images = follow_up["input"]
+            assert images["type"] == "user_input"
+            assert all(output["type"] == "function_result" for output in outputs)
+            assert [output["call_id"] for output in outputs] == expected_ids
+            assert outputs[0]["name"] == "observe_robot"
+            [block] = outputs[0]["result"]
+            assert block["type"] == "text"
+            observation = block["text"]
+            assert [output["is_error"] for output in outputs] == [False, False, True]
+    assert json.loads(observation)["arms"][0]["sampled_unix_nano"] == "2000000000"
