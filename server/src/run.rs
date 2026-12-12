@@ -739,9 +739,27 @@ fn supervise_enrolled(
     supervise_enrolled_controller(&mut command, &shutdown)
 }
 
+#[derive(Debug)]
+struct StartupReportInterrupted;
+
+impl std::fmt::Display for StartupReportInterrupted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Lost the server connection while reporting controller startup")
+    }
+}
+
+fn startup_report_error(error: std::io::Error) -> anyhow::Error {
+    if controller_connection_closed(&error) || error.kind() == std::io::ErrorKind::TimedOut {
+        anyhow::Error::new(error).context(StartupReportInterrupted)
+    } else {
+        error.into()
+    }
+}
+
 fn is_retryable_startup_failure(error: &anyhow::Error) -> bool {
     error.is::<crate::controller_setup::MissingUsbAdapter>()
         || error.is::<CommunicationFailure>()
+        || error.is::<StartupReportInterrupted>()
         || error.is::<tonic::transport::Error>()
         || error.is::<tokio::time::error::Elapsed>()
         || error.downcast_ref::<tonic::Status>().is_some_and(|status| {
@@ -1000,13 +1018,15 @@ fn wait_for_hardware(
                     reason: format!("Waiting for motor feedback: {error:#}"),
                 };
                 // CONSTRAINT: The startup report describes the group and is routed through one assigned arm.
-                socket.send_message(
-                    target.instance,
-                    &ControllerMessage::Event(ControllerEvent::new(
-                        arms[0].name.as_str().to_owned(),
-                        event,
-                    )),
-                )?;
+                socket
+                    .send_message(
+                        target.instance,
+                        &ControllerMessage::Event(ControllerEvent::new(
+                            arms[0].name.as_str().to_owned(),
+                            event,
+                        )),
+                    )
+                    .map_err(startup_report_error)?;
                 std::thread::sleep(Duration::from_millis(500));
             }
             Err(error) => return Err(error),
@@ -1132,5 +1152,44 @@ fn report_controller_shutdown(
     for ((setup, link), (name, report)) in setups.into_iter().zip(links).zip(reports) {
         print_timing(name, report, setup.plant().bus_timing());
         link.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind, Write};
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn a_disconnected_startup_report_retries_and_keeps_the_transport_diagnostic() {
+        let (mut controller, server) = UnixStream::pair().unwrap();
+        drop(server);
+        let write_error = controller.write_all(b"startup").unwrap_err();
+        let diagnostic = write_error.to_string();
+        let failure = startup_report_error(write_error);
+        assert!(is_retryable_startup_failure(&failure));
+        assert!(format!("{failure:#}").contains(&diagnostic));
+    }
+
+    #[test]
+    fn only_transport_interruptions_while_reporting_startup_trigger_a_retry() {
+        for (kind, retry) in [
+            (ErrorKind::BrokenPipe, true),
+            (ErrorKind::TimedOut, true),
+            (ErrorKind::ConnectionReset, true),
+            (ErrorKind::UnexpectedEof, true),
+            (ErrorKind::InvalidData, false),
+            (ErrorKind::PermissionDenied, false),
+        ] {
+            let report_failure = startup_report_error(Error::from(kind));
+            assert_eq!(
+                is_retryable_startup_failure(&report_failure),
+                retry,
+                "{kind:?}"
+            );
+            let unrelated = anyhow::Error::new(Error::from(kind));
+            assert!(!is_retryable_startup_failure(&unrelated), "{kind:?}");
+        }
     }
 }
