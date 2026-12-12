@@ -92,6 +92,19 @@ camera requests. Set
 `HEBBIAN_RUA_SERVER_URL` to change the default server URL. For an authenticated
 gateway, use its HTTPS URL and set `HEBBIAN_RUA_BEARER_TOKEN` in the environment.
 
+For a hosted workspace, list its robots and choose a personal alias. Use the
+workspace UUID and robot UUID from the hosted account API.
+
+```sh
+rua arms robots --workspace WORKSPACE_UUID
+rua arms alias --workspace WORKSPACE_UUID --robot ROBOT_UUID monet
+rua --workspace WORKSPACE_UUID --robot monet state
+```
+
+The alias belongs to your account within that workspace. A robot UUID or its
+current location label also selects the robot. Sign in with `rua auth login`
+first, or provide `--server` and an account bearer token.
+
 The CLI emits the concise model view with millimetres and degrees. Use
 `--raw` for full server output in native units. Gripper opening runs from
 0 (closed) to 1 (open). Jaw yaw uses degrees in model JSON,
@@ -130,7 +143,7 @@ rua auth
   token
   logout
   keys  list | create | revoke
-rua arms  list | controllers
+rua arms  list | controllers | robots | alias
 rua help [COMMAND]...
 ```
 

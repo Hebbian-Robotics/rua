@@ -52,6 +52,12 @@ pub struct Cli {
     /// The RUA server URL.
     #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]
     pub server: String,
+    /// Select a hosted robot by your personal alias or robot UUID.
+    #[arg(long, global = true, requires = "workspace")]
+    pub robot: Option<String>,
+    /// Workspace UUID containing the selected robot.
+    #[arg(long, global = true, requires = "robot")]
+    pub workspace: Option<uuid::Uuid>,
     /// Print the server's full records in their native units instead of the compact
     /// millimetre and degree form.
     #[arg(long, global = true)]

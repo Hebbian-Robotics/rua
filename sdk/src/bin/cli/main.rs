@@ -126,7 +126,10 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
         .transpose()
 }
 
-async fn execute(cli: Cli) -> Result<Value, Failure> {
+async fn execute(mut cli: Cli) -> Result<Value, Failure> {
+    if let (Some(robot), Some(workspace)) = (&cli.robot, cli.workspace) {
+        cli.server = hosted::resolve_robot(&cli.server, workspace, robot).await?;
+    }
     let options = ConnectOptions {
         server: cli.server.clone(),
         run_after: None,

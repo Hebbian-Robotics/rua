@@ -153,3 +153,67 @@ async fn version_uses_saved_sign_in_for_a_scoped_server() -> Result<(), Box<dyn 
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = "d1000000-0000-4000-8000-000000000001";
+    let robot = "d2000000-0000-4000-8000-000000000001";
+    let app = Router::new()
+        .route(
+            "/v1/workspaces/{workspace}/robots",
+            get(move |headers: HeaderMap| async move {
+                if headers
+                    .get("authorization")
+                    .is_some_and(|value| value == "Bearer test-session")
+                {
+                    Ok(Json(
+                        json!([{"id": robot, "controller_id": "cedar", "alias": "monet"}]),
+                    ))
+                } else {
+                    Err(StatusCode::UNAUTHORIZED)
+                }
+            }),
+        )
+        .route(
+            "/v1/controllers/cedar/capabilities",
+            get(|headers: HeaderMap| async move {
+                if headers
+                    .get("authorization")
+                    .is_some_and(|value| value == "Bearer test-session")
+                {
+                    Ok(Json(json!({"remote_cameras": true, "recording": false})))
+                } else {
+                    Err(StatusCode::UNAUTHORIZED)
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let result = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_rua"))
+            .args([
+                "--server",
+                &origin,
+                "--workspace",
+                workspace,
+                "--robot",
+                "monet",
+                "capabilities",
+            ])
+            .env("HEBBIAN_RUA_BEARER_TOKEN", "test-session")
+            .output()
+    })
+    .await??;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout)?["remote_cameras"],
+        true
+    );
+    server.abort();
+    Ok(())
+}
