@@ -99,6 +99,13 @@ mount also serves local media and health checks.
 | `GET /v1/arms/<arm-id>/state` | One arm's state |
 | `GET /v1/controllers/left_controller/state` | State for the example's left group |
 
+Set an API group's optional `storage_id` when renaming a controller route that
+already has recordings or run history. Use the group's previous storage ID
+(or its previous group name if unset). The same ID selects local recordings,
+the recording archive, and Postgres run history. IDs must be distinct within
+the server regardless of case and follow the same naming rules as controller groups. An unset
+ID uses the current group name.
+
 Root inventory covers the whole server. Group inventory covers only that
 controller. On Cloud, restrict the origin to the authenticated gateway and
 set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to disable root inventory and

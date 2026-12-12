@@ -203,7 +203,7 @@ impl Drop for ControllerGroups {
 #[derive(Clone)]
 pub(crate) struct ApiDeployment {
     pub(crate) activation_directory: Option<Arc<tempfile::TempDir>>,
-    pub group_scope: Option<String>,
+    pub storage_scope: Option<String>,
     pub groups: Vec<ControllerGroup>,
     pub web: WebSettings,
     pub media: crate::media::MediaPlan,
@@ -236,7 +236,7 @@ pub(crate) trait Management: Send + Sync {
 
 struct RunningApi {
     topology: Vec<ControllerDescriptor>,
-    group_scope: Option<String>,
+    storage_scope: Option<String>,
     trace_directories: Vec<PathBuf>,
     controllers: ControllerGroups,
     web: WebSettings,
@@ -275,7 +275,7 @@ impl RunningApi {
         activation: Option<&ControllerActivation>,
     ) -> anyhow::Result<Self> {
         deployment.web.recording_archive =
-            configured_recording_archive(deployment.group_scope.as_deref())?;
+            configured_recording_archive(deployment.storage_scope.as_deref())?;
         let trace_directories = deployment
             .groups
             .iter()
@@ -303,7 +303,7 @@ impl RunningApi {
             .collect();
         Ok(Self {
             topology,
-            group_scope: deployment.group_scope,
+            storage_scope: deployment.storage_scope,
             trace_directories: server_api::trace_directories(
                 trace_directories.iter().map(PathBuf::as_path),
             ),
@@ -341,7 +341,7 @@ impl RunningApi {
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
                 "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
             );
-            let namespace = self.group_scope.as_ref().map_or_else(
+            let namespace = self.storage_scope.as_ref().map_or_else(
                 || format!("{namespace}/"),
                 |group| format!("{namespace}/groups/{group}"),
             );

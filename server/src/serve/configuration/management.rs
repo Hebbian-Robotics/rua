@@ -237,7 +237,7 @@ impl Management for GroupManager {
         });
         Ok(ApiDeployment {
             activation_directory: Some(Arc::new(activation_directory)),
-            group_scope: template.group_scope.clone(),
+            storage_scope: template.storage_scope.clone(),
             groups: vec![ControllerGroup {
                 name: group.to_owned(),
                 arms,
