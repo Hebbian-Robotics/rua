@@ -11,7 +11,7 @@ use axum::{Json, Router};
 use hebbian_contracts::{
     AgentHistoryEvent, AgentHistoryEventReceipt, AgentHistoryPayload, HistoryQuery,
 };
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
@@ -28,14 +28,19 @@ pub(super) type AgentTaskObserver =
     Arc<dyn Fn(&str, AgentTaskActivity) -> Option<String> + Send + Sync>;
 
 const RECENT_RECORDING_WARNING_LIMIT: usize = 256;
-type RecordingWarnings = Arc<Mutex<VecDeque<(String, String)>>>;
+type RecordingWarnings = VecDeque<(String, String)>;
+
+struct RecordingEvent {
+    event: AgentHistoryEvent,
+    reply: oneshot::Sender<Response>,
+}
 
 #[derive(Clone)]
 struct HistoryHttpState {
     job_history: Arc<OnceLock<JobHistory>>,
     instance_id: String,
     task_observer: Arc<OnceLock<AgentTaskObserver>>,
-    recording_warnings: RecordingWarnings,
+    recording_events: Arc<OnceLock<mpsc::Sender<RecordingEvent>>>,
     retired: CancellationToken,
 }
 
@@ -60,7 +65,7 @@ where
             job_history,
             instance_id,
             task_observer,
-            recording_warnings: Arc::default(),
+            recording_events: Arc::default(),
             retired,
         })
 }
@@ -147,7 +152,50 @@ async fn record_agent_event(
     let Some(history) = server.job_history.get() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let task_activity = server.task_observer.get().map(|observer| {
+    // INVARIANT: A finish must follow any pending recording start, including
+    // authorization and receipt publication, even if the HTTP caller leaves.
+    if matches!(
+        event.event,
+        AgentHistoryPayload::TaskStarted { record: true, .. }
+            | AgentHistoryPayload::TaskFinished { .. }
+    ) {
+        let events = server
+            .recording_events
+            .get_or_init(|| recording_worker(history.clone(), Arc::clone(&server.task_observer)));
+        let (reply, receipt) = oneshot::channel();
+        if events.send(RecordingEvent { event, reply }).await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return receipt
+            .await
+            .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
+    }
+    append_agent_event(history, server.task_observer.get(), event, None).await
+}
+
+fn recording_worker(
+    history: JobHistory,
+    observer: Arc<OnceLock<AgentTaskObserver>>,
+) -> mpsc::Sender<RecordingEvent> {
+    let (events, mut pending) = mpsc::channel::<RecordingEvent>(8);
+    tokio::spawn(async move {
+        let mut warnings = RecordingWarnings::new();
+        while let Some(RecordingEvent { event, reply }) = pending.recv().await {
+            let response =
+                append_agent_event(&history, observer.get(), event, Some(&mut warnings)).await;
+            let _ = reply.send(response);
+        }
+    });
+    events
+}
+
+async fn append_agent_event(
+    history: &JobHistory,
+    observer: Option<&AgentTaskObserver>,
+    event: AgentHistoryEvent,
+    mut warnings: Option<&mut RecordingWarnings>,
+) -> Response {
+    let task_activity = observer.map(|observer| {
         let activity = match &event.event {
             AgentHistoryPayload::TaskStarted { record, .. } => {
                 AgentTaskActivity::Started { record: *record }
@@ -159,16 +207,6 @@ async fn record_agent_event(
         };
         (observer, event.task_id.clone(), activity)
     });
-    // INVARIANT: Serialize opt-in starts through receipt publication so a retry
-    // cannot see the durable event before its recording refusal is available.
-    let mut warnings = if matches!(
-        &event.event,
-        AgentHistoryPayload::TaskStarted { record: true, .. }
-    ) {
-        Some(server.recording_warnings.lock().await)
-    } else {
-        None
-    };
     let event_id = warnings.as_ref().map(|_| event.event_id.clone());
     match history.append_agent_event(event).await {
         Ok(AgentEventReceipt::Recorded) => {
@@ -256,7 +294,7 @@ mod tests {
             job_history: Arc::new(OnceLock::new()),
             instance_id: String::new(),
             task_observer: Arc::new(OnceLock::new()),
-            recording_warnings: Arc::default(),
+            recording_events: Arc::default(),
             retired: CancellationToken::new(),
         }
     }
