@@ -20,7 +20,7 @@ import { Tooltip } from "@/components/ui/tooltip.js";
 import {
   DEFAULT_INFERENCE_MODE,
   DEFAULT_OPENAI_MODEL,
-  defaultReasoningEffort,
+  DEFAULT_REASONING_EFFORT,
 } from "../../../../agent/src/providers/types.js";
 import {
   inferenceModeSchema,
@@ -132,13 +132,12 @@ export function AgentControl({
   const model = customModelSelected
     ? (modelSelection.model ?? "")
     : presetModel;
-  const modelDefaultReasoning = defaultReasoningEffort(selectedProvider, model);
-  const supportsPersistent = modelDefaultReasoning === "persistent";
-  const reasoningOverride =
+  const supportsPersistent =
+    selectedProvider === "openai" && model === DEFAULT_OPENAI_MODEL;
+  const reasoning =
     preferredReasoning === "persistent" && !supportsPersistent
-      ? null
+      ? DEFAULT_REASONING_EFFORT
       : preferredReasoning;
-  const reasoning = reasoningOverride ?? modelDefaultReasoning;
   const inferenceModes = inferenceModeOptions(currentProvider?.provider);
   // WHY: A mode the current provider lacks, such as ultrafast after leaving OpenAI, falls back to standard.
   const inferenceMode = inferenceModes.some(
@@ -674,21 +673,16 @@ export function AgentControl({
                     Reasoning
                     <NativeSelect
                       id="agent-reasoning"
-                      value={reasoningOverride ?? ""}
+                      value={reasoning}
                       onChange={(event) =>
                         onRunOptionsChange({
                           ...runOptions,
-                          reasoning: event.currentTarget.value
-                            ? reasoningEffortSchema.parse(
-                                event.currentTarget.value,
-                              )
-                            : null,
+                          reasoning: reasoningEffortSchema.parse(
+                            event.currentTarget.value,
+                          ),
                         })
                       }
                     >
-                      <NativeSelectOption value="">
-                        Default ({supportsPersistent ? "Persistent" : "High"})
-                      </NativeSelectOption>
                       <NativeSelectOption value="low">Low</NativeSelectOption>
                       <NativeSelectOption value="medium">
                         Medium

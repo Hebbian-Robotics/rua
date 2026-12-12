@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { DEFAULT_INFERENCE_MODE } from "../../../../agent/src/providers/types.js";
+import {
+  DEFAULT_INFERENCE_MODE,
+  DEFAULT_REASONING_EFFORT,
+} from "../../../../agent/src/providers/types.js";
 import {
   inferenceModeSchema,
   motionLimitsSchema,
@@ -10,7 +13,9 @@ import {
 export const cameraModeSchema = z.enum(["required", "optional", "off"]);
 
 const agentRunOptionsSchema = z.object({
-  reasoning: reasoningEffortSchema.nullable().catch(null).default(null),
+  reasoning: reasoningEffortSchema
+    .catch(DEFAULT_REASONING_EFFORT)
+    .default(DEFAULT_REASONING_EFFORT),
   preferredInferenceMode: inferenceModeSchema
     .catch(DEFAULT_INFERENCE_MODE)
     .default(DEFAULT_INFERENCE_MODE),
