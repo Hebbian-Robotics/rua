@@ -35,6 +35,10 @@ pnpm --filter @hebbian/agent start --provider openai --model gpt-6.2-astra \
 Run `pnpm --filter @hebbian/agent start --help` for arm, server, provider,
 model, camera, and recording options.
 
+Pass `--record` to request recording for this task. The server finalizes
+the recording when the task ends. If a manual recording is already running,
+it stays under manual control. See [recording](../../../docs/recording.md#start-a-recording).
+
 For RUA Cloud, follow the [terminal agent connection steps](../../../docs/cloud-quickstart.md#run-a-terminal-agent)
 to set `HEBBIAN_RUA_SERVER_URL` to your controller URL and export a fresh
 `HEBBIAN_RUA_BEARER_TOKEN` from `rua auth token`. The example uses that token
@@ -55,7 +59,9 @@ inputs use the conversation and settings exposed by the thread SDK.
 
 ## Use the loop in your own code
 
-[`src/loop.ts`](src/loop.ts) exports `runAgent`. See
+[`runAgent`](src/run.ts) creates a client per task and closes it on exit.
+The first live state read starts the shared event stream. The SDK handles
+reconnections. See
 [Write your own loop](../../../docs/write-your-own-loop.md) for SDK patterns or
 [Model output](../../../docs/model-output.md) to customize what the model sees.
 

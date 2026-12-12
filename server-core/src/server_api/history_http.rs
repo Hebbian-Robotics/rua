@@ -24,8 +24,9 @@ pub enum AgentTaskActivity {
     Finished,
 }
 
+type TaskObservation = std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send>>;
 pub(super) type AgentTaskObserver =
-    Arc<dyn Fn(&str, AgentTaskActivity) -> Option<String> + Send + Sync>;
+    Arc<dyn Fn(String, AgentTaskActivity) -> TaskObservation + Send + Sync>;
 
 const RECENT_RECORDING_WARNING_LIMIT: usize = 256;
 type RecordingWarnings = VecDeque<(String, String)>;
@@ -211,17 +212,7 @@ async fn append_agent_event(
     match history.append_agent_event(event).await {
         Ok(AgentEventReceipt::Recorded) => {
             let recording_warning = match task_activity {
-                Some((
-                    observer,
-                    task_id,
-                    activity @ AgentTaskActivity::Started { record: true },
-                )) => {
-                    let observer = Arc::clone(observer);
-                    tokio::task::spawn_blocking(move || observer(&task_id, activity))
-                        .await
-                        .unwrap_or_else(|_| Some("Recording service unavailable".to_owned()))
-                }
-                Some((observer, task_id, activity)) => observer(&task_id, activity),
+                Some((observer, task_id, activity)) => observer(task_id, activity).await,
                 None => None,
             };
             if let Some((warnings, event_id)) = warnings.as_mut().zip(event_id)

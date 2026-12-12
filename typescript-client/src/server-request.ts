@@ -187,7 +187,11 @@ function serverResponseEffect<Result>(
  * servers served behind a reverse proxy path. Trailing slashes on the base are
  * ignored, and the route's dynamic segments must already be percent-encoded.
  */
-export function serverRouteUrl(base: string | URL, route: string): URL {
+export function serverRouteUrl(
+  base: string | URL,
+  route: string,
+  query: Record<string, string | undefined> = {},
+): URL {
   const baseUrl = new URL(base);
   const prefix = baseUrl.pathname.replace(/\/+$/, "");
   // WHY: assign `pathname` rather than resolving a new URL, because a prefix such as `//rua`
@@ -196,6 +200,9 @@ export function serverRouteUrl(base: string | URL, route: string): URL {
   const path = queryStart === -1 ? route : route.slice(0, queryStart);
   baseUrl.pathname = `${prefix}${path}`;
   baseUrl.search = queryStart === -1 ? "" : route.slice(queryStart);
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) baseUrl.searchParams.set(key, value);
+  }
   baseUrl.hash = "";
   return baseUrl;
 }

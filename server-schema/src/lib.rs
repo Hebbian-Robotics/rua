@@ -384,7 +384,7 @@ fn routes() -> Vec<Route> {
             "Whether the server can record.",
             None,
             Reply::Json(schema_of::<bool>),
-            false,
+            true,
         ),
         route(
             "get_room_access",
@@ -552,7 +552,7 @@ fn routes() -> Vec<Route> {
             "stop_recording",
             "post",
             "/recording/stop",
-            "Stop recording.",
+            "Stop the active recording and wait for local finalization. A mismatched name has no effect.",
             None,
             Reply::Json(schema_of::<()>),
             true,

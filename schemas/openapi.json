@@ -5713,6 +5713,22 @@
                 "type": "string"
               },
               "state": {
+                "const": "starting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "state": {
                 "const": "recording",
                 "type": "string"
               }
@@ -8827,7 +8843,7 @@
           }
         },
         "summary": "Whether the server can record.",
-        "x-sdk": false,
+        "x-sdk": true,
         "x-server": "server"
       }
     },
@@ -8989,7 +9005,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Stop recording.",
+        "summary": "Stop the active recording and wait for local finalization. A mismatched name has no effect.",
         "x-sdk": true,
         "x-server": "server"
       }
@@ -11974,7 +11990,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Stop recording.",
+        "summary": "Stop the active recording and wait for local finalization. A mismatched name has no effect.",
         "x-sdk": false,
         "x-server": "server"
       }

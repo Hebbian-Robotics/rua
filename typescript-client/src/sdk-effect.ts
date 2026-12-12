@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect } from "effect";
+import { Cause, Clock, Duration, Effect, Exit } from "effect";
 
 export function attempt<Value>(evaluate: () => Value) {
   return Effect.try({ try: evaluate, catch: (error) => error });
@@ -45,4 +45,17 @@ export function withUnrefTimers<Value, Failure, Requirements>(
       Effect.provideService(Clock.Clock, backgroundClock),
     );
   });
+}
+
+export function startBackground<Value>(
+  operation: Effect.Effect<Value, unknown>,
+  message: string,
+  signal?: AbortSignal,
+) {
+  const fiber = Effect.runFork(operation, { signal });
+  fiber.addObserver((exit) => {
+    if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+      console.warn(message, Cause.squash(exit.cause));
+  });
+  return fiber;
 }

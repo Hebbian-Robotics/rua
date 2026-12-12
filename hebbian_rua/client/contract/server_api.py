@@ -1307,7 +1307,7 @@ class RecordingStatus2(BaseModel):
         frozen=True,
     )
     name: str
-    state: Literal["recording"] = "recording"
+    state: Literal["starting"] = "starting"
 
 
 class RecordingStatus3(BaseModel):
@@ -1316,10 +1316,19 @@ class RecordingStatus3(BaseModel):
         frozen=True,
     )
     name: str
+    state: Literal["recording"] = "recording"
+
+
+class RecordingStatus4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    name: str
     state: Literal["stopping"] = "stopping"
 
 
-class RecordingStatus5(BaseModel):
+class RecordingStatus6(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -2187,7 +2196,7 @@ class ProjectedPoseOutcome(BaseModel):
     ]
 
 
-class RecordingStatus4(BaseModel):
+class RecordingStatus5(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -2204,6 +2213,7 @@ class RecordingStatus(
         | RecordingStatus3
         | RecordingStatus4
         | RecordingStatus5
+        | RecordingStatus6
     ]
 ):
     model_config = ConfigDict(
@@ -2214,7 +2224,8 @@ class RecordingStatus(
         | RecordingStatus2
         | RecordingStatus3
         | RecordingStatus4
-        | RecordingStatus5,
+        | RecordingStatus5
+        | RecordingStatus6,
         Field(
             description="Where the server's recorder is. Recording starts and stops only on request,\nindependent of arm power and job execution."
         ),

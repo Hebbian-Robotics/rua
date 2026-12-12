@@ -46,7 +46,6 @@ async function runLoop(
   signal?: AbortSignal,
 ) {
   const connection = createRuaClient("http://server");
-  connection.start();
   const conversation = new ScriptedConversation(steps);
   const output: { line: string; requestsSent: number }[] = [];
   try {
@@ -137,7 +136,6 @@ test("Claude request telemetry is parented to the model turn without model conte
   );
 
   const connection = createRuaClient("http://server");
-  connection.start();
   try {
     const outcome = await server.run(
       drive(
@@ -552,7 +550,6 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
   const inherited = `00-${active.traceId}-${active.spanId}-01`;
   const explicit = "00-00112233445566778899aabbccddeeff-0011223344556677-01";
   const connection = createRuaClient("http://server");
-  connection.start();
   try {
     await server.run(
       context.with(trace.setSpanContext(context.active(), active), async () => {
@@ -778,7 +775,6 @@ test("cancelling before motion publishes a terminal task event", async () => {
 
 test("cancellation prevents a pending model response from running tools", async () => {
   const connection = createRuaClient("http://server");
-  connection.start();
   const abort = new AbortController();
   let completeModelTurn: () => void = () => {};
   const conversation = new ScriptedConversation([]);

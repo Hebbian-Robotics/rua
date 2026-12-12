@@ -7,10 +7,10 @@ use axum::{
     routing::{get, post},
 };
 use hebbian_contracts::{
-    CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingStatus,
-    RecordingWarning,
+    CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RECORDER_READY,
+    RecordingStatus, RecordingWarning,
 };
-use hebbian_rua_core::server_api::{AgentTaskActivity, AssignmentCheck};
+use hebbian_rua_core::server_api::{AgentTaskActivity, AssignmentCheck, confirm_assignment};
 use nix::sys::signal::Signal;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,10 +23,12 @@ use std::{
     },
 };
 use tokio::{
-    process::Command,
+    io::AsyncReadExt,
+    process::{ChildStdout, Command},
     sync::{oneshot, watch},
     time::Duration,
 };
+const RECORDER_START_TIMEOUT: Duration = Duration::from_secs(8);
 const CONTROLLER_RECORDING_GRACE: Duration = Duration::from_secs(15);
 const AGENT_RECORDING_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -117,7 +119,6 @@ pub struct RecordingManager {
     controller_available: Arc<dyn Fn() -> bool + Send + Sync>,
     controller_online: watch::Sender<bool>,
     shutting_down: Arc<AtomicBool>,
-    ended: watch::Sender<()>,
     archive_uploads: watch::Sender<BTreeSet<String>>,
 }
 
@@ -131,6 +132,8 @@ struct RecordingSession {
     name: String,
     controller_interrupted: bool,
     agent: Option<AgentRecording>,
+    stop: Option<oneshot::Sender<()>>,
+    status: watch::Sender<RecordingStatus>,
 }
 
 struct AgentRecording {
@@ -145,79 +148,66 @@ enum RecordingStart {
 }
 
 enum RecordingState {
-    Idle,
-    Recording {
-        session: RecordingSession,
-        stop: oneshot::Sender<()>,
-    },
-    Stopping(RecordingSession),
-    Finished {
-        name: String,
-        warning: Option<RecordingWarning>,
-    },
-    Failed {
-        name: String,
-        detail: String,
-    },
-}
-
-enum RecordingStartDecision<'session> {
-    Launch,
-    Join(&'session str),
+    Inactive(RecordingStatus),
+    Active(RecordingSession),
 }
 
 impl RecordingState {
-    fn decide_start(
-        &self,
-        request: RecordingStart,
-        shutting_down: bool,
-        configured: bool,
-    ) -> Result<RecordingStartDecision<'_>, &'static str> {
-        if shutting_down {
-            return Err("The server is shutting down");
-        }
-        match (self, request) {
-            (Self::Recording { session, .. }, RecordingStart::StartOrJoin) => {
-                Ok(RecordingStartDecision::Join(&session.name))
-            }
-            (Self::Stopping(_), RecordingStart::StartOrJoin) => Err("A recording is stopping"),
-            (Self::Recording { .. } | Self::Stopping(_), RecordingStart::New) => {
-                Err("A recording is already active")
-            }
-            (Self::Idle | Self::Finished { .. } | Self::Failed { .. }, _) => {
-                if configured {
-                    Ok(RecordingStartDecision::Launch)
-                } else {
-                    Err("LiveKit recording is not configured")
-                }
-            }
-        }
-    }
-
     fn active_session(&self) -> Option<&RecordingSession> {
         match self {
-            Self::Recording { session, .. } | Self::Stopping(session) => Some(session),
-            Self::Idle | Self::Finished { .. } | Self::Failed { .. } => None,
+            Self::Active(session) => Some(session),
+            Self::Inactive(_) => None,
         }
     }
 
-    fn stop(&mut self, expected_name: Option<&str>) -> Option<oneshot::Sender<()>> {
-        if let Some(expected) = expected_name
-            && self.active_session()?.name != expected
-        {
+    fn stop(
+        &mut self,
+        pending_starts: &watch::Sender<()>,
+    ) -> Option<watch::Receiver<RecordingStatus>> {
+        pending_starts.send_replace(());
+        let Self::Active(session) = self else {
             return None;
+        };
+        if let Some(stop) = session.stop.take() {
+            session.status.send_replace(RecordingStatus::Stopping {
+                name: session.name.clone(),
+            });
+            let _ = stop.send(());
         }
-        match std::mem::replace(self, Self::Idle) {
-            Self::Recording { session, stop } => {
-                *self = Self::Stopping(session);
-                Some(stop)
-            }
-            state => {
-                *self = state;
-                None
-            }
-        }
+        Some(session.status.subscribe())
     }
+}
+
+async fn wait_for_recorder(mut output: ChildStdout) -> std::io::Result<()> {
+    let mut message = [0; RECORDER_READY.len()];
+    tokio::time::timeout(RECORDER_START_TIMEOUT, output.read_exact(&mut message))
+        .await
+        .map_err(|_| {
+            std::io::Error::other("Recorder timed out waiting for the first server snapshot")
+        })?
+        .map_err(|error| {
+            std::io::Error::other(format!("Recorder failed before startup completed: {error}"))
+        })?;
+    if message != RECORDER_READY {
+        return Err(std::io::Error::other("Invalid recorder readiness signal"));
+    }
+    Ok(())
+}
+
+async fn wait_for_finalization(mut status: watch::Receiver<RecordingStatus>) -> Result<(), String> {
+    let terminal = status
+        .wait_for(|status| {
+            matches!(
+                status,
+                RecordingStatus::Finished { .. } | RecordingStatus::Failed { .. }
+            )
+        })
+        .await
+        .map_err(|_| "Recording ended without a final status")?;
+    if let RecordingStatus::Failed { detail, .. } = &*terminal {
+        return Err(detail.clone());
+    }
+    Ok(())
 }
 
 #[deny(clippy::disallowed_methods)]
@@ -225,7 +215,7 @@ fn finalized_recording(
     recording_name: String,
     controller_interrupted: bool,
     finalized: std::io::Result<ProcessExit>,
-) -> RecordingState {
+) -> RecordingStatus {
     let outcome = match finalized {
         Ok(ProcessExit::Requested(status)) if status.success() => Ok(controller_interrupted),
         Ok(ProcessExit::Requested(status))
@@ -234,7 +224,7 @@ fn finalized_recording(
             Ok(true)
         }
         Ok(ProcessExit::Requested(status)) => Err(format!(
-            "Recorder finalized with {status}; inspect the recording status for details"
+            "Recorder failed to finalize the archive ({status})"
         )),
         Ok(ProcessExit::Unexpected(status)) => {
             Err(format!("Recorder exited unexpectedly: {status}"))
@@ -242,11 +232,11 @@ fn finalized_recording(
         Err(error) => Err(error.to_string()),
     };
     match outcome {
-        Ok(interrupted) => RecordingState::Finished {
+        Ok(interrupted) => RecordingStatus::Finished {
             name: recording_name,
             warning: interrupted.then_some(RecordingWarning::ControllerInterrupted),
         },
-        Err(detail) => RecordingState::Failed {
+        Err(detail) => RecordingStatus::Failed {
             name: recording_name,
             detail,
         },
@@ -310,12 +300,11 @@ impl RecordingManager {
             recording,
             announcements,
             announced,
-            state: Arc::new(Mutex::new(RecordingState::Idle)),
+            state: Arc::new(Mutex::new(RecordingState::Inactive(RecordingStatus::Idle))),
             pending_starts: watch::Sender::new(()),
             controller_available: Arc::new(controller_available),
             controller_online,
             shutting_down: Arc::new(AtomicBool::new(false)),
-            ended: watch::Sender::new(()),
             archive_uploads: watch::Sender::new(BTreeSet::new()),
         }
     }
@@ -341,9 +330,7 @@ impl RecordingManager {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (RecordingState::Recording { session, .. } | RecordingState::Stopping(session)) =
-                &mut *state
-            else {
+            let RecordingState::Active(session) = &mut *state else {
                 return;
             };
             session.controller_interrupted = true;
@@ -383,78 +370,77 @@ impl RecordingManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
         {
-            RecordingState::Idle => RecordingStatus::Idle,
-            RecordingState::Recording { session, .. } => RecordingStatus::Recording {
-                name: session.name.clone(),
-            },
-            RecordingState::Stopping(session) => RecordingStatus::Stopping {
-                name: session.name.clone(),
-            },
-            RecordingState::Finished { name, warning } => RecordingStatus::Finished {
-                name: name.clone(),
-                warning: *warning,
-            },
-            RecordingState::Failed { name, detail } => RecordingStatus::Failed {
-                name: name.clone(),
-                detail: detail.clone(),
-            },
+            RecordingState::Inactive(status) => status.clone(),
+            RecordingState::Active(session) => session.status.borrow().clone(),
         }
     }
-    pub fn start_recording(&self) -> Result<String, String> {
-        self.start(RecordingStart::New, None)
+
+    pub async fn start_recording(&self) -> Result<String, String> {
+        self.start(RecordingStart::New, None).await
     }
 
-    pub fn ensure_recording(&self) -> Result<String, String> {
-        self.start(RecordingStart::StartOrJoin, None)
+    pub async fn ensure_recording(&self) -> Result<String, String> {
+        self.start(RecordingStart::StartOrJoin, None).await
     }
 
-    pub fn agent_task_activity(
+    pub async fn agent_task_activity(
         &self,
         task_id: &str,
         activity: AgentTaskActivity,
     ) -> Option<String> {
         if let AgentTaskActivity::Started { record } = activity {
-            if record && let Err(error) = self.start(RecordingStart::New, Some(task_id)) {
+            if record && let Err(error) = self.start(RecordingStart::New, Some(task_id)).await {
                 tracing::info!(%task_id, %error, "Agent recording did not start");
                 return Some(error);
             }
             return None;
         }
-        let recording_to_stop = {
-            let state = self
+        let completion = {
+            let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let RecordingState::Recording { session, .. } = &*state else {
-                return None;
-            };
-            let agent = session
+            let owner = state
+                .active_session()?
                 .agent
                 .as_ref()
                 .filter(|owner| owner.task_id == task_id)?;
-            match activity {
-                AgentTaskActivity::Progress => {
-                    agent.activity.send_replace(());
-                    return None;
-                }
-                AgentTaskActivity::Finished => session.name.clone(),
-                AgentTaskActivity::Started { .. } => return None,
+            if matches!(activity, AgentTaskActivity::Progress) {
+                owner.activity.send_replace(());
+                return None;
             }
+            state.stop(&self.pending_starts)?
         };
-        self.stop_matching_recording(Some(&recording_to_stop));
-        None
+        wait_for_finalization(completion).await.err()
     }
 
     pub fn require_authorization(&self, check: AssignmentCheck) {
         let _ = self.admission.set(check);
     }
 
-    fn start(&self, request: RecordingStart, run_id: Option<&str>) -> Result<String, String> {
+    async fn start(&self, request: RecordingStart, run_id: Option<&str>) -> Result<String, String> {
+        let mut status = self.begin_recording(request, run_id).await?;
+        let result = status
+            .wait_for(|status| !matches!(status, RecordingStatus::Starting { .. }))
+            .await
+            .map_err(|_| "Recorder disappeared during startup")?;
+        match &*result {
+            RecordingStatus::Recording { name } => Ok(name.clone()),
+            RecordingStatus::Failed { detail, .. } => Err(detail.clone()),
+            _ => Err("Recording stopped during startup".into()),
+        }
+    }
+
+    async fn begin_recording(
+        &self,
+        request: RecordingStart,
+        run_id: Option<&str>,
+    ) -> Result<watch::Receiver<RecordingStatus>, String> {
         // WHY: The store check can wait on persistence and may revoke an
         // existing session. Stop and finalization must still acquire the lock.
         let pending = self.pending_starts.subscribe();
         if let Some(check) = self.admission.get() {
-            check()?;
+            confirm_assignment(check).await?;
         }
         let mut state = self
             .state
@@ -463,13 +449,20 @@ impl RecordingManager {
         if pending.has_changed().unwrap_or(true) {
             return Err("Recording start was canceled".to_owned());
         }
-        match state.decide_start(
-            request,
-            self.shutting_down.load(Ordering::Acquire),
-            self.recording.is_some(),
-        )? {
-            RecordingStartDecision::Join(name) => return Ok(name.to_owned()),
-            RecordingStartDecision::Launch => {}
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("The server is shutting down".into());
+        }
+        if let Some(session) = state.active_session() {
+            return match request {
+                RecordingStart::New => Err("A recording is already active".into()),
+                RecordingStart::StartOrJoin if session.stop.is_none() => {
+                    Err("A recording is stopping".into())
+                }
+                RecordingStart::StartOrJoin => Ok(session.status.subscribe()),
+            };
+        }
+        if self.recording.is_none() {
+            return Err("LiveKit recording is not configured".into());
         }
         let started_at_milliseconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -481,14 +474,13 @@ impl RecordingManager {
         );
         self.refresh_controller_availability();
         let controller_interrupted = !*self.controller_online.borrow();
-        // INVARIANT: An ensure caller can only join a recording whose process has launched.
-        let recorder = match self.launch_recorder(&name, controller_interrupted) {
+        let (recorder, output) = match self.launch_recorder(&name, controller_interrupted) {
             Ok(process) => process,
             Err(detail) => {
-                *state = RecordingState::Failed {
+                *state = RecordingState::Inactive(RecordingStatus::Failed {
                     name,
                     detail: detail.clone(),
-                };
+                });
                 return Err(detail);
             }
         };
@@ -498,54 +490,92 @@ impl RecordingManager {
         });
         let agent_activity = agent.as_ref().map(|owner| owner.activity.subscribe());
         let (stop, stopped) = oneshot::channel();
-        *state = RecordingState::Recording {
-            session: RecordingSession {
-                name: name.clone(),
-                controller_interrupted,
-                agent,
-            },
-            stop,
-        };
-        self.announce(true);
+        // INVARIANT: Each capture owns its status channel so a later start cannot replace
+        // the result seen by callers still waiting for this capture.
+        let (status, progress) = watch::channel(RecordingStatus::Starting { name: name.clone() });
+        *state = RecordingState::Active(RecordingSession {
+            name: name.clone(),
+            controller_interrupted,
+            agent,
+            stop: Some(stop),
+            status,
+        });
         drop(state);
         let source = match (run_id, request) {
             (Some(_), _) => "agent",
             (None, RecordingStart::New) => "manual_or_unattributed",
             (None, RecordingStart::StartOrJoin) => "ensure",
         };
-        tracing::info!(recording = %name, source, ?run_id, "Recording started");
-        let manager = self.clone();
-        let recording_name = name.clone();
-        let controller_online = self.controller_online.subscribe();
-        tokio::spawn(async move {
-            let shutdown = async {
-                tokio::select! {
-                    _ = stopped => {}
-                    () = wait_for_controller_outage(controller_online) => {
-                        tracing::info!(recording = %recording_name, "Stopping recording after sustained controller disconnect");
-                        manager.stop_matching_recording(Some(&recording_name));
-                    }
-                    () = wait_for_agent_inactivity(agent_activity) => {
-                        tracing::info!(recording = %recording_name, "Stopping recording after agent inactivity");
-                        manager.stop_matching_recording(Some(&recording_name));
-                    }
+        tracing::info!(recording = %name, source, ?run_id, "Starting recording");
+        tokio::spawn(self.clone().supervise_recording(
+            name,
+            recorder,
+            output,
+            stopped,
+            agent_activity,
+        ));
+        Ok(progress)
+    }
+
+    async fn supervise_recording(
+        self,
+        recording_name: String,
+        recorder: ChildProcessGroup,
+        output: ChildStdout,
+        stopped: oneshot::Receiver<()>,
+        agent_activity: Option<watch::Receiver<()>>,
+    ) {
+        let mut startup = Ok(());
+        let shutdown = async {
+            // WHY: Even an early stop must wait for the recorder to install signal
+            // handlers and write the initial snapshot before sending SIGINT.
+            startup = wait_for_recorder(output).await;
+            if startup.is_err() {
+                return;
+            }
+            self.mark_ready();
+            tokio::select! {
+                _ = stopped => {}
+                () = wait_for_controller_outage(self.controller_online.subscribe()) => {
+                    tracing::info!(recording = %recording_name, "Stopping recording after sustained controller disconnect");
+                    self.stop_matching_recording(Some(&recording_name));
                 }
-            };
-            let finalized = recorder
-                .wait_or_stop(
-                    shutdown,
-                    &[
-                        (Signal::SIGINT, Duration::from_secs(10)),
-                        (Signal::SIGTERM, Duration::from_secs(5)),
-                    ],
-                    |line| {
-                        let _ = writeln!(std::io::stderr().lock(), "Recorder: {line}");
-                    },
-                )
-                .await;
-            manager.finish_capture(recording_name, finalized).await;
-        });
-        Ok(name)
+                () = wait_for_agent_inactivity(agent_activity) => {
+                    tracing::info!(recording = %recording_name, "Stopping recording after agent inactivity");
+                    self.stop_matching_recording(Some(&recording_name));
+                }
+            }
+        };
+        let finalized = recorder
+            .wait_or_stop(
+                shutdown,
+                &[
+                    (Signal::SIGINT, Duration::from_secs(10)),
+                    (Signal::SIGTERM, Duration::from_secs(5)),
+                ],
+                |line| {
+                    let _ = writeln!(std::io::stderr().lock(), "Recorder: {line}");
+                },
+            )
+            .await;
+        self.finish_capture(recording_name, startup.and(finalized))
+            .await;
+    }
+
+    fn mark_ready(&self) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(session) = state.active_session()
+            && session.stop.is_some()
+        {
+            self.announce(true);
+            session.status.send_replace(RecordingStatus::Recording {
+                name: session.name.clone(),
+            });
+            tracing::info!(recording = %session.name, "Recording started");
+        }
     }
 
     async fn finish_capture(
@@ -565,7 +595,7 @@ impl RecordingManager {
                     .is_some_and(|session| session.controller_interrupted);
             let terminal =
                 finalized_recording(recording_name.clone(), controller_interrupted, finalized);
-            let upload = matches!(terminal, RecordingState::Finished { .. })
+            let upload = matches!(terminal, RecordingStatus::Finished { .. })
                 && self
                     .recording
                     .as_ref()
@@ -576,10 +606,15 @@ impl RecordingManager {
                     pending.insert(recording_name.clone());
                 });
             }
-            *state = terminal;
+            if let RecordingStatus::Failed { detail, .. } = &terminal {
+                tracing::warn!(recording = %recording_name, %detail, "Recording failed");
+            }
+            if let Some(session) = state.active_session() {
+                session.status.send_replace(terminal.clone());
+            }
+            *state = RecordingState::Inactive(terminal);
             upload
         };
-        self.ended.send_replace(());
         if upload {
             if let Err(error) = self.archive_recording(&recording_name).await {
                 tracing::warn!(%error, "Recording archive upload failed");
@@ -587,14 +622,14 @@ impl RecordingManager {
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if matches!(&*state, RecordingState::Finished { name, .. } if name == &recording_name)
+                if matches!(&*state, RecordingState::Inactive(RecordingStatus::Finished { name, .. }) if name == &recording_name)
                 {
-                    *state = RecordingState::Failed {
+                    *state = RecordingState::Inactive(RecordingStatus::Failed {
                         name: recording_name.clone(),
                         detail:
                             "Recording upload failed. The local file is available for recovery."
                                 .into(),
-                    };
+                    });
                 }
             }
             self.archive_uploads.send_modify(|pending| {
@@ -636,22 +671,22 @@ impl RecordingManager {
         self.stop_matching_recording(None);
     }
 
-    fn stop_matching_recording(&self, expected_name: Option<&str>) {
-        let signal = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let signal = state.stop(expected_name);
-            if expected_name.is_none() || signal.is_some() {
-                self.pending_starts.send_replace(());
-            }
-            signal
-        };
-        if let Some(stop) = signal {
-            let _ = stop.send(());
+    fn stop_matching_recording(
+        &self,
+        expected_name: Option<&str>,
+    ) -> Option<watch::Receiver<RecordingStatus>> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(expected) = expected_name
+            && state.active_session()?.name != expected
+        {
+            return None;
         }
+        state.stop(&self.pending_starts)
     }
+
     pub fn close_admission(&self) {
         self.shutting_down.store(true, Ordering::Release);
     }
@@ -679,13 +714,17 @@ impl RecordingManager {
     }
 
     pub async fn wait_until_inactive(&self) {
-        let mut ended = self.ended.subscribe();
-        while self.is_active() {
-            if ended.changed().await.is_err() {
-                return;
-            }
+        let status = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_session()
+            .map(|session| session.status.subscribe());
+        if let Some(status) = status {
+            let _ = wait_for_finalization(status).await;
         }
     }
+
     #[must_use]
     pub fn ready_for_maintenance(&self) -> bool {
         self.pending_starts.receiver_count() == 0
@@ -706,7 +745,7 @@ impl RecordingManager {
         &self,
         name: &str,
         controller_interrupted: bool,
-    ) -> Result<ChildProcessGroup, String> {
+    ) -> Result<(ChildProcessGroup, ChildStdout), String> {
         let configuration = self
             .recording
             .as_ref()
@@ -729,7 +768,7 @@ impl RecordingManager {
         if controller_interrupted {
             self.mark_interruption_file(name)?;
         }
-        ChildProcessGroup::spawn(
+        let mut recorder = ChildProcessGroup::spawn(
             Command::new(&configuration.executable)
                 .args(["record", "--room", &configuration.room, "--directory"])
                 .arg(configuration.directory.join(name))
@@ -741,10 +780,15 @@ impl RecordingManager {
                 )
                 .args(["--server-url", server_url.as_str()])
                 .args(["--server-pid", &std::process::id().to_string()])
+                .arg("--notify-ready")
                 .stdin(Stdio::null())
-                .stdout(Stdio::null()),
+                .stdout(Stdio::piped()),
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        let output = recorder
+            .take_stdout()
+            .ok_or("Recorder readiness pipe unavailable")?;
+        Ok((recorder, output))
     }
 }
 
@@ -766,24 +810,13 @@ async fn recording_status(State(manager): State<RecordingManager>) -> Json<Recor
 }
 
 async fn start_recording(State(manager): State<RecordingManager>) -> Result<Json<String>, Refusal> {
-    launch_recording(manager, RecordingStart::New).await
+    manager.start_recording().await.map(Json).map_err(conflict)
 }
 
 async fn ensure_recording(
     State(manager): State<RecordingManager>,
 ) -> Result<Json<String>, Refusal> {
-    launch_recording(manager, RecordingStart::StartOrJoin).await
-}
-
-async fn launch_recording(
-    manager: RecordingManager,
-    request: RecordingStart,
-) -> Result<Json<String>, Refusal> {
-    tokio::task::spawn_blocking(move || manager.start(request, None))
-        .await
-        .map_err(|_| conflict("Recording service unavailable".to_owned()))?
-        .map(Json)
-        .map_err(conflict)
+    manager.ensure_recording().await.map(Json).map_err(conflict)
 }
 
 #[derive(serde::Deserialize)]
@@ -794,9 +827,13 @@ struct StopRecordingQuery {
 async fn stop_recording(
     State(manager): State<RecordingManager>,
     Query(query): Query<StopRecordingQuery>,
-) -> Json<()> {
-    manager.stop_matching_recording(query.name.as_deref());
-    Json(())
+) -> Result<Json<()>, Refusal> {
+    if let Some(status) = manager.stop_matching_recording(query.name.as_deref()) {
+        wait_for_finalization(status).await.map_err(|detail| {
+            crate::web_types::refusal(StatusCode::INTERNAL_SERVER_ERROR, detail)
+        })?;
+    }
+    Ok(Json(()))
 }
 
 #[cfg(test)]

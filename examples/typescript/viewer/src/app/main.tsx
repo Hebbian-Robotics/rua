@@ -3,6 +3,7 @@ import {
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
+import { createRuaClient } from "hebbian-rua";
 import { createRoot } from "react-dom/client";
 import { agentApi } from "../agent-api.js";
 import { useCameraRoom } from "../features/cameras/live-cameras.js";
@@ -14,6 +15,8 @@ import {
 import { recordingNavigationLinks } from "../features/recordings/recording-navigation.js";
 import { useViewerPreferences } from "../features/settings/use-viewer-preferences.js";
 import { WorkspaceApp } from "./workspace.js";
+
+const viewerClient = createRuaClient(new URL("/api", location.href).href);
 
 function Viewer() {
   const backendUrl = globalThis.location.origin;
@@ -38,7 +41,7 @@ function FullViewer() {
   const viewerPreferences = useViewerPreferences();
   const { preferences } = viewerPreferences;
   const cameras = useCameraRoom();
-  const recording = useControlRecording();
+  const recording = useControlRecording(viewerClient);
 
   return (
     <WorkspaceApp

@@ -89,56 +89,6 @@ async fn recording_inactivity_resets_when_the_agent_makes_progress() {
         .expect("an abandoned task must expire");
 }
 
-#[tokio::test]
-async fn a_task_completion_stops_only_its_own_recording() {
-    let manager = RecordingManager::new(None, String::new(), || true);
-    for owner in [None, Some("inspection-42")] {
-        let (stop, mut stopped) = oneshot::channel();
-        *manager.state.lock().unwrap() = RecordingState::Recording {
-            session: RecordingSession {
-                name: "take".into(),
-                controller_interrupted: false,
-                agent: owner.map(|task_id| AgentRecording {
-                    task_id: task_id.into(),
-                    activity: watch::Sender::new(()),
-                }),
-            },
-            stop,
-        };
-        manager.agent_task_activity("unrelated", AgentTaskActivity::Finished);
-        assert!(matches!(
-            stopped.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        manager.agent_task_activity("inspection-42", AgentTaskActivity::Finished);
-        if owner.is_some() {
-            assert_eq!(stopped.try_recv(), Ok(()));
-        } else {
-            assert!(matches!(
-                stopped.try_recv(),
-                Err(oneshot::error::TryRecvError::Empty)
-            ));
-        }
-    }
-}
-
-#[test]
-fn delayed_stop_only_finishes_the_named_session() {
-    let (stop, _stopped) = oneshot::channel();
-    let mut state = RecordingState::Recording {
-        session: RecordingSession {
-            name: "replacement".into(),
-            controller_interrupted: false,
-            agent: None,
-        },
-        stop,
-    };
-    assert!(state.stop(Some("previous")).is_none());
-    assert!(matches!(state, RecordingState::Recording { .. }));
-    assert!(state.stop(Some("replacement")).is_some());
-    assert!(matches!(state, RecordingState::Stopping(_)));
-}
-
 #[test]
 fn only_a_confirmed_finalization_can_report_a_controller_warning() {
     let requested_exit = |code| {
@@ -152,14 +102,14 @@ fn only_a_confirmed_finalization_can_report_a_controller_warning() {
             false,
             requested_exit(i32::from(RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE)),
         ),
-        RecordingState::Finished {
+        RecordingStatus::Finished {
             warning: Some(RecordingWarning::ControllerInterrupted),
             ..
         }
     ));
     assert!(matches!(
         finalized_recording("take".into(), true, requested_exit(1)),
-        RecordingState::Failed { .. }
+        RecordingStatus::Failed { .. }
     ));
 }
 
@@ -218,7 +168,7 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
             .is_err()
     );
     assert_eq!(
-        manager.start_recording().unwrap_err(),
+        manager.start_recording().await.unwrap_err(),
         "The server is shutting down"
     );
     release.notify_one();

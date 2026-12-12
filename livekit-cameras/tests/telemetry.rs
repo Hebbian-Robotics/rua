@@ -128,6 +128,7 @@ fn start_scoped_recording_server(
         &executable,
         r#"#!/bin/sh
 export LIVEKIT_URL=ws://127.0.0.1:1 LIVEKIT_API_KEY=test-key LIVEKIT_API_SECRET=test-secret
+export PATH="$(dirname "$0"):$PATH"
 exec "$(dirname "$0")/media" "$@"
 "#,
     )?;
@@ -177,8 +178,84 @@ exec "$(dirname "$0")/media" "$@"
     })?)
 }
 
+async fn verify_short_capture(
+    client: &reqwest::Client,
+    recording_url: &str,
+    directory: &std::path::Path,
+    probe_started: Option<&std::path::Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let short_name: String = client
+        .post(format!("{recording_url}/start"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let short_archive = directory
+        .join("recordings")
+        .join(short_name)
+        .join("recording.mcap");
+    assert!(short_archive.metadata()?.len() > 0);
+    if let Some(marker) = probe_started {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| "encoder probe did not start")?;
+    }
+    client
+        .post(format!("{recording_url}/stop"))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await?
+        .error_for_status()?;
+    let data = fs::read(short_archive)?;
+    assert!(mcap::Summary::read(&data)?.is_some());
+    let messages = mcap::MessageStream::new(&data)?.collect::<Result<Vec<_>, _>>()?;
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.channel.topic == "/server/controller")
+    );
+    let verdict = messages
+        .iter()
+        .find(|message| message.channel.topic == "/recording/status")
+        .ok_or("no recording verdict")?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&verdict.data)?["status"],
+        "complete"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn verify_stop_during_encoder_probe(
+    client: &reqwest::Client,
+    recording_url: &str,
+    directory: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // WHY: A probe ignoring group signals must not delay the archive until
+    // the encoder timeout. Verify the index and verdict on the stop response.
+    let probe = directory.join("ffmpeg");
+    let marker = directory.join("probe-started");
+    fs::write(
+        &probe,
+        r#"#!/bin/sh
+trap '' INT TERM
+touch "$(dirname "$0")/probe-started"
+exec sleep 30
+"#,
+    )?;
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o700))?;
+    verify_short_capture(client, recording_url, directory, Some(&marker)).await?;
+    fs::remove_file(probe)?;
+    Ok(())
+}
+
 #[test]
-fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
+fn back_to_back_recordings_preserve_snapshots_and_controller_interruptions()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let config = ControllerConfig::parse(include_str!(
@@ -195,6 +272,9 @@ fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
     let outcome = runtime.block_on(async {
         let client = reqwest::Client::new();
         let recording_url = format!("http://{}/groups/left/recording", server.local_address());
+        verify_short_capture(&client, &recording_url, directory.path(), None).await?;
+        #[cfg(target_os = "linux")]
+        verify_stop_during_encoder_probe(&client, &recording_url, directory.path()).await?;
         let name: String = client
             .post(format!("{recording_url}/start"))
             .send()
@@ -234,15 +314,10 @@ fn controller_loss_keeps_recording_and_marks_the_finished_archive_incomplete()
         )
         .await?;
         client
-            .post(format!("{recording_url}/stop"))
+            .post(format!("{recording_url}/stop?name={name}"))
             .send()
             .await?
             .error_for_status()?;
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            mounted.recording.wait_until_inactive(),
-        )
-        .await?;
         let status: hebbian_contracts::RecordingStatus = client
             .get(format!("{recording_url}/status"))
             .send()

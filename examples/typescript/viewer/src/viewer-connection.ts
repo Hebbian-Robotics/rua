@@ -35,6 +35,7 @@ let latestSequence: JobRun | null = null;
 let connected = false;
 let sessionId: string | null = null;
 let events: EventSource | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
 async function request(
   body: ManualRequest,
@@ -70,8 +71,7 @@ function commandAnswer(answer: unknown) {
     throw new Error("Unexpected command response");
   return message.answer;
 }
-function disconnected() {
-  sessionId = null;
+function clearLiveState() {
   connected = false;
   latestState = null;
   viewerFeedback.reset();
@@ -79,18 +79,34 @@ function disconnected() {
   connectivity.notify(false);
   sequences.notify(null);
 }
+function disconnected() {
+  sessionId = null;
+  clearLiveState();
+}
 function closeSession() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
   events?.close();
   events = null;
   disconnected();
 }
 
 function start() {
-  if (events) return;
+  if (events || reconnectTimer !== undefined) return;
   const source = new EventSource("/api/manual/events");
   events = source;
   source.onerror = () => {
-    if (events === source) disconnected();
+    if (events !== source) return;
+    // WHY: EventSource retries transport interruptions itself, but a closed
+    // source will never retry when the viewer backend becomes available.
+    if (source.readyState === EventSource.CLOSED) {
+      events = null;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined;
+        start();
+      }, 1000);
+    }
+    disconnected();
   };
   source.onmessage = (message) => {
     if (events !== source) return;
@@ -103,9 +119,12 @@ function start() {
         void request({ kind: "heartbeat" }).catch(() => {});
         break;
       case "connected":
-        connected = event.connected;
-        if (!connected) viewerFeedback.reset();
-        connectivity.notify(connected);
+        if (!event.connected) {
+          clearLiveState();
+          break;
+        }
+        connected = true;
+        connectivity.notify(true);
         break;
       case "state":
         latestState = event.state;

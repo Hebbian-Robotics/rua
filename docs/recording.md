@@ -75,13 +75,32 @@ and disable a connected arm before restarting its server.
 Configure [LiveKit cameras](cameras.md) and install FFmpeg before starting the
 server. Use `--local-only-no-remote-cameras` to run without LiveKit or recording.
 
-Call `await server.ensure_recording()` with the Python SDK to start or join
-a recording. The TypeScript equivalent is `createRecordingClient(url).ensure()`.
-Both calls require a server that supports `POST /recording/ensure`.
-Concurrent callers receive the same recording name. If a recording is stopping,
-wait for it to finish before retrying.
+For a manual recording, save the name the server returns. In Python,
+use `name = await server.start_recording()` to start a new recording or
+`name = await server.ensure_recording()` to start or join one. In TypeScript,
+use `await client.startRecording()` or `await client.ensureRecording()`.
+The server reports `starting` until the recorder installs its shutdown handlers
+and flushes the initial server snapshot to the local MCAP file. Start and ensure
+wait for that confirmation. Concurrent callers of ensure receive the same
+name or startup error. If the recorder cannot confirm readiness within eight
+seconds, the server shuts it down and reports a failure. Camera subscriptions
+connect independently, so video can begin after the first telemetry sample.
 
-Finish a recording with `await server.stop_recording()`.
+Disconnecting the client leaves a manual recording running. Use
+`await server.stop_recording(name)` or `await client.stopRecording(name)`
+to finish that recording. The HTTP route is `POST /recording/stop?name=NAME`.
+A delayed request for a previous recording leaves any replacement running.
+To stop whichever recording is active in this group, omit the name in either
+SDK or call `POST /recording/stop`.
+
+Stop waits for the local file to finish, including its index and the
+`/recording/status` message. A failed finalization returns an error. After
+a successful stop you can start the next recording immediately. A concurrent
+start during `stopping` is refused. Check `GET /recording/status` for the
+current state and any warnings. Configured uploads run in the background.
+Python's `async with server.recording() as name:` waits for startup on entry
+and local finalization on exit.
+
 In the viewer, use **Record** and **Stop recording** for manual sessions. To
 start recording automatically when you run a task, turn on **Auto-record agent
 tasks** in Settings. The agent sends this preference with its task start event.
@@ -89,7 +108,8 @@ The server owns the resulting recording and finalizes it when that task finishes
 fails, or is cancelled. If the agent disappears, the recording expires after ten
 minutes without a task event. An existing manual recording can span tasks and
 stays under manual control. If automatic capture cannot start, the task still
-runs and the viewer displays the server's reason.
+runs and the viewer displays the server's reason. Task completion waits for
+the local file to close and reports a warning if finalization fails.
 
 During shutdown, the server refuses new recordings, finalizes the active one,
 and waits for the final LiveKit room-state announcement attempt. Announcement

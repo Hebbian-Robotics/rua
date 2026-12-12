@@ -133,7 +133,7 @@ async fn request_access(
     bearer: Option<&str>,
     name: &CameraName,
 ) -> Result<RoomAccess, Error> {
-    let (server, _) = RuaClient::open_with_token(
+    let server = RuaClient::open_with_token(
         ConnectOptions {
             server: url.into(),
             ..ConnectOptions::default()

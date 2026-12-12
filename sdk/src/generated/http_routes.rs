@@ -296,6 +296,18 @@ impl RuaClient {
             .await?)
     }
 
+    /// Whether the server can record.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn get_recording_enabled(&self) -> Result<bool> {
+        Ok(self
+            .request(Method::GET, &["recording", "enabled"], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
     /// Start or join a recording and return its name. Refuse while a recording is stopping.
     ///
     /// # Errors
@@ -332,13 +344,18 @@ impl RuaClient {
             .await?)
     }
 
-    /// Stop recording.
+    /// Stop the active recording and wait for local finalization. A mismatched name has no effect.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn stop_recording(&self) -> Result<()> {
-        self.request(Method::POST, &["recording", "stop"], None::<&()>)
-            .await?;
+    pub async fn stop_recording(&self, name: Option<&str>) -> Result<()> {
+        self.request_with_query(
+            Method::POST,
+            &["recording", "stop"],
+            None::<&()>,
+            &[("name", name)],
+        )
+        .await?;
         Ok(())
     }
 

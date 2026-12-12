@@ -51,6 +51,13 @@ pub(super) async fn subscribe(
     subscribe_to_events(&client, &base, archive, stopped).await
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum StreamEnd {
+    Rotated,
+    Closed,
+    Lagged,
+}
+
 async fn subscribe_to_events(
     client: &reqwest::Client,
     events_url: &reqwest::Url,
@@ -73,7 +80,9 @@ async fn subscribe_to_events(
             return Ok(());
         }
         let detail = match result {
-            Ok(()) => "server event stream closed".to_owned(),
+            Ok(StreamEnd::Rotated) => continue,
+            Ok(StreamEnd::Lagged) => "server event stream fell behind".to_owned(),
+            Ok(StreamEnd::Closed) => "server event stream closed".to_owned(),
             Err(error) => error.to_string(),
         };
         tracing::warn!(%detail, "Server disconnected; reconnecting with resume");
@@ -95,7 +104,7 @@ async fn connection(
     cursors: &mut ReplayCursors,
     backoff: &mut Backoff,
     stopped: &CancellationToken,
-) -> Result<(), RecorderError> {
+) -> Result<StreamEnd, RecorderError> {
     let mut request = client.get(events_url.clone()).header(
         RUN_CURSOR_HEADER,
         cursors.run.as_deref().unwrap_or("latest"),
@@ -105,7 +114,7 @@ async fn connection(
         request = request.header("Last-Event-ID", cursor);
     }
     let mut response = tokio::select! {
-        () = stopped.cancelled() => return Ok(()),
+        () = stopped.cancelled() => return Ok(StreamEnd::Closed),
         result = tokio::time::timeout(Duration::from_secs(5), request.send()) => {
             result.map_err(|_| RecorderError::Timeout("server event stream handshake"))??
         }
@@ -117,17 +126,29 @@ async fn connection(
         .and_then(|header| header.to_str().ok())
         .map(str::to_owned);
     let mut decoder = ServerSentEventDecoder::default();
+    let mut delivered = false;
+    let mut end = StreamEnd::Closed;
     loop {
-        let chunk = tokio::select! { () = stopped.cancelled() => return Ok(()), result = response.chunk() => result? };
+        let chunk = tokio::select! {
+            () = stopped.cancelled() => return Ok(StreamEnd::Closed),
+            chunk = response.chunk() => chunk?,
+        };
         let Some(chunk) = chunk else {
-            return Ok(());
+            return Ok(end);
         };
         decoder.push(&chunk);
         while let Some(event) = decoder
             .next_event()
             .map_err(|error| RecorderError::InvalidData(error.to_string()))?
         {
+            // WHY: Only a clean EOF after a final rotation marker and real progress
+            // can resume immediately without writing a failure into the archive.
+            end = StreamEnd::Closed;
             let delivery = match event.kind.as_str() {
+                "rua_stream_rotate" if delivered => {
+                    end = StreamEnd::Rotated;
+                    continue;
+                }
                 "snapshot" => Delivery::Snapshot,
                 "server" => Delivery::Event,
                 "run" => {
@@ -140,7 +161,7 @@ async fn connection(
                     backoff.reset();
                     continue;
                 }
-                "resync_required" => return Ok(()),
+                "resync_required" => return Ok(StreamEnd::Lagged),
                 _ => continue,
             };
             let after = requested_server_cursor.take();
@@ -157,6 +178,7 @@ async fn connection(
             if let Some(identifier) = event.identifier {
                 cursors.server = (!identifier.is_empty()).then_some(identifier);
             }
+            delivered = true;
             backoff.reset();
         }
     }
@@ -213,6 +235,7 @@ impl Delivery {
                     for message in snapshot.items {
                         record_message(message, archive, self)?;
                     }
+                    archive.snapshot_written()?;
                 }
                 Ok(Some(format!(
                     "{}:{}",
@@ -599,21 +622,26 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use axum::{Router, routing::get};
         let snapshot = "id: applied\nevent: snapshot\ndata: {\"server_instance_id\":\"server\",\"sequence\":1,\"run_sequence\":0,\"items\":[]}\n\n";
-        for (next_event, expected_cursor, success) in [
+        for (next_event, expected_cursor, expected_end) in [
+            (
+                "event: rua_stream_rotate\ndata: {}\n\n",
+                Some("applied"),
+                Some(StreamEnd::Rotated),
+            ),
             (
                 "id: gap\nevent: resync_required\ndata: lagged\n\n",
                 Some("applied"),
-                true,
+                Some(StreamEnd::Lagged),
             ),
             (
                 "id: broken\nevent: snapshot\ndata: {}\n\n",
                 Some("applied"),
-                false,
+                None,
             ),
             (
                 "id:\nevent: server\ndata: {\"kind\":\"hello\",\"arms\":[]}\n\n",
                 None,
-                true,
+                Some(StreamEnd::Closed),
             ),
         ] {
             let body = format!("{snapshot}{next_event}");
@@ -622,7 +650,7 @@ mod tests {
             let url = reqwest::Url::parse(&format!("http://{}/events", listener.local_addr()?))?;
             let server = tokio::spawn(async move { axum::serve(listener, router).await });
             let directory = tempfile::tempdir()?;
-            let archive = RecordingArchive::create(directory.path())?;
+            let archive = RecordingArchive::create(directory.path(), false)?;
             let mut cursors = ReplayCursors::default();
             let result = connection(
                 &reqwest::Client::new(),
@@ -635,8 +663,8 @@ mod tests {
             .await;
             server.abort();
             assert_eq!(
-                (cursors.server.as_deref(), result.is_ok()),
-                (expected_cursor, success)
+                (cursors.server.as_deref(), result.ok()),
+                (expected_cursor, expected_end)
             );
             assert_eq!(cursors.run.as_deref(), Some("server:0"));
         }
@@ -662,7 +690,7 @@ mod tests {
     fn command_revisions_and_arm_gaps_keep_trace_and_emission_times()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
-        let archive = RecordingArchive::create(directory.path())?;
+        let archive = RecordingArchive::create(directory.path(), false)?;
         let mut record: hebbian_contracts::CommandRecord = serde_json::from_value(
             serde_json::json!({
                 "command_id": "command-1", "label": "move", "accepted_unix_nano": "1250000000",

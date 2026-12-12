@@ -480,14 +480,12 @@ pub enum CompilationCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum RecordCommand {
-    /// Start recording until `record stop`; prints the recording's name.
+    /// Start recording and print the name after the first server snapshot.
     ///
     /// Example: rua debug record start
     Start,
-    /// Request recording stop and print `{"stopped":true}`. Check status for finalization.
-    ///
-    /// Example: rua debug record stop
-    Stop,
+    /// Stop the active recording and wait for local finalization. Pass a name to stop only that recording.
+    Stop { name: Option<String> },
     /// Print the recorder state as JSON, with a recording name when available.
     ///
     /// Example: rua debug record status

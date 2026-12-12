@@ -119,7 +119,7 @@ async fn bearer_authentication_stays_on_the_configured_origin() -> TestResult {
         ..ConnectOptions::default()
     };
     let token = Some("test-team-token");
-    let (client, _) = RuaClient::open_with_token(options, token)?;
+    let client = RuaClient::open_with_token(options, token)?;
     assert_eq!(client.camera_jpeg("wrist").await?.jpeg, [1, 2, 3]);
     assert!(client.camera_jpeg("redirect").await.is_err());
     Ok(())
@@ -199,6 +199,44 @@ fn rotation_test_snapshot() -> Event {
         })
         .to_string(),
     )
+}
+
+#[tokio::test]
+async fn recording_requests_are_independent_of_the_shared_reader() -> TestResult {
+    let (requests, mut received) = mpsc::unbounded_channel();
+    let app = Router::new()
+        .route(
+            "/recording/status",
+            get(|| async { axum::Json(json!({"state":"idle"})) }),
+        )
+        .route(
+            "/events",
+            get(move || {
+                let requests = requests.clone();
+                async move {
+                    let _ = requests.send(());
+                    Sse::new(
+                        stream::iter([Ok::<_, Infallible>(rotation_test_snapshot())])
+                            .chain(stream::pending()),
+                    )
+                }
+            }),
+        );
+    let client = RuaClient::open(ConnectOptions {
+        server: start_router(app).await?,
+        ..ConnectOptions::default()
+    })?;
+    let other = client.clone();
+    client.recording_status().await?;
+    assert!(received.is_empty());
+    tokio::try_join!(client.state(), other.wait_until_connected())?;
+    received.try_recv()?;
+    assert!(received.is_empty());
+    other.close_event_stream();
+    assert!(client.state().await.is_err());
+    client.recording_status().await?;
+    assert!(received.is_empty());
+    Ok(())
 }
 
 #[tokio::test]

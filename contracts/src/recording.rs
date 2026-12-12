@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 /// Marker shared by the server and recorder for a controller interruption.
 pub const CONTROLLER_INTERRUPTION_MARKER: &str = ".controller-interrupted";
 
+/// Sent on the recorder's stdout after the initial server snapshot has been flushed.
+pub const RECORDER_READY: &[u8] = b"ready\n";
+
 /// Recorder exit code for a finalized archive with a gap in arm telemetry.
 pub const RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE: u8 = 20;
 
@@ -19,6 +22,9 @@ pub enum RecordingWarning {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RecordingStatus {
     Idle,
+    Starting {
+        name: String,
+    },
     Recording {
         name: String,
     },

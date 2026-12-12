@@ -237,7 +237,6 @@ export function WorkspaceApp({
   );
   useEffect(() => {
     const unsubscribeRun = serverConnection.onRun(setLiveRun);
-    serverConnection.start();
     const interval = setInterval(() => setCurrentTime(Date.now() / 1000), 1000);
     const onHashChange = () => {
       navigatedWithinViewer.current = true;

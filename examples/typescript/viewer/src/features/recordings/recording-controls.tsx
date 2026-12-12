@@ -1,50 +1,45 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type RecordingStatusSchemaType,
-  recordingStatusSchema,
-} from "hebbian-rua";
+import type { RuaClient } from "hebbian-rua";
 import { CircleIcon } from "lucide-react";
 import { useRef } from "react";
-import { z } from "zod";
 import { Alert } from "@/components/ui/alert.js";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
-import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 import type { Run } from "../../run-logic.js";
 
+type RecordingAction = { kind: "start" } | { kind: "stop"; name: string };
+
 const recordingStatusKey = ["recording-status"] as const;
 
-export function useControlRecording() {
+export function useControlRecording(client: RuaClient) {
   const queryClient = useQueryClient();
   const enabled =
     useQuery({
       queryKey: ["recording-enabled"],
-      queryFn: async () =>
-        z.boolean().parse(await serverJson("/api/recording/enabled")),
+      queryFn: () => client.recordingEnabled(),
       retry: false,
     }).data ?? false;
   const status = useQuery({
     queryKey: recordingStatusKey,
-    queryFn: async (): Promise<RecordingStatusSchemaType> =>
-      recordingStatusSchema.parse(await serverJson("/api/recording/status")),
+    queryFn: () => client.recordingStatus(),
     refetchInterval: 3000,
     refetchIntervalInBackground: true,
     retry: false,
   });
   const name =
-    status.data?.state === "recording" || status.data?.state === "stopping"
+    status.data?.state === "starting" ||
+    status.data?.state === "recording" ||
+    status.data?.state === "stopping"
       ? status.data.name
       : null;
   const pendingChange = useRef<Promise<void> | null>(null);
   const change = useMutation({
-    mutationFn: async (action: "start" | "stop") => {
-      if (action === "stop") {
-        await serverJson("/api/recording/stop", { method: "POST" });
+    mutationFn: async (action: RecordingAction) => {
+      if (action.kind === "stop") {
+        await client.stopRecording(action.name);
       } else {
-        const recordingName = z
-          .string()
-          .parse(await serverJson("/api/recording/start", { method: "POST" }));
+        const recordingName = await client.startRecording();
         await queryClient.cancelQueries({ queryKey: recordingStatusKey });
         queryClient.setQueryData(recordingStatusKey, {
           state: "recording",
@@ -56,9 +51,9 @@ export function useControlRecording() {
       queryClient.invalidateQueries({ queryKey: recordingStatusKey }),
   });
 
-  function changeRecording(action: "start" | "stop"): Promise<void> {
+  function changeRecording(action: RecordingAction): Promise<void> {
     if (pendingChange.current) return pendingChange.current;
-    if (action === "start" && name) return Promise.resolve();
+    if (action.kind === "start" && name) return Promise.resolve();
     const request = change
       .mutateAsync(action)
       .catch(() => {
@@ -73,7 +68,7 @@ export function useControlRecording() {
 
   const changeError = change.error ? errorMessage(change.error) : "";
   const error = change.error
-    ? `Could not ${change.variables ?? "change"} recording: ${changeError} ${
+    ? `Could not ${change.variables?.kind ?? "change"} recording: ${changeError} ${
         changeError.includes(
           "Stored data unavailable for this controller assignment",
         )
@@ -89,7 +84,12 @@ export function useControlRecording() {
   return {
     enabled,
     name,
-    stopping: status.data?.state === "stopping",
+    starting:
+      status.data?.state === "starting" ||
+      (change.isPending && change.variables?.kind === "start"),
+    stopping:
+      status.data?.state === "stopping" ||
+      (change.isPending && change.variables?.kind === "stop"),
     pending: change.isPending,
     error,
     controllerInterrupted:
@@ -136,9 +136,15 @@ export function RecordingControls({
         <Button
           className="w-fit"
           variant="outline"
-          disabled={recording.pending || recording.stopping}
+          disabled={
+            recording.pending || recording.starting || recording.stopping
+          }
           onClick={() =>
-            void recording.changeRecording(recording.name ? "stop" : "start")
+            void recording.changeRecording(
+              recording.name
+                ? { kind: "stop", name: recording.name }
+                : { kind: "start" },
+            )
           }
         >
           {recording.name ? "Stop recording" : "Record now"}
@@ -155,11 +161,13 @@ export function RecordingStatus({
   recording: ReturnType<typeof useControlRecording>;
   roomMetadata: string | undefined;
 }) {
-  const message = recording.stopping
-    ? "Stopping recording…"
-    : recording.name || roomIsRecording(roomMetadata)
-      ? "Recording"
-      : "";
+  const message = recording.starting
+    ? "Starting recording…"
+    : recording.stopping
+      ? "Stopping recording…"
+      : recording.name || roomIsRecording(roomMetadata)
+        ? "Recording"
+        : "";
   return (
     <div className="empty:hidden" role="status">
       {message && (

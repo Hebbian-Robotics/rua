@@ -9,10 +9,11 @@ use archive::RecordingArchive;
 use clap::Parser;
 pub use error::RecorderError;
 use hebbian_contracts::{CONTROLLER_INTERRUPTION_MARKER, RecordingWarning, unix_nanoseconds};
-use livekit_camera_recorder::{VideoOutput, hardware_encoder_available, record_room};
+use livekit_camera_recorder::{VideoOutput, record_room};
 use serde_json::json;
 use std::{
     path::PathBuf,
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -42,6 +43,9 @@ pub struct Arguments {
     /// The launching server. If it exits, the recorder finalizes the file as incomplete.
     #[arg(long)]
     pub(crate) server_pid: Option<u32>,
+    /// Notify the supervising server on stdout once the archive has its initial snapshot.
+    #[arg(long)]
+    notify_ready: bool,
 }
 
 /// Record until Ctrl-C or SIGTERM, then finish the encoders and MCAP index.
@@ -50,7 +54,7 @@ pub struct Arguments {
 /// Returns credential, room, file, encoding, or MCAP errors. A single camera's
 /// failure is logged to `/server/recording_errors` without stopping the others.
 pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, RecorderError> {
-    let archive = RecordingArchive::create(&arguments.directory)?;
+    let archive = RecordingArchive::create(&arguments.directory, arguments.notify_ready)?;
     let interruption_marker = arguments.directory.join(CONTROLLER_INTERRUPTION_MARKER);
     archive.metadata(&arguments.room)?;
     let stopped = CancellationToken::new();
@@ -78,13 +82,8 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
             }
         })
     });
-    let hardware = tokio::task::spawn_blocking(hardware_encoder_available).await?;
-    let encoder = if hardware {
-        "Intel VAAPI"
-    } else {
-        "software H.264"
-    };
-    tracing::info!(encoder, "Selected recording encoder");
+    // WHY: The first telemetry snapshot confirms startup. Probing the video
+    // encoder can take longer than the server's readiness deadline.
     let state_archive = archive.clone();
     let state_stopped = stopped.clone();
     let state_task = tokio::spawn(async move {
@@ -97,26 +96,8 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         state_stopped.cancel();
         result
     });
-    let mut camera_tasks = tokio::task::JoinSet::new();
-    for room in std::iter::once(arguments.room).chain(arguments.camera_rooms) {
-        let camera_archive = archive.clone();
-        let camera_stopped = stopped.clone();
-        camera_tasks.spawn(async move {
-            record_cameras(&room, &camera_archive, hardware, camera_stopped).await
-        });
-    }
-    let mut result = Ok(());
-    while let Some(completed) = camera_tasks.join_next().await {
-        if let Err(error) = completed
-            .map_err(RecorderError::from)
-            .and_then(|result| result)
-        {
-            stopped.cancel();
-            if result.is_ok() {
-                result = Err(error);
-            }
-        }
-    }
+    let rooms = std::iter::once(arguments.room).chain(arguments.camera_rooms);
+    let result = record_camera_rooms(rooms, &archive, &stopped).await;
     stopped.cancel();
     let state_result = state_task.await;
     signal_task.abort();
@@ -126,7 +107,8 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     let server_exited = server_exit_detected.load(Ordering::SeqCst);
     let state_result = state_result
         .map_err(RecorderError::from)
-        .and_then(|state| state);
+        .and_then(|state| state)
+        .and_then(|()| archive.check_startup());
     let interruption_marker_exists = interruption_marker.try_exists()?;
     let controller_interrupted = archive.controller_interrupted()? || interruption_marker_exists;
     if interruption_marker_exists {
@@ -167,7 +149,69 @@ fn recording_verdict(
     }
 }
 
-async fn record_cameras(
+async fn probe_hardware_encoder() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    // WHY: The synchronous encoder check would keep the runtime alive after
+    // cancellation. Own the FFmpeg child so ending capture also ends the probe.
+    let probe = tokio::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(["-vaapi_device", "/dev/dri/renderD128"])
+        .args(["-f", "lavfi", "-i", "color=size=640x480:rate=15"])
+        .args(["-frames:v", "1", "-vf", "format=nv12,hwupload"])
+        .args(["-c:v", "h264_vaapi", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), probe).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
+async fn record_camera_rooms(
+    rooms: impl Iterator<Item = String>,
+    archive: &RecordingArchive,
+    stopped: &CancellationToken,
+) -> Result<(), RecorderError> {
+    let hardware = tokio::select! {
+        biased;
+        () = stopped.cancelled() => return Ok(()),
+        available = probe_hardware_encoder() => available,
+    };
+    let encoder = if hardware {
+        "Intel VAAPI"
+    } else {
+        "software H.264"
+    };
+    tracing::info!(encoder, "Selected recording encoder");
+    let mut camera_tasks = tokio::task::JoinSet::new();
+    for room in rooms {
+        let camera_archive = archive.clone();
+        let camera_stopped = stopped.clone();
+        camera_tasks.spawn(async move {
+            record_camera_room(&room, &camera_archive, hardware, camera_stopped).await
+        });
+    }
+    let mut result = Ok(());
+    while let Some(completed) = camera_tasks.join_next().await {
+        if let Err(error) = completed
+            .map_err(RecorderError::from)
+            .and_then(|result| result)
+        {
+            stopped.cancel();
+            if result.is_ok() {
+                result = Err(error);
+            }
+        }
+    }
+    result
+}
+
+async fn record_camera_room(
     room: &str,
     archive: &RecordingArchive,
     hardware: bool,

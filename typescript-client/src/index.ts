@@ -19,7 +19,6 @@ export {
   selectOutputCameras,
   summarizeOutput,
 } from "./output-format.js";
-export { createRecordingClient } from "./recording.js";
 export {
   type ConciseOptions,
   conciseOutput,
@@ -42,7 +41,6 @@ export type {
   JobTraceContext,
   RuaClient,
   RuaClientOptions,
-  RunRecord,
 } from "./rua-client.js";
 export {
   createRuaClient,
@@ -61,6 +59,7 @@ export {
   createRuaHttpClient,
   DEFAULT_RUA_URL,
 } from "./server-http.js";
+export type { RunRecord } from "./server-lifecycle.js";
 export type { BearerToken } from "./server-request.js";
 export { ruaRequest } from "./server-request.js";
 export type * from "./server-types.js";

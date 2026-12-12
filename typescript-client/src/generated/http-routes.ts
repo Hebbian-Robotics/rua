@@ -234,6 +234,14 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
+    /** Whether the server can record. */
+    getRecordingEnabled() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/recording/enabled`),
+        "GET",
+        (payload) => z.boolean().parse(payload),
+      );
+    },
     /** Start or join a recording and return its name. Refuse while a recording is stopping. */
     ensureRecording() {
       return serverParsedJsonEffect(
@@ -258,10 +266,10 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.recordingStatusSchema.parse(payload),
       );
     },
-    /** Stop recording. */
-    stopRecording() {
+    /** Stop the active recording and wait for local finalization. A mismatched name has no effect. */
+    stopRecording(name?: string) {
       return serverVoidEffect(
-        () => serverRouteUrl(serverUrl, `/recording/stop`),
+        () => serverRouteUrl(serverUrl, `/recording/stop`, { name: name }),
         "POST",
       );
     },

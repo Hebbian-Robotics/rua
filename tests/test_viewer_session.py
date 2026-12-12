@@ -190,6 +190,14 @@ def test_recording_controls_reject_cross_site_form_posts(
             client.post("/api/recording/stop", headers={"Origin": viewer}).status_code
             == 200
         )
+        assert (
+            client.post(
+                "/api/recording/stop",
+                params={"name": "previous"},
+                headers={"Origin": viewer},
+            ).status_code
+            == 200
+        )
 
 
 @pytest.mark.typescript

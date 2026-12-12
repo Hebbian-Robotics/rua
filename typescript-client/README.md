@@ -23,7 +23,6 @@ Save the following as `read-state.ts` in the checkout root:
 import { createRuaClient } from "hebbian-rua";
 
 const connection = createRuaClient("http://127.0.0.1:8792");
-connection.start();
 
 try {
   const state = await connection.state();
@@ -45,7 +44,6 @@ import { createRuaClient } from "hebbian-rua";
 
 const server = "http://127.0.0.1:8792";
 const connection = createRuaClient(server);
-connection.start();
 
 try {
   const execution = await connection.startJobExecution({
@@ -130,8 +128,9 @@ use millimeters and degrees; server SDK arguments use meters and radians.
 
 ## The server connection
 
-`createRuaClient(url, options)` sends requests over HTTP and
-receives state through the server's event stream. It reconnects immediately,
+`createRuaClient(url, options)` sends requests over HTTP. Use `start()` for
+listeners, or call `state()`, `waitForState()` or `waitUntilConnected()` to
+start the shared event stream. After a disconnect it reconnects immediately,
 then backs off from 100 ms to a 1 s cap, using the last server event cursor. If
 that cursor is outside retained history, the server sends a fresh snapshot on the reconnect request;
 it cannot recover every missed event. Command submissions retry transport failures
@@ -141,7 +140,8 @@ request ID that the server can recognize after a restart. A failed request does 
 establish whether the server acted; inspect the resulting state before deciding
 what to do next. An operation request that times out throws `RuaTimeoutError`.
 Supply an operation ID when submitting if you need to check its outcome after a timeout.
-`waitUntilConnected()` rejects when the server refuses the connection.
+`waitUntilConnected()` rejects on an initial refusal. After a successful
+connection it waits up to 10 seconds through reconnect attempts.
 `close()` interrupts requests and waits owned by the connection, discards queued
 telemetry, and leaves accepted jobs running. Call `start()` to reopen it.
 
@@ -185,12 +185,40 @@ import { createRuaClient, createRuaHttpClient } from "hebbian-rua";
 const serverUrl = "https://rua.example.com";
 const bearerToken = process.env.HEBBIAN_RUA_BEARER_TOKEN;
 const auth = bearerToken === undefined ? {} : { bearerToken };
-const connection = createRuaClient(serverUrl, "agent", auth);
+const connection = createRuaClient(serverUrl, auth);
 const cameras = createRuaHttpClient({ serverUrl, ...auth });
 ```
 
-Pass the same options to `createRecordingClient(serverUrl, auth)` when the
-gateway permits recording requests.
+### Record a session
+
+Recording requests use the same client and credentials. They work without
+`start()`, which opens the live event stream. This example starts a new
+recording and waits for local finalization even if the state read fails.
+
+```ts
+import { createRuaClient } from "hebbian-rua";
+
+const client = createRuaClient("http://127.0.0.1:8792");
+try {
+  if (await client.recordingEnabled()) {
+    const name = await client.startRecording();
+    try {
+      console.log(await client.state());
+    } finally {
+      await client.stopRecording(name);
+    }
+    console.log(await client.recordingStatus());
+  }
+} finally {
+  client.close();
+}
+```
+
+Use `await client.ensureRecording()` to start or join a shared recording.
+Start and ensure wait for the first server snapshot. Closing a client leaves
+manual recordings running. Pass the name to `stopRecording(name)` for scoped
+cleanup. Use `stopRecording()` to end the active recording for everyone.
+Both wait for [local finalization](../docs/recording.md#start-a-recording).
 
 ## Optional history tool
 

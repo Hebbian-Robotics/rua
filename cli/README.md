@@ -2,8 +2,8 @@
 
 Use `rua` to read robot state, fetch camera images and send commands
 to a running RUA server. The command is built on the RUA Rust SDK.
-Coding agents can chain these commands in the shell. Each invocation opens a
-connection and runs one command. Commands print JSON to stdout, with plain-text
+Coding agents can chain these commands in the shell. Each invocation runs one command.
+HTTP requests such as `rua debug record status` need no event stream. Commands print JSON to stdout, with plain-text
 output for the phone invite URL.
 
 For a server you manage, see [controller configuration](../docs/controller-configuration.md)
@@ -137,7 +137,7 @@ rua camera  list | snapshot
 rua debug
   operation
   compilation  compile | inspect | import | run
-  record  start | stop | status
+  record  start | stop [NAME] | status
   traces  list | pull
 rua auth
   login

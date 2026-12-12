@@ -42,7 +42,7 @@ async fn maintenance_and_stop_see_a_pending_recording_before_authorization_finis
     )?;
     let (waiting, release) = delay_authorization(&manager, Ok(()));
     let starter = manager.clone();
-    let starting = tokio::task::spawn_blocking(move || starter.start_recording());
+    let starting = tokio::spawn(async move { starter.start_recording().await });
     tokio::time::timeout(Duration::from_secs(5), waiting.notified()).await?;
     assert!(!manager.ready_for_maintenance());
     manager.stop_recording();
@@ -79,7 +79,8 @@ async fn a_dropped_agent_start_still_orders_completion_and_publishes_its_receipt
         scope.attach_job_history(&directory.path().join("history.sqlite3"), || None)?;
         let observer = manager.clone();
         scope.attach_agent_task_observer(move |task_id, activity| {
-            observer.agent_task_activity(task_id, activity)
+            let observer = observer.clone();
+            async move { observer.agent_task_activity(&task_id, activity).await }
         });
         let routes = scope.routes();
         let send = |event_id: &str, event| {
@@ -113,16 +114,16 @@ async fn a_dropped_agent_start_still_orders_completion_and_publishes_its_receipt
         }
         release.send(())?;
         assert!(finish.await?.status().is_success());
+        assert!(matches!(
+            (authorization, manager.recording_status()),
+            (Ok(()), RecordingStatus::Finished { warning: None, .. })
+                | (Err(_), RecordingStatus::Idle)
+        ));
         let response = retry.await?;
         assert!(response.status().is_success());
         let receipt: hebbian_contracts::AgentHistoryEventReceipt =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await?)?;
         assert_eq!(receipt.recording_warning.as_deref(), authorization.err());
-        tokio::time::timeout(Duration::from_secs(5), manager.wait_until_inactive()).await?;
-        assert_eq!(
-            matches!(manager.recording_status(), RecordingStatus::Idle),
-            authorization.is_err()
-        );
     }
     Ok(())
 }
@@ -157,7 +158,7 @@ async fn a_failed_launch_releases_the_session_for_retry() -> Result<(), Box<dyn 
     let directory = tempfile::tempdir()?;
     let executable = directory.path().join("recorder");
     let manager = recording_manager(directory.path(), executable.clone(), || true)?;
-    let error = manager.start_recording().unwrap_err();
+    let error = manager.start_recording().await.unwrap_err();
     let RecordingStatus::Failed {
         name: failed_name,
         detail,
@@ -168,17 +169,20 @@ async fn a_failed_launch_releases_the_session_for_retry() -> Result<(), Box<dyn 
     assert_eq!(detail, error);
     assert!(!manager.is_active());
     assert!(manager.ready_for_maintenance());
+    std::os::unix::fs::symlink("/bin/false", &executable)?;
+    let (started, joined) =
+        tokio::join!(biased; manager.start_recording(), manager.ensure_recording());
+    let failure = started.unwrap_err();
+    assert_eq!(joined.unwrap_err(), failure);
+    assert!(
+        matches!(manager.recording_status(), RecordingStatus::Failed { detail, .. } if detail == failure)
+    );
+    assert!(!manager.is_active());
+    std::fs::remove_file(&executable)?;
     std::os::unix::fs::symlink(recorder_fixture("offline-recorder.sh"), executable)?;
-    let retry = manager.start_recording()?;
+    let retry = manager.start_recording().await?;
     assert_ne!(retry, failed_name);
     assert!(!manager.ready_for_maintenance());
-    let ready = directory.path().join("recorder-ready");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !ready.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
     manager.stop_recording();
     tokio::time::timeout(Duration::from_secs(5), manager.wait_until_inactive()).await?;
     assert!(
@@ -192,10 +196,9 @@ async fn recording_started_offline_stays_incomplete_after_controller_recovers()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let executable = recorder_fixture("offline-recorder.sh");
-    let ready = directory.path().join("recorder-ready");
     let (availability, controller) = tokio::sync::watch::channel(false);
     let manager = recording_manager(directory.path(), executable, move || *controller.borrow())?;
-    let name = manager.start_recording()?;
+    let name = manager.start_recording().await?;
     assert!(
         directory
             .path()
@@ -205,12 +208,6 @@ async fn recording_started_offline_stays_incomplete_after_controller_recovers()
             .exists()
     );
     availability.send_replace(true);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !ready.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
     manager.stop_recording();
     tokio::time::timeout(Duration::from_secs(5), manager.wait_until_inactive()).await?;
     assert!(matches!(
@@ -220,14 +217,7 @@ async fn recording_started_offline_stays_incomplete_after_controller_recovers()
             ..
         }
     ));
-    std::fs::remove_file(&ready)?;
-    let active_name = manager.start_recording()?;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !ready.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
+    let active_name = manager.start_recording().await?;
     manager.stop_recording();
     manager.stop_recording();
     assert!(
@@ -302,7 +292,7 @@ async fn exercise_recorder_cleanup(
         tokio::net::unix::pipe::OpenOptions::new().open_receiver(&worker_pipe)?;
     let manager = recording_manager(directory.path(), executable, || true)?;
 
-    let name = manager.start_recording()?;
+    let name = manager.start_recording().await?;
     let deadline = Duration::from_secs(5);
     tokio::time::timeout(deadline, async {
         while !worker_ready.exists() {

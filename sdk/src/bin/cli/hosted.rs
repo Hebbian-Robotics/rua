@@ -61,7 +61,7 @@ pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
                 json_value(&list_assigned_arms(origin.as_str(), &bearer).await?)
             }
             ArmsCommand::Controllers { .. } => {
-                let (client, _) = RuaClient::open_with_token(
+                let client = RuaClient::open_with_token(
                     ConnectOptions {
                         server: origin.into(),
                         ..ConnectOptions::default()

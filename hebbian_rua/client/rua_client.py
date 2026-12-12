@@ -284,9 +284,9 @@ class RuaClient:
         run_after: int | None = None,
         bearer_token: str | None = None,
     ) -> None:
-        """Connect to a RUA server.
+        """Create a client. Live reads and connect() start a shared event stream.
 
-        `run_after` resumes `run_telemetry` after that sequence number.
+        `run_after` starts buffering `run_telemetry` after that sequence number immediately.
         `bearer_token` authenticates requests and reconnects to the server origin.
         """
         if server is None:
@@ -419,16 +419,18 @@ class RuaClient:
     async def recording_status(self) -> RecordingStatus:
         return RecordingStatus.model_validate(await self._native.recording_status())
 
-    async def stop_recording(self) -> None:
-        await self._native.stop_recording()
+    async def stop_recording(self, name: str | None = None) -> None:
+        """Wait for local finalization. Omit the name to stop the active recording."""
+        await self._native.stop_recording(name)
 
     @asynccontextmanager
     async def recording(self) -> AsyncGenerator[str]:
+        """Start a new recording and await its finalization on exit, including on failure."""
         name = await self.start_recording()
         try:
             yield name
         finally:
-            await self.stop_recording()
+            await self.stop_recording(name)
 
     async def record_run_event(self, event: dict[str, object]) -> None:
         try:

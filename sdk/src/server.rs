@@ -21,7 +21,7 @@ use tokio::sync::{Mutex, broadcast, watch};
 
 use crate::authentication::ServerAuthentication;
 use crate::connection::{
-    DiagnosticReporter, EVENT_STREAM_CLOSED, HandshakeError, RunUpdate, Shared,
+    DiagnosticReporter, EVENT_STREAM_CLOSED, EventReader, HandshakeError, RunUpdate, Shared,
 };
 use crate::error::{Error, Result};
 
@@ -74,24 +74,12 @@ pub struct CommandOptions {
     pub expected_revisions: BTreeMap<String, u64>,
 }
 
-struct EventReader {
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for EventReader {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 /// A connection to a server. Cheap to clone; its event stream closes when the last
 /// clone is dropped.
 #[derive(Clone)]
 pub struct RuaClient {
-    pub(crate) shared: Arc<Shared>,
     reader: Arc<EventReader>,
     http: reqwest::Client,
-    server: String,
     tracked_jobs: Option<Arc<Mutex<BTreeSet<String>>>>,
 }
 
@@ -554,7 +542,9 @@ impl RuaClient {
             server: server.to_owned(),
             ..ConnectOptions::default()
         };
-        Ok(Self::connect_with(options).await?.0)
+        let client = Self::open(options)?;
+        client.wait_until_connected().await?;
+        Ok(client)
     }
 
     /// Connect, also returning the run telemetry stream from the first message
@@ -576,50 +566,43 @@ impl RuaClient {
         options: ConnectOptions,
         bearer_token: Option<&str>,
     ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
-        let (server, run_updates) = Self::open_with_token(options, bearer_token)?;
+        let server = Self::open_with_token(options, bearer_token)?;
+        let run_updates = server.run_updates();
         server.wait_until_connected().await?;
         Ok((server, run_updates))
     }
 
-    /// Connect with a credential provider called before authenticated requests and event reconnects.
+    /// Create a client whose credential provider runs before each request and stream reconnect.
     ///
     /// # Errors
-    /// The options are invalid or the server handshake could not complete.
-    pub async fn connect_with_token_provider<F, Fut>(
-        options: ConnectOptions,
-        provider: F,
-    ) -> Result<(Self, broadcast::Receiver<RunUpdate>)>
+    /// The server URL is invalid or the HTTP client could not be built.
+    pub fn open_with_token_provider<F, Fut>(options: ConnectOptions, provider: F) -> Result<Self>
     where
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<String>> + Send + 'static,
     {
         let url = Self::server_url(&options)?;
-        let (server, updates) = Self::open_authenticated(
+        Self::open_authenticated(
             options,
             ServerAuthentication::refreshing(url, provider),
             None,
-        )?;
-        server.wait_until_connected().await?;
-        Ok((server, updates))
+        )
     }
 
-    /// Start the event reader on the current Tokio runtime. Call
-    /// `wait_until_connected` to await the first handshake.
+    /// Create an HTTP client. A live observation, subscription or explicit connection
+    /// wait starts one resumable event reader shared by all clones.
     ///
     /// # Errors
     /// The server URL is invalid or the HTTP client could not be built.
-    pub fn open(options: ConnectOptions) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
+    pub fn open(options: ConnectOptions) -> Result<Self> {
         Self::open_with_token(options, None)
     }
 
-    /// Start the event reader with an optional bearer token scoped to the server origin.
+    /// Create a client with an optional bearer token scoped to the server origin.
     ///
     /// # Errors
     /// The server URL or token is invalid or the HTTP client could not be built.
-    pub fn open_with_token(
-        options: ConnectOptions,
-        bearer_token: Option<&str>,
-    ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
+    pub fn open_with_token(options: ConnectOptions, bearer_token: Option<&str>) -> Result<Self> {
         let authentication = ServerAuthentication::new(&Self::server_url(&options)?, bearer_token)?;
         Self::open_authenticated(options, authentication, None)
     }
@@ -634,7 +617,7 @@ impl RuaClient {
         options: ConnectOptions,
         bearer_token: Option<&str>,
         reporter: impl Fn(&str) + Send + Sync + 'static,
-    ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
+    ) -> Result<Self> {
         let authentication = ServerAuthentication::new(&Self::server_url(&options)?, bearer_token)?;
         Self::open_authenticated(options, authentication, Some(Box::new(reporter)))
     }
@@ -654,34 +637,24 @@ impl RuaClient {
         options: ConnectOptions,
         authentication: ServerAuthentication,
         diagnostic_reporter: Option<DiagnosticReporter>,
-    ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
+    ) -> Result<Self> {
         let mut server = options.server;
         server.truncate(server.trim_end_matches('/').len());
         let http = authentication
             .configure(reqwest::Client::builder().timeout(REPLY_TIMEOUT))
             .build()?;
-        let shared = Arc::new(
-            Shared::new(server.clone(), options.run_after, authentication)
-                .with_diagnostic_reporter(diagnostic_reporter),
-        );
-        let run_updates = shared.subscribe_run();
-        let task = Arc::clone(&shared);
-        let runtime = tokio::runtime::Handle::current();
-        let reader = runtime.spawn(async move { task.keep_connected().await });
-        let server = Self {
-            shared,
-            reader: Arc::new(EventReader { task: reader }),
+        let shared = Shared::new(server, options.run_after, authentication)
+            .with_diagnostic_reporter(diagnostic_reporter);
+        Ok(Self {
+            reader: Arc::new(EventReader::new(shared)),
             http,
-            server,
             tracked_jobs: None,
-        };
-        Ok((server, run_updates))
+        })
     }
 
     /// Stop the event reader for this server and its clones.
     pub fn close_event_stream(&self) {
-        self.shared.close_event_stream();
-        self.reader.task.abort();
+        self.reader.close();
     }
 
     /// Wait for the first usable stream handshake.
@@ -689,19 +662,19 @@ impl RuaClient {
     /// # Errors
     /// The event stream was closed, the initial connection failed, or the deadline elapsed.
     pub async fn wait_until_connected(&self) -> Result<()> {
+        let stream = self.reader.start();
         // INVARIANT: A refused connection fails at once; a slow one gets CONNECT_TIMEOUT.
         let connected = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            self.shared
-                .wait_for(crate::connection::Inner::handshake_result),
+            stream.wait_for(crate::connection::Inner::handshake_result),
         )
         .await
-        .map_err(|_| Error::Connection(format!("no connection to {}", self.shared.url)))?;
+        .map_err(|_| Error::Connection(format!("no connection to {}", stream.url)))?;
         connected.map_err(|error| match error {
             HandshakeError::Closed => Error::Connection(EVENT_STREAM_CLOSED.into()),
             HandshakeError::Refused(error) => Error::Connection(format!(
                 "no server answered at {}: {error}. Check that `serve` is running and the server URL and port are right",
-                self.shared.url
+                stream.url
             )),
         })
     }
@@ -735,9 +708,9 @@ impl RuaClient {
         &self,
         mut predicate: impl FnMut(&RobotState) -> bool,
     ) -> Result<RobotState> {
+        let stream = self.reader.start();
         loop {
-            let (cursor, state) = self
-                .shared
+            let (cursor, state) = stream
                 .wait_for(|inner| {
                     if inner.stream_closed() {
                         return Some(Err(Error::Connection(EVENT_STREAM_CLOSED.into())));
@@ -748,19 +721,19 @@ impl RuaClient {
             if predicate(&state) {
                 return Ok(state);
             }
-            self.shared.wait_for_observation(cursor).await;
+            stream.wait_for_observation(cursor).await;
         }
     }
 
     /// Current state frame and reconnect generation, captured under one lock.
     #[must_use]
     pub fn observation_cursor(&self) -> (u64, u64) {
-        self.shared.observation_cursor()
+        self.reader.observations().observation_cursor()
     }
 
     /// Wait until a state frame arrives or the connection drops.
     pub async fn wait_for_observation(&self, cursor: (u64, u64)) {
-        self.shared.wait_for_observation(cursor).await;
+        self.reader.start().wait_for_observation(cursor).await;
     }
 
     /// Wait for the next sequence snapshot after a caller's last revision.
@@ -768,7 +741,8 @@ impl RuaClient {
     /// # Errors
     /// [`Error::Connection`] when the event stream is closed.
     pub async fn next_job_run(&self, revision: u64) -> Result<(u64, Option<JobRun>)> {
-        self.shared
+        self.reader
+            .start()
             .wait_for(|inner| {
                 if inner.stream_closed() {
                     return Some(Err(Error::Connection(EVENT_STREAM_CLOSED.into())));
@@ -784,14 +758,18 @@ impl RuaClient {
     /// when the event reader closes.
     #[must_use]
     pub fn job_run_updates(&self) -> watch::Receiver<Option<JobRun>> {
-        self.shared.subscribe_job_run()
+        let updates = self.reader.observations().subscribe_job_run();
+        self.reader.start();
+        updates
     }
 
     /// Live run telemetry from now on; use [`RuaClient::connect_with`] to resume.
     /// The channel closes when the event reader closes.
     #[must_use]
     pub fn run_updates(&self) -> broadcast::Receiver<RunUpdate> {
-        self.shared.subscribe_run()
+        let updates = self.reader.observations().subscribe_run();
+        self.reader.start();
+        updates
     }
 
     async fn run_single_submission(
@@ -847,7 +825,8 @@ impl RuaClient {
         })?;
         tokio::time::timeout(
             REPLY_TIMEOUT,
-            self.shared
+            self.reader
+                .observations()
                 .wait_for_state_event(server_instance_id, sequence),
         )
         .await
@@ -1085,7 +1064,7 @@ impl RuaClient {
         // WHY: The completion reply can reach the client ahead of its arm-state event.
         let _ = tokio::time::timeout(
             REPLY_TIMEOUT,
-            self.shared.wait_for(|inner| {
+            self.reader.observations().wait_for(|inner| {
                 if !inner.is_connected() {
                     return Some(());
                 }
@@ -1120,7 +1099,8 @@ impl RuaClient {
     /// [`Error::Connection`] when the event stream closes before the record arrives
     /// or the server stays unreachable for 30 s.
     pub async fn wait_for_outcome(&self, command_id: &str) -> Result<CommandRecord> {
-        let finished = self.shared.wait_for(|inner| {
+        let stream = self.reader.start();
+        let finished = stream.wait_for(|inner| {
             if let Some(record) = inner
                 .record(command_id)
                 .filter(|record| !record.record.is_pending())
@@ -1137,10 +1117,10 @@ impl RuaClient {
             record,
         } = tokio::select! {
             record = finished => record?,
-            () = self.unreachable_too_long() => {
+            () = stream.wait_for_continuous_disconnect(DISCONNECT_PATIENCE) => {
                 return Err(Error::Connection(format!(
                     "{} has been unreachable for too long",
-                    self.shared.url
+                    stream.url
                 )));
             }
         };
@@ -1150,7 +1130,7 @@ impl RuaClient {
         // wait ends at that arm's last command that finished at or after this one. A lost
         // connection ends it too.
         let finished_unix_nano = record.finished_unix_nano();
-        self.shared
+        stream
             .wait_for(|inner| {
                 let Some(state) = &inner.state else {
                     return (!inner.is_connected()).then_some(());
@@ -1173,12 +1153,6 @@ impl RuaClient {
             })
             .await;
         Ok(record)
-    }
-
-    async fn unreachable_too_long(&self) {
-        self.shared
-            .wait_for_continuous_disconnect(DISCONNECT_PATIENCE)
-            .await;
     }
 
     /// Where an arm would take the tool toward a pose; nothing moves.

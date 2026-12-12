@@ -243,10 +243,13 @@ For interruptions, import `capture_when_ready` from
 for arm and required-camera recovery and get a fresh capture with the arm's
 revision. Pass that revision as `expected_revision` when executing tools.
 The server refuses commands with `stale_revision` if the arm was interrupted
-since the capture. `server.ensure_recording()`
-starts or joins a recording. Use `server.stop_recording()` to finish it.
-In TypeScript, `robot.observeWhenReady()` returns the capture and each arm's
-revision. The recording client exposes `ensure()` and `stop()`.
+since the capture. In TypeScript, `robot.observeWhenReady()` returns the
+capture and each arm's revision.
+
+Use `name = await server.ensure_recording()` to start or join a recording.
+Pass that name to `await server.stop_recording(name)` to wait for local finalization.
+In TypeScript use `const name = await client.ensureRecording()` and
+`await client.stopRecording(name)`. See [recording](recording.md#start-a-recording).
 
 The API docstrings in [rua_client.py](../hebbian_rua/client/rua_client.py)
 and [robot_tools.py](../hebbian_rua/client/llm/robot_tools.py)

@@ -120,7 +120,11 @@ test("manual control leaves recording idle until requested, and agent tasks hono
         recording = true;
         return Response.json("test-recording");
       case "/api/recording/stop":
-        recording = false;
+        if (
+          new URL(input, location.href).searchParams.get("name") ===
+          "test-recording"
+        )
+          recording = false;
         return Response.json(null);
       case "/api/manual/request": {
         const request = manualRequest.parse(JSON.parse(String(init?.body)));
@@ -215,6 +219,7 @@ test("manual control leaves recording idle until requested, and agent tasks hono
     await interact(() => button("Record now").click());
     expect(recordingStarts()).toBe(1);
     await interact(() => button("Stop recording").click());
+    expect(document.body.textContent).toContain("Record now");
 
     await interact(() => {
       arm.mode = "disabled";

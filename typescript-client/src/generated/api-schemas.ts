@@ -3018,6 +3018,10 @@ export const recordingStatusSchema = z
     }),
     z.object({
       name: z.string(),
+      state: z.enum(["starting"]),
+    }),
+    z.object({
+      name: z.string(),
       state: z.enum(["recording"]),
     }),
     z.object({

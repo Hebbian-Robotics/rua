@@ -32,9 +32,9 @@ HTTPS uses the platform certificate verifier. If a private CA issues the
 server or proxy certificate, trust that CA on the machine running the SDK.
 
 ```rust
-use hebbian_rua::RuaClient;
+use hebbian_rua::{ConnectOptions, RuaClient};
 
-let client = RuaClient::connect("http://127.0.0.1:8792").await?;
+let client = RuaClient::open(ConnectOptions::default())?;
 client.enable("arm").await?;
 client.move_to_joints("arm", vec![0.3, -0.4, 0.6, 0.1, 0.0], None).await?;
 let state = client.state().await?;
@@ -63,7 +63,12 @@ submission with the same ID after losing its response.
   waiting. Use
   `GripperOpening::try_from(0.5)?` for a half-open gripper target and
   `JointSpeed::new(0.5)?` for 0.5 rad/s.
-- Requests use HTTP; an event-stream task reconnects using the server cursor.
+- `RuaClient::open(options)?` creates an HTTP client. A live state read,
+  subscription or `wait_until_connected().await?` starts one event reader
+  shared across clones. `RuaClient::connect(url).await?` waits for that reader
+  immediately. It reconnects using the server cursor. `close_event_stream()`
+  ends live reads for every clone and leaves HTTP requests available.
+- Requests use HTTP.
   Each command submission has an operation ID that the server uses to avoid
   executing a repeated submission twice. The server's completion endpoint
   returns terminal records and the event sequence of a state that reflects
@@ -83,7 +88,10 @@ submission with the same ID after losing its response.
 - `job_run_updates()` is a `watch` receiver fed by the server's updates (the newest
   value, including the snapshot after a reconnect). `cancel_job_run` waits for
   the HTTP response.
-- `RuaClient::ensure_recording` starts or joins a recording.
+- `let name = client.ensure_recording().await?` starts or joins a recording.
+  `client.stop_recording(Some(&name)).await?` waits for that recording to
+  finish locally. Pass `None` to stop whichever recording is active.
+  Dropping a client leaves manual recordings running.
 - `camera_names`, `camera_jpeg`,
   `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and
   `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.
@@ -98,7 +106,7 @@ against the simulated SO-101.
 For RUA Cloud, get the controller URL and token from the
 [Cloud Quickstart](../docs/cloud-quickstart.md#run-a-terminal-agent).
 
-Pass the token to `RuaClient::connect_with_token` and use the gateway's HTTPS URL. The SDK
+Pass the token to `RuaClient::open_with_token` and use the gateway's HTTPS URL. The SDK
 sends the token with HTTP and event-stream requests to the server origin,
 including reconnects. Requests carrying the token reject redirects.
 
@@ -107,13 +115,13 @@ including reconnects. Requests carrying the token reject redirects.
 use hebbian_rua::{ConnectOptions, RuaClient};
 
 let token = std::env::var("HEBBIAN_RUA_BEARER_TOKEN")?;
-let (client, _updates) = RuaClient::connect_with_token(
+let client = RuaClient::open_with_token(
     ConnectOptions {
         server: "https://rua.example.com".into(),
         ..ConnectOptions::default()
     },
     Some(&token),
-).await?;
+)?;
 let state = client.state().await?;
 # Ok(())
 # }
