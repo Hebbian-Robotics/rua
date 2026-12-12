@@ -31,6 +31,9 @@ fn main() -> anyhow::Result<()> {
     let _telemetry = telemetry::initialize(matches!(command, Command::Serve { .. }))?;
     match command {
         Command::Client { arguments } => companion::run_client("rua client", &arguments),
+        Command::Configuration { arguments } => {
+            companion::run_client("rua configuration", &arguments)
+        }
         Command::Auth { arguments } => companion::run_client("rua auth", &arguments),
         Command::Arms { arguments } => companion::run_client("rua arms", &arguments),
         Command::Camera(commands::CameraCommand::Devices) => media::list_camera_devices(None),
@@ -70,6 +73,7 @@ fn main() -> anyhow::Result<()> {
         Command::Disable { config } => tools::disable_arm(&config),
         Command::ProbeRobot { trace } => tools::probe_robot(&trace),
         Command::ReplayPolicy { trace } => tools::replay_policy(&trace),
+        Command::CheckSetup { arguments, web } => serve::check_setup(*arguments, web.settings()),
         Command::CheckConfig { config } => tools::check_config(&config),
         Command::Config {
             profile,
@@ -88,9 +92,15 @@ fn main() -> anyhow::Result<()> {
             config,
             controller_pid,
         } => tools::run_guard(&config, controller_pid),
-        Command::Schema { sim_plant, .. } => {
+        Command::Schema {
+            sim_plant,
+            group_configuration,
+            ..
+        } => {
             let kind = if sim_plant {
                 tools::SchemaKind::SimPlant
+            } else if group_configuration {
+                tools::SchemaKind::GroupConfiguration
             } else {
                 tools::SchemaKind::OpenApi
             };

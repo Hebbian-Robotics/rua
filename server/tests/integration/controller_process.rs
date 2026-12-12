@@ -63,6 +63,60 @@ fn write_simulated_config(root: &Path, directory: &Path) -> PathBuf {
 }
 
 #[test]
+fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> anyhow::Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("server.json");
+    let arm = |offset: f64| {
+        serde_json::json!({
+            "profile":"so101-sim-only-no-real-arm", "profile_arm":"arm",
+            "base_pose":{"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}
+        })
+    };
+    let setup = serde_json::json!({
+        "arms":{"left":arm(0.2),"right":arm(-0.2)},
+        "controllers":{"pair":{
+            "arms":["left","right"],
+            "deployment":{
+                "mode":"remote","address":"127.0.0.1:8793",
+                "credential_env":"RUA_CHECK_SETUP_UNSET_CREDENTIAL",
+                "pairing_code_file":"pairing", "tls_certificate":"unused.pem", "tls_key":"unused.key"
+            }
+        }},
+        "api_groups":{"pair":{"media_address":"127.0.0.1:8871","usb_cameras":{"wrist":"/dev/not-attached"}}}
+    });
+    std::fs::write(&source, serde_json::to_vec(&setup)?)?;
+    let check = Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
+        .current_dir(directory.path())
+        .env_remove("RUA_CHECK_SETUP_UNSET_CREDENTIAL")
+        .args(["check-setup", "--profile-directory"])
+        .arg(root.join("robots"))
+        .arg("--config")
+        .arg(&source)
+        .args([
+            "--work-directory",
+            "work",
+            "--trace-directory",
+            "trace",
+            "--recordings-directory",
+            "recordings",
+        ])
+        .output()?;
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&check.stdout)?;
+    let group: hebbian_contracts::GroupConfiguration =
+        serde_json::from_value(report["groups"]["pair"].clone())?;
+    assert_eq!(group.arms.len(), 2);
+    assert!(group.cameras.contains_key("wrist"));
+    assert_eq!(directory.path().read_dir()?.count(), 1);
+    Ok(())
+}
+
+#[test]
 fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
     let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

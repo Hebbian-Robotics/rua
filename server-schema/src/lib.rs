@@ -20,12 +20,21 @@ fn schema_of<T: JsonSchema>(generator: &mut SchemaGenerator) -> Value {
 }
 
 #[must_use]
+pub fn sim_plant_json() -> String {
+    schema_json::<SimPlantContract>()
+}
+
+#[must_use]
+pub fn group_configuration_json() -> String {
+    schema_json::<hebbian_contracts::GroupConfiguration>()
+}
+
 #[expect(
     clippy::expect_used,
     reason = "Schemars schemas contain only JSON-compatible data and cannot fail JSON serialization."
 )]
-pub fn sim_plant_json() -> String {
-    let schema = schemars::schema_for!(SimPlantContract);
+fn schema_json<T: JsonSchema>() -> String {
+    let schema = schemars::schema_for!(T);
     let mut text = serde_json::to_string_pretty(&schema).expect("a schema serializes");
     text.push('\n');
     text
@@ -423,6 +432,60 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            "get_group_configuration",
+            "get",
+            "/v1/controllers/{controller_id}/configuration",
+            "Read the immutable desired configuration and its strong entity tag.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::DesiredConfiguration>),
+            false,
+        ),
+        route(
+            "apply_group_configuration",
+            "put",
+            "/v1/controllers/{controller_id}/configuration",
+            "Commit an approved configuration to an idle group. Read status before retrying.",
+            Some(schema_of::<hebbian_contracts::GroupConfiguration>),
+            Reply::Json(schema_of::<hebbian_contracts::DesiredConfiguration>),
+            false,
+        ),
+        route(
+            "get_group_configuration_status",
+            "get",
+            "/v1/controllers/{controller_id}/configuration/status",
+            "Collect authorized bindings, applied revision, feedback ages and camera availability.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::ConfigurationStatus>),
+            false,
+        ),
+        route(
+            "verify_group_configuration",
+            "post",
+            "/v1/controllers/{controller_id}/configuration/verify",
+            "Advance the baseline if the approved revision has fresh independent evidence.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::ConfigurationRevision>),
+            false,
+        ),
+        route(
+            "reserve_group_maintenance",
+            "post",
+            "/v1/controllers/{controller_id}/configuration/maintenance",
+            "Reserve an idle group for a bounded operator change.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::MaintenanceReservation>),
+            false,
+        ),
+        route(
+            "release_group_maintenance",
+            "delete",
+            "/v1/controllers/{controller_id}/configuration/maintenance",
+            "Release a maintenance reservation. Admission still requires a live assignment.",
+            None,
+            Reply::NoContent,
+            false,
+        ),
+        route(
             "get_controller_group",
             "get",
             "/controllers/{group}",
@@ -542,6 +605,61 @@ fn routes() -> Vec<Route> {
     ]
 }
 
+fn management_contract(operation: &mut Value, responses: &mut Value, method: &str) {
+    operation["security"] = json!([{"management": []}]);
+    let reserve = operation["operationId"] == "reserve_group_maintenance";
+    if let Some(parameters) = operation["parameters"].as_array_mut() {
+        if method != "get" {
+            parameters.push(json!({
+                "name": "If-Match", "in": "header", "required": true,
+                "schema": {"type": "string", "example": "\"7\""},
+                "description": "Strong entity tag for the reviewed configuration revision."
+            }));
+        }
+        if method != "get" && !reserve {
+            parameters.push(json!({
+                "name": "X-Rua-Maintenance", "in": "header", "required": method == "delete",
+                "schema": {"type": "string", "format": "uuid"},
+                "description": "Reservation owner token, required throughout reserved maintenance."
+            }));
+        }
+        if method == "put" {
+            for (name, description) in [
+                (
+                    "X-RUA-Confirm-Layout",
+                    "Required when changing arms, mounts or host, and when returning from parking.",
+                ),
+                (
+                    "X-RUA-Confirm-Cameras",
+                    "Required when changing the camera mapping.",
+                ),
+            ] {
+                parameters.push(json!({
+                    "name": name, "in": "header", "required": false, "description": description,
+                    "schema": {"type": "boolean"}
+                }));
+            }
+        }
+    }
+    if matches!(
+        operation["operationId"].as_str(),
+        Some("get_group_configuration" | "apply_group_configuration")
+    ) {
+        responses["200"]["headers"] = json!({
+            "ETag": {"description": "Strong tag for the desired revision.", "schema": {"type": "string"}}
+        });
+    }
+    responses["default"] = json!({
+        "description": "Request refused. Refresh observations before retrying a stale change.",
+        "content": {"application/problem+json": {"schema": {
+            "type": "object",
+            "properties": {"type": {"type": "string"}, "title": {"type": "string"},
+                "status": {"type": "integer"}, "detail": {"type": "string"}},
+            "required": ["status", "detail"]
+        }}}
+    });
+}
+
 fn path_parameters(path: &str) -> Vec<Value> {
     path.split('/')
         .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
@@ -596,56 +714,7 @@ pub fn openapi_json(server_version: &str) -> String {
     // WHY: These shared message types also drive SDK convenience APIs and SSE parsing.
     let _ = generator.subschema_for::<ServerMessage>();
     let _ = generator.subschema_for::<hebbian_contracts::CommandOutcome>();
-    let mut paths: Map<String, Value> = Map::new();
-    for route in routes {
-        let mut operation = json!({
-            "operationId": route.operation,
-            "summary": route.summary,
-            "x-sdk": route.sdk,
-            "x-server": "server",
-        });
-        let mut parameters = path_parameters(route.path);
-        if route.operation == "stop_recording" {
-            parameters.push(json!({
-                "name": "name", "in": "query", "required": false, "schema": {"type": "string"},
-                "description": "Stop only this recording. A different active recording continues."
-            }));
-        }
-        if !parameters.is_empty() {
-            operation["parameters"] = Value::Array(parameters.clone());
-        }
-        if let Some(request) = route.request {
-            operation["requestBody"] = json!({
-                "required": true,
-                "content": {"application/json": {"schema": request(&mut generator)}},
-            });
-        }
-        let mut responses = response(&route.reply, &mut generator);
-        responses["default"] = json!({
-            "description": "An error: {\"detail\": ...}",
-            "content": {"application/json": {"schema": {
-                "type": "object",
-                "properties": {"detail": {"type": "string"}},
-                "required": ["detail"],
-            }}},
-        });
-        operation["responses"] = responses;
-        if !route.path.starts_with("/v1/") && !route.path.starts_with("/controllers") {
-            let mut scoped_operation = operation.clone();
-            scoped_operation["operationId"] = json!(format!("controller_{}", route.operation));
-            // WHY: A controller-scoped SDK client uses the same methods with a scoped base URL.
-            scoped_operation["x-sdk"] = json!(false);
-            let mut scoped_parameters = path_parameters("/{controller_id}");
-            scoped_parameters.extend(parameters);
-            scoped_operation["parameters"] = Value::Array(scoped_parameters);
-            paths
-                .entry(format!("/v1/controllers/{{controller_id}}{}", route.path))
-                .or_insert_with(|| json!({}))[route.method] = scoped_operation;
-        }
-        paths
-            .entry(route.path.to_owned())
-            .or_insert_with(|| json!({}))[route.method] = operation;
-    }
+    let paths = operation_paths(routes, &mut generator);
     let mut serialized = settings.for_serialize().into_generator();
     let _ = serialized.subschema_for::<ServerMessage>();
     let _ = serialized.subschema_for::<JobRun>();
@@ -668,7 +737,10 @@ pub fn openapi_json(server_version: &str) -> String {
             "description": "Generated by `hebbian-rua-server schema --openapi`.",
         },
         "paths": paths,
-        "components": {"schemas": Value::Object(schemas)},
+        "components": {
+            "schemas": Value::Object(schemas),
+            "securitySchemes": {"management": {"type": "http", "scheme": "bearer", "description": "Server management credential scoped to authorized operators."}},
+        },
     });
     #[expect(
         clippy::expect_used,
@@ -677,4 +749,64 @@ pub fn openapi_json(server_version: &str) -> String {
     let mut text = serde_json::to_string_pretty(&document).expect("a document serializes");
     text.push('\n');
     text
+}
+
+fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<String, Value> {
+    let mut paths: Map<String, Value> = Map::new();
+    for route in routes {
+        let mut operation = json!({
+            "operationId": route.operation,
+            "summary": route.summary,
+            "x-sdk": route.sdk,
+            "x-server": "server",
+        });
+        let mut parameters = path_parameters(route.path);
+        if route.operation == "stop_recording" {
+            parameters.push(json!({
+                "name": "name", "in": "query", "required": false, "schema": {"type": "string"},
+                "description": "Stop only this recording. A different active recording continues."
+            }));
+        }
+        if !parameters.is_empty() {
+            operation["parameters"] = Value::Array(parameters.clone());
+        }
+        if let Some(request) = route.request {
+            operation["requestBody"] = json!({
+                "required": true,
+                "content": {"application/json": {"schema": request(generator)}},
+            });
+        }
+        let mut responses = response(&route.reply, generator);
+        responses["default"] = json!({
+            "description": "An error: {\"detail\": ...}",
+            "content": {"application/json": {"schema": {
+                "type": "object",
+                "properties": {"detail": {"type": "string"}},
+                "required": ["detail"],
+            }}},
+        });
+        if route
+            .path
+            .starts_with("/v1/controllers/{controller_id}/configuration")
+        {
+            management_contract(&mut operation, &mut responses, route.method);
+        }
+        operation["responses"] = responses;
+        if !route.path.starts_with("/v1/") && !route.path.starts_with("/controllers") {
+            let mut scoped_operation = operation.clone();
+            scoped_operation["operationId"] = json!(format!("controller_{}", route.operation));
+            // WHY: A controller-scoped SDK client uses the same methods with a scoped base URL.
+            scoped_operation["x-sdk"] = json!(false);
+            let mut scoped_parameters = path_parameters("/{controller_id}");
+            scoped_parameters.extend(parameters);
+            scoped_operation["parameters"] = Value::Array(scoped_parameters);
+            paths
+                .entry(format!("/v1/controllers/{{controller_id}}{}", route.path))
+                .or_insert_with(|| json!({}))[route.method] = scoped_operation;
+        }
+        paths
+            .entry(route.path.to_owned())
+            .or_insert_with(|| json!({}))[route.method] = operation;
+    }
+    paths
 }

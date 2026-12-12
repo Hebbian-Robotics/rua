@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GroupConfiguration",
+  "description": "Active arms, mount positions and camera roles within one provisioned controller.",
+  "type": "object",
+  "properties": {
+    "arms": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ArmBinding"
+      },
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+      }
+    },
+    "cameras": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "patternProperties": {
+        "^[a-z0-9_]{1,40}$": {
+          "$ref": "#/$defs/CameraBinding"
+        }
+      }
+    },
+    "host": {
+      "description": "The host label is an inventory binding. It grants no authority.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$"
+    },
+    "parked": {
+      "description": "An intentionally inactive group does not expect hardware feedback.",
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "arms"
+  ],
+  "$defs": {
+    "ArmBinding": {
+      "type": "object",
+      "properties": {
+        "base_pose": {
+          "description": "If omitted the arm keeps its provisioned transform.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BasePose"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "device": {
+          "description": "Stable arm identifier from the provisioning configuration.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "device"
+      ]
+    },
+    "BasePose": {
+      "description": "A fixed placement of an arm's base: a position, and a turn about the world's\nvertical axis.",
+      "type": "object",
+      "properties": {
+        "position_meters": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "yaw_radians": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "position_meters"
+      ]
+    },
+    "CameraBinding": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "description": "Approved port alias on a managed host. Omit for externally published feeds.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

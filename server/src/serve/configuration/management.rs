@@ -1,0 +1,270 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, ensure};
+use hebbian_contracts::{
+    ArmBinding, CameraBinding, CameraName, ConfigurationRevision, GroupConfiguration,
+};
+use hebbian_rua_server::media_status::MediaStatus;
+use hebbian_rua_server::web::MediaCapabilities;
+
+use crate::commands::ServeArguments;
+use crate::run::{
+    ApiDeployment, ConfiguredArm, ControllerDeployment, ControllerGroup, Management, run_supervised,
+};
+use crate::serve::write_arm_config;
+
+use super::{isolated_directory, store::Store, validate_controller_arms};
+
+pub(super) fn start(
+    deployments: Vec<ApiDeployment>,
+    arguments: &ServeArguments,
+    capabilities: &MediaCapabilities,
+    directory: &Path,
+) -> Result<()> {
+    let Some(token) = std::env::var_os("RUA_MANAGEMENT_TOKEN") else {
+        ensure!(
+            arguments.configuration_directory.is_none()
+                && std::env::var_os("RUA_CONFIGURATION_DATABASE_URL").is_none()
+                && std::env::var_os("RUA_CONFIGURATION_NAMESPACE").is_none(),
+            "Set RUA_MANAGEMENT_TOKEN to serve managed configurations"
+        );
+        return run_supervised(deployments, &arguments.http_address, capabilities, None);
+    };
+    ensure!(
+        token.len() >= 32 && token.as_encoded_bytes().iter().all(u8::is_ascii_graphic),
+        "RUA_MANAGEMENT_TOKEN needs at least 32 bytes"
+    );
+    let store = Store::open(arguments.configuration_directory.as_deref())?;
+    let mut groups = BTreeMap::new();
+    for deployment in deployments {
+        let [group] = deployment.groups.as_slice() else {
+            anyhow::bail!("Use api_groups to manage multiple controllers independently");
+        };
+        let name = group.name.clone();
+        let media = &deployment.media;
+        let baseline = defaults(
+            &group.arms,
+            media.cameras.keys().chain(media.usb_cameras.keys()),
+            media.shared_cameras.keys(),
+        )?;
+        let initial = store.load_or_initialize(&name, baseline)?;
+        groups.insert(
+            name,
+            ProvisionedGroup {
+                deployment,
+                initial,
+            },
+        );
+    }
+    let manager = Arc::new(GroupManager {
+        groups,
+        store,
+        staging: tempfile::Builder::new()
+            .prefix("activations-")
+            .tempdir_in(directory)?,
+    });
+    let active = manager
+        .groups
+        .iter()
+        .map(|(name, group)| {
+            manager.build(name, &group.initial.configuration, group.initial.revision)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    // INVARIANT: The store and its runtime outlive all HTTP handlers.
+    let result = run_supervised(
+        active,
+        &arguments.http_address,
+        capabilities,
+        Some(manager.clone()),
+    );
+    drop(manager);
+    result
+}
+
+pub(super) fn defaults<'a>(
+    arms: &[ConfiguredArm],
+    cameras: impl Iterator<Item = &'a String>,
+    shared: impl Iterator<Item = &'a CameraName>,
+) -> Result<GroupConfiguration> {
+    let mut configuration = configuration_for_arms(arms);
+    for camera in cameras {
+        configuration
+            .cameras
+            .insert(camera.clone().try_into()?, CameraBinding { port: None });
+    }
+    for camera in shared {
+        configuration
+            .cameras
+            .insert(camera.clone(), CameraBinding { port: None });
+    }
+    configuration.validate().map_err(anyhow::Error::msg)?;
+    Ok(configuration)
+}
+
+fn configuration_for_arms(arms: &[ConfiguredArm]) -> GroupConfiguration {
+    GroupConfiguration {
+        host: None,
+        parked: false,
+        arms: arms
+            .iter()
+            .map(|arm| {
+                let device = arm.name.as_str().to_owned();
+                (
+                    device.clone(),
+                    ArmBinding {
+                        device,
+                        base_pose: arm.config.base_pose,
+                    },
+                )
+            })
+            .collect(),
+        cameras: BTreeMap::new(),
+    }
+}
+
+struct ProvisionedGroup {
+    deployment: ApiDeployment,
+    initial: ConfigurationRevision,
+}
+
+struct GroupManager {
+    groups: BTreeMap<String, ProvisionedGroup>,
+    store: Store,
+    staging: tempfile::TempDir,
+}
+
+impl Management for GroupManager {
+    fn initial(&self, group: &str) -> Result<ConfigurationRevision> {
+        Ok(self
+            .groups
+            .get(group)
+            .context("Unprovisioned controller")?
+            .initial
+            .clone())
+    }
+
+    fn read(&self, group: &str) -> Result<ConfigurationRevision> {
+        ensure!(self.groups.contains_key(group), "Unprovisioned controller");
+        self.store.read(group)
+    }
+
+    fn provisioned_arms(&self, group: &str) -> Vec<String> {
+        self.groups
+            .get(group)
+            .into_iter()
+            .flat_map(|source| &source.deployment.groups)
+            .flat_map(|source| &source.arms)
+            .map(|arm| arm.name.as_str().to_owned())
+            .collect()
+    }
+
+    fn build(
+        &self,
+        group: &str,
+        configuration: &GroupConfiguration,
+        revision: u64,
+    ) -> Result<ApiDeployment> {
+        configuration.validate().map_err(anyhow::Error::msg)?;
+        let provisioned = self.groups.get(group).context("Unprovisioned controller")?;
+        ensure!(
+            configuration.host == provisioned.initial.configuration.host,
+            "A host change requires an administrative handoff"
+        );
+        let template = &provisioned.deployment;
+        let source = &template.groups[0];
+        ensure!(
+            configuration
+                .arms
+                .keys()
+                .all(|name| source.arms.iter().any(|arm| arm.name.as_str() == name)),
+            "Access is limited to this controller's provisioned arms"
+        );
+
+        // WHY: A candidate is validated before the old controller stops. Never overwrite
+        // its launch files, even when two plans propose different values for a revision.
+        let directory = isolated_directory(self.staging.path(), group)?;
+        let activation_directory = tempfile::Builder::new()
+            .prefix(&format!("{revision}-"))
+            .tempdir_in(directory)?;
+        let directory = activation_directory.path();
+        let mut deployment = source.deployment.clone();
+        if let ControllerDeployment::Remote(remote) = &mut deployment {
+            remote
+                .usb_serials
+                .retain(|name, _| configuration.arms.contains_key(name));
+        }
+        let mut arms = Vec::new();
+        for arm in &source.arms {
+            let name = arm.name.as_str();
+            let Some(binding) = configuration.arms.get(name) else {
+                continue;
+            };
+            let mut input = arm.config.clone().into_input();
+            if let Some(pose) = binding.base_pose {
+                input.base_pose = Some(pose);
+            }
+            if source.arms.len() > 1 && configuration.arms.len() == 1 {
+                input.trace_directory = Path::new(&input.trace_directory)
+                    .join(name)
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            let uses_hardware = matches!(
+                &deployment,
+                ControllerDeployment::Local(super::PlantSelection::ConfiguredHardware)
+            );
+            arms.push(write_arm_config(name, directory, input, uses_hardware)?);
+        }
+        validate_controller_arms(group, &arms)?;
+        let mut media = template.media.clone();
+        let mut web = template.web.clone();
+        web.media_status = MediaStatus::default();
+        ensure!(
+            media
+                .shared_cameras
+                .keys()
+                .all(|name| configuration.cameras.contains_key(name)),
+            "Shared camera permissions must remain unchanged"
+        );
+        media.cameras.retain(|name, _| {
+            !configuration.parked && configuration.cameras.contains_key(name.as_str())
+        });
+        media.usb_cameras.retain(|name, _| {
+            !configuration.parked && configuration.cameras.contains_key(name.as_str())
+        });
+        Ok(ApiDeployment {
+            activation_directory: Some(Arc::new(activation_directory)),
+            group_scope: template.group_scope.clone(),
+            groups: vec![ControllerGroup {
+                name: group.to_owned(),
+                arms,
+                deployment,
+            }],
+            web,
+            media,
+        })
+    }
+
+    fn commit(
+        &self,
+        group: &str,
+        expected: u64,
+        configuration: &GroupConfiguration,
+        actor: Option<&str>,
+    ) -> Result<ConfigurationRevision> {
+        ensure!(self.groups.contains_key(group), "Unprovisioned controller");
+        self.store.commit(group, expected, configuration, actor)
+    }
+
+    fn verify(
+        &self,
+        group: &str,
+        expected: u64,
+        actor: Option<&str>,
+    ) -> Result<ConfigurationRevision> {
+        ensure!(self.groups.contains_key(group), "Unprovisioned controller");
+        self.store.verify(group, expected, actor)
+    }
+}

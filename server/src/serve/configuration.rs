@@ -1,3 +1,8 @@
+mod management;
+mod store;
+
+pub(crate) use store::ConfigurationDenial;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt;
@@ -20,9 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::commands::ServeArguments;
 use crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS;
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
-use crate::run::{
-    ApiDeployment, ConfiguredArm, ControllerDeployment, ControllerGroup, run_supervised,
-};
+use crate::run::{ApiDeployment, ConfiguredArm, ControllerDeployment, ControllerGroup};
 use crate::so101::SelectionArguments;
 
 use super::{
@@ -153,6 +156,7 @@ impl DeploymentConfiguration {
                     .transpose()?;
                 return Ok(ControllerDeployment::Remote(Box::new(
                     RemoteControllerListener {
+                        activation_revision: None,
                         address,
                         credential,
                         usb_serials,
@@ -218,10 +222,6 @@ impl ServerConfiguration {
                 let Some(serial) = &arm.so101_serial else {
                     continue;
                 };
-                let DeploymentConfiguration::Remote { usb_serials, .. } = &mut group.deployment
-                else {
-                    anyhow::bail!("Arm {arm_name} needs a remote controller to use so101_serial");
-                };
                 ensure!(
                     arm.profile.is_empty()
                         && arm.profile_arm.is_empty()
@@ -229,6 +229,15 @@ impl ServerConfiguration {
                         && arm.calibration_directory.is_none(),
                     "Arm {arm_name}: use so101_serial by itself to select the registered profile"
                 );
+                if matches!(group.deployment, DeploymentConfiguration::Hardware) {
+                    continue;
+                }
+                let DeploymentConfiguration::Remote { usb_serials, .. } = &mut group.deployment
+                else {
+                    anyhow::bail!(
+                        "Arm {arm_name} needs a hardware or remote controller to use so101_serial"
+                    );
+                };
                 match usb_serials.entry(arm_name.clone()) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
                         entry.insert(serial.clone());
@@ -273,6 +282,7 @@ impl ServerConfiguration {
         &self,
         arguments: &ServeArguments,
         web: &WebSettings,
+        purpose: Purpose,
     ) -> anyhow::Result<()> {
         let Some(api_groups) = &self.api_groups else {
             ensure!(
@@ -320,6 +330,7 @@ impl ServerConfiguration {
         );
         let mut ports = BTreeSet::new();
         let mut remote_credentials = BTreeSet::new();
+        let mut credential_names = BTreeSet::new();
         for (name, media) in api_groups {
             ensure!(
                 media.media_address.ip().is_loopback()
@@ -330,6 +341,13 @@ impl ServerConfiguration {
             if let DeploymentConfiguration::Remote { credential_env, .. } =
                 &self.controllers[name].deployment
             {
+                ensure!(
+                    credential_names.insert(credential_env),
+                    "Controller group {name} must use a distinct credential variable"
+                );
+                if purpose == Purpose::Inspect {
+                    continue;
+                }
                 let credential = std::env::var(credential_env).with_context(|| {
                     format!("Read controller credential environment variable {credential_env}")
                 })?;
@@ -342,7 +360,7 @@ impl ServerConfiguration {
         Ok(())
     }
 
-    fn validate_assignments(&self) -> anyhow::Result<()> {
+    fn validate_assignments(&self, config_directory: &Path) -> anyhow::Result<()> {
         ensure!(!self.arms.is_empty(), "The server config has no arms");
         ensure!(
             !self.controllers.is_empty(),
@@ -351,32 +369,66 @@ impl ServerConfiguration {
         profile::validate_arm_names(self.arms.keys().map(String::as_str))?;
         profile::validate_arm_names(self.controllers.keys().map(String::as_str))?;
         let mut assigned = BTreeSet::new();
+        let mut registered_serials = BTreeMap::new();
+        let mut local_adapters = BTreeSet::new();
+        let mut endpoints = BTreeSet::new();
         for (controller, group) in &self.controllers {
             ensure!(
                 !group.arms.is_empty(),
                 "Controller {controller} has no arms"
             );
-            if let DeploymentConfiguration::Remote { usb_serials, .. } = &group.deployment {
-                let mut serials = BTreeSet::new();
-                for (arm, serial) in usb_serials {
+            if let DeploymentConfiguration::Remote {
+                address,
+                usb_serials,
+                ..
+            } = &group.deployment
+            {
+                ensure!(
+                    address.port() == 0 || endpoints.insert(*address),
+                    "Controller {controller} has a duplicate listener address"
+                );
+                for arm in usb_serials.keys() {
                     ensure!(
                         group.arms.contains(arm),
                         "Controller {controller} assigns a USB serial to unknown arm {arm}"
                     );
-                    let serial =
-                        hebbian_rua_core::so101::discovery::ControllerSerial::parse(serial)?;
-                    ensure!(
-                        serials.insert(serial),
-                        "Controller {controller} assigns the same USB serial twice"
-                    );
                 }
             }
+            let mut group_adapters = BTreeSet::new();
             for arm in &group.arms {
                 ensure!(
                     self.arms.contains_key(arm),
                     "Controller {controller} names unknown arm {arm}"
                 );
                 ensure!(assigned.insert(arm), "Arm {arm} is assigned more than once");
+                let serial = match &group.deployment {
+                    DeploymentConfiguration::Remote { usb_serials, .. } => usb_serials.get(arm),
+                    _ => self.arms[arm].so101_serial.as_ref(),
+                };
+                if let Some(serial) = serial {
+                    let identity =
+                        hebbian_rua_core::so101::discovery::ControllerSerial::parse(serial)?;
+                    ensure!(
+                        group_adapters.insert(identity.clone()),
+                        "Controller {controller} assigns the same USB serial twice"
+                    );
+                    if matches!(group.deployment, DeploymentConfiguration::Hardware) {
+                        ensure!(
+                            local_adapters.insert(identity.clone()),
+                            "Arm {arm} reuses a local adapter"
+                        );
+                    }
+                    // WHY: Independent registries can contain adapters with the same serial.
+                    // Resolve aliases before checking exclusive ownership inside one registry.
+                    let registry = self.arms[arm].so101_config_directory.as_ref().map_or_else(
+                        hebbian_rua_core::so101::discovery::default_arm_config_directory,
+                        |relative| Ok(config_directory.join(relative)),
+                    )?;
+                    let registry = registry.canonicalize().unwrap_or(registry);
+                    if let Some(previous) = registered_serials.insert((registry, identity), arm) {
+                        anyhow::bail!("Arms {previous} and {arm} use the same registered adapter");
+                    }
+                }
             }
         }
         for name in self.arms.keys() {
@@ -519,7 +571,7 @@ fn configured_arm(
     work_directory: &Path,
     trace_storage: &TraceStorage<'_>,
 ) -> anyhow::Result<ConfiguredArm> {
-    let registry_calibration = work_directory.join("registered-calibration");
+    let registry_calibration = work_directory.join("registered-calibration").join(name);
     let (robot, profile_arm, calibration_root) =
         resolve_arm_profile(arm, profiles, &registry_calibration)?;
     let joint_limits = match deployment {
@@ -567,6 +619,14 @@ fn configured_arm(
     }
     let uses_local_hardware = matches!(deployment, DeploymentConfiguration::Hardware);
     if uses_local_hardware {
+        if let Some(serial) = &arm.so101_serial {
+            // WHY: Resolve only after this arm is selected and its controller process starts.
+            let config = input
+                .feetech
+                .as_mut()
+                .context("Registered arm needs Feetech settings")?;
+            config.port = crate::controller_setup::assigned_usb_reference(serial)?;
+        }
         ensure!(
             input.feetech.is_some() || input.backend.is_some(),
             "A hardware group needs a hardware backend in each arm profile"
@@ -627,7 +687,7 @@ fn load_server_configuration(
         )
     };
     configuration.assign_registered_serials()?;
-    configuration.validate_assignments()?;
+    configuration.validate_assignments(&config_directory)?;
     configuration.resolve_pairing_files(&config_directory)?;
     Ok((configuration, config_directory, discovered))
 }
@@ -762,6 +822,7 @@ fn group_api_deployments(
                 simulator_camera_socket: None,
             };
             Ok(ApiDeployment {
+                activation_directory: None,
                 group_scope: Some(name),
                 groups: vec![group],
                 web: group_web,
@@ -785,24 +846,25 @@ fn validate_controller_arms(name: &str, arms: &[ConfiguredArm]) -> anyhow::Resul
     Ok(())
 }
 
-pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
-    let capabilities = MediaCapabilities::resolve(&web)?;
-    web.media_address = Some(arguments.media_address);
-    let profile_directory = arguments
-        .profile_directory
-        .take()
-        .map_or_else(profile::default_profile_directory, Ok)?;
-    let (mut configuration, config_directory, discovered) =
-        load_server_configuration(&mut arguments, &profile_directory)?;
-    configuration.validate_api_groups(&arguments, &web)?;
-    let profiles = ArmProfiles {
-        config_directory: &config_directory,
-        profile_directory: &profile_directory,
-        discovered: discovered.as_ref(),
-    };
-    let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
-    let directory = work_directory.path();
-    clear_simulator_arms(directory)?;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Inspect,
+    Serve,
+}
+
+struct PreparedGroup {
+    name: String,
+    arms: Vec<ConfiguredArm>,
+    deployment: DeploymentConfiguration,
+}
+
+fn prepare_groups(
+    configuration: &mut ServerConfiguration,
+    arguments: &ServeArguments,
+    profiles: &ArmProfiles<'_>,
+    web: &WebSettings,
+    directory: &Path,
+) -> anyhow::Result<Vec<PreparedGroup>> {
     let default_trace_root = web.recordings_directory.join("api-groups").join("traces");
     let trace_root = arguments
         .trace_directory
@@ -829,8 +891,8 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
                     &arm_name,
                     arm,
                     &group.deployment,
-                    &arguments,
-                    &profiles,
+                    arguments,
+                    profiles,
                     directory,
                     &trace_storage,
                 )
@@ -838,21 +900,121 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
             );
         }
         validate_controller_arms(&name, &arms)?;
-        groups.push(ControllerGroup {
+        groups.push(PreparedGroup {
             name,
             arms,
-            deployment: group.deployment.build(&config_directory, directory)?,
+            deployment: group.deployment,
         });
     }
+    Ok(groups)
+}
+
+pub(crate) fn check_setup(
+    mut arguments: ServeArguments,
+    mut web: WebSettings,
+) -> anyhow::Result<()> {
+    ensure!(
+        arguments.config.is_some(),
+        "A read-only setup check needs --config server.json"
+    );
+    let profile_directory = arguments
+        .profile_directory
+        .take()
+        .map_or_else(profile::default_profile_directory, Ok)?;
+    let (mut source, config_directory, _) =
+        load_server_configuration(&mut arguments, &profile_directory)?;
+    source.validate_api_groups(&arguments, &web, Purpose::Inspect)?;
+    // WHY: Profile resolution can materialize registered calibrations and trace paths.
+    // Preflight must not touch the live work directory or acquire a device lock.
+    let scratch = tempfile::tempdir()?;
+    web.recordings_directory = scratch.path().join("recordings");
+    arguments.trace_directory = Some(scratch.path().join("traces"));
+    let profiles = ArmProfiles {
+        config_directory: &config_directory,
+        profile_directory: &profile_directory,
+        discovered: None,
+    };
+    apply_camera_overrides(
+        &mut source.cameras,
+        &mut source.usb_cameras,
+        std::mem::take(&mut arguments.cameras),
+    );
+    let groups = prepare_groups(&mut source, &arguments, &profiles, &web, scratch.path())?;
+    let mut configurations = BTreeMap::new();
+    for group in groups {
+        let (fixed, usb) = source
+            .api_groups
+            .as_ref()
+            .and_then(|groups| groups.get(&group.name))
+            .map_or((&source.cameras, &source.usb_cameras), |media| {
+                (&media.cameras, &media.usb_cameras)
+            });
+        let shared = source
+            .shared_cameras
+            .iter()
+            .filter_map(|(camera, sharing)| {
+                (sharing.publisher_group == group.name
+                    || sharing.viewer_groups.contains(&group.name))
+                .then_some(camera)
+            });
+        let target = management::defaults(&group.arms, fixed.keys().chain(usb.keys()), shared)?;
+        configurations.insert(group.name, target);
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "groups": configurations,
+            "unchecked": ["credentials", "network", "device_identity", "feedback", "camera_frames"]
+        }))?
+    );
+    Ok(())
+}
+
+pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
+    ensure!(
+        arguments.config.is_some() || std::env::var_os("RUA_MANAGEMENT_TOKEN").is_none(),
+        "Provide --config with explicit device bindings to manage this setup"
+    );
+    let capabilities = MediaCapabilities::resolve(&web)?;
+    web.media_address = Some(arguments.media_address);
+    let profile_directory = arguments
+        .profile_directory
+        .take()
+        .map_or_else(profile::default_profile_directory, Ok)?;
+    let (mut configuration, config_directory, discovered) =
+        load_server_configuration(&mut arguments, &profile_directory)?;
+    configuration.validate_api_groups(&arguments, &web, Purpose::Serve)?;
+    let profiles = ArmProfiles {
+        config_directory: &config_directory,
+        profile_directory: &profile_directory,
+        discovered: discovered.as_ref(),
+    };
+    let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
+    let directory = work_directory.path();
+    clear_simulator_arms(directory)?;
+    let groups = prepare_groups(&mut configuration, &arguments, &profiles, &web, directory)?
+        .into_iter()
+        .map(|prepared| {
+            Ok(ControllerGroup {
+                name: prepared.name,
+                arms: prepared.arms,
+                deployment: prepared.deployment.build(&config_directory, directory)?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let has_simulator = prepare_simulator(directory, &groups)?;
     if configuration.api_groups.is_some() {
         let deployments = group_api_deployments(groups, &mut configuration, &web)?;
-        return run_supervised(deployments, &arguments.http_address, &capabilities);
+        return management::start(deployments, &arguments, &capabilities, directory);
     }
     let room = web.room.get_or_insert_with(new_room_name).clone();
     let mut cameras = configuration.cameras;
     let mut usb_cameras = configuration.usb_cameras;
-    apply_camera_overrides(&mut cameras, &mut usb_cameras, arguments.cameras);
+    apply_camera_overrides(
+        &mut cameras,
+        &mut usb_cameras,
+        std::mem::take(&mut arguments.cameras),
+    );
     let media = MediaPlan {
         executable: web.media_executable.clone(),
         address: arguments.media_address,
@@ -862,15 +1024,17 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         usb_cameras,
         simulator_camera_socket: has_simulator.then(|| directory.join(SIMULATOR_CAMERA_SOCKET)),
     };
-    run_supervised(
+    management::start(
         vec![ApiDeployment {
+            activation_directory: None,
             group_scope: None,
             groups,
             web,
             media,
         }],
-        &arguments.http_address,
+        &arguments,
         &capabilities,
+        directory,
     )
 }
 
@@ -1017,6 +1181,7 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&calibration)?)?;
         let arguments = ServeArguments {
             config: None,
+            configuration_directory: None,
             selection: SelectionArguments::default(),
             profile_directory: None,
             http_address: "127.0.0.1:0".into(),
@@ -1074,6 +1239,37 @@ mod tests {
     }
 
     #[test]
+    fn setup_rejects_one_adapter_or_listener_assigned_to_two_controllers() -> anyhow::Result<()> {
+        let mut source = configuration_with_pairing_paths(Path::new("one"), Path::new("two"))?;
+        assert!(source.validate_assignments(Path::new(".")).is_err());
+        let right = source
+            .controllers
+            .get_mut("right")
+            .context("Missing group")?;
+        if let DeploymentConfiguration::Remote {
+            address,
+            usb_serials,
+            ..
+        } = &mut right.deployment
+        {
+            address.set_port(8794);
+            usb_serials.insert("right".into(), "7A00000001".into());
+        }
+        source.validate_assignments(Path::new("."))?;
+        let left = source.arms.get_mut("left").context("Missing arm")?;
+        left.so101_serial = Some("7A00000001".into());
+        source.assign_registered_serials()?;
+        assert!(source.validate_assignments(Path::new(".")).is_err());
+        let separate_registry = tempfile::tempdir()?;
+        source
+            .arms
+            .get_mut("left")
+            .context("Missing arm")?
+            .so101_config_directory = Some(separate_registry.path().to_owned());
+        source.validate_assignments(Path::new("."))
+    }
+
+    #[test]
     fn hosted_enrollment_accepts_multiple_arms_in_one_controller_group() -> anyhow::Result<()> {
         let configuration: ServerConfiguration = serde_json::from_value(serde_json::json!({
             "arms": {"left": {}, "right": {}},
@@ -1092,7 +1288,7 @@ mod tests {
                 }
             }
         }))?;
-        configuration.validate_assignments()
+        configuration.validate_assignments(Path::new("."))
     }
 
     #[test]
