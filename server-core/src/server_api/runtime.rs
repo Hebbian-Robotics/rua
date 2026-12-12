@@ -14,8 +14,9 @@ use tokio::time::{Duration, Instant, sleep_until};
 
 use super::commands::ActionPreparationError;
 use super::compiled_jobs::RetainedJobArtifact;
-use super::executions::{ActiveExecution, ExecutionProgress, ExecutionRefusal, ExecutionRegistry};
+use super::executions::{ExecutionProgress, ExecutionRefusal};
 use super::job_history::JobHistory;
+use super::required_cameras::RequiredCameras;
 use crate::compiler::CompiledStep;
 
 struct JobExecution {
@@ -60,7 +61,7 @@ struct PreparationSource {
 
 struct ExecutionAdmission {
     motion_authority: Arc<MotionAuthority>,
-    camera_checks: Option<super::job_service::RunCameraChecks>,
+    camera_checks: RequiredCameras,
     trace_context: Option<hebbian_contracts::TraceContext>,
     history: JobHistory,
     owner: super::admission::AdmissionOwner,
@@ -207,7 +208,7 @@ async fn admit_prepared_step(
     let owner = admission.owner.clone();
     let reply = owner
         .decide(move |_| {
-            admission.require_cameras(source_step)?;
+            admission.camera_checks.require(source_step)?;
             first
                 .action_step_async(
                     actions,
@@ -610,24 +611,6 @@ async fn stop_job_motion(admission: &ExecutionAdmission, arms: &[String]) -> boo
     confirmations.len() == arms.len() && confirmations.into_iter().all(|confirmed| confirmed)
 }
 
-impl ExecutionAdmission {
-    async fn camera_unavailable(&self) {
-        if let Some(checks) = &self.camera_checks {
-            let mut changes = checks.unavailable_changes();
-            if changes.wait_for(Option::is_some).await.is_ok() {
-                return;
-            }
-        }
-        std::future::pending::<()>().await;
-    }
-
-    fn require_cameras(&self, step: usize) -> Result<(), ExecutionFailure> {
-        self.camera_checks
-            .as_ref()
-            .map_or(Ok(()), |checks| checks.require(step))
-    }
-}
-
 fn check_execution_cancellation(
     cancellation: &watch::Receiver<bool>,
     source_step: usize,
@@ -674,7 +657,7 @@ impl ExecutionWait<'_> {
     }
     fn check_cancellation(&self, source_step: usize) -> Result<(), ExecutionFailure> {
         check_execution_cancellation(&self.cancellation, source_step)?;
-        self.admission.require_cameras(source_step)
+        self.admission.camera_checks.require(source_step)
     }
 
     async fn for_change(&mut self, source_step: usize) -> Result<(), ExecutionFailure> {
@@ -682,7 +665,7 @@ impl ExecutionWait<'_> {
             result = self.cancellation.changed() => result,
             result = self.authority_changes.changed() => result,
             result = self.updates.changed() => result,
-            () = self.admission.camera_unavailable() => Ok(()),
+            () = self.admission.camera_checks.wait_until_unavailable() => Ok(()),
         }
         .map_err(|_| ExecutionFailure::Runtime {
             step: source_step,
@@ -697,7 +680,7 @@ impl ExecutionWait<'_> {
     ) -> Result<(), ExecutionFailure> {
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            self.admission.require_cameras(source_step)?;
+            self.admission.camera_checks.require(source_step)?;
             let authority = execution_authority(self.admission, &self.cancellation);
             let settled = arms
                 .iter()
@@ -729,7 +712,7 @@ impl ExecutionWait<'_> {
             completions.spawn(async move { (index, link.await_completion(command_id).await) });
         }
         loop {
-            if let Err(failure) = self.admission.require_cameras(source_step) {
+            if let Err(failure) = self.admission.camera_checks.require(source_step) {
                 return Err((failure, records));
             }
             let authority = execution_authority(self.admission, &self.cancellation);
@@ -933,7 +916,7 @@ fn finish_step(
 
 pub(super) struct JobStart {
     pub motion_authority: Arc<MotionAuthority>,
-    pub camera_checks: super::job_service::RunCameraChecks,
+    pub camera_checks: RequiredCameras,
     pub operation_id: super::submissions::OperationId,
     pub cancellation: watch::Sender<bool>,
     pub artifact: Arc<RetainedJobArtifact>,
@@ -949,9 +932,9 @@ pub(super) struct StartedJob {
 }
 
 pub(super) fn run_compiled_job(
+    state: &mut super::admission::AdmissionState,
     owner: super::admission::AdmissionOwner,
-    executions: &mut ExecutionRegistry,
-    links: &BTreeMap<String, LinkHandle>,
+    links: BTreeMap<String, LinkHandle>,
     start: JobStart,
 ) -> Result<StartedJob, ExecutionRefusal> {
     let JobStart {
@@ -967,7 +950,7 @@ pub(super) fn run_compiled_job(
     } = start;
     let id = operation_id.canonical_string();
     let (continuation, uncertain_prior) = if let Some(prior) = prior_run {
-        let prior = executions.lookup(&prior.id).unwrap_or(prior);
+        let prior = state.resolve_prior_run(prior);
         let (lineage, uncertain) = continuation_lineage(&prior)?;
         (Some(lineage), uncertain)
     } else {
@@ -985,7 +968,7 @@ pub(super) fn run_compiled_job(
     {
         return Err(ExecutionRefusal::FreshRevisionsRequired);
     }
-    validate_job_arms(links, &arms, &mut execution.expected_revisions)?;
+    validate_job_arms(&links, &arms, &mut execution.expected_revisions)?;
     let record = JobRun {
         id,
         compilation_id: execution.artifact.compilation.compilation_id.clone(),
@@ -996,15 +979,12 @@ pub(super) fn run_compiled_job(
         steps: vec![],
     };
     let cancellation_receiver = cancellation.subscribe();
-    let active = ActiveExecution::new(record);
-    let progress = active.progress();
     let arm_generations = arms
         .iter()
         .map(|arm| links[arm].submission_generation())
         .collect::<Vec<_>>();
     let reservation = motion_authority
         .reserve_run(&arm_generations, || {
-            executions.install(active);
             Ok::<_, ExecutionRefusal>(
                 arms.iter()
                     .map(|arm| links[arm].fence_prior_submissions())
@@ -1014,18 +994,19 @@ pub(super) fn run_compiled_job(
         .map_err(|failure| ExecutionRefusal::Admission(failure.detail))??;
     let admission = Arc::new(ExecutionAdmission {
         motion_authority,
-        camera_checks: Some(camera_checks),
+        camera_checks,
         history,
         trace_context,
         owner,
-        links: links.clone(),
         gates: execution
             .expected_revisions
             .iter()
             .map(|(arm, revision)| links[arm].gate(Some(*revision)))
             .collect(),
+        links,
         reservation,
     });
+    let progress = state.register_job(operation_id, record);
     Ok(spawn_job(
         admission,
         execution,
@@ -1182,6 +1163,7 @@ fn continuation_lineage(prior: &JobRun) -> Result<(JobContinuation, bool), Execu
 
 #[cfg(test)]
 mod tests {
+    use super::super::executions::{ActiveExecution, ExecutionRegistry};
     use super::*;
 
     use crate::action_step::PreparedGripper;
@@ -1209,7 +1191,7 @@ mod tests {
     ) -> Arc<ExecutionAdmission> {
         Arc::new(ExecutionAdmission {
             motion_authority: Arc::clone(motion_authority),
-            camera_checks: None,
+            camera_checks: RequiredCameras::default(),
             history: JobHistory::open(&directory.path().join("history.sqlite3"), || None).unwrap(),
             trace_context: None,
             owner: super::super::admission::AdmissionOwner::start(
@@ -1352,9 +1334,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut admission = admission_for_one_arm(&handle, &authority, &directory);
         let (camera_changed, camera) = watch::channel(None);
-        Arc::get_mut(&mut admission).unwrap().camera_checks = Some(
-            super::super::job_service::RunCameraChecks::test_monitor(camera),
-        );
+        Arc::get_mut(&mut admission).unwrap().camera_checks = RequiredCameras::test_monitor(camera);
         let (_, record) = pending_sequence_step();
         link.ensure_controller_record(record.clone());
         let (_cancel, cancellation) = watch::channel(false);

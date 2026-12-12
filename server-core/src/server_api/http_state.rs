@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -18,15 +17,9 @@ use super::compiled_jobs::{
 };
 use super::events::{EventJournal, EventSubscription, ServerEvent, StreamPayload};
 use super::job_service::JobService;
+use super::required_cameras::CameraInventorySource;
 use super::submissions::JobSubmissionError;
 use super::telemetry::RunTelemetry;
-
-pub(super) type CameraInventorySource = Arc<
-    dyn Fn() -> std::pin::Pin<
-            Box<dyn Future<Output = Option<Vec<hebbian_contracts::CameraListing>>> + Send>,
-        > + Send
-        + Sync,
->;
 
 pub(super) struct SnapshotSubscription {
     pub(super) sequence: u64,

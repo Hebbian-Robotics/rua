@@ -69,12 +69,6 @@ pub struct RecordedJobRequest {
     pub required_cameras: Vec<crate::SnapshotName>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct JobOperator {
-    pub holder: crate::OperatorRole,
-    pub label: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobSubmissionRecord {
     /// Digest of the canonical submission for replay across server restarts.
@@ -83,7 +77,7 @@ pub struct JobSubmissionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
     pub request: RecordedJobRequest,
-    pub operator: Option<JobOperator>,
+    pub operator: Option<crate::JobOperator>,
     pub demonstration_label: Option<String>,
     #[serde(default)]
     pub trace_context: Option<crate::JobTraceContext>,
@@ -134,7 +128,7 @@ pub struct HistoryTaskMatch {
 pub struct HistoryJobMatch {
     pub run_id: String,
     pub task_id: Option<String>,
-    pub operator: Option<JobOperator>,
+    pub operator: Option<crate::JobOperator>,
     pub demonstration_label: Option<String>,
     pub phase: Option<crate::JobRunPhase>,
     pub rejection: Option<String>,

@@ -151,6 +151,29 @@ pub fn tag_job_actions(steps: &mut serde_json::Value) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobOperator {
+    pub holder: crate::OperatorRole,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobProgram {
+    Source {
+        job: Job,
+    },
+    Compiled {
+        compilation_id: String,
+        #[serde(default)]
+        continuation: Option<JobContinuation>,
+    },
+    Continue {
+        prior_job_run_id: String,
+        remaining: Job,
+    },
+}
+
 /// Maximum number of steps accepted when compiling a job.
 pub const MAX_JOB_STEPS: usize = 1024;
 
