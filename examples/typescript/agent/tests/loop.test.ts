@@ -643,19 +643,6 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
   }
 });
 
-test("a model that keeps replying without an outcome ends at an explicit turn limit", async () => {
-  const { result, incomplete } = await runLoop(
-    [
-      turn(),
-      turn(),
-      turn(["finish", { outcome: "succeeded", reason: "too late" }]),
-    ],
-    { maxModelTurns: 2 },
-  );
-  expect(incomplete).toBe(true);
-  expect(result).toBe("No task outcome after 2 model turns");
-});
-
 test("a refusal ends the run with the provider named", async () => {
   const { result } = await runLoop([{ kind: "refusal", usage: null }]);
   expect(result).toBe("The anthropic model declined the task");

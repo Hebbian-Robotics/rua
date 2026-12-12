@@ -111,13 +111,6 @@ outside tolerance. Its completion detail describes the remaining error, which
 does not identify the cause on its own. Use the outcome and observations to
 decide whether to revise the target or finish.`;
 
-export function systemPrompt(
-  robotContext: string,
-  maxModelTurns?: number,
-): string {
-  const turnLimit =
-    maxModelTurns === undefined
-      ? ""
-      : `\n\nThe run ends after ${maxModelTurns} model turns; call finish before then.`;
-  return `Use the robot tools to carry out the task. You are operating in a supervised development workspace. Robot context: ${robotContext}\n\n${AGENT_INSTRUCTIONS}${turnLimit}`;
+export function systemPrompt(robotContext: string): string {
+  return `Use the robot tools to carry out the task. You are operating in a supervised development workspace. Robot context: ${robotContext}\n\n${AGENT_INSTRUCTIONS}`;
 }

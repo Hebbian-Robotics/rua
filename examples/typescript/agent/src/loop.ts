@@ -56,7 +56,6 @@ export interface LoopConfig {
   provider: Provider;
 
   model: string;
-  maxModelTurns?: number;
   motionLimits?: RobotToolsOptions["motionLimits"];
   reasoningEffort: ReasoningEffort;
   inferenceMode?: InferenceMode;
@@ -128,13 +127,6 @@ const CANCELLED_RESULT = "Run cancelled.";
 
 type ResolvedLoopConfig = LoopConfig & { arm: string; arms: readonly string[] };
 
-export function requirePositiveModelTurnLimit(maxModelTurns: number): number {
-  if (!Number.isSafeInteger(maxModelTurns) || maxModelTurns < 1) {
-    throw new RangeError("The model turn limit must be a positive integer");
-  }
-  return maxModelTurns;
-}
-
 async function resolveSoleArm(connection: RuaClient): Promise<string> {
   const { arms } = await connection.state();
   const [soleArm, ...otherArms] = arms;
@@ -163,8 +155,6 @@ export async function drive(
   endpoints: ServerEndpoints,
   options: DriveOptions = {},
 ): Promise<DriveResult> {
-  if (requested.maxModelTurns !== undefined)
-    requirePositiveModelTurnLimit(requested.maxModelTurns);
   const motionSettingsProblem = unsupportedRunMotionLimits(requested);
   if (motionSettingsProblem !== null) throw new Error(motionSettingsProblem);
   const print = options.print ?? ((line: string) => console.log(line));
@@ -324,10 +314,7 @@ async function runLoop(
   const settings: ConversationSettings = {
     tracerProvider: environment.tracerProvider,
     model: config.model,
-    systemPrompt: systemPrompt(
-      JSON.stringify(await robot.context()),
-      config.maxModelTurns,
-    ),
+    systemPrompt: systemPrompt(JSON.stringify(await robot.context())),
     tools: [
       ...robot.tools.map((tool) => ({
         name: tool.name,
@@ -494,11 +481,7 @@ async function runTurns(
   const { connection, withSpan } = environment;
   const { arms } = config;
   let lastObservation = firstObservation;
-  let modelTurns = 0;
-  while (
-    config.maxModelTurns === undefined ||
-    modelTurns < config.maxModelTurns
-  ) {
+  while (true) {
     throwIfInterrupted(signal);
     const stateBeforeTurn = await connection.state();
     const beforeTurnProblem = selectedArmProblem(stateBeforeTurn, arms);
@@ -513,7 +496,6 @@ async function runTurns(
       conversation.addObservation(lastObservation.observation);
       continue;
     }
-    modelTurns += 1;
     const turnId = newOperationId();
     const turn = await withSpan(
       `chat ${config.provider}`,
@@ -659,5 +641,4 @@ async function runTurns(
       conversation.addToolResults(outcome.results);
     }
   }
-  return incompleteEnding(`No task outcome after ${modelTurns} model turns`);
 }

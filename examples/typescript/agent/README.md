@@ -29,8 +29,10 @@ Confirm that the arm is holding before starting. From the repository root:
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @hebbian/agent start --provider openai \
-  --max-turns 3 -- "Describe the robot state. Keep the arm still."
+  -- "Describe the robot state. Keep the arm still."
 ```
+
+The model ends the run by calling `finish`. Press Ctrl+C to stop a CLI run.
 
 OpenAI defaults to GPT-6.3 Astra. Pass `--model` to select another model.
 Use `--reasoning-effort persistent` to opt in on GPT-6.3 Astra, or select

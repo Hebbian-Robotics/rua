@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { DEFAULT_RUA_URL } from "hebbian-rua";
-import { type LoopConfig, requirePositiveModelTurnLimit } from "./loop.js";
+import type { LoopConfig } from "./loop.js";
 import { cameraNames } from "./observation.js";
 import {
   DEFAULT_INFERENCE_MODE,
@@ -48,9 +48,6 @@ function createCommand(): Command {
       "--model <id>",
       `Model ID. OpenAI defaults to ${DEFAULT_OPENAI_MODEL}.`,
     )
-    .option("--max-turns <count>", "Maximum number of model turns.", (value) =>
-      requirePositiveModelTurnLimit(Number(value)),
-    )
     .addOption(
       new Option(
         "--reasoning-effort <level>",
@@ -77,7 +74,6 @@ interface CommandOptions {
   optionalCamera?: string;
   provider: Provider;
   model?: string;
-  maxTurns?: number;
   reasoningEffort: ReasoningEffort;
   inferenceMode: InferenceMode;
   record?: boolean;
@@ -124,7 +120,7 @@ export function parseCommandLine(
     values.model?.trim() ??
     (provider === "openai" ? DEFAULT_OPENAI_MODEL : undefined);
   if (!model) throw new Error("Pass a nonempty model ID with --model");
-  const { maxTurns: maxModelTurns, reasoningEffort, inferenceMode } = values;
+  const { reasoningEffort, inferenceMode } = values;
   const settingsProblem =
     unsupportedReasoningEffort(provider, model, reasoningEffort) ??
     unsupportedInferenceMode(provider, model, inferenceMode);
@@ -140,7 +136,6 @@ export function parseCommandLine(
       optionalCameras: optional,
       provider,
       model,
-      ...(maxModelTurns === undefined ? {} : { maxModelTurns }),
       reasoningEffort,
       inferenceMode,
       record: values.record ?? false,
