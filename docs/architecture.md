@@ -100,8 +100,11 @@ inference is available on the Unix controller.
 
 On Unix the [network controller](../server/src/run/controller/network.rs)
 and [motor runtime](../server/src/run/controller/motor.rs) can also run as
-independent services. They exchange the same requests, replies and state
-frames over a private Unix socket. The network controller owns credentials
+independent services. The worker opens a bidirectional gRPC stream to
+`MotorRuntime.Attach` over a private Unix socket. The
+[Protobuf schema](../controller-cloud/controller.proto) shares request, reply
+and feedback frames with the cloud link. Only the local socket serves the
+motor RPC. The network controller owns credentials
 and uploads. The motor runtime owns the bus, trajectories, feedback and
 guards for the group. Its identity stays stable across network sessions,
 which lets an operator [verify a controller update](controller.md#update-a-controller-while-holding).

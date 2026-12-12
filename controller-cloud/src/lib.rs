@@ -1,4 +1,5 @@
 pub mod assets;
+pub mod motor;
 
 #[allow(
     clippy::default_trait_access,
@@ -198,12 +199,39 @@ impl<Incoming, Outgoing> GrpcConnection<Incoming, Outgoing> {
     }
 
     #[must_use]
-    pub fn instance(&self) -> ControllerInstanceId {
-        self.instance
+    pub fn accept(
+        incoming: Streaming<Incoming>,
+        instance: ControllerInstanceId,
+    ) -> (Self, ReceiverStream<Result<Outgoing, Status>>)
+    where
+        Outgoing: Send + 'static,
+    {
+        let (outgoing, frames) = mpsc::channel(STREAM_BUFFER);
+        let connection = Self::new(incoming, outgoing, instance);
+        let mut cancellation = connection.cancel.subscribe();
+        let (responses, stream) = mpsc::channel(STREAM_BUFFER);
+        tokio::spawn(async move {
+            let mut frames = frames;
+            loop {
+                tokio::select! {
+                    () = wait_for_close(&mut cancellation) => break,
+                    () = responses.closed() => break,
+                    frame = frames.recv() => {
+                        let Some(frame) = frame else { break; };
+                        tokio::select! {
+                            () = wait_for_close(&mut cancellation) => break,
+                            result = responses.send(Ok(frame)) => if result.is_err() { break; },
+                        }
+                    }
+                }
+            }
+        });
+        (connection, ReceiverStream::new(stream))
     }
 
-    pub fn subscribe_to_close(&self) -> watch::Receiver<bool> {
-        self.cancel.subscribe()
+    #[must_use]
+    pub fn instance(&self) -> ControllerInstanceId {
+        self.instance
     }
 
     pub fn retain_attachment(&mut self, attachment: impl Send + Sync + 'static) {
@@ -222,7 +250,7 @@ impl<Incoming, Outgoing> GrpcConnection<Incoming, Outgoing> {
     }
 }
 
-pub async fn wait_for_close(cancellation: &mut watch::Receiver<bool>) {
+async fn wait_for_close(cancellation: &mut watch::Receiver<bool>) {
     let _ = cancellation.wait_for(|closed| *closed).await;
 }
 
@@ -251,6 +279,32 @@ fn transport_io_kind(mut error: &(dyn Error + 'static)) -> Option<io::ErrorKind>
             return Some(io_error.kind());
         }
         error = error.source()?;
+    }
+}
+
+impl<Incoming: Send + 'static, Outgoing> GrpcConnection<Incoming, Outgoing> {
+    pub fn receive_frame_until(
+        &mut self,
+        instance: ControllerInstanceId,
+        deadline: Option<std::time::Instant>,
+    ) -> io::Result<Incoming> {
+        self.check_instance(instance)?;
+        self.runtime.block_on(async {
+            let mut cancellation = self.cancel.subscribe();
+            let read = async { self.incoming.lock().await.message().await };
+            let expires = async {
+                match deadline {
+                    Some(end) => tokio::time::sleep_until(end.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                () = wait_for_close(&mut cancellation) => Err(disconnected()),
+                () = expires => Err(io::ErrorKind::TimedOut.into()),
+                result = read => result.map_err(stream_error)?.ok_or_else(disconnected),
+            }
+        })
     }
 }
 
@@ -286,17 +340,7 @@ where
     }
 
     fn receive_message(&mut self, instance: ControllerInstanceId) -> io::Result<ControllerMessage> {
-        self.check_instance(instance)?;
-        self.runtime.block_on(async {
-            let mut cancellation = self.cancel.subscribe();
-            tokio::select! {
-                biased;
-                () = wait_for_close(&mut cancellation) => Err(disconnected()),
-                result = async { self.incoming.lock().await.message().await } => {
-                    ControllerMessage::try_from(result.map_err(stream_error)?.ok_or_else(disconnected)?)
-                }
-            }
-        })
+        self.receive_frame_until(instance, None)?.try_into()
     }
 
     fn duplicate(&self) -> io::Result<Self> {

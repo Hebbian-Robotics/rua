@@ -1,9 +1,6 @@
 use hebbian_rua_controller::controller_transport::ControllerInstanceId;
-use hebbian_rua_controller_cloud::wait_for_close;
 use hebbian_rua_controller_cloud::wire;
-use hebbian_rua_controller_cloud::{
-    GrpcConnection, HANDSHAKE_TIMEOUT, STREAM_BUFFER, authenticated_request,
-};
+use hebbian_rua_controller_cloud::{GrpcConnection, HANDSHAKE_TIMEOUT, authenticated_request};
 use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
 use std::sync::Arc;
 use std::time::Duration;
@@ -267,32 +264,12 @@ impl ControllerLink for ControllerIngress {
         let attachment = Arc::clone(&self.admissions.attachment)
             .try_acquire_owned()
             .map_err(|_| Status::already_exists("Controller already attached"))?;
-        let (outgoing, frames) = mpsc::channel(STREAM_BUFFER);
-        let mut connection = GrpcConnection::new(incoming, outgoing, instance);
+        let (mut connection, stream) = GrpcConnection::accept(incoming, instance);
         connection.retain_attachment(attachment);
-        let mut cancellation = connection.subscribe_to_close();
         self.accepted
             .try_send(connection)
             .map_err(|_| Status::unavailable("Controller supervisor stopped"))?;
-
-        let (responses, stream) = mpsc::channel(STREAM_BUFFER);
-        tokio::spawn(async move {
-            let mut frames = frames;
-            loop {
-                tokio::select! {
-                    () = wait_for_close(&mut cancellation) => break,
-                    () = responses.closed() => break,
-                    frame = frames.recv() => {
-                        let Some(frame) = frame else { break; };
-                        tokio::select! {
-                            () = wait_for_close(&mut cancellation) => break,
-                            result = responses.send(Ok(frame)) => if result.is_err() { break; },
-                        }
-                    }
-                }
-            }
-        });
-        Ok(Response::new(ReceiverStream::new(stream)))
+        Ok(Response::new(stream))
     }
 }
 

@@ -9,12 +9,14 @@ use hebbian_rua_controller_cloud::{
     CONFIGURATION_LIMIT, ControllerStream, HANDSHAKE_TIMEOUT, attach_controller,
     fetch_controller_manifest,
 };
-use sha2::{Digest, Sha256};
-use tokio::net::UnixStream;
+use hebbian_rua_controller_cloud::{
+    motor::{MotorStream, attach_motor, motor_enrollment},
+    wire::{self, MotorInput, motor_input::Message},
+};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use super::socket::{self, Assignment, Hello, MOTOR_PROTOCOL, Request};
+use super::socket::{self, Assignment};
 use crate::controller_connection::ControllerTarget;
 use crate::controller_setup::{cached_controller_model, validate_assignment};
 use crate::controller_trace_shipping::keep_shipping;
@@ -38,10 +40,10 @@ pub(super) fn run(
                 result = connect(target, directory, &address) => result,
             };
             let result = match connection {
-                Ok((mut stream, cloud, assignment)) => {
+                Ok((stream, cloud, assignment)) => {
                     let traces = assignment.trace_directories(directory);
                     tokio::select! {
-                        result = relay(&mut stream, cloud, shutdown) => result,
+                        result = relay(stream, cloud, shutdown) => result,
                         () = keep_shipping(target.clone(), traces) => anyhow::bail!("Trace shipping stopped"),
                     }
                 }
@@ -69,7 +71,7 @@ async fn connect(
     target: &ControllerTarget,
     directory: &Path,
     address: &Path,
-) -> anyhow::Result<(UnixStream, ControllerStream, Assignment)> {
+) -> anyhow::Result<(MotorStream, ControllerStream, Assignment)> {
     let configuration = fetch_controller_manifest(
         target.endpoint.clone(),
         &target.credential,
@@ -90,10 +92,7 @@ async fn connect(
             .await?;
         }
     }
-    let mut enrollment = Sha256::new();
-    enrollment.update(target.endpoint.uri().to_string());
-    enrollment.update([0]);
-    enrollment.update(&target.credential);
+    let enrollment = motor_enrollment(&target.endpoint, &target.credential);
     let instance = ControllerInstanceId(*Uuid::new_v4().as_bytes());
     let cloud = attach_controller(
         target.endpoint.clone(),
@@ -107,21 +106,25 @@ async fn connect(
         id,
     )
     .await?;
-    let hello = Hello {
-        protocol: MOTOR_PROTOCOL,
-        instance: instance.0.to_vec(),
-        assignment: Assignment {
-            configuration,
-            enrollment: enrollment.finalize().to_vec(),
-        },
+    let assignment = Assignment {
+        configuration,
+        enrollment,
     };
-    let mut stream = timeout(HANDSHAKE_TIMEOUT, UnixStream::connect(address)).await??;
-    timeout(HANDSHAKE_TIMEOUT, socket::send_hello(&mut stream, &hello)).await??;
-    Ok((stream, cloud, hello.assignment))
+    let stream = timeout(
+        HANDSHAKE_TIMEOUT,
+        attach_motor(
+            address,
+            instance,
+            assignment.configuration.clone(),
+            enrollment,
+        ),
+    )
+    .await??;
+    Ok((stream, cloud, assignment))
 }
 
 async fn relay(
-    stream: &mut UnixStream,
+    stream: MotorStream,
     cloud: ControllerStream,
     shutdown: &AtomicBool,
 ) -> anyhow::Result<()> {
@@ -129,29 +132,35 @@ async fn relay(
         mut incoming,
         outgoing,
     } = cloud;
-    let (mut feedback, mut requests) = stream.split();
+    let MotorStream {
+        mut feedback,
+        requests,
+    } = stream;
     let upload = async {
         loop {
-            let frame = socket::read_feedback(&mut feedback).await?;
+            let frame = feedback
+                .message()
+                .await?
+                .context("Motor runtime disconnected")?;
             timeout(WRITE_TIMEOUT, outgoing.send(frame)).await??;
         }
     };
     let download = async {
         loop {
-            let request = tokio::select! {
-                () = stopping(shutdown) => {
-                    // INVARIANT: Only an orderly controller stop requests a planned handoff.
-                    // A cloud Shutdown is forwarded to the loop. A failed connection closes the socket.
-                    timeout(WRITE_TIMEOUT, socket::send_request(&mut requests, Request::Detach(()))).await??;
-                    return Ok::<_, anyhow::Error>(());
-                }
-                message = incoming.message() => message?.context("Server connection ended")?,
+            let message = tokio::select! {
+                // INVARIANT: Only an orderly controller stop requests a planned handoff.
+                // A cloud shutdown is forwarded unchanged. Stream loss is a crash.
+                () = stopping(shutdown) => Message::Detach(wire::MotorDetach {}),
+                frame = incoming.message() => Message::Server(frame?.context("Server connection ended")?),
             };
-            timeout(
-                WRITE_TIMEOUT,
-                socket::send_request(&mut requests, Request::Server(request)),
-            )
-            .await??;
+            let detach = matches!(message, Message::Detach(_));
+            let input = MotorInput {
+                message: Some(message),
+            };
+            timeout(WRITE_TIMEOUT, requests.send(input)).await??;
+            if detach {
+                return Ok::<_, anyhow::Error>(());
+            }
         }
     };
     tokio::pin!(upload);

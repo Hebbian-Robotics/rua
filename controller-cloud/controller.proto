@@ -111,3 +111,27 @@ message TraceUploadHeader {
 message TraceUploadReceipt {
   string sha256 = 1;
 }
+
+// Private to the Unix socket. Only ControllerLink is served on the network.
+service MotorRuntime {
+  rpc Attach(stream MotorInput) returns (stream ControllerFrame);
+}
+
+// The first message identifies the local assignment. Detach is an explicit
+// planned update. Loss of the stream alone never authorizes a planned handoff.
+message MotorInput {
+  oneof message {
+    MotorHello hello = 1;
+    ServerFrame server = 2;
+    MotorDetach detach = 3;
+  }
+}
+
+message MotorHello {
+  uint32 protocol = 1;
+  bytes instance = 2;
+  ControllerConfiguration configuration = 3;
+  bytes enrollment = 4;
+}
+
+message MotorDetach {}

@@ -258,7 +258,10 @@ hebbian-rua-server motor-runtime --directory "$HOME/.local/share/rua/pair" --har
 hebbian-rua-server controller --motor-runtime "$HOME/.local/share/rua/pair" --connection-file "$HOME/.config/rua/pair.json"
 ```
 
-The shared directory contains the local socket, model cache and trace spool.
+The controller connects to the motor runtime using bidirectional gRPC over
+`motor.sock`. This private Unix socket requires no TCP port. Deploy both
+services together with the arms disabled when upgrading to motor protocol 2.
+The shared directory also contains the model cache and trace spool.
 Protect it as control access. The controller downloads the assigned configuration
 and opens the authenticated stream. The motor runtime resolves the adapters,
 runs coordinated trajectories, holds position and monitors feedback. Keep

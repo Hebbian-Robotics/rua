@@ -1087,7 +1087,15 @@ async fn wait_pair(server: &Server, mode: ArmMode) -> Result<ConfigurationStatus
     .with_context(|| format!("Waiting for both arms to report {mode:?}"))?
 }
 
-async fn supervised_pair(directory: &Path) -> Result<(Server, Child, tokio::process::Command)> {
+struct SupervisedPair {
+    server: Server,
+    motor: Child,
+    controller: tokio::process::Command,
+    endpoint: tonic::transport::Endpoint,
+    credential: String,
+}
+
+async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
     use std::os::unix::fs::PermissionsExt;
     let private = directory.join("motor");
     std::fs::create_dir(&private)?;
@@ -1125,36 +1133,73 @@ async fn supervised_pair(directory: &Path) -> Result<(Server, Child, tokio::proc
         )
         .env_remove("SSL_CERT_DIR")
         .kill_on_drop(true);
-    Ok((server, motor, controller))
+    Ok(SupervisedPair {
+        server,
+        motor,
+        controller,
+        endpoint: controller_endpoint(address)?,
+        credential,
+    })
 }
 
 #[tokio::test]
 async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
-    use tokio::io::AsyncReadExt;
-    use tokio::net::{UnixListener, UnixStream};
-    let temporary = tempfile::tempdir()?;
-    let (server, mut motor, mut controller) = supervised_pair(temporary.path()).await?;
+    use hebbian_rua_controller::controller_transport::ControllerInstanceId;
+    use hebbian_rua_controller_cloud::{
+        CONFIGURATION_LIMIT, fetch_controller_manifest,
+        motor::{attach_motor, motor_enrollment},
+        wire::controller_frame,
+    };
+    let temporary = tempfile::Builder::new().prefix("rua motor ").tempdir()?;
+    let SupervisedPair {
+        server,
+        mut motor,
+        mut controller,
+        endpoint,
+        credential,
+    } = supervised_pair(temporary.path()).await?;
     let mut connection = controller.spawn()?;
     server.ready(&["left", "right"]).await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    let socket = temporary.path().join("motor/motor.sock");
+    let configuration =
+        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
+    let enrollment = motor_enrollment(&endpoint, &credential);
+    let competing = attach_motor(
+        &socket,
+        ControllerInstanceId(*Uuid::new_v4().as_bytes()),
+        configuration.clone(),
+        enrollment,
+    )
+    .await
+    .err()
+    .context("A second worker displaced the active one")?;
+    assert_eq!(
+        competing
+            .downcast_ref::<tonic::Status>()
+            .map(tonic::Status::code),
+        Some(tonic::Code::AlreadyExists)
+    );
     // WHY: Interrupt the replacement between the local Ready and server activation.
     // Its valid handshake must not buy another five seconds.
-    let socket = temporary.path().join("motor/motor.sock");
-    let backend = socket.with_extension("backend");
-    std::fs::rename(&socket, &backend)?;
-    let listener = UnixListener::bind(&socket)?;
     connection.kill().await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(7);
     sleep(Duration::from_secs(3)).await;
-    let mut candidate = controller.spawn()?;
-    let (mut worker, _) = timeout(Duration::from_secs(2), listener.accept()).await??;
-    let mut owner = UnixStream::connect(&backend).await?;
-    let length = worker.read_u32().await?;
-    owner.write_u32(length).await?;
-    tokio::io::copy(&mut worker.take(u64::from(length)), &mut owner).await?;
-    timeout(Duration::from_secs(2), owner.read_u32()).await??;
-    candidate.kill().await?;
-    drop(owner);
+    let mut candidate = attach_motor(
+        &socket,
+        ControllerInstanceId(*Uuid::new_v4().as_bytes()),
+        configuration,
+        enrollment,
+    )
+    .await?;
+    let ready = timeout(Duration::from_secs(2), candidate.feedback.message())
+        .await??
+        .context("No motor readiness")?;
+    assert!(matches!(
+        ready.message,
+        Some(controller_frame::Message::Ready(_))
+    ));
+    drop(candidate);
     let status = tokio::time::timeout_at(deadline, motor.wait()).await??;
     assert_eq!(
         status.code(),
@@ -1166,8 +1211,16 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
 #[tokio::test]
 async fn controller_update_preserves_the_supervised_pair_and_rejects_configuration_writes()
 -> Result<()> {
+    use hebbian_rua_controller_cloud::wire::{
+        MotorHello, MotorInput, motor_input::Message, motor_runtime_client::MotorRuntimeClient,
+    };
     let temporary = tempfile::tempdir()?;
-    let (server, mut motor, mut controller) = supervised_pair(temporary.path()).await?;
+    let SupervisedPair {
+        server,
+        mut motor,
+        mut controller,
+        ..
+    } = supervised_pair(temporary.path()).await?;
     let mut first = controller.spawn()?;
     let initial = server.ready(&["left", "right"]).await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
@@ -1200,10 +1253,19 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     let offline = server.group.status_in_maintenance(&reservation).await?;
     assert!(!matches!(offline.controller, ControllerStatus::Online));
     // INVARIANT: An invalid candidate must leave the original handoff window open for rollback.
-    let mut invalid =
-        tokio::net::UnixStream::connect(temporary.path().join("motor/motor.sock")).await?;
-    invalid.write_u32(u32::MAX).await?;
-    invalid.shutdown().await?;
+    let socket = temporary.path().join("motor/motor.sock");
+    let mut invalid = MotorRuntimeClient::connect(format!("unix://{}", socket.display())).await?;
+    let incompatible = MotorInput {
+        message: Some(Message::Hello(MotorHello {
+            protocol: u32::MAX,
+            ..MotorHello::default()
+        })),
+    };
+    let rejection = invalid
+        .attach(tokio_stream::iter([incompatible]))
+        .await
+        .unwrap_err();
+    assert_eq!(rejection.code(), tonic::Code::FailedPrecondition);
     let mut second = controller.spawn()?;
     let resumed = wait_pair(&server, ArmMode::Holding).await?;
     assert_eq!(initial.configuration_id, resumed.configuration_id);
