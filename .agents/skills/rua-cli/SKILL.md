@@ -21,6 +21,8 @@ current state. Use `rua describe` for geometry, frames, and cameras.
 - Use `rua preview-pose <arm>` to answer a feasibility question without
   moving. Omit orientation to let the solver choose it. Use `rua preview-poses`
   to compare independent targets. A point preview covers the endpoint only.
+  Grouped moves check modeled clearance among participating arms. Assess
+  clearance from workspace objects using the scene.
 - Use `rua move-pose` for a world position and orientation, `rua move-joints`
   for joint angles, or `rua move-arms` to move named arms together. If one
   arm stops during a grouped move, the others stop too.
@@ -31,7 +33,8 @@ current state. Use `rua describe` for geometry, frames, and cameras.
   separate step for a required stop. A waypoint's `gripper_opening` starts
   at that crossing.
 - Use `rua observation --camera <name>` for fresh arm feedback and a camera
-  image when the next action depends on the scene.
+  image when the next action depends on the scene or you need to see what
+  changed after a move. Interpret image directions using the camera pose.
 - `rua stop <arm>` interrupts motion and holds position. `rua rehome <arm>`
   opens the gripper before returning to the pose and opening saved at enable.
 
@@ -49,3 +52,7 @@ may already have run.
   where the arm went, and a reachable alternative.
 - A `stopped_short` move settled outside tolerance. The completion detail
   shows the remaining error. The error alone cannot tell you why it stopped.
+
+Use the result and the latest observation to decide whether to revise the
+target, continue from the achieved state, or finish. Report the outcome to
+the user and say when it could not be verified.
