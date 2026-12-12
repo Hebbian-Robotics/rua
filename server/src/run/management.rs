@@ -747,6 +747,15 @@ impl OperatorApi {
                 "Controller updates require an independently managed controller",
             ));
         }
+        // A remote controller waiting for initial motor feedback has no
+        // running trajectory to settle. Actual writes still validate hardware.
+        if allow_disconnected
+            && scope == MaintenanceScope::Configuration
+            && attachment.is_some()
+            && matches!(supervisor.status(), ControllerStatus::Starting { .. })
+        {
+            return Ok(attachment);
+        }
         if scope == MaintenanceScope::ControllerUpdate
             || (!installed
                 .revision
