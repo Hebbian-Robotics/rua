@@ -1,0 +1,23 @@
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+deny = [
+    "hebbian-rua",
+    "hebbian-rua-core",
+    "hebbian-rua-server",
+    "hebbian-rua-controller-cloud",
+    "hebbian-so101",
+    "recordings",
+    "axum",
+    "tokio",
+    "rusqlite",
+    "sqlx-core",
+]
+
+[[bans.features]]
+crate = "hebbian-rua-contracts"
+deny = ["server", "agent-tools"]
+
+[[bans.features]]
+crate = "hebbian-robot-geometry"
+deny = ["model"]

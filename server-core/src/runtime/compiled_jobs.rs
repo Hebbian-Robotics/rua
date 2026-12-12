@@ -3,11 +3,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
-use hebbian_contracts::{ArmControlMode, CompilationDiagnostic, CompiledJob, Job};
+use hebbian_contracts::{
+    ArmControlMode, CompilationDiagnostic, CompilationTarget, CompiledJob, Job,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::compiler::{self, CompilationTarget};
 use crate::control_link::LinkHandle;
 
 pub const COMPILATION_SCHEMA_VERSION: u32 = 7;
@@ -107,7 +108,7 @@ impl CompiledJobStore {
         retention: CompilationRetention,
     ) -> anyhow::Result<JobCompilation> {
         let started = std::time::Instant::now();
-        let compiled = match compiler::compile(&source, targets) {
+        let compiled = match hebbian_rua_compiler::compile(&source, targets) {
             Ok(compiled) => compiled,
             Err(diagnostics) => return Ok(JobCompilation::Rejected(diagnostics)),
         };
@@ -117,7 +118,7 @@ impl CompiledJobStore {
             .iter()
             .map(|arm| (arm.clone(), targets[arm].clone()))
             .collect();
-        let compiler_version = env!("CARGO_PKG_VERSION");
+        let compiler_version = hebbian_rua_compiler::VERSION;
         let identity = serde_json::to_vec(&(
             COMPILATION_SCHEMA_VERSION,
             compiler_version,

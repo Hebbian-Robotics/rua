@@ -6,8 +6,8 @@ use crate::action_step::PreparedArmAction;
 use crate::control_link::LinkHandle;
 use crate::motion_authority::{ArmGate, GenerationTicket, MotionAuthority};
 use hebbian_contracts::{
-    ArmMode, ArmRecord, CommandOutcome, CommandRecord, ExecutionFailure, JobContinuation, JobRun,
-    JobRunPhase, RejectionReason,
+    ArmMode, ArmRecord, CommandOutcome, CommandRecord, CompiledStep, ExecutionFailure,
+    JobContinuation, JobRun, JobRunPhase, RejectionReason,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Duration, Instant, sleep_until};
@@ -17,7 +17,6 @@ use super::execution_registry::{ExecutionProgress, ExecutionRefusal};
 use super::history::JobHistory;
 use super::required_cameras::RequiredCameras;
 use super::step_preparation::ActionPreparationError;
-use crate::compiler::CompiledStep;
 
 struct JobExecution {
     artifact: Arc<RetainedJobArtifact>,

@@ -1,7 +1,7 @@
 [bans]
 multiple-versions = "allow"
 wildcards = "allow"
-deny = ["hebbian-rua", "hebbian-rua-server", "recordings", "livekit-cameras"]
+deny = ["hebbian-rua", "hebbian-rua-server", "hebbian-rua-compiler", "recordings", "livekit-cameras"]
 
 [[bans.features]]
 crate = "hebbian-rua-contracts"

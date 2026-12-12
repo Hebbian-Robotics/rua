@@ -321,6 +321,13 @@ pub struct TrajectoryLimits {
     pub jerk_limit: f64,
 }
 
+impl TrajectoryLimits {
+    #[must_use]
+    pub fn is_valid_limit(value: f64) -> bool {
+        value.is_finite() && value > 0.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EffectiveMotionLimits {

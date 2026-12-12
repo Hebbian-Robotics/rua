@@ -4,6 +4,7 @@ wildcards = "allow"
 deny = [
     { crate = "hebbian-rua-core", reason = "Production clients use server contracts and HTTP, not server implementations." },
     "hebbian-rua-server",
+    "hebbian-rua-compiler",
     "libwebrtc",
     "webrtc-sys",
     "livekit-cameras",

@@ -8,7 +8,12 @@ publish = false
 
 [features]
 default = ["model"]
-model = ["dep:anyhow", "dep:nalgebra", "dep:parry3d-f64", "dep:stl_io", "dep:urdf-rs"]
+orientation = ["dep:nalgebra"]
+model = ["orientation", "dep:anyhow", "dep:parry3d-f64", "dep:stl_io", "dep:urdf-rs"]
+
+[[test]]
+name = "so101_assembly"
+required-features = ["model"]
 
 [dependencies]
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false }

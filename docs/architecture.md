@@ -125,7 +125,7 @@ Use a trusted network because reachable clients can issue a stop. See the
 | Owner | Location | Responsibility |
 | --- | --- | --- |
 | Shared contracts | [Rust contracts](../contracts/src/lib.rs) and [OpenAPI](../schemas/openapi.json) | Typed requests, outcomes and generated SDK contracts |
-| Job compiler | [`server-core/src/compiler.rs`](../server-core/src/compiler.rs) | Structural analysis and typed robot operations |
+| Job compiler | [`compiler`](../compiler/src/lib.rs) | Structural analysis and typed robot operations |
 | Artifact store | [Compiled jobs](../server-core/src/runtime/compiled_jobs.rs) | Saved compilations, validity, retention and inspection |
 | Job runtime | [Runtime](../server-core/src/runtime/mod.rs) | Submission, live step preparation, coordinated admission and recovery |
 | HTTP adapter | [Server API](../server-core/src/server_api/mod.rs) | Request decoding, status codes, response encoding and event streams |

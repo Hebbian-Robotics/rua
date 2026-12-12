@@ -68,6 +68,8 @@ where their compilation overlapped.
 | Responsibility | Owner |
 | --- | --- |
 | Decode requests and translate typed outcomes to HTTP responses | [Job HTTP handlers](../server-core/src/server_api/job_http.rs) |
+| Validate a job against arm targets and lower it into a typed plan | [Job compiler](../compiler/src/lib.rs) |
+| Derive targets, assign compilation IDs and retain inspection files | [Artifact store](../server-core/src/runtime/compiled_jobs.rs) |
 | Deduplicate request IDs, recover outcomes and resolve continuations | [Job submission](../server-core/src/runtime/submit.rs) |
 | Serialize immediate commands and job admission for a controller group | [Admission queue](../server-core/src/runtime/admission.rs) |
 | Reserve arms, admit steps, and settle a cancellation | [Job executor](../server-core/src/runtime/executor.rs) |
@@ -95,6 +97,14 @@ Keep the following invariants when changing the runtime or an SDK:
   A continuation compiles a new program and records its parent’s attempted
   boundary. Continuing an uncertain run requires current revisions for every
   arm in the new program.
+
+The compiler takes a job and a map of arm targets. It returns a plan or
+diagnostics. Keep clocks, storage, live feedback and controller access in
+the runtime. Test the compiler with only its own features enabled.
+
+```sh
+cargo test --locked -p hebbian-rua-compiler
+```
 
 Exercise the [job runtime](../server-core/src/runtime/mod.rs) with a simulated
 controller and SQLite history, with the HTTP adapter disabled.
@@ -131,10 +141,10 @@ SDKs and the schema generators. Each feature adds to the previous layer.
 | `agent-tools` (default) | [Model-facing tools, output fields and unit conversion](../contracts/src/agent.rs) |
 
 Cargo combines features across workspace members. Run
-`uv run rua-dev check-architecture` to check the controller and server dependency
-graphs separately. A server must be able to run saved jobs without loading the
-tool catalog. A controller should receive prepared actions without interpreting
-jobs.
+`uv run rua-dev check-architecture` to check the compiler, controller, server
+and SDK dependency graphs separately. The compiler only needs the execution
+contracts and orientation math. The server can run saved jobs without loading
+the tool catalog. The controller receives prepared actions.
 
 Edit the owning Rust types or the [server route table](../server-schema/src/lib.rs),
 then regenerate the schemas and SDKs from the repository root. The generator

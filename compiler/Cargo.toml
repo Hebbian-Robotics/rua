@@ -1,0 +1,18 @@
+[package]
+name = "hebbian-rua-compiler"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+description = "Validate robot jobs against arm targets and lower them into typed execution plans."
+publish = false
+
+[dependencies]
+hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["execution"] }
+hebbian-robot-geometry = { path = "../robot-geometry", default-features = false, features = ["orientation"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

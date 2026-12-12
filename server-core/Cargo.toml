@@ -19,6 +19,7 @@ http = [
 ]
 host = [
     "hebbian-contracts/server",
+    "dep:hebbian-rua-compiler",
     "hebbian-so101/local-arm-discovery-and-commissioning",
     "dep:nix",
     "dep:ort",
@@ -38,6 +39,7 @@ host = [
 recordings = { optional = true, path = "../recordings" }
 tracing.workspace = true
 hebbian-robot-geometry = { path = "../robot-geometry" }
+hebbian-rua-compiler = { optional = true, path = "../compiler" }
 hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "85c2675e8a4aadbadd14e2d4871df112eb420876", features = ["schema"] }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false }
 anyhow = "1.0.105"

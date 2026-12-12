@@ -121,6 +121,7 @@ def test_release_workflow_changes_keep_wheel_checks_without_unrelated_suites(
     ("filename", "expected"),
     [
         ("server/src/web.rs", "false"),
+        ("compiler/src/lib.rs", "false"),
         ("server-core/src/lib.rs", "false"),
         ("livekit-cameras/src/main.rs", "false"),
         ("recordings/src/archive.rs", "false"),

@@ -47,6 +47,7 @@ def check_release_versions(repository: Path, *, tag: str | None = None) -> None:
     manifests = {
         "rua": ("pyproject.toml", "project"),
         "server": ("server/Cargo.toml", "package"),
+        "compiler": ("compiler/Cargo.toml", "package"),
         "server-core": ("server-core/Cargo.toml", "package"),
         "media": ("livekit-cameras/Cargo.toml", "package"),
         "python-bindings": ("python-bindings/Cargo.toml", "package"),

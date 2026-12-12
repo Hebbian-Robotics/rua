@@ -17,10 +17,10 @@ on joint speed. The model bounds how far each pair can move, subdivides
 intervals where needed, and reports where it can no longer verify clearance.
 
 RUA keeps configuration adaptation, path sampling, table recovery, command
-admission and motion supervision in `server-core`. Solver request/outcome types
-are owned here and reexported by `contracts`, preserving their serialized form.
-The `model` feature is enabled by default; contracts disable it to share only
-request/outcome types without pulling geometry dependencies into SDKs.
+admission and motion supervision in `server-core`. The [controller contracts](../contracts/src/controller/mod.rs)
+define solver requests and outcomes. The `orientation` feature provides the
+same quaternion and grasp conversions to the job compiler and the controller.
+The default `model` feature adds URDF loading, kinematics and collision queries.
 The controller preserves its existing geometry module paths, adapting its
 arm/gripper convention before calling the shared model.
 

@@ -65,6 +65,8 @@ def check_rust_architecture() -> None:
             "--lib",
             "--all-features",
             "-p",
+            "hebbian-rua-compiler",
+            "-p",
             "hebbian-rua-core",
             "-p",
             "hebbian-rua-server",
@@ -79,6 +81,7 @@ def check_rust_architecture() -> None:
         check=True,
     )
     manifests = [
+        ("compiler/Cargo.toml", "compiler"),
         ("controller-cloud/Cargo.toml", "controller"),
         ("server-core/Cargo.toml", "server"),
         ("server/Cargo.toml", "server"),

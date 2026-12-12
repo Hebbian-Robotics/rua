@@ -91,6 +91,7 @@ DIRECTORY_LANES = (
     ("server", SERVER_LANES),
     ("server-core/tests", RUST_TEST_LANES),
     ("server-core", SERVER_LANES),
+    ("compiler", SERVER_LANES),
     ("controller-cloud", SERVER_LANES),
     ("server-access", SERVER_LANES),
     ("robot-geometry", SERVER_LANES),
