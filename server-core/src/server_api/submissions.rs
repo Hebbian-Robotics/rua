@@ -7,6 +7,8 @@ use hebbian_contracts::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use crate::sync::LockUnpoisoned;
+
 pub(super) const MAX_RETAINED_SUBMISSIONS: usize = 10_000;
 const MAX_EARLY_JOB_CANCELLATIONS: usize = 1024;
 
@@ -110,24 +112,13 @@ pub(super) enum JobReservation {
     Full,
 }
 
-struct SubmissionHistory<T, Id = Uuid> {
-    retained: HashMap<Id, T>,
-    retention_order: VecDeque<Id>,
-    expired: HashSet<Id>,
-    expiration_order: VecDeque<Id>,
-    early_job_cancellations: VecDeque<Id>,
-}
-
-impl<T, Id> Default for SubmissionHistory<T, Id> {
-    fn default() -> Self {
-        Self {
-            retained: HashMap::new(),
-            retention_order: VecDeque::new(),
-            expired: HashSet::new(),
-            expiration_order: VecDeque::new(),
-            early_job_cancellations: VecDeque::new(),
-        }
-    }
+#[derive(Default)]
+struct SubmissionHistory {
+    retained: HashMap<OperationId, Submission>,
+    retention_order: VecDeque<OperationId>,
+    expired: HashSet<OperationId>,
+    expiration_order: VecDeque<OperationId>,
+    early_job_cancellations: VecDeque<OperationId>,
 }
 
 enum ReservationUnavailable {
@@ -135,39 +126,37 @@ enum ReservationUnavailable {
     Full,
 }
 
-impl<T, Id: Copy + Eq + std::hash::Hash> SubmissionHistory<T, Id> {
+impl SubmissionHistory {
     fn reserve_slot(
         &mut self,
-        id: Id,
-        completed: impl Fn(&T) -> bool,
-    ) -> Result<Option<&T>, ReservationUnavailable> {
+        id: OperationId,
+    ) -> Result<Option<&Submission>, ReservationUnavailable> {
         if self.retained.contains_key(&id) {
             return Ok(self.retained.get(&id));
         }
         if self.expired.contains(&id) {
             return Err(ReservationUnavailable::Expired);
         }
-        if !self.make_room(completed) {
+        if !self.make_room() {
             return Err(ReservationUnavailable::Full);
         }
         Ok(None)
     }
 
-    fn make_room(&mut self, completed: impl Fn(&T) -> bool) -> bool {
+    fn make_room(&mut self) -> bool {
         if self.retained.len() < MAX_RETAINED_SUBMISSIONS {
             return true;
         }
         let Some(index) = self
             .retention_order
             .iter()
-            .position(|id| self.retained.get(id).is_some_and(&completed))
+            .position(|id| self.retained.get(id).is_some_and(Submission::is_evictable))
         else {
             return false;
         };
-        let Some(id) = self.retention_order.remove(index) else {
+        let Some((id, _)) = self.remove_at(index) else {
             return false;
         };
-        self.retained.remove(&id);
         if self.expiration_order.len() == MAX_RETAINED_SUBMISSIONS
             && let Some(expired) = self.expiration_order.pop_front()
         {
@@ -178,7 +167,26 @@ impl<T, Id: Copy + Eq + std::hash::Hash> SubmissionHistory<T, Id> {
         true
     }
 
-    fn insert(&mut self, id: Id, submission: T) {
+    fn remove_at(&mut self, index: usize) -> Option<(OperationId, Submission)> {
+        let id = self.retention_order.remove(index)?;
+        self.retained.remove_entry(&id)
+    }
+
+    fn reject_claim(&mut self, id: OperationId, failure: AdmissionFailure) {
+        if !matches!(self.retained.get(&id), Some(Submission::Operation(_))) {
+            return;
+        }
+        if let Some(index) = self
+            .retention_order
+            .iter()
+            .position(|retained| *retained == id)
+            && let Some((_, Submission::Operation(operation))) = self.remove_at(index)
+        {
+            operation.admission.send_replace(Some(Err(failure)));
+        }
+    }
+
+    fn insert(&mut self, id: OperationId, submission: Submission) {
         self.retention_order.push_back(id);
         self.retained.insert(id, submission);
     }
@@ -389,7 +397,7 @@ impl Submission {
 
 #[derive(Clone, Default)]
 pub struct Operations {
-    entries: Arc<Mutex<SubmissionHistory<Submission, OperationId>>>,
+    history: Arc<Mutex<SubmissionHistory>>,
 }
 
 // INVARIANT: Only the admission worker can commit its result, including on early exit.
@@ -434,21 +442,11 @@ pub(super) enum SubmissionReservation {
 
 impl Operations {
     fn reject_claim(&self, id: OperationId, failure: AdmissionFailure) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(Submission::Operation(operation)) = entries.retained.remove(&id) {
-            entries.retention_order.retain(|retained| *retained != id);
-            operation.admission.send_replace(Some(Err(failure)));
-        }
+        self.history.lock_unpoisoned().reject_claim(id, failure);
     }
 
     fn record_admission(&self, id: OperationId, answer: Admission) -> Vec<ArmRecord> {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self.history.lock_unpoisoned();
         let Some(Submission::Operation(operation)) = entries.retained.get_mut(&id) else {
             return Vec::new();
         };
@@ -482,10 +480,7 @@ impl Operations {
         id: OperationId,
         result: Result<Vec<ArmRecord>, CommandOutcomeUnknown>,
     ) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self.history.lock_unpoisoned();
         if let Some(Submission::Operation(operation)) = entries.retained.get_mut(&id)
             && matches!(operation.state, OperationState::Active(_))
         {
@@ -497,10 +492,7 @@ impl Operations {
     }
 
     pub(super) fn status(&self, id: OperationId) -> Option<OperationStatus> {
-        let entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entries = self.history.lock_unpoisoned();
         Some(match entries.retained.get(&id)? {
             Submission::Job(_) => return None,
             Submission::Operation(operation) => match &operation.state {
@@ -515,10 +507,7 @@ impl Operations {
 
     pub(super) async fn wait_for_completion(&self, id: OperationId) -> Option<TerminalMotion> {
         let mut completion = {
-            let entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entries = self.history.lock_unpoisoned();
             match entries.retained.get(&id)? {
                 Submission::Operation(operation) => operation.completion.subscribe(),
                 Submission::Job(_) => return None,
@@ -533,11 +522,8 @@ impl Operations {
         id: OperationId,
         request: SubmissionRequest,
     ) -> SubmissionReservation {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match entries.reserve_slot(id, Submission::is_evictable) {
+        let mut entries = self.history.lock_unpoisoned();
+        match entries.reserve_slot(id) {
             Ok(Some(existing)) => {
                 return match existing {
                     Submission::Operation(operation) if operation.request == request => {
@@ -571,19 +557,44 @@ impl Operations {
         }
     }
 
+    pub(super) fn job_completion(&self, id: OperationId) -> Option<watch::Receiver<JobRun>> {
+        let entries = self.history.lock_unpoisoned();
+        let Submission::Job(job) = entries.retained.get(&id)? else {
+            return None;
+        };
+        job.progress.upgrade().map(|progress| progress.subscribe())
+    }
+
+    pub(super) fn track_job(
+        &self,
+        id: OperationId,
+        progress: &super::executions::ExecutionProgress,
+    ) {
+        let mut entries = self.history.lock_unpoisoned();
+        if let Some(Submission::Job(job)) = entries.retained.get_mut(&id) {
+            job.progress = progress.downgrade();
+        }
+    }
+
     pub(super) fn reserve_job(
         &self,
         id: OperationId,
         request: JobSubmissionRequest,
     ) -> JobReservation {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if entries.early_job_cancellations.contains(&id) {
+        self.history.lock_unpoisoned().reserve_job(id, request)
+    }
+
+    pub(super) fn cancel_job(&self, id: OperationId) -> bool {
+        self.history.lock_unpoisoned().cancel_job(id)
+    }
+}
+
+impl SubmissionHistory {
+    fn reserve_job(&mut self, id: OperationId, request: JobSubmissionRequest) -> JobReservation {
+        if self.early_job_cancellations.contains(&id) {
             return JobReservation::Cancelled;
         }
-        match entries.reserve_slot(id, Submission::is_evictable) {
+        match self.reserve_slot(id) {
             Ok(Some(existing)) => {
                 return match existing {
                     Submission::Job(job) if job.request == request => {
@@ -598,7 +609,7 @@ impl Operations {
         }
         let (outcome, _) = watch::channel(None);
         let (cancellation, _) = watch::channel(false);
-        entries.insert(
+        self.insert(
             id,
             Submission::Job(Box::new(JobSubmission {
                 request,
@@ -613,49 +624,19 @@ impl Operations {
         }
     }
 
-    pub(super) fn job_completion(&self, id: OperationId) -> Option<watch::Receiver<JobRun>> {
-        let entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Submission::Job(job) = entries.retained.get(&id)? else {
-            return None;
-        };
-        job.progress.upgrade().map(|progress| progress.subscribe())
-    }
-
-    pub(super) fn track_job(
-        &self,
-        id: OperationId,
-        progress: &super::executions::ExecutionProgress,
-    ) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(Submission::Job(job)) = entries.retained.get_mut(&id) {
-            job.progress = progress.downgrade();
-        }
-    }
-
-    pub(super) fn cancel_job(&self, id: OperationId) -> bool {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match entries.retained.get(&id) {
+    fn cancel_job(&mut self, id: OperationId) -> bool {
+        match self.retained.get(&id) {
             Some(Submission::Job(job)) => {
                 job.cancellation.send_replace(true);
                 true
             }
             Some(Submission::Operation(_)) => false,
             None => {
-                if !entries.expired.contains(&id) && !entries.early_job_cancellations.contains(&id)
-                {
-                    if entries.early_job_cancellations.len() == MAX_EARLY_JOB_CANCELLATIONS {
-                        entries.early_job_cancellations.pop_front();
+                if !self.expired.contains(&id) && !self.early_job_cancellations.contains(&id) {
+                    if self.early_job_cancellations.len() == MAX_EARLY_JOB_CANCELLATIONS {
+                        self.early_job_cancellations.pop_front();
                     }
-                    entries.early_job_cancellations.push_back(id);
+                    self.early_job_cancellations.push_back(id);
                 }
                 true
             }
