@@ -369,34 +369,6 @@ fn select_robot<'a>(
     Ok(robot)
 }
 
-#[cfg(test)]
-mod robot_selection_tests {
-    use super::{WorkspaceRobot, select_robot};
-    use uuid::Uuid;
-
-    #[test]
-    fn ambiguous_names_never_select_a_robot() {
-        let first = Uuid::new_v4();
-        let second = Uuid::new_v4();
-        let robots = [
-            WorkspaceRobot {
-                id: first,
-                controller_id: "one".into(),
-                alias: Some("monet".into()),
-                location_name: None,
-            },
-            WorkspaceRobot {
-                id: second,
-                controller_id: "two".into(),
-                alias: None,
-                location_name: Some("monet".into()),
-            },
-        ];
-        assert!(select_robot(&robots, "monet").is_err());
-        assert_eq!(select_robot(&robots, &first.to_string()).unwrap().id, first);
-    }
-}
-
 async fn robot_api(
     mut origin: reqwest::Url,
     bearer: &str,
@@ -441,4 +413,32 @@ async fn robot_api(
         .into());
     }
     Ok(response.json().await.map_err(Error::from)?)
+}
+
+#[cfg(test)]
+mod robot_selection_tests {
+    use super::{WorkspaceRobot, select_robot};
+    use uuid::Uuid;
+
+    #[test]
+    fn ambiguous_names_never_select_a_robot() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let robots = [
+            WorkspaceRobot {
+                id: first,
+                controller_id: "one".into(),
+                alias: Some("monet".into()),
+                location_name: None,
+            },
+            WorkspaceRobot {
+                id: second,
+                controller_id: "two".into(),
+                alias: None,
+                location_name: Some("monet".into()),
+            },
+        ];
+        assert!(select_robot(&robots, "monet").is_err());
+        assert_eq!(select_robot(&robots, &first.to_string()).unwrap().id, first);
+    }
 }
