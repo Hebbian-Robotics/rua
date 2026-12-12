@@ -35,9 +35,10 @@ pnpm --filter @hebbian/agent start --provider openai \
 The model ends the run by calling `finish`. Press Ctrl+C to stop a CLI run.
 
 OpenAI defaults to GPT-6.3 Astra. Pass `--model` to select another model.
-Use `--reasoning-effort persistent` to opt in on GPT-6.3 Astra, or select
-**Persistent** under **Run options** in the viewer. The agent
-polls OpenAI in background mode and includes the hosted clock on each turn.
+The CLI and viewer default to Persistent reasoning on GPT-6.3 Astra and High on
+other models. Override the default with `--reasoning-effort` or under **Run options**
+in the viewer. In Persistent mode the agent polls OpenAI in background mode and
+includes the hosted clock on each turn.
 The deadline is 24 hours and includes time spent waiting on robot tools.
 
 Run `pnpm --filter @hebbian/agent start --help` for arm, server, provider,

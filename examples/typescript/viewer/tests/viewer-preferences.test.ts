@@ -26,7 +26,7 @@ test("viewer preferences follow the system theme and hide commanded joints by de
     showCameraLabels: true,
     agentModelSelection: null,
     agentRunOptions: {
-      reasoning: "high",
+      reasoning: null,
       preferredInferenceMode: "standard",
       cameras: {},
     },
@@ -69,7 +69,7 @@ test("saved preferences are shared and invalid or missing values get safe defaul
     showCommandedJoints: false,
     agentModelSelection: null,
     agentRunOptions: {
-      reasoning: "high",
+      reasoning: null,
       preferredInferenceMode: "standard",
       cameras: {},
     },

@@ -4,7 +4,7 @@ import {
   type AgentOutcome,
   configuredApiKey,
   DEFAULT_INFERENCE_MODE,
-  DEFAULT_REASONING_EFFORT,
+  defaultReasoningEffort,
   type RunAgentOptions,
   runAgent,
   unsupportedInferenceMode,
@@ -56,7 +56,8 @@ function resolveSettings(settings: ParsedRunRequest["settings"]) {
   return {
     provider,
     model,
-    reasoningEffort: settings.reasoningEffort ?? DEFAULT_REASONING_EFFORT,
+    reasoningEffort:
+      settings.reasoningEffort ?? defaultReasoningEffort(provider, model),
     inferenceMode: settings.inferenceMode ?? DEFAULT_INFERENCE_MODE,
   };
 }

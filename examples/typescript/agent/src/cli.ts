@@ -10,7 +10,7 @@ import { cameraNames } from "./observation.js";
 import {
   DEFAULT_INFERENCE_MODE,
   DEFAULT_OPENAI_MODEL,
-  DEFAULT_REASONING_EFFORT,
+  defaultReasoningEffort,
   INFERENCE_MODES,
   type InferenceMode,
   PROVIDERS,
@@ -51,10 +51,8 @@ function createCommand(): Command {
     .addOption(
       new Option(
         "--reasoning-effort <level>",
-        "Persistent reasoning requires GPT-6.3 Astra. Most Gemini models refuse xhigh.",
-      )
-        .choices(REASONING_EFFORTS)
-        .default(DEFAULT_REASONING_EFFORT),
+        "Defaults to persistent on GPT-6.3 Astra and high on other models.",
+      ).choices(REASONING_EFFORTS),
     )
     .addOption(
       new Option(
@@ -74,7 +72,7 @@ interface CommandOptions {
   optionalCamera?: string;
   provider: Provider;
   model?: string;
-  reasoningEffort: ReasoningEffort;
+  reasoningEffort?: ReasoningEffort;
   inferenceMode: InferenceMode;
   record?: boolean;
 }
@@ -120,7 +118,9 @@ export function parseCommandLine(
     values.model?.trim() ??
     (provider === "openai" ? DEFAULT_OPENAI_MODEL : undefined);
   if (!model) throw new Error("Pass a nonempty model ID with --model");
-  const { reasoningEffort, inferenceMode } = values;
+  const { inferenceMode } = values;
+  const reasoningEffort =
+    values.reasoningEffort ?? defaultReasoningEffort(provider, model);
   const settingsProblem =
     unsupportedReasoningEffort(provider, model, reasoningEffort) ??
     unsupportedInferenceMode(provider, model, inferenceMode);
