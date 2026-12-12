@@ -24,8 +24,9 @@ bundle="$build_directory/bundle"
 mkdir "$bundle"
 target_directory=${CARGO_TARGET_DIR:-target}
 build_messages="$build_directory/cargo.jsonl"
+source_revision=$(git rev-parse HEAD)
 
-cargo build --locked --release --package "$package" --bin "$binary" \
+RUA_BUILD_COMMIT="$source_revision" cargo build --locked --release --package "$package" --bin "$binary" \
     --message-format=json-render-diagnostics > "$build_messages"
 install -m 0755 "$target_directory/release/$binary" "$bundle/$executable"
 case "$component" in
@@ -39,7 +40,7 @@ if [[ "$platform" == linux-* ]]; then
 fi
 
 install -m 0644 LICENSE THIRD_PARTY_NOTICES.md "$bundle/"
-git rev-parse HEAD > "$bundle/REVISION"
+printf '%s\n' "$source_revision" > "$bundle/REVISION"
 uv sync --locked --package rua-dev --no-dev --no-install-package hebbian-rua
 uv run --no-sync python - \
     "$package" "$bundle" "$build_messages" <<'PYTHON'

@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use hebbian_rua::contracts::{Approach, NamedApproach, PoseOrientation, PreviewPose};
@@ -39,8 +40,15 @@ Exit codes: 0 completed, 1 refused or not completed (stopped, faulted, limited..
 3 connection failure or timeout.
 Failures print {\"error\": {\"kind\", \"detail\", ...}} as JSON on stderr.";
 
+pub(super) const CLI_BUILD_COMMIT: Option<&str> = option_env!("RUA_BUILD_COMMIT");
+pub(super) const CLI_PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(super) static CLI_VERSION: LazyLock<String> = LazyLock::new(|| match CLI_BUILD_COMMIT {
+    Some(commit) => format!("{CLI_PACKAGE_VERSION} (commit {commit})"),
+    None => format!("{CLI_PACKAGE_VERSION} (local build)"),
+});
+
 #[derive(Debug, Parser)]
-#[command(name = "rua", bin_name = "rua", version, about = "Connect to a running RUA server", long_about = ABOUT)]
+#[command(name = "rua", bin_name = "rua", version = CLI_VERSION.as_str(), about = "Connect to a running RUA server", long_about = ABOUT)]
 pub struct Cli {
     /// The RUA server URL.
     #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]

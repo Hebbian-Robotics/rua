@@ -42,6 +42,19 @@ verification runs on Namespace without publishing credentials. Manual runs on
    `cargo publish --locked -p hebbian-rua`. Publish the tested SDK tarball from
    `rua-sdk-packages` to npm with `npm publish <tarball> --access public`.
 
+Published CLI binaries print the package version and full source commit with
+`rua --version`. Use `rua version --json` for the `version` and `commit` fields.
+Custom builds can set `RUA_BUILD_COMMIT` to the full checkout SHA when compiling.
+Builds without that variable display `(local build)` and report a JSON commit of
+`null`.
+
+The server's `GET /version` endpoint returns the package version and commit.
+Deployments that reuse compiled binaries can set `RUA_DEPLOYMENT_REVISION` to
+the deployed image's source commit. Otherwise the endpoint uses the build-time
+`RUA_BUILD_COMMIT` value, or returns `null` for the commit when it is unavailable.
+The `binary_commit` field always reports the build-time value or `null`, regardless
+of the deployment revision.
+
 ## Configure Trusted Publishing
 
 Register a GitHub Actions trusted publisher for each package. Use GitHub owner

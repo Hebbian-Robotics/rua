@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use clap::{CommandFactory, FromArgMatches};
+use clap::{Arg, ArgAction, CommandFactory, FromArgMatches};
 use hebbian_rua::contracts::{
     CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, JointSpeed, MoveArmsCommand,
     ObservationAnswer, ObservationFrame, ObservationRequest, PhoneInviteRequest, PreviewPose,
@@ -23,9 +23,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use commands::{
-    CameraCommand, Cli, Command, CompilationCommand, DebugCommand, JobCommand, JointArgs,
-    MotionFileArgs, PoseArgs, RecordCommand, TracesCommand, TrajectoryArgs,
-    duplicate_expected_revision,
+    CLI_BUILD_COMMIT, CLI_PACKAGE_VERSION, CLI_VERSION, CameraCommand, Cli, Command,
+    CompilationCommand, DebugCommand, JobCommand, JointArgs, MotionFileArgs, PoseArgs,
+    RecordCommand, TracesCommand, TrajectoryArgs, duplicate_expected_revision,
 };
 use output::{Failure, json_value, print_compactable};
 
@@ -51,11 +51,32 @@ async fn main() -> ExitCode {
         .map(|_| std::ffi::OsString::from("configuration"));
     let arguments = configuration.into_iter().chain(arguments);
     let mut matches = Cli::command()
+        .subcommand(
+            clap::Command::new("version")
+                .about("Print the local CLI build version")
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("Print machine-readable build metadata"),
+                ),
+        )
         .subcommand(configuration::Configuration::command())
         .subcommand(hosted::auth_command())
         .subcommand(hosted::arms_command())
         .no_binary_name(true)
         .get_matches_from(arguments);
+    if let Some(version) = matches.subcommand_matches("version") {
+        if version.get_flag("json") {
+            println!(
+                "{}",
+                json!({ "version": CLI_PACKAGE_VERSION, "commit": CLI_BUILD_COMMIT })
+            );
+        } else {
+            println!("rua {}", CLI_VERSION.as_str());
+        }
+        return ExitCode::SUCCESS;
+    }
     if let Some(configuration) = matches.subcommand_matches("configuration") {
         let server = matches
             .get_one::<String>("server")

@@ -5,8 +5,8 @@ use hebbian_contracts::{
     MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
     PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
     ReconnectRequest, RecordingStatus, Recordings, RobotState, RoomAccess, RunEvent,
-    RunSpansRequest, ServerInstance, ServerMessage, SimPlantContract, SubmitJobRunRequest,
-    TraceFile,
+    RunSpansRequest, ServerInstance, ServerMessage, ServerVersion, SimPlantContract,
+    SubmitJobRunRequest, TraceFile,
 };
 use schemars::generate::SchemaSettings;
 use schemars::transform::RemoveRefSiblings;
@@ -114,6 +114,15 @@ fn routes() -> Vec<Route> {
             "Answers while the process runs.",
             None,
             Reply::Json(schema_of::<std::collections::BTreeMap<String, String>>),
+            false,
+        ),
+        route(
+            "get_server_version",
+            "get",
+            "/version",
+            "Return the running server's package version and source revision.",
+            None,
+            Reply::Json(schema_of::<ServerVersion>),
             false,
         ),
         route(
