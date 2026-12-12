@@ -20,28 +20,21 @@ When preparing a continuous move fails because of stops or reversals, both
 views keep the server's `stop_required_waypoint_indices` and its guidance for
 [splitting and revalidating the move](control-model.md#optional-move-timing).
 
-
 ## Images during jobs
 
-When a model tool starts a job with cameras configured, the
-server samples its media companion alongside motion. Slow or unavailable
-cameras can leave gaps. Retrieval times are measured at the server.
-Capture is independent of recording and does not delay motion.
+Model jobs sample configured cameras during motion, independently of
+recording. The server timestamps retrieval. Slow or unavailable cameras
+can leave gaps without delaying motion.
 
-Use `observe_robot` with `source: "last_job_run"` for the latest captured job run
-or `source: "current"` for a fresh observation. Provider adapters attach
-labelled images to their tool replies. The SDKs expose the last retrieved
-history through `job_images()` in Python and Rust or `jobImages()`
-in TypeScript. The most recently started model job submission owns the
-history selection, even when submission replies arrive out of order.
+| Interface | Read job images |
+| --- | --- |
+| Model | Call `observe_robot` with `source: "last_job_run"` for labelled images from the most recently submitted job, even if replies arrived out of order. Use `source: "current"` for a fresh view. |
+| SDK | Read the last retrieved history with `job_images()` in Python or Rust, or `jobImages()` in TypeScript. |
+| HTTP | Include `capture_cameras` in [`POST /job-runs`](reference.md#durable-job-runs). Use the returned ID with `GET /job-runs/{id}/images`, even after reconnecting. A `null` response means pending or unavailable. |
 
-An HTTP client can opt in by including `capture_cameras` when starting
-`POST /jobs`. Read `GET /job-runs/{id}/images` with the
-returned execution ID, including after reconnecting. The route returns
-`null` when capture is still pending or the history is unavailable.
-The server keeps up to eight active or completed histories. A completed
-history expires after five minutes or when evicted to make room. Each
-response includes up to eight images and 2 MiB of JPEG data.
+The [server](../server-core/src/runtime/job_images.rs) keeps up to eight
+histories. Completed histories expire after five minutes or on eviction.
+Each response contains at most eight images and 2 MiB of JPEG data.
 
 ## Full output
 
@@ -82,7 +75,6 @@ def format_for_task(output: RobotOutput) -> ModelContent:
 
 model_tools = OpenAIRobotTools(robot.with_output_formatter(format_for_task))
 ```
-
 
 ### Compose transforms before rendering
 

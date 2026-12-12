@@ -205,15 +205,11 @@ pub enum Command {
     },
     /// List the cameras, or save a JPEG frame.
     ///
-    /// For live video, run `lk cloud auth` or set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET in the
-    /// server's environment or .env. Run `cargo run --locked -p hebbian-rua-server -- camera-devices` and start the server with
-    /// `cargo run --locked -p hebbian-rua-server -- serve --camera wrist=2 --camera overhead=4`, using your device selectors.
-    /// Open Room viewer at https://hebbian-robotics.github.io/livekit-cameras/ and enter
-    /// the server_url and token from `curl --fail http://127.0.0.1:8792/media/access-token`.
+    /// Use `rua camera list` to get the camera names on the connected server.
+    /// To discover USB devices on the server host, run `hebbian-rua-server camera devices`.
     ///
-    /// If LiveKit Cloud is unavailable, run `livekit-server --dev` and point LIVEKIT_URL at
-    /// ws://127.0.0.1:7880, or restart the server with `--local-only-no-remote-cameras`.
-    /// See docs/cameras.md, "When LiveKit Cloud is unavailable".
+    /// For setup, live video and local previews, see
+    /// https://github.com/Hebbian-Robotics/rua/blob/main/docs/cameras.md
     #[command(subcommand)]
     Camera(CameraCommand),
 

@@ -5,13 +5,9 @@ robot tools, then feeds the outcomes back into its next turn. Your application
 owns the model and decides when to stop. RUA supplies the SDK and owns
 accepted jobs through completion, cancellation or a safety stop. Each direct motion call submits a one-step job.
 
-- Start with the [Python agent](../examples/python/README.md#run-an-agent) or
-  [TypeScript agent](../examples/typescript/agent/README.md). The
-  [Rust SDK](../sdk/README.md#model-facing-tools) provides the same model tools.
-- Use the same SDK for direct control with
-  [`hello_robot.py`](../examples/python/hello_robot.py) on a
-  [physical arm](getting-started.md). You can test the example in
-  [MuJoCo](simulation.md) without hardware.
+Start with the [Python agent](../examples/python/README.md#run-an-agent) or
+[TypeScript agent](../examples/typescript/agent/README.md). The
+[Rust SDK](../sdk/README.md#model-facing-tools) provides the same model tools.
 
 The examples below use Python. See the [TypeScript SDK guide](../typescript-client/README.md#write-a-model-loop)
 for its equivalent workflow and [model output](model-output.md) for units,
@@ -24,9 +20,10 @@ to get the controller URL and credentials before running an example.
 
 With the server running, start with the Python SDK's
 [read-only state check](../examples/python/README.md#read-your-arms-state).
-For motion, [hello_robot.py](../examples/python/hello_robot.py) checks the preview, moves to a target and checks the outcome before opening the
-gripper. Choose a target appropriate for your arm and verify clearance before
-running it. Use the same steps in your loop, supplying your own target.
+Try [hello_robot.py](../examples/python/hello_robot.py) in [MuJoCo](simulation.md)
+or on a [physical arm](getting-started.md). Choose a suitable target and verify
+clearance before running it. The example checks the preview, moves to the
+target and checks the outcome before opening the gripper.
 
 Use `server.arm("arm")` to read state, enable the arm, stop it or start a motion
 job. Check the enable result before moving. See
@@ -208,62 +205,49 @@ its own.
 
 ## With a model: four pieces
 
-`RobotTools(server, arm_name, camera_names)` provides a default set of
-model-facing tools. Use them as provided, filter or combine them with your own
-tools, or build your own toolset using the direct SDK calls above. The server
-applies the same motion checks to each path. For a structured observation with
-selected arms, camera frames, and arm revisions, use the SDK's capture operation
-over `POST /observations`. You can also read state and cameras separately.
+Use [`RobotTools(server, arm_name, camera_names)`](../hebbian_rua/client/llm/robot_tools.py)
+with a provider adapter or dispatch calls yourself. The server applies the
+same motion checks to both.
 
-| Piece | Call |
+| Task | Python call | Result |
+| --- | --- | --- |
+| Build a prompt | `await robot.context()` | Robot facts and conventions |
+| Observe | `await robot.observe()` | Text, camera images and arm revisions |
+| Describe tools | `robot.tools` | Names, descriptions and JSON parameter schemas |
+| Run a turn | `await robot.execute(calls, expected_revisions=observation.revisions)` | One `RobotToolResult` per `RobotToolCall`, in input order |
+
+### Use a provider adapter
+
+1. Supply the adapter's `.tools` and send the model `observation.message`
+   from `observation = await adapter.observe(wait_for_recovery=True)`.
+2. Set `turn = await adapter.execute(response, expected_revisions=observation.revisions)`.
+   Stop if `turn.should_stop` is true or `turn.results` is empty. With a custom
+   dispatcher, stop on any result's `halt` or `interrupted` flag.
+3. Append `turn.messages` to a local transcript or send them with the
+   provider's continuation ID or thread. The
+   [Python example](../examples/python/agent_quickstart.py) shows all three
+   provider-managed conversations, including OpenAI compaction.
+
+| Provider API | Adapter in `hebbian_rua.client.llm` |
 | --- | --- |
-| Robot facts for your own prompt | `await robot.context()` |
-| Observe: state as text and a JPEG per camera | `await robot.observe()` returns a `RobotObservation` (`.text`, `.cameras`) |
-| Tools: `RobotToolSpec` with `name`, `description`, `parameters_schema` (plain JSON schema) | `robot.tools` |
-| Execute: carry out one turn's calls | `await robot.execute([RobotToolCall(call_id, name, arguments)])` returns `RobotToolResult`s (`.data`, `.text`, `.cameras`, `.is_error`, `.halt`) |
+| OpenAI Responses | [`openai.OpenAIRobotTools`](../hebbian_rua/client/llm/openai.py), with `include_model_output=False` on `execute` for stored responses |
+| Claude Message Threads | [`anthropic.AnthropicThreadRobotTools`](../hebbian_rua/client/llm/anthropic.py) |
+| Gemini Interactions | [`gemini.GeminiInteractionRobotTools`](../hebbian_rua/client/llm/gemini.py) |
 
-For OpenAI, Anthropic and Gemini, use the adapters from `hebbian_rua.client.llm.openai`,
-`hebbian_rua.client.llm.anthropic` and `hebbian_rua.client.llm.gemini`. They supply native `.tools`,
-`.observe(wait_for_recovery=True)` returns a native message with its arm
-revisions. Send `observation.message` to the model and pass
-`expected_revisions=observation.revisions` to `.execute(response, ...)`.
-For server-managed history, use `OpenAIRobotTools.execute(..., include_model_output=False)`
-with Responses, `AnthropicThreadRobotTools` with Claude Message Threads, or
-`GeminiInteractionRobotTools` with Gemini Interactions. Pass `turn.messages`
-directly to the provider's next request with the continuation ID or SDK thread.
-For OpenAI, set `context_management=[{"type": "compaction"}]` on each Responses
-request to enable automatic compaction for long runs.
-The [three-provider example](../examples/python/agent_quickstart.py) shows each
-loop. For a client-managed transcript, append `turn.messages` to your history.
-Stop on `turn.should_stop` or empty `turn.results`.
-For other SDKs or mixed toolsets, use the provider-neutral types above and route
-calls yourself. Stop on a result's `halt` or `interrupted` flag.
-For interruptions, import `capture_when_ready` from
-`hebbian_rua.client.llm.recovery`. Call `await capture_when_ready(robot)` to wait
-for arm and required-camera recovery and get a fresh capture with the arm's
-revision. Pass that revision as `expected_revision` when executing tools.
-The server refuses commands with `stale_revision` if the arm was interrupted
-since the capture. In TypeScript, `robot.observeWhenReady()` returns the
-capture and each arm's revision.
+An interruption invalidates the old observation. For a custom single-arm
+loop, use `capture, revision = await capture_when_ready(robot)` from
+[`hebbian_rua.client.llm.recovery`](../hebbian_rua/client/llm/recovery.py).
+Pass `expected_revision=revision` on execution. TypeScript's
+`robot.observeWhenReady()` returns the capture and arm revisions. After a
+`stale_revision` refusal, observe again before planning the next action.
 
-Use `name = await server.ensure_recording()` to start or join a recording.
-Pass that name to `await server.stop_recording(name)` to wait for local finalization.
-In TypeScript use `const name = await client.ensureRecording()` and
-`await client.stopRecording(name)`. See [recording](recording.md#start-a-recording).
+### Choose tools and actions
 
-The API docstrings in [rua_client.py](../hebbian_rua/client/rua_client.py)
-and [robot_tools.py](../hebbian_rua/client/llm/robot_tools.py)
-describe behavior at the methods themselves.
-
-The SDK’s default model tools are `run_job`, `preview_pose`, `stop`
-and `observe_robot`. The single-arm job scope supports pose, joint and gripper
-actions. Reference agents expose pose and gripper actions and add application
-tools such as `finish`.
-See [optional move timing](control-model.md#optional-move-timing) to request a
-minimum duration for a planned single-arm move.
-
-Configure available actions in code; the same configuration constrains both the
-schema and argument parsing:
+The default tools are `run_job`, `preview_pose`, `stop` and `observe_robot`.
+A single-arm job supports pose, joint and gripper actions, with
+[optional move timing](control-model.md#optional-move-timing).
+The reference agents add `finish` and omit joint actions. This filter
+updates both the advertised schema and the argument parser.
 
 ```python
 from hebbian_rua import RobotTools, filter_job_actions
@@ -273,25 +257,17 @@ robot = RobotTools(server, "arm").map_tools(
 )
 ```
 
-Mappings compose in order: each mapping receives the preceding mapping's
-capabilities, and tool definitions preserve the returned order. `map_tools`
-transforms immutable capability definitions and returns a view sharing
-the connection and output formatter. It composes with `with_output_formatter`; neither
-changes the original view. TypeScript provides `mapTools` and
-`filterJobActions`; Rust provides `map_tools` with an owned `FnOnce` mapping.
-
-For multiple arms, replace the job capability's scope with
-`NamedArmJob(("left", "right"))`. Each step then has an `arms` map; every
-participating goal is planned before the step is admitted together. TypeScript
-uses `{ kind: "named", arms: ["left", "right"] }`; Rust uses `JobScope`.
-
-To replace the default mapping, select capabilities from
-`all_robot_tool_capabilities()` (TypeScript: `allRobotToolCapabilities()`), which
-also includes standalone move, gripper and rehome tools. The default mapping
-selects sequences, previews, observation and immediate stop. Individual SDK
-methods remain available regardless of the model catalog. Model speeds use
-degrees per second and are clamped to the profile maximum; SDK server arguments
-use SI units.
+- `map_tools` applies transformations in order, preserving the returned tool
+  order. Each view shares the connection and [output formatter](model-output.md#your-own-formatter)
+  and leaves the original unchanged. TypeScript has `mapTools` and
+  `filterJobActions`. Rust's `map_tools` takes an owned `FnOnce`.
+- For multiple arms, set the job scope to `NamedArmJob(("left", "right"))`,
+  `{ kind: "named", arms: ["left", "right"] }` in TypeScript or `JobScope` in
+  Rust. Each step's `arms` map is [planned together](control-model.md#jobs).
+- To add standalone move, gripper or rehome tools, select from
+  `all_robot_tool_capabilities()` (`allRobotToolCapabilities()` in TypeScript).
+  The catalog leaves direct SDK methods available. Model speeds use degrees
+  per second and are capped by the profile. SDK calls use SI units.
 
 ## Let a model query saved history
 

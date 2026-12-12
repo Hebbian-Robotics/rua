@@ -131,17 +131,14 @@ cargo test --locked -p hebbian-rua-core --no-default-features --test integration
 With the server binary and SDK built, run the two-arm restart test.
 
 ```sh
-uv run --no-sync pytest tests/test_sdk_command_recovery.py -k 'two_arm_job or dispatch_checkpoint'
+uv run --no-sync pytest tests/test_sdk_command_recovery.py
 ```
 
-The test discards the response body, kills the simulator server after controller
-admission, restarts with the same journal, and checks the original job ID, each
-arm's outcome, and the absence of new motion. A second test blocks the dispatch
-checkpoint and verifies that the step remains eligible for continuation.
-The tests use SQLite by default.
-Run the two-arm test with `RUA_HISTORY_DATABASE_URL` and a temporary `RUA_HISTORY_NAMESPACE`
-to exercise a TLS Postgres test database initialized with the hosted history
-schema.
+The suite checks lost replies, restarts before acceptance, blocked dispatch
+and recovery of both arms by the original ID without new motion. It uses
+SQLite by default. To exercise a TLS Postgres test database initialized with
+the hosted history schema, run the two-arm test with `RUA_HISTORY_DATABASE_URL`
+and a temporary `RUA_HISTORY_NAMESPACE`.
 
 ## Generated contracts and SDKs
 
@@ -196,6 +193,8 @@ cargo update
 
 For dependencies we maintain, make and validate generic fixes upstream before
 changing manifest versions or Git revisions and refreshing the corresponding locks.
+For recording changes, check the [native dependencies](../livekit-cameras/Cargo.toml)
+and `Cargo.lock` or the [browser dependencies](../package.json) and `pnpm-lock.yaml`.
 Keep private calibration, credentials, configuration, and recordings local.
 
 ### SO-101 dependency

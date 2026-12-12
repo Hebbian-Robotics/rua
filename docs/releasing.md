@@ -15,11 +15,11 @@ source commit. Public standalone archives contain the client CLI. Python wheels 
 
 Choose a new version for the wheel, SDKs, and container tags. Update the release package
 manifests, the contracts dependency version in `sdk/Cargo.toml`, and the
-lockfiles. Update documentation for changed behaviour in the same change.
-Run `uv run --locked rua-dev check-release-versions --tag "$release_tag"`
-with the planned tag. Regenerate and
-verify affected contracts with `uv run --locked rua-dev contracts --check` after
-committing the generated files.
+lockfiles. Run `uv run --locked rua-dev check-release-versions --tag "$release_tag"`
+with the planned tag. [Regenerate and verify affected contracts](development.md#generated-contracts-and-sdks).
+Before tagging, check the installation and quickstart examples against the
+candidate. Remove instructions for retired workflows and run the
+[documentation checks](../CONTRIBUTING.md#documentation).
 
 The release-triggered [Publish](../.github/workflows/publish.yml) workflow builds
 Linux x86-64 and ARM64 wheels (glibc 2.39+) and a macOS Apple Silicon wheel. It
@@ -28,19 +28,10 @@ the npm tarball, and builds and verifies both crates together against a temporar
 local registry before publishing. A manual run can verify a candidate before
 the GitHub release is visible, but is not required.
 
-Before the first publication, verify ownership of any existing package and
-confirm the npm and crates.io accounts can create the new names. Build
-verification runs on Namespace without publishing credentials. Manual runs on
+Build verification runs on Namespace without publishing credentials. Manual runs on
 `main` can update the release Cache Volumes for later builds.
 
-## First SDK publication
-
-1. Publish `hebbian-rua-contracts` from the verified source commit with
-   `cargo publish --locked -p hebbian-rua-contracts`. Wait for the version to
-   appear in the crates.io index.
-2. Publish `hebbian-rua` from the same commit with
-   `cargo publish --locked -p hebbian-rua`. Publish the tested SDK tarball from
-   `rua-sdk-packages` to npm with `npm publish <tarball> --access public`.
+## Check the deployed version
 
 Published CLI binaries print the package version and full source commit with
 `rua --version`. Use `rua version --json` for the `version` and `commit` fields.
@@ -54,6 +45,7 @@ the deployed image's source commit. Otherwise the endpoint uses the build-time
 `RUA_BUILD_COMMIT` value, or returns `null` for the commit when it is unavailable.
 The `binary_commit` field always reports the build-time value or `null`, regardless
 of the deployment revision.
+
 
 ## Configure Trusted Publishing
 
@@ -100,4 +92,10 @@ The release workflow starts the `Check` workflow on the generated pull request's
 branch and enables squash auto-merge. Review and approve the pull request.
 GitHub merges it once the required checks pass and the approval is in place.
 
-After the first client-only release passes clean installation checks from each registry, inventory older artifacts by content. Yank PyPI versions containing the server, remove server-bearing GitHub release assets and withdraw old server container images. Preserve client-only SDK packages and source tags.
+### Legacy server packages
+
+After verifying clean client-only installs from each registry, yank
+[PyPI releases](https://pypi.org/project/hebbian-rua/#history) 0.1.11 through
+0.1.14. Their wheels bundle `hebbian-rua-server`. Check for any remaining
+server images or release assets before retiring them. Preserve client-only
+SDK packages and source tags.

@@ -6,11 +6,10 @@ No simulator, scene or renderer is included in `hebbian-rua`.
 Use [a real arm](getting-started.md) whenever available. Reserve a simulator
 profile for testing without hardware.
 
-From a [prepared source checkout](install-from-source.md#prepare-the-checkout),
-build and start the server with the bundled socket profile, or a profile for
-your robot:
-
-Save this as `server.json`:
+[Prepare the checkout](install-from-source.md#prepare-the-checkout) and
+[build the media companion](install-from-source.md#build-the-media-companion).
+Save the bundled socket configuration below as `server.json`, or substitute
+your robot's profile.
 
 ```json
 {
@@ -53,16 +52,10 @@ your engine, and call `send_state(state)`. Use the connection as a context
 manager to close it when your simulator stops. For a shared multi-arm scene,
 read every arm's step before advancing physics and send each arm's state after.
 
-Other languages can use UTF-8 JSON, one object per line. RUA listens; your
-integration connects.
-Export the exact message schema with:
-
-```sh
-uv run rua schema --sim-plant > sim-plant.schema.json
-```
-
-The schema is also included under `schemas/` in the source checkout and as
-`sim-plant.schema.json` in the installed `hebbian_rua` module.
+For other languages, connect to the RUA socket and exchange one UTF-8 JSON
+object per line. Use the [simulator schema](../schemas/sim-plant.schema.json)
+from the matching checkout or `hebbian_rua/sim-plant.schema.json` from the
+installed wheel.
 
 1. Send a hello with `protocol_version: 1`, `joint_names` and initial `state`.
    Joint names must match the configured driven joints, including the gripper
@@ -81,9 +74,8 @@ vector sizes. Disconnects and reply timeouts stop control.
 
 Your adapter owns physics, actuator modeling, contacts, scenes and rendering.
 RUA owns target generation and its configured control limits. To publish your
-simulator’s frames to LiveKit, [configure LiveKit](cameras.md#connect-a-usb-camera)
-and restart the server without `--local-only-no-remote-cameras`. For a source
-build, install FFmpeg or pass `--no-recording` to stream without recording.
+simulator’s frames to LiveKit, choose a [LiveKit startup option](install-from-source.md#choose-camera-and-recording-options)
+and restart the server without `--local-only-no-remote-cameras`.
 
 For another robot, supply its URDF, joint order, limits and control profile.
 Use `driver = "simulator"` without a `[feetech]` section. Keep engine-specific

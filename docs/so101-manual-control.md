@@ -7,37 +7,24 @@ joint limits, trajectory checks and watchdogs.
 
 ## Start
 
-For the source-built server, follow [Getting started](getting-started.md).
-The commands below use a source checkout. Follow
-[source setup](install-from-source.md#prepare-the-checkout) and
-[build the viewer](install-from-source.md#optional-viewer).
+For a first run, follow [Getting started](getting-started.md). If the viewer
+already shows your arm, go to [Controls](#controls).
 
 ### Automatically select a registered SO-101
 
-Use the [SO-101 calibration tool](so101-calibration.md) to save
-`arms/<USB-serial>/setup.toml` and `calibration.json` in the local arm
-configuration directory. RUA looks in `$XDG_CONFIG_HOME/so101-setup`
-(defaulting to `~/.config/so101-setup`). If you use another directory,
-set `SO101_SETUP_DIRECTORY` to its absolute path. The arm registry
-lookup uses local files.
+RUA looks for the [arm's setup and calibration files](so101-calibration.md)
+in `$XDG_CONFIG_HOME/so101-setup` (defaulting to `~/.config/so101-setup`).
+You can also [set a custom directory](so101-calibration.md#custom-setup-directory).
 
 List connected USB adapters and their registry matches without opening any
 serial device:
 
 ```sh
-uv run cargo run -p hebbian-rua-server -- so101-discover
+cargo run --locked -p hebbian-rua-server -- so101-discover
 ```
 
-For a previously calibrated arm whose servo settings already match its profile,
-follow the [source server startup steps](install-from-source.md#start-the-server)
-to build the media companion and choose the camera and recording options. Then
-start the server from the checkout root.
-
-```sh
-uv run cargo run -p hebbian-rua-server -- serve
-```
-
-The server selects the only registered USB adapter, uses its current
+At [startup](install-from-source.md#start-the-server), the server selects
+the only registered USB adapter, uses its current
 serial port, and installs the registry calibration into LeRobot's calibration
 directory if absent. Matching local calibration is reused; differing or malformed
 local calibration stops startup without being overwritten. The motor controller's
@@ -84,20 +71,16 @@ reusing calibration.
 
 ### Set up each SO-101
 
-#### Calibrate a new arm
+For a new arm, keep it supported with torque off and the server stopped.
+[Calibrate the arm](so101-calibration.md) and verify the servo settings.
+To supply your own port and calibration ID, [use a LeRobot profile](hardware.md#use-an-existing-lerobot-calibration).
 
-Use the [SO-101 calibration tool](so101-calibration.md) to create the registry entry
-and calibrate the arm. It records calibration, assembly-specific model alignment
-and gripper endpoints. Select the soft-gripper and camera model for that assembly. Apply and verify the servo gains as described
-in the setup guide, with the arm supported and the server stopped.
+#### Check the model before enabling
 
-Start the server as above. With torque off, compare each joint and the
+With the server running and torque off, compare each joint and the
 gripper against the 3D model, and correct the registry entry's signs, offsets or
 endpoints if needed. Restart the disabled server after calibration changes.
 The USB adapter serial identifies the registry entry.
-
-To supply your own port and calibration ID, see
-[Use an existing LeRobot calibration](hardware.md).
 
 The SO-101 profile includes a provisional `[rest_reference]` with joint positions
 and per-joint tolerances observed on one calibrated arm resting on its table.
@@ -170,7 +153,7 @@ The server checks [interlocks and command requirements](control-model.md).
   To disable at the current pose, clear **Rehome first**, physically support
   the arm, and confirm **Disable arm…**.
 
-- **Use current position** copies the measured tool position and gripper
+- **Set goal to current position** copies the measured tool position and gripper
   opening into a preview. Drag the 3D arrows, or open **Motion options** to
   enter X, Y and Z in millimetres and select **Preview coordinates**.
   Previewing does not move the motors.
@@ -182,8 +165,8 @@ The server checks [interlocks and command requirements](control-model.md).
   not a globally closest-pose guarantee. An IK arm moves to the previewed
   joints; a policy arm receives the requested pose. The ghost is a prediction,
   not proof of physical tracking or object clearance.
-- **Speed** sets the joint-speed cap for the next move. It does not
-  retime a movement already accepted by the server. Learned motion uses the
+- [Advanced motion limits](control-model.md#per-move-trajectory-caps) in
+  **Settings** apply to future planned IK moves. Learned motion uses the
   profile's joint-speed limit.
 - **Clear goal** removes the goal and preview. An old
   preview response cannot authorize a move after the goal changes or clears.

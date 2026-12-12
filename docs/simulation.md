@@ -8,7 +8,7 @@ or the [simulator interface](simulators.md) for other engines.
 ## Prepare the checkout
 
 Follow [source setup](install-from-source.md#prepare-the-checkout) from the
-repository root and [build the media companion](cameras.md#rua-configuration)
+repository root and [build the media companion](install-from-source.md#build-the-media-companion)
 for camera snapshots. Run the simulator and client examples through the root
 environment so their Python SDK and the server come from the same checkout.
 The root development dependencies include MuJoCo and the model providers used
@@ -102,9 +102,14 @@ cargo run --locked -p hebbian-rua --bin rua -- camera snapshot sim_overview --ou
 Use `sim_wrist` for a single-arm wrist view or `sim_left_wrist` and
 `sim_right_wrist` for the bimanual fixture.
 
-MuJoCo's camera feeds are JPEG snapshots from the simulator socket. The
-[LiveKit room viewer](cameras.md#watch-a-usb-camera) shows tracks published to
-LiveKit, such as a USB or phone camera.
+MuJoCo serves JPEG snapshots through the simulator socket. For live USB or
+phone video, use the [LiveKit room viewer](cameras.md#watch-a-usb-camera).
+
+If a listed camera returns HTTP 504, software rendering may have exceeded
+the [server's forwarding timeout](../server/src/camera_proxy.rs). Reduce CPU
+load and retry the snapshot. If the server also reports lost feedback,
+[restart the simulated server and MuJoCo](#1-run-the-server-with-a-simulated-robot).
+Check that joint feedback has resumed before requesting motion.
 
 ## Run a model loop
 

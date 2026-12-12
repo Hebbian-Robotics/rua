@@ -11,15 +11,12 @@ Installing usbipd and sharing a device require administrator access on Windows;
 attaching it does not. Attach again after unplugging or restarting WSL, or use
 usbipd's auto-attach functionality. An attached device is unavailable to Windows.
 
-Follow the [local quickstart’s server setup](getting-started.md#2-verify-manual-control)
-for LiveKit and recording prerequisites.
-
-Also:
-
+- Choose [camera and recording options](install-from-source.md#choose-camera-and-recording-options)
+  inside Ubuntu.
 - Confirm the arm appears inside Ubuntu and your user can access its serial port.
   USB forwarding does not install missing kernel drivers or grant device permissions.
 - Run the [SO-101 calibration tool](so101-calibration.md) inside Ubuntu. With an
-  [explicit profile](hardware.md), use the serial path visible inside WSL,
+  [explicit profile](hardware.md#use-an-existing-lerobot-calibration), use the serial path visible inside WSL,
   preferably `/dev/serial/by-id/`. Check each arm's identity after reconnecting.
 - For cameras, see [LiveKit Cameras](https://github.com/Hebbian-Robotics/livekit-cameras)
   for browser capture options and [RUA camera setup](cameras.md) for connecting

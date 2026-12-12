@@ -6,14 +6,31 @@ Native Windows server operation is not validated for RUA.
 For Windows setup considerations, see [Windows with WSL2](windows-wsl.md).
 For optional container deployment on Linux, see [Build a RUA container image](../deploy/container/README.md).
 
+## Check out a release
+
+If you already have the revision you want, [prepare that checkout](#prepare-the-checkout).
+For a fresh installation, choose a tag from [RUA releases](https://github.com/Hebbian-Robotics/rua/releases)
+and enter it when prompted. Use the guides and examples from that tag.
+
+```sh
+git clone https://github.com/Hebbian-Robotics/rua.git
+cd rua
+printf 'RUA release tag: '
+read -r rua_release
+git switch --detach "$rua_release"
+```
+
 ## Prepare the checkout
 
-Install [uv](https://docs.astral.sh/uv/), the pinned Rust toolchain and, on Ubuntu,
-`build-essential`, `pkg-config`, `libudev-dev`, `mold` and `protobuf-compiler`. On macOS, install
-Xcode Command Line Tools (`xcode-select --install`) and `protobuf` from Homebrew,
-and use the default Apple
-Clang compiler. This checkout pins Python in `.python-version` (uv can install
-it) and Rust in `rust-toolchain.toml` (rustup selects it). From the checkout root:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
+[rustup](https://rustup.rs/). They use the versions in `.python-version` and
+`rust-toolchain.toml`. Install the build tools for your platform.
+
+- **Ubuntu** — `build-essential`, `pkg-config`, `libudev-dev`, `mold` and `protobuf-compiler`.
+- **macOS** — Xcode Command Line Tools (`xcode-select --install`) and Homebrew's
+  `protobuf`. Use the default Apple Clang compiler.
+
+Prepare the model assets from the checkout root.
 
 ```sh
 uv run rua-dev setup
@@ -25,31 +42,49 @@ need no network access for builds or runs. Installed wheels need no setup step.
 Sync the separate [Python example environment](../examples/python/README.md)
 when you want to run those examples.
 
-## Start the server
+## Build the media companion
 
-For a physical SO-101, [calibrate your arm](so101-calibration.md).
-[Install the native dependencies and build the media companion](cameras.md#rua-configuration)
-from the checkout root. The server starts `hebbian-rua-media` from beside its
-own binary. The server command below builds the server binary separately.
+Install the [native prerequisites](https://github.com/Hebbian-Robotics/livekit-cameras/blob/main/CONTRIBUTING.md#native-rust)
+and run the command for your OS. The server looks for `hebbian-rua-media`
+beside its own binary, including when serving local snapshots.
 
-For the default setup, [configure LiveKit credentials](cameras.md#connect-a-usb-camera)
-and [install FFmpeg](recording.md#install-ffmpeg). Then run this command from
-the checkout root.
+On Linux, use Clang 21.
 
 ```sh
-uv run cargo run -p hebbian-rua-server -- serve
+CC=clang-21 CXX=clang++-21 cargo build --locked -p livekit-cameras
 ```
 
-Add `--no-recording` after `serve` to use LiveKit without FFmpeg. Add
-`--local-only-no-remote-cameras` to serve local snapshots without LiveKit
-credentials or FFmpeg. This mode disables remote cameras and recording and
-still uses the media companion for snapshots.
+On macOS, use Apple Clang.
 
-This source command checks and rebuilds the server before starting it.
+```sh
+CC=clang CXX=clang++ cargo build --locked -p livekit-cameras
+```
 
-See [simulator integration](simulators.md) and
-[cameras](cameras.md) for the RUA connection steps. `uv run rua-dev --help` lists
-checks and commands for the components included in your checkout.
+## Start the server
+
+For a physical arm, check the [calibration](so101-calibration.md) and
+[build the media companion](#build-the-media-companion). For a simulated
+arm, use the [MuJoCo startup commands](simulation.md#1-run-the-server-with-a-simulated-robot).
+
+### Choose camera and recording options
+
+| Features | Prerequisites | Option after `serve` |
+| --- | --- | --- |
+| LiveKit and recording (default) | [LiveKit credentials](cameras.md#configure-livekit) and [FFmpeg](recording.md#install-ffmpeg) | None |
+| LiveKit without recording | LiveKit credentials | `--no-recording` |
+| Local snapshots only | Media companion only | `--local-only-no-remote-cameras` |
+
+### Start with a registered arm
+
+The following command builds the server and discovers a registered SO-101.
+For a [LeRobot profile](hardware.md#use-an-existing-lerobot-calibration), use
+the command with `--config` in that guide instead.
+
+```sh
+cargo run --locked -p hebbian-rua-server -- serve
+```
+
+If several arms are registered, see [selecting a USB adapter](so101-manual-control.md#automatically-select-a-registered-so-101).
 
 ## Optional viewer
 
@@ -69,11 +104,8 @@ For an assigned arm, follow the [cloud viewer setup](cloud-quickstart.md#open-th
 For a self-managed arm, run `pnpm start:viewer` to serve
 the built viewer and run the example agent backend. See the
 [viewer setup](../examples/typescript/viewer/README.md).
-The viewer and TypeScript agent use the
-[TypeScript SDK in this workspace](../typescript-client/README.md). See
-[package builds](../typescript-client/README.md#package-builds) to validate the
-distributable SDK.
-For the published setup, see [Getting started](getting-started.md).
+For a first run, [verify manual control](getting-started.md#2-verify-manual-control)
+before starting an agent.
 
 ## Updating a checkout
 
@@ -82,8 +114,8 @@ Run commands from the repository root. After pulling dependency changes, run
 
 | What changed | Command | When the change takes effect |
 | --- | --- | --- |
-| Rust server or hardware profile | `uv run cargo run -p hebbian-rua-server -- serve` | Support and disable the arm, then stop the server. This builds and starts the current source. For a custom setup, pass `--config` with a [server configuration](controller.md#configuring-the-server). |
-| Media companion | [Build the companion for your OS](cameras.md#rua-configuration) | Restart the server to run the new companion. |
+| Rust server or hardware profile | [Start the server](#start-the-server) | Support and disable the arm, then stop the server before rebuilding. For a custom setup, pass `--config` with a [server configuration](controller.md#configuring-the-server). |
+| Media companion | [Build the companion for your OS](#build-the-media-companion) | Restart the server to run the new companion. |
 | Rust CLI | `cargo run --locked -p hebbian-rua --bin rua -- state` | Each invocation checks and builds the current source. An installed `rua` stays at its installed version. |
 | Viewer and agent backend | `pnpm start:viewer` | Restart the viewer backend to load example changes. |
 | TypeScript agent during development | `pnpm dev:agent` | Watches the agent and restarts on changes. |
@@ -93,9 +125,6 @@ Run commands from the repository root. After pulling dependency changes, run
 | Python examples | Rerun the example command | Example changes load on the next process start. |
 
 The Python examples pin the published wheel. The TypeScript examples use the
-workspace SDK and pick up checkout changes when restarted or rebuilt. Run
-`pnpm test:package` to
-build and validate the TypeScript SDK from your checkout.
-`pnpm build` builds the static viewer in
-`dist/viewer` without building Rust binaries or restarting services.
-A running process continues using its loaded code until it restarts.
+[workspace SDK](../typescript-client/README.md#package-builds). Run `pnpm test:package`
+to verify the distributable SDK. `pnpm build` only updates the static viewer in
+`dist/viewer`.

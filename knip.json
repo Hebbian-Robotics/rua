@@ -9,7 +9,10 @@
         "examples/typescript/viewer/tests/simulated-viewer-cancellation.ts",
         "examples/typescript/viewer/server/tests/*.test.ts"
       ],
-      "project": ["examples/typescript/viewer/**/*.{ts,tsx}"]
+      "project": [
+        "examples/typescript/viewer/**/*.{ts,tsx}",
+        "scripts/lint-json-examples*.ts"
+      ]
     },
     "typescript-client": {
       "entry": [
@@ -24,7 +27,9 @@
     },
     "examples/typescript/agent": {
       "entry": ["tests/*.test.ts"],
-      "ignoreIssues": { "src/generated/api-schemas.ts": ["exports"] },
+      "ignoreIssues": {
+        "src/generated/api-schemas.ts": ["exports"]
+      },
       "project": ["src/**/*.ts", "tests/**/*.ts"]
     }
   },

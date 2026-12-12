@@ -1,26 +1,22 @@
 # Control model
 
-The server manages robot state and runs accepted motion jobs through
-completion, cancellation, or a safety stop. Cloud and self-hosted servers
-use the same job API. Clients can read state and camera snapshots during a run.
-
-See [control invariants and failure responses](control-invariants.md) for the
-Rust admission guarantees and the controller's handling of invalid inputs.
+Cloud and self-hosted servers use the same job API. Clients can read state
+and camera snapshots while a job runs.
 
 ## Job ownership
 
-The server reserves each arm named by an active job and releases it when the
-run ends. A disconnect leaves accepted work running. Keep the job ID to read
-its outcome or explicitly cancel it after reconnecting. When required cameras
-are declared on submission, the server monitors them throughout the run.
+An accepted job reserves its arms until the run ends. Competing jobs and
+direct motion commands on those arms receive a busy refusal. The server
+monitors any cameras marked as required throughout the run.
 
-In Python, use `server.arm(...)` for state, immediate controls and one-step
-motion jobs. Check the resulting outcome before continuing.
+Disconnecting a client leaves accepted work running. Keep the job ID to
+[inspect or cancel the run](reference.md#durable-job-runs) after reconnecting.
+An arm stop also interrupts the job. Pass the arm revision from your last
+observation to prevent a command based on state from before an interruption.
 
-The server enforces configured joint limits and protective stops. These checks
-require per-arm calibration and do not establish physical workspace clearance.
-See [SO-101 calibration](so101-calibration.md) before operating a physical arm, and the
-[Python example](../examples/python/hello_robot.py) for a small control program.
+The server's [joint limits and protective stops](control-invariants.md)
+require [per-arm calibration](so101-calibration.md). Verify physical workspace
+clearance separately before motion.
 
 ## Command outcomes
 
@@ -73,11 +69,13 @@ begins with the move. An opening attached to a waypoint begins as the arm passes
 that configuration. The controller checks measured joint error at the crossing
 and records the checkpoint. Physical jaw travel takes time.
 
-For example, this single-arm model tool call assumes the arm starts at smaller
-pan angles than the waypoint. Model joint angles are in degrees.
+The single-arm `run_job` tool takes a nonblank `purpose` and a list of
+`steps`. This example opens the gripper at the waypoint. It assumes the
+starting pan angle is below 10 degrees.
 
-```json
+```json tool=run_job
 {
+  "purpose": "Open the gripper while moving to the inspection pose.",
   "steps": [{
     "waypoints": [{
       "at": {"joints_degrees": [10, -30, 30, 0, 0]},
@@ -89,25 +87,16 @@ pan angles than the waypoint. Model joint angles are in degrees.
 ```
 
 The server resolves Cartesian poses to joints and checks the generated
-joint-space trajectory before execution. Continuous moves currently support
-one IK-controlled arm per step. If the solver needs to stop at a waypoint,
-use two steps so the arm can settle there. A direct move needs only `goal`.
+joint-space trajectory before execution. Continuous moves support one
+IK-controlled arm per step. Use separate goal steps wherever the arm must
+stop. An earlier step can complete before a later step is refused.
 
-Use separate goal steps for a sequence of stops. The server prepares each
-step from current feedback, so an earlier step can complete before a later
-step is refused. Server move records report the admitted `destination_joints`
+Server move records report the admitted `destination_joints`
 and, when available, `destination_position` and `destination_quaternion`.
 The model view reports `destination_joints_degrees` and
 `destination_position_mm`. A policy reach records its requested `goal_pose`.
 Model-facing `goal_status` indicates whether the move reached its goal or was
 limited or interrupted.
-
-On acceptance the server reserves the job's arms until the run ends.
-A competing job or direct motion command receives a busy refusal on those arms.
-The client can close its connection and return later to inspect the run by ID.
-Use job cancellation or an arm stop to interrupt execution. Controller
-disconnects and safety interlocks still fence motion. An expected arm revision
-fences a request based on observations from before an interruption.
 
 ### Optional move timing
 
@@ -117,11 +106,12 @@ each waypoint's `at`. These are times from the start of the same step. They
 must be finite and non-negative and increase strictly from waypoint to goal.
 Omit all times for the default motion.
 
-This example uses the single-arm model tool. For a JSON file you can pass to
-`rua job run`, see the [CLI example](../cli/README.md#timed-jobs).
+This example uses `run_job`. The [CLI example](../cli/README.md#timed-jobs)
+uses a named arm and passes `--purpose` separately.
 
-```json
+```json tool=run_job
 {
+  "purpose": "Reach the inspection pose in at least 2.5 seconds.",
   "steps": [{
     "waypoints": [{
       "at": {"joints_degrees": [10, -30, 30, 0, 0]},
@@ -173,14 +163,10 @@ profile ceiling. Pose previews and completed move records report
 `effective_motion_limits`. The acceleration and jerk overrides apply to planned
 single-arm moves.
 
-Use `--speed-degrees-per-second`, `--acceleration-degrees-per-second-squared`,
-and `--jerk-degrees-per-second-cubed` with the CLI's `move-joints`, `move-pose`,
-or `preview-pose` commands. For radians, use `--speed-radians-per-second`,
-`--acceleration-radians-per-second-squared`, and
-`--jerk-radians-per-second-cubed`. In the viewer, open **Settings →
+Run `rua move-joints --help`, `rua move-pose --help` or `rua preview-pose --help`
+for the CLI flags in degrees or radians. In the viewer, open **Settings →
 Advanced motion limits**. The browser saves these caps for planned IK moves
-and the agent runs it starts. Manual dragging in Follow mode also uses the
-saved speed cap, or the arm profile default when the field is blank.
+and the agent runs it starts. Leave a field blank to use the arm profile.
 
 ## Coordinated arm clearance
 
@@ -198,73 +184,62 @@ See [geometry guards](control-invariants.md#geometry-guards) for the scope and t
 
 ## Compile before running
 
-Normal job submissions compile automatically. To inspect a
-job before reserving the arms, call `server.compile_job(source)`.
-Compilation checks up to 1,024 ordered steps and reports independent static
-problems together. It checks arm ownership, joint bounds, motion limits,
-gripper availability and synchronized-step restrictions. The compiled program
-distinguishes a single-arm action from a synchronized group of planned moves.
-The runtime captures one feedback sample per participating arm before planning
-the step.
+Normal submissions compile automatically. To inspect a program without
+reserving or moving any arms, use `server.compile_job(source)`. The compiler
+checks up to 1,024 steps for arm ownership, joint bounds, motion limits,
+gripper availability and synchronized-step restrictions. It reports independent
+problems together. This example uses a connected Python client named `server`.
 
 ```python
-from hebbian_rua.client.contract.server_api import (
-    JobGripper,
-    Job,
-    JobStep,
-    JobCompiled,
-)
+from hebbian_rua.client.contract.server_api import Job, JobCompiled, JobGripper, JobStep
 
 source = Job(steps=[JobStep(arms={"arm": JobGripper(gripper_opening=0.8)})])
 outcome = await server.compile_job(source)
-if isinstance(outcome, JobCompiled):
-    print(outcome.artifact.compiled)
-    execution = await server.start_compiled_job_execution(
-        outcome.artifact.compilation_id,
-        purpose="Set the gripper opening for pickup.",
-    )
-    result = await execution.wait()
-    print(result.phase)
-else:
-    print(outcome.diagnostics)
+if not isinstance(outcome, JobCompiled):
+    raise ValueError(outcome.diagnostics)
+print(outcome.artifact.compiled)
 ```
 
-The `JobRunHandle` uses the same job ID for status, wait and cancellation
-after reconnecting, including after a server restart.
+The compilation ID hashes the source, arm targets, compiler version and schema
+version. Identical compilations reuse the artifact. Retrieve it with
+`await server.inspect_compiled_job(compilation_id)`. Unknown or expired IDs
+return HTTP 404. The [artifact store](../server-core/src/runtime/compiled_jobs.rs)
+retains up to 128 inspection artifacts and 128 automatic compilations.
+Artifacts in active use are protected from eviction.
 
-Enable the arm with `server.arm("arm").enable()` and check its outcome
-before running. Compilation can succeed
-while an arm is disabled. Execution requires enablement and live admission checks. `inspect_compiled_job(compilation_id)` retrieves a retained
-artifact; an unknown or expired artifact returns HTTP 404. The server retains
-up to 128 compilations in memory, preserving those used by active executions.
-A compilation ID is a digest of the schema version, compiler version,
-referenced arm targets, and canonical source. Identical compiles reuse the
-retained artifact. The source job contains only program steps. Supply revision
-fences on the execution request when a
-run must use the arm revisions from an earlier observation.
+### Run a compiled job
 
-A completed or stopped execution includes its `compilation_id`, requested steps
-and actual command records. Starting the compiled job again creates a new
-execution beginning at its first step. Inspecting an artifact never moves
-hardware.
+Compilation can succeed with torque off. To run the example, first check
+gripper clearance, keep the power cutoff accessible and supervise the arm.
+Enable it with `await server.arm("arm").enable()` and check that the returned
+result has `completed` set to true before proceeding.
 
-Clients see `stopping` while the server stops the reserved arms and settles
-the command records. A stopped result carries the source step and typed
-`stage` in `phase.failure`. The stages are `preparation`, `dispatch_not_started`, `admission`, `admission_unknown`,
-`execution`, `cancellation`,
-`authority` or `runtime`. Preparation failures also identify the arm; preparation
-and known admission refusals preserve the server rejection reason.
-`admission_unknown` means the controller may have acted before the server
-could record conclusive evidence. The possibly attempted step counts toward
-the parent boundary recorded by a continuation.
-After a controller disconnects, the server refuses steps still queued for
-transmission and reports steps handed to the connection without a valid reply
-as `admission_unknown`.
-Structural compilation rejection remains separate in compilation diagnostics.
+```python
+execution = await server.start_compiled_job_execution(
+    outcome.artifact.compilation_id,
+    purpose="Set the gripper opening for pickup.",
+)
+print(execution.id)
+result = await execution.wait()
+print(result.phase)
+```
 
-The inspection object is also the portable compilation export. Save its JSON
-beside a recording or in your own artifact store, then load it through the typed
-contract:
+Each new execution starts at step zero and undergoes live admission checks.
+Pass `expected_revisions` at execution time to reject a run if an observed
+arm's revision has changed. Use `await execution.status()` or
+`await execution.cancel()` and save `execution.id` for [recovery](reference.md#durable-job-runs).
+
+For a stopped run, inspect the step and `stage` in `phase.failure` alongside
+the actual command records. Preparation failures identify the arm. Known
+refusals preserve the reason. A controller disconnect can leave a step that
+was already sent without a reply (`admission_unknown`). Treat that step as
+possibly attempted. See the [failure types](../contracts/src/execution/job.rs).
+
+### Save and import a compilation
+
+After a successful compile, save the artifact beside a recording or in your
+own store. Import recompiles the saved source against the current server's
+targets and compiler. Review the new result before requesting execution.
 
 ```python
 from pathlib import Path
@@ -288,10 +263,6 @@ Python or `connection.continueJobExecution(priorJobRunId, remaining, "Finish the
 TypeScript. Supply the complete program for the new run and any revision
 fences or required cameras through the execution options. The server compiles
 the new program against current configuration and starts it at step zero.
-Submit through `POST /job-runs` with the current `server_instance_id` and
-`program.kind` set to `continue`. The same endpoint accepts `source` and
-`compiled` programs with the same execution options. Immediate power, fault
-recovery, and stop requests use `POST /commands`.
 
 The parent must be terminal. The new run records its parent ID and the number
 of parent steps that reached or may have reached the controller. These fields

@@ -9,46 +9,37 @@ before motion.
 
 ### Learned policies
 
-Set `controller = "policy"` and select the learned policy with `[policy].kind`
-in the robot profile to run pose goals through that policy. Setting
-`policy_onnx` on an arm in the server configuration also applies the bundled
-SO-101 settings if the profile has no policy settings.
-Each kind owns its joint layout, control rate, model format and profile
-restrictions, and the server refuses a profile or arm that does not match the
-selected kind. The only kind today is `so101_pose_v1`, for a single SO-101 arm
-with an untransformed base at 50 Hz. Supply a compatible model for the
-configured arm geometry, set `[policy].onnx` or `policy_onnx` to its path,
-and make ONNX Runtime available on the controller host. The
-adapter checks the model's observation, action, lead-law and geometry contract.
-The shared controller limits the policy's joint targets, derives tracking
-allowances from measured joint speeds, decides when a reach is complete, and
-runs the safety checks before writing to the arm.
+The `so101_pose_v1` policy requires one SO-101, an untransformed base and
+50 Hz control. Install ONNX Runtime on the Unix controller host and set
+`ORT_DYLIB_PATH` if needed. Choose one configuration path.
 
-Use the [policy settings profile](../robots/so101/profiles/so101-policy-settings.toml) as a
-starting point and check the policy's behavior on your setup before powered
-operation.
+- In the profile, set `controller = "policy"`. Under `[policy]`, set
+  `kind = "so101_pose_v1"` and `onnx` as in the [policy settings](../robots/so101/profiles/so101-policy-settings.toml).
+- In the server JSON, set `policy_onnx` on the arm. If the profile lacks
+  policy settings, the server applies the bundled SO-101 settings.
 
-The `so101_pose_v1` kind loads exported ONNX models. A model takes `goal` (1×21) and
-`history` (1×150) float inputs, returns `action` (1×5), and carries these
-metadata entries:
+The [adapter](../controller/src/policy/so101.rs) checks geometry, observation
+and action formats, and target lead limits. Test the policy before powered
+operation. See [policy preview limitations](controller.md#previewing-a-policy-pose).
+
+The ONNX model takes float inputs `goal` (1×21) and `history` (1×150) and
+returns `action` (1×5). Its metadata must match the configured arm.
 
 | Key | Meaning |
 |---|---|
 | `method` | `supermimic_official_so101_pose_v1`, the observation contract |
-| `action_mode` | `default_pose_offset`: target = offset + scale × action |
-| `action_offset_radians`, `action_scale_radians` | JSON lists of 5: the target's offset and positive scale |
-| `target_lead_static_radians`, `target_lead_following_seconds`, `target_lead_max_joint_speed` | The lead law the model was trained under: a target leads its measured joint by at most static + following × speed (speed capped at the maximum). It must equal the profile's `[tracking] static_margin_radians`, `following_lag_seconds` and `[policy] max_joint_speed`, the allowance the tracking guard grants every controller |
-| `target_lead_load_limited_radians` | Per joint, the furthest a target may lead its joint regardless of speed: the profile's `[effort] joint_effort_limits` divided by `reported_load_percent_per_radian_of_lead`, the lead at which the servo would report the effort trip. It must equal the server's |
+| `action_mode` | `default_pose_offset` computes target = offset + scale × action |
+| `action_offset_radians`, `action_scale_radians` | Two JSON lists with an offset and positive scale for each of five joints |
+| `target_lead_static_radians`, `target_lead_following_seconds`, `target_lead_max_joint_speed` | Match `static_margin_radians` and `following_lag_seconds` in `[tracking]` and `max_joint_speed` in `[policy]`. Maximum lead is the static margin plus lag times capped speed. |
+| `target_lead_load_limited_radians` | Match the per-joint cap in `[effort]`, calculated as `joint_effort_limits` divided by `reported_load_percent_per_radian_of_lead`. |
 | `observation_joint_offset` | JSON list of 5 joint offsets subtracted from observations |
-| `hardware`, `station_urdf_sha256` | Optional binding to one URDF; other arms are refused |
+| `hardware`, `station_urdf_sha256` | Optional binding that limits the model to one URDF |
 
 ## Use an existing LeRobot calibration
 
 If you already calibrated your SO-101 with LeRobot, point a local RUA profile
 at its calibration ID and serial port. For a new arm, follow the
 [SO-101 calibration guide](so101-calibration.md).
-
-See `cargo run --locked -p hebbian-rua-server -- serve --help` for the configuration options in your installed release.
 
 Every physical arm needs its own serial port, LeRobot calibration and verified
 model mapping. The bundled profile provides starting values, not a calibration
@@ -84,9 +75,9 @@ and keep a physical power cutoff accessible.
    using your hardware setup tools. The pinned so101 runtime defines the gains
    by joint, not the robot profile. Server startup verifies the gains
    but does not write them. Recheck them after calibration.
-4. For a source checkout, build the media companion and choose the camera and
-   recording options in the [source robot setup](install-from-source.md#start-the-server).
-   Save this server configuration alongside `so101.toml` as `server.json`.
+4. [Build the media companion](install-from-source.md#build-the-media-companion)
+   and [choose camera and recording options](install-from-source.md#choose-camera-and-recording-options).
+   Save this configuration as `server.json` beside `so101.toml`.
 
    ```json
    {
@@ -97,8 +88,10 @@ and keep a physical power cutoff accessible.
    }
    ```
 
+   Start the server from the checkout root. Append your chosen options.
+
    ```sh
-   uv run cargo run -p hebbian-rua-server -- serve --config "$HOME/.config/rua/server.json"
+   cargo run --locked -p hebbian-rua-server -- serve --config "$HOME/.config/rua/server.json"
    ```
 
    Before enabling, move each joint gently with
@@ -107,30 +100,12 @@ and keep a physical power cutoff accessible.
    travel on this assembly. Check the configured model in the viewer before motion.
 
 Profile and calibration changes take effect after a server restart. Support
-and disable the arm before restarting. Calibrated endpoints define joint limits;
+and disable the arm before restarting. Calibrated endpoints define joint limits.
 the URDF supplies geometry. Neither establishes physical clearance or support.
-Back up profiles and calibration privately; never include them in the public repo.
+Keep profiles and calibration backups private.
 
-Before increasing speed, assess target versus measured joint angles, command
-outcomes, effort/load, temperature, voltage and clearance. Compare actual PID
-registers with the gains the so101 runtime defines for each joint. Do not copy another arm's gains or relax
-limits to conceal poor tracking. The controller is soft real time and its
-collision checks only cover configured geometry, not unknown workspace objects.
-
-To estimate following lag, run the trace analyzer on a completed run's JSONL
-file. Single-arm servers write `controller-*-trace.jsonl` files under
-`traces/controller/` by default. Substitute the path to the completed run below.
-If you set `--trace-directory`, look there. Multi-arm runs use per-arm
-subdirectories.
-
-```sh
-uv run --with numpy python scripts/estimate_following_lag.py "$TRACE_PATH"
-```
-
-For each joint, the script reports `following_lag_seconds` from the slope of
-tracking error against commanded velocity during steady-speed cruise. The error
-compares each measured position with the command sent in the preceding cycle;
-the intercept captures the load's static offset. Lag should remain roughly
-constant across speed bands; growth in the highest band can indicate saturation.
-The script also reports a cross-correlation delay and peak speed measured over
-100 ms. Cruise samples before a tripped move remain valid.
+Before increasing speed, [validate the hardware](so101-manual-control.md#hardware-validation)
+and check clearance around objects outside the model. If the arm lags,
+[check physical tracking](so101-manual-control.md#troubleshooting-physical-tracking)
+and [measure following lag](controller.md#estimate-following-lag) on a completed
+trace. Never relax limits to hide poor tracking.

@@ -23,7 +23,7 @@ pub(crate) struct ServeArguments {
     pub(crate) media_address: SocketAddr,
     /// Add or override a USB camera as `name=device`. Repeat for multiple cameras.
     ///
-    /// Run `rua camera-devices` for device paths or indices. For example, pass
+    /// Run `hebbian-rua-server camera devices` for device paths or indices. For example, pass
     /// `--camera wrist=2 --camera overhead=4`. Use `name=none` to drop a profile camera.
     #[arg(long = "camera", value_parser = parse_camera)]
     pub(crate) cameras: Vec<(String, Option<String>)>,

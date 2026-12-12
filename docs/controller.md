@@ -1,9 +1,8 @@
 # Motor controller
 
-The controller runs the motor cycle separately from the server and its clients.
-The Unix controller runs a soft-real-time loop on a general-purpose OS. Serial I/O, scheduling,
-torque changes and synchronous policy inference can all delay a cycle.
-Measure on the deployed host under representative load.
+The Unix controller runs a soft-real-time motor loop in a separate process.
+Serial I/O, scheduling, torque changes and policy inference can delay a cycle.
+[Measure cycle timing](#the-cycle-trace) on the deployed host under representative load.
 
 - [Process and module ownership](architecture.md#server-and-companion-processes)
 - [Plan admission and failure responses](control-invariants.md)
@@ -13,7 +12,8 @@ Measure on the deployed host under representative load.
 
 ## Building an executable for an existing install
 
-Follow [source setup](install-from-source.md#prepare-the-checkout) on the target machine, then build the executable that provides both server and controller modes:
+[Prepare the checkout](install-from-source.md#prepare-the-checkout) on the target
+machine. One executable provides both `serve` and `controller`.
 
 ```sh
 cargo build --locked --release -p hebbian-rua-server
@@ -22,13 +22,13 @@ target/release/hebbian-rua-server controller --help
 
 ## Configuring the server
 
-Run `serve` to discover a registered SO-101, or pass a JSON file with
-`serve --config server.json`. Use the same format for one controller or several.
-Each arm references
-a robot profile and selects an arm entry from that profile. The reference can
-be a bundled profile name or a TOML path relative to the server configuration.
-Use the top-level arm name in API commands. Assign each arm to exactly one
-controller group.
+Use [automatic discovery](install-from-source.md#start-with-a-registered-arm)
+for one registered SO-101. For explicit assignments, run `serve --config server.json`.
+Each key in `arms` is an API name. Its `profile` is a bundled name or a TOML
+path relative to the JSON file. `profile_arm` selects an arm in that profile.
+
+Assign each arm to exactly one group. This example uses two independent
+stand-ins with no physical devices.
 
 ```json
 {
@@ -51,6 +51,10 @@ controller group.
 }
 ```
 
+Group arms that coordinate or could collide. A synchronized step must fit in
+one group, whose arms need collision models and base poses in the same frame.
+Arms in different groups can run at different rates.
+
 You can start the server before assigning any arms. Use
 `{"arms": {}, "controllers": {}}` as the configuration. The server answers
 `GET /health` and reports empty inventories without starting a controller or
@@ -68,121 +72,122 @@ The server and Unix controller prefer hybrid `X25519MLKEM768` key exchange
 over TLS 1.3. The [ESP32-S3 controller](../firmware/esp32/README.md) uses
 classical key exchange with the same listener.
 
-For newly issued certificates, P-384 and RSA-3072 are classical options.
-For private PKI, consider ML-DSA after verifying that every TLS peer,
-including any proxy that terminates the connection, accepts the certificate
-chain and supports the leaf key.
-
 ### Serving independent controllers from one process
 
-To serve independent controller groups from one HTTP listener, add an
-`api_groups` object to the server configuration. Include every controller
-group and give each one a distinct loopback media address. A group can
-serve one arm or a set of arms that operate together.
+To isolate jobs, events, history, recordings and LiveKit rooms behind one
+HTTP listener, merge this object into the example above. Include every
+controller group and give each a distinct loopback media address.
 
 ```json
-"api_groups": {
-  "left_controller": { "media_address": "127.0.0.1:8871" },
-  "right_controller": { "media_address": "127.0.0.1:8872" }
+{
+  "api_groups": {
+    "left_controller": { "media_address": "127.0.0.1:8871" },
+    "right_controller": { "media_address": "127.0.0.1:8872" }
+  }
 }
 ```
 
-Point the gateway to the server's private HTTP origin. Each controller
-group has its own API at `/v1/controllers/<controller-group>`, with a separate
-instance ID, jobs, event stream, history, recordings, and LiveKit room. Configure
-any server-side cameras in the corresponding group's `cameras` and
-`usb_cameras` maps. The simulator camera socket is available in the
-unscoped deployment. Protect the HTTP origin so participant requests go
-through the authenticated gateway.
+Append `/v1/controllers/<group>` to the origin for a controller-specific SDK
+URL. The CLI accepts it via `--server` or `HEBBIAN_RUA_SERVER_URL`. This also
+works with one controller. Each isolated API has its own instance ID. The private `/groups/<group>`
+mount also serves local media and health checks.
 
-For a local-only HTTP origin, set `camera_publish_issuer` to
-`"allow_local"` on a group to let a loopback client publish directly
-to its room. A group defaults to `"require_gateway"`, which requires
-the issuer token used by the authenticated Cloud gateway.
+| Request | Result |
+| --- | --- |
+| `GET /v1/controllers` | Controllers and their arm IDs |
+| `GET /v1/arms` | Arm IDs and owning controllers |
+| `GET /v1/arms/<arm-id>/state` | One arm's state |
+| `GET /v1/controllers/left_controller/state` | State for the example's left group |
 
-On a Cloud origin, set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to
-require the gateway’s expected arm set and disable unscoped inventory
-and controller access. `GET /health` stays available. Use one controller
-per API group. The gateway and local media processes send
-`X-RUA-Expected-Controller-Arms` as a JSON array of all provisioned arm
-names, including any currently inactive arms. A mismatch returns HTTP 409.
-Restrict the origin to trusted gateway traffic.
+Root inventory covers the whole server. Group inventory covers only that
+controller. On Cloud, restrict the origin to the authenticated gateway and
+set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to disable root inventory and
+require the gateway's expected arm set on canonical controller routes.
 
-Use `GET /v1/controllers` to list controllers and their arm IDs, and
-`GET /v1/arms` to look up the controller for each arm. The root paths
-list the server inventory. Requests under a group prefix list only that
-controller and its arms. Use `GET /v1/arms/<arm-id>/state` to read
-one arm’s state.
-For example, `GET /v1/controllers/left_controller/state` reads the arm
-state for `left_controller`. This prefix also works on a single-controller server.
-Use the controller URL as the SDK's server URL to scope jobs
-and events to that controller. For the CLI, the same URL works with
-`--server` or `HEBBIAN_RUA_SERVER_URL`.
+Configure `cameras` and `usb_cameras` inside each API group. The simulator
+camera socket requires an unscoped deployment. The default
+`camera_publish_issuer` is `"require_gateway"` and needs a
+[gateway token](cameras.md#configure-hosted-camera-publishing). Use
+`"allow_local"` only on a local-only origin for loopback publishing.
+
+### Remote controller configuration and status
+
+Give each `remote` group its own TLS listen address and random UUID v4
+credential. Set `credential_env` to the server variable holding it. The
+controller needs outbound TCP access and must trust the server certificate.
+See the [deployment JSON](#launch-a-unix-controller-with-a-provisioned-credential)
+for the listener fields. Use [pairing](#enrolling-a-remote-so-101) or provision
+the credential directly.
+
+The peers prefer hybrid `X25519MLKEM768` over TLS 1.3 and support classical
+fallback with existing certificates. For new certificates, P-384 and RSA-3072
+are classical options. Before using ML-DSA in private PKI, verify the chain and
+leaf key with every peer and terminating proxy. Keep a classical certificate
+for older controllers.
+
+| Arm assignment | Configuration |
+| --- | --- |
+| [Registered SO-101](so101-manual-control.md#automatically-select-a-registered-so-101) | Make the registry available on the server. Set `so101_serial` on the arm to load its setup and calibration and select its controller USB adapter. |
+| [Explicit Feetech profile](hardware.md#use-an-existing-lerobot-calibration) | Map arm names to adapter serials in the deployment's `usb_serials`. An arm's optional `calibration_directory` overrides the LeRobot root. Put `robots/so_follower/<calibration-id>.json` under it. |
+| Local configuration files | Pass `--arm NAME=PATH` per arm and `--hardware` for real servos. Both sides must derive the same configuration ID from the files and assets. Use server-provided configuration for assigned USB serials. |
+
+Relative paths use the server JSON directory. The server validates calibration
+and sends the resulting limits. Keep meshes under the URDF directory and use
+self-contained ONNX files within the [transfer limit](../controller-cloud/src/lib.rs).
+Unix controllers verify assets by digest and share them across arms in
+`$XDG_CACHE_HOME/rua/controller-models` (default `~/.cache/rua/controller-models`).
+Support and disable the arms before restarting both processes after changes.
+
+Inspect `GET /controllers` or `GET /controllers/{group}`. Losing a controller
+fences its arms and stops affected jobs. Other online groups remain available.
+For a **local** controller, [support all affected arms](so101-manual-control.md#recovering-from-a-fault)
+before sending `{"supported": true}` to `POST /controllers/{group}/reconnect`.
 
 ### Enrolling a remote SO-101
 
-On the server, make the existing [SO-101 arm registry](so101-manual-control.md#automatically-select-a-registered-so-101) available. Set an
-arm's `so101_serial` to the adapter serial shown by `cargo run --locked -p hebbian-rua-server -- so101-discover`.
-RUA loads `arms/<serial>/setup.toml` and `calibration.json` from that
-checkout and uses the same serial for USB matching on the controller. Set
-`so101_config_directory` on the arm if the checkout is outside the default
-registry path. An explicit profile can also use the remote deployment's
-`usb_serials` map when its model and calibration are already configured.
-
-For an explicit Feetech profile, set `calibration_directory` on the arm to
-select its LeRobot calibration root. Paths are resolved from the server
-configuration directory. Place the file at
-`robots/so_follower/<calibration-id>.json` inside that root, where the ID comes
-from the profile’s `calibration_ids`. The server validates the file while
-building the configuration and includes the resulting limits in the controller
-bundle. Restart with the arm disabled to apply a new calibration.
-
-Set `pairing_code_file` in the group's remote deployment to a file in a
-private directory accessible to the operator issuing codes. Create the
-directory before starting the server and use a separate file for each group.
-Resolve relative paths from the server JSON directory. Issue a code on the
-server using the same user that runs RUA. Each code expires after 15 minutes and issuing a new code
-replaces any unused code for that group.
+Configure the [remote group](#remote-controller-configuration-and-status).
+Before startup, create a private directory and set a separate `pairing_code_file`
+per group. As the server user, issue a code for that file. It expires after
+15 minutes and replaces any unused code for the group.
 
 ```sh
 target/release/hebbian-rua-server pairing-code --file /path/to/private/left-controller.pairing
 ```
 
-A hosted gateway can issue the same code for a controller group, including a group with multiple arms.
-Set `pairing_issuer_credential_env` in the remote deployment to the name
-of an environment variable containing a separate random version 4 UUID.
-The gateway uses this secret as the bearer credential for
-`POST /controllers/{group}/pairing-code` on the private server origin.
-Give only the gateway access to this credential and endpoint.
+A hosted gateway can instead call `POST /controllers/{group}/pairing-code`
+on the private origin. Set `pairing_issuer_credential_env` to the variable
+holding a separate random UUID v4 bearer credential. Restrict the credential
+and endpoint to the gateway.
 
-On the computer connected to the arm over USB, enter the code when prompted.
+On the USB host, enter the code when prompted.
 
 ```sh
 cargo run --locked -p hebbian-rua-server -- controller --pair --server-endpoint https://controller.example.com:8793
 ```
 
-After enrollment, run `cargo run --locked -p hebbian-rua-server -- controller` to use the saved connection.
-Use `--connection-file PATH` on both invocations if the computer runs
-multiple controller groups. Each enrolled process waits for its assigned
-adapter, retries bus communication failures while the arm starts, and
-reconnects after a transient connection failure. Configuration errors and
-failed motor safety checks require operator intervention. A reconnect
-uses a fresh session. Check the reported mode of each arm before starting
-new work. Interrupted commands are never replayed.
+For subsequent starts, run `cargo run --locked -p hebbian-rua-server -- controller`.
+Use a distinct `--connection-file PATH` on both invocations for each group.
 
-To launch automatically at login, run the source-built `hebbian-rua-server` executable with
-the single argument `controller` in a macOS LaunchAgent or a Linux systemd
-user service. Use the same user and connection file as enrollment and
-disable service-manager restart policies. RUA owns reconnect and waits
-for the previous guard to release. For systemd, set `KillMode=process`
-and `SendSIGKILL=no` so the service manager signals the RUA supervisor
-and leaves the independent arm guard to finish.
+The enrolled supervisor waits for the assigned adapter and retries transient
+bus and connection failures. Configuration errors and failed motor safety
+checks require operator intervention. After a stream loss, the controller
+can stop motion and attempt a quick reconnect while retaining the bus. The
+new session requires fresh feedback from every arm. If reconnect fails, guard
+recovery and the normal torque-off startup check apply. Check each arm's mode
+and inspect the interrupted job before starting fresh. Interrupted commands
+are never replayed.
+
+For automatic startup, run `hebbian-rua-server controller` as the enrollment
+user with the same connection file in a macOS LaunchAgent or Linux systemd
+user service. Disable service-manager retries. For systemd, set
+`KillMode=process` and `SendSIGKILL=no` so RUA can supervise reconnects
+and the independent guard can finish.
 
 ### Launch a Unix controller with a provisioned credential
 
-Provision a distinct random UUID v4 for the group and set
-`RUA_CONTROLLER_CREDENTIAL` on the server and arm computer. Keep this credential
-separate from participant API keys. Use a TLS certificate the arm computer trusts.
+Set `RUA_CONTROLLER_CREDENTIAL` on both hosts to the
+[group credential](#remote-controller-configuration-and-status). Keep it
+separate from participant API keys. Replace `ARM_A` with the adapter serial.
 
 ```json
 {
@@ -207,8 +212,7 @@ separate from participant API keys. Use a TLS certificate the arm computer trust
 hebbian-rua-server serve --config /path/to/server.json --work-directory /path/to/work
 ```
 
-Replace `ARM_A` with the USB servo adapter's serial. On the arm computer,
-set the group credential and start the controller.
+On the arm computer, start the controller.
 
 ```sh
 hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
@@ -302,40 +306,6 @@ Unix controllers support learned policy inference, an independent guard,
 and local trace spooling. After connection loss, the firmware stops sending
 setpoints and powered servos can hold their last goal.
 
-### Remote controller configuration and status
-
-For manual setup and other hardware backends, pass the assigned arm names and
-local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.
-The controller and server derive the configuration ID from the arm manifest,
-including the model digest. Both must use the same configuration to attach.
-For a remote listener with an assigned USB serial, let the controller fetch
-its configuration so the serial assignment is included. Restart the server
-and controller to apply a configuration change.
-
-Set `cameras` and `usb_cameras` at the top level to configure named camera
-sources. An arm entry can set `policy_onnx` to a local ONNX file. For a simulated
-arm, add `mirror_so101_serial` to use the joint limits of a registered SO-101.
-An optional `so101_config_directory` on that arm entry selects a different
-registration directory.
-
-Use one group for arms that coordinate motion or can collide. The server
-requires a base pose and collision model for every arm in a multi-arm group.
-Set the base poses in the same coordinate frame. A synchronized
-step must fit in one group. Include the arms whose clearance the step needs
-to check. Arms in different groups may run at different rates
-and execute independent jobs. Losing a controller fences its arms and stops
-affected jobs. Other online groups remain available.
-
-Read each group's status at `GET /controllers/{group}`, or list them with
-`GET /controllers`. To reconnect a local controller after supporting its arms,
-post `{"supported": true}` to `/controllers/{group}/reconnect`.
-
-When an enrolled controller loses its cloud stream, it can stop the group
-and attempt a quick reconnect while the same process owns the bus. The
-replacement session waits for fresh feedback from every arm. A failed
-attempt falls back to guard recovery and normal startup checks. Start a
-fresh run after reconnecting.
-
 ## Adding an arm backend
 
 Start with the [robot integration layout](../robots/README.md#adding-a-model).
@@ -358,17 +328,15 @@ is a runnable example that uses no hardware. Its deployment mode is
 prepared source checkout.
 
 ```sh
-uv run cargo run --locked -p hebbian-rua-server -- serve \
+cargo run --locked -p hebbian-rua-server -- serve \
   --config examples/observation_only/server.json --local-only-no-remote-cameras
 ```
 
-Inspect `GET /state` for the configured joint values under
-`arms[].measured_joints`. An enable request for this arm fails with an
-observation-only error.
+Check `arms[].measured_joints` in `GET /state`. An enable request should
+return an observation-only error.
 
-Use an explicit robot profile with the URDF, driven joint names in feedback
-order, and motion and effort limits. A profile can select a backend for each
-arm under `[backends.<arm>]`. This example configures an arm named `arm`.
+For a custom backend, specify the URDF, joint order, motion and effort limits
+in the profile. Select the backend per arm.
 
 ```toml
 driver = "backend"
@@ -386,16 +354,9 @@ The stock SO-101 profile resolves its calibration and motor mapping into
 `percent_of_rated_load` for Feetech effort limits. For explicit per-arm
 backends, joint limits come from the URDF. Check them against the installed arm.
 
-Report joint positions in radians and velocities in radians per second, in the
-configured arm joint order. Effort feedback must use the same scale as the
-profile's joint effort limits. Validate joint feedback through the existing
-server API before testing powered motion.
-
-
-Arms sharing a controller must use the same control frequency and pacing mode.
-Simulator arms on one controller must agree on whether replies advance simulated
-time at wall-clock speed or as fast as possible. Startup reports incompatible
-arm names and settings before connecting to a simulator.
+Before powered motion, verify feedback through the server API. Report joints
+in profile order, positions in radians, velocities in rad/s and effort in
+the profile's units.
 
 ## Diagnostic logs
 
@@ -415,51 +376,35 @@ independently of it.
 | Changing joint destinations and normal braking | [Reference filter](../controller/src/reference_filter.rs) |
 | Learned pose goals | [Learned reach and stream handling](../controller/src/control_loop/activity/learned.rs) |
 
-Direct moves follow straight joint-space sections. The scalar trajectory
-targets the actual section endpoint and retains commanded velocity and
-acceleration between updates. Sending those setpoints through the destination
-filter again would change the checked path. [Tracking regressions](../controller/tests/integration/tracking.rs)
-exercise bounds, path geometry and stuck-arm behavior.
+Direct moves follow straight joint-space sections. The trajectory generator
+retains commanded velocity and acceleration between updates. Applying the
+destination filter again would change the [checked path](control-invariants.md#plan-guarantees).
 
-A continuous move uses Ruckig to compute section durations and share velocity
-and acceleration across section boundaries. Each section lasts longer than the
-controller's largest integration step so a delayed cycle cannot skip a crossing.
-The planner checks joint limits and collisions along the generated path,
-including motion between waypoints.
-The controller confirms each crossing from measured feedback within the
-configured following lag and before the next section ends. It starts any
-waypoint jaw command after confirmation and a successful arm setpoint write.
-It waits for the final jaw command before completing the move.
+Continuous moves share velocity and acceleration across sections. Each section
+outlasts the controller's largest integration step so a delayed cycle cannot
+skip a waypoint. The planner checks the path between waypoints. The controller
+must confirm each crossing from feedback within the allowed lag and before
+the next section ends. Waypoint jaw motion starts after confirmation and a
+successful arm write. The move waits for the final jaw command.
 
-Grouped trajectories share a progress gate and use feedback from the same cycle.
-The [group implementation](../controller/src/control_loop/group.rs) handles member
-failure and coordinated stopping. All paths share the [final setpoint guards](../controller/src/motion_guards.rs).
-Planning uses a snapshot, so the loop still checks live feedback. A protective
-trip can override normal trajectory braking.
+The runner computes joint and jaw setpoints before writing either. It lends
+adapters a `Plant` write permit for one call. [Grouped trajectories](../controller/src/control_loop/group.rs)
+share a progress gate and same-cycle feedback. Completion and checkpoints
+require confirmed writes from every member. [Protective checks](control-invariants.md#failure-responses)
+can override normal braking and report trips even if the hold write fails.
 
-Each powered cycle computes its joint and jaw setpoints before writing either.
-The runner owns the writable plant. Actuation methods on `Plant` require a
-permit that the runner creates and lends to adapters for the duration of a call.
-The runner publishes motion completion and checkpoints after the write is
-confirmed. A grouped step waits for confirmation from every member. Protective
-trips are reported even if the hold write fails.
-
-After enable turns on torque, the controller checks the startup hold over
-successive cycles. Other arms continue running during those observations. The
-enabling arm accepts motion only after verification succeeds.
+After enable, the controller verifies the hold over successive cycles before
+accepting motion. Other arms continue running. See the
+[tracking tests](../controller/tests/integration/tracking.rs) for bounds,
+path geometry and stuck arms.
 
 ## Learned control
 
-The SO-101 ONNX adapter converts pose goals and recent joint feedback into
-joint targets. The runner evaluates the policy synchronously when the cycle
-requests it, then passes the result through the usual setpoint guards. See
-[learned-policy setup](hardware.md#learned-policies) for profile configuration.
-The [SO-101 pose policy](../controller/src/policy/so101.rs) defines the model's inputs,
-observation history, action scaling and required metadata. Set
-`ORT_DYLIB_PATH` if the server needs an explicit path to ONNX Runtime.
-
-For simulation, use the [MuJoCo policy profile](../examples/mujoco_sim/profiles/policy.toml)
-with a compatible model.
+The [SO-101 adapter](../controller/src/policy/so101.rs) evaluates the policy
+synchronously from pose goals and recent feedback. Its joint targets pass
+through the same [setpoint guards](../controller/src/motion_guards.rs).
+See [model requirements](hardware.md#learned-policies) and
+[MuJoCo policy setup](simulation.md#run-an-onnx-policy).
 
 ### Previewing a policy pose
 
@@ -481,54 +426,58 @@ hidden partial file remains in its trace directory for recovery. From the
 checkout root, use the CLI to list traces and download gzip-compressed files:
 
 ```sh
-cargo run --locked -p hebbian-rua --bin rua -- debug traces list
-cargo run --locked -p hebbian-rua --bin rua -- debug traces pull --output ./traces
+rua debug traces list
+rua debug traces pull --output ./traces
 ```
 
-A controller connected over HTTPS queues completed segments for its assigned
-arm and uploads them in the background with its controller credential. Segments
-stay in the controller's trace directory until the server confirms the content
-digest. The controller retries queued files when it reconnects using the same
-enrollment. Local controllers keep their traces in the configured directory.
-When Azure recording storage is configured, the server puts remote controller
-traces in the same private container under a distinct prefix. It acknowledges
-a trace after the archive upload completes. The server can list and download
-those traces after its local disk is replaced.
+Pass listed IDs to `pull` to select files. Downloads use `<trace-id>.jsonl.gz`.
+The same ID works with `GET /traces/{id}` and survives restarts at the same
+path.
 
-The listing shows each trace's original name and its opaque ID. Pass one or more
-listed IDs to `rua debug traces pull` to select specific traces. Each download is saved as
-`<trace-id>.jsonl.gz`, so traces with the same name can share an output directory.
-Trace IDs remain stable across server restarts while the files stay at the same
-paths.
+Local controllers normally write `controller-*-trace.jsonl` under
+`traces/controller/<arm>/`. Use `--trace-directory` to change the root.
+[Isolated API groups](#serving-independent-controllers-from-one-process)
+keep separate trace directories.
 
-Trace downloads use the ID from the listing, including in `GET /traces/{id}`.
-The [release wheel](../cli/README.md) provides the same commands through `rua debug traces`.
+HTTPS controllers queue completed segments and retry uploads on reconnect
+with the same enrollment. They retain files until the server confirms the
+digest. With [Azure storage](recording.md#azure-blob-recording-storage),
+confirmation follows upload to a separate prefix in the recording container.
+Archived traces remain available after server disk replacement.
 
-Each row contains feedback from the start of the cycle and the command computed
-from that feedback. Measure command-to-motion delay from one row's `writeTime`
-to the first later reading that moves. Compare `seconds` across consecutive
-cycle numbers to measure real intervals. The controller caps the integration
-interval in `cycleSeconds` while the deadline guard uses uncapped time.
-Trace drops create gaps. Phase timings include OS scheduling delays.
+### Measure cycle timing
 
-Summarize the cycle intervals and the feedback, inference, and write phases
-from a completed trace without connecting to an arm. Pass the deadline from the
-profile used for that run. The bundled SO-101 profile uses 200 ms.
+From the checkout root, supply the deadline from the profile used for the
+run. The bundled [SO-101 profile](../robots/so101/profiles/so101-common.toml)
+uses 200 ms. Timing accepts plain JSONL or gzip.
 
 ```sh
 uv run --with numpy python scripts/estimate_following_lag.py --timing --deadline-ms 200 path/to/trace.jsonl.gz
 ```
 
-The report counts only recorded actual intervals against the deadline.
-Missing rows reduce coverage, and a deadline miss that ends tracing can be
-absent from the trace. Check the controller logs for reported faults. Simulator
-traces may report nominal cycle intervals, so use hardware traces for hardware
-timing comparisons.
+- Compare `seconds` on consecutive cycles. `cycleSeconds` caps the integration
+  step. Deadline comparisons use only recorded actual intervals. Missing rows
+  or an abrupt stop can hide an overrun, so check [logs](#diagnostic-logs).
+- For slow cycles, inspect admission, feedback, inference and write timings.
+  These include scheduling delays. A batch budget cannot preempt one request
+  or serial operation. Use hardware traces for hardware timing.
+- For temperature or voltage trips, retain both the original and confirmation
+  readings. The [pinned runtime](development.md#so-101-dependency) owns
+  servo retries and environmental checks.
 
-To investigate a slow cycle, separate request admission, feedback read,
-reference computation and writes using the timing fields. The [motor loop](../controller/src/control_loop/mod.rs) defines phase order and
-where admission yields. A batch budget cannot preempt an individual request or serial
-operation. Use the [SO-101 dependency guide](development.md#so-101-dependency) to locate the
-pinned runtime that owns servo retries and environmental checks. Retain both the
-original and confirmation readings when investigating temperature or voltage
-trips.
+### Estimate following lag
+
+Use a completed **plain JSONL** trace. For a download, decompress a copy first.
+
+```sh
+gzip -dk path/to/trace.jsonl.gz
+uv run --with numpy python scripts/estimate_following_lag.py path/to/trace.jsonl
+```
+
+Each row pairs feedback with the command computed from it. To measure delay,
+compare `writeTime` with the first later reading that moves. The
+[analyzer](../scripts/estimate_following_lag.py) compares each position to the
+previous command during steady-speed motion. It estimates `following_lag_seconds`
+from error versus velocity and reports delay and peak speed. With samples in
+both directions, the intercept estimates static offset. Rising lag at higher
+speeds can indicate saturation. Cruise samples before a trip remain usable.

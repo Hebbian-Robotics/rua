@@ -459,11 +459,11 @@ export function WorkspaceApp({
                   <div className="grid gap-1">
                     <h3>Local camera</h3>
                     <p className="m-0 text-sm text-muted-foreground">
-                      Plug the wrist camera into the server laptop. The server
-                      detects the arm’s registered wrist camera automatically.
-                      To use a different camera, run{" "}
-                      <code>rua camera-devices</code> on the RUA server and pass{" "}
-                      <code>--camera wrist=DEVICE</code> at startup.
+                      The server detects the registered wrist camera
+                      automatically. For another camera, run{" "}
+                      <code>hebbian-rua-server camera devices</code> on the
+                      server host and pass <code>--camera wrist=DEVICE</code> at
+                      startup.
                     </p>
                   </div>
                   {!cameras.localCamerasOnly && (

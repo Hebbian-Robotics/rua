@@ -7,41 +7,21 @@ Use the [Cloud Quickstart](cloud-quickstart.md) for an assigned arm,
 
 ## RUA server
 
-The server serves state, commands, events, camera access and recordings.
-`rua` is the [client CLI](../cli/README.md). The [server configuration](controller.md#configuring-the-server)
-assigns arms to controllers, and each robot profile supplies its model, hardware
-mapping and limits. Use a separate work directory for each
-running server. See [serve options](../server/src/commands/mod.rs) or run
-`uv run cargo run -p hebbian-rua-server -- serve --help` for flags
-and defaults.
+Use a separate working directory per server. Run
+`cargo run --locked -p hebbian-rua-server -- serve --help` for flags and defaults.
 
-The server supervises its local controllers and the media companion. A media
-restart interrupts snapshots and live publishing while control and state
-remain available. `GET /media/status` reports service and camera errors. The
-server resolves LiveKit and recording requirements at startup. See
-[configuration](cameras.md#rua-configuration) for local-only mode and FFmpeg.
-After a controller failure, use explicit recovery before resuming control.
+- [Server configuration](controller.md#configuring-the-server) assigns arms
+  to controllers. Profiles define models, hardware mappings and limits.
+  [Remote controllers](controller.md#enrolling-a-remote-so-101) connect outbound.
+- [Camera and recording options](install-from-source.md#choose-camera-and-recording-options)
+  determine startup requirements. A media restart interrupts snapshots and
+  publishing while control and state remain available. Check `GET /media/status`
+  for service and [camera](cameras.md) errors.
 
-Support and disable the arm before restarting the server to apply code,
-profile or environment changes. A graceful shutdown can attempt to return to
-the recorded rest pose before releasing torque. See
-[failure handling](control-invariants.md#failure-responses).
-
-Update the server, controller (including firmware), media service, viewer and
-SDKs together. Generate per-arm JSON again from your profiles. The server
-identifies a configuration by its contents, so a change in the generated
-fields can change compilation IDs. Recompile saved job sources before use.
-
-RUA does not migrate saved files. History reads require the current submission
-and job formats, and [finalized recordings](recording.md) require a
-`/recording/status` message. Keep the matching software available if you
-need to inspect data written in other formats.
-
-### Run the controller on the arm's computer
-
-The controller initiates an outbound connection to the remote listener.
-See the [controller guide](controller.md#enrolling-a-remote-so-101) for pairing,
-manual credentials, and reconnect behavior.
+Support and disable the arm before restarting the server. Graceful shutdown
+can attempt a return to the recorded rest pose before releasing torque.
+After controller failure, [recover the arm](so101-manual-control.md#recovering-from-a-fault)
+before resuming control.
 
 ### Inspect or change a controller group
 
@@ -55,56 +35,42 @@ configuration on a running server.
 cargo run --locked -p hebbian-rua-server -- status --camera wrist
 ```
 
-The check looks for advancing arm feedback, which works with torque off, and
-requests a fresh JPEG from the named camera. Leave out `--camera` to skip the
-snapshot check. For a server on another address, pass `--server URL`.
+The check requires advancing arm feedback even with torque off. Pass
+`--server URL` for another address. Failed checks exit nonzero.
 
-The LiveKit check briefly joins the room without publishing or subscribing to
-tracks. It reports whether video is published, the room is waiting for cameras,
-or the join failed. With LiveKit off, local server and camera checks still
-run. A failed check returns a nonzero exit status. Add
-`--require-livekit-video` when setup or automation requires published video.
-
-A JPEG snapshot may include `X-Captured-At-Unix-Ns`, the frame's capture time
-as Unix nanoseconds. The hosted gateway forwards this header when present.
+- `--camera NAME` also requests a fresh JPEG. The gateway forwards
+  `X-Captured-At-Unix-Ns` (capture time in Unix nanoseconds) when present.
+- With LiveKit enabled, the check joins without publishing or subscribing.
+  It reports published video, a room waiting for cameras or a failed join.
+  Add `--require-livekit-video` to require published video.
 
 ### HTTP and event access
 
-Use the [OpenAPI contract](../schemas/openapi.json) for routes and payloads.
-The [server route table](../server-schema/src/lib.rs) owns those descriptions.
+`GET /events` carries state and run telemetry on one SSE stream with idle
+keepalives. The SDKs [resume each independently](../server-core/src/server_api/http.rs).
 
-- To retry a submission after a lost reply, reuse the operation ID and the
-  original request body. A different body with that ID conflicts. An expired
-  outcome returns HTTP 410 on retry. Inspect or cancel a running request by
-  operation ID. See [request tracking](../server-core/src/runtime/submissions.rs).
-- The hosted gateway sends a `rua_stream_rotate` event before a planned event
-  stream closure. After that event and a clean end of the stream, reopen the
-  authenticated stream with the last applied event ID. If the replacement stream fails, follow the normal disconnect
-  handling. The marker itself has no cursor.
-- Resume the event stream with the last event ID. If its history is unavailable,
-  the server begins that stream with a fresh state snapshot. Streams use
-  keepalives while idle. [Event replay](../server-core/src/runtime/events.rs).
-- Run telemetry travels on the same HTTP stream as SSE events named `run`.
-  Omit `X-RUA-Run-Cursor` or use `latest` to begin with the current run
-  snapshot. An initial numeric sequence starts replay within the current
-  instance. Use `<server-instance>:<sequence>` to resume after a delivered
-  run record. Forward the response header to clients so they can verify the
-  server instance against the snapshot. An expired run cursor or a server restart
-  produces `run_resync` and a fresh run snapshot while state replay uses
-  its own cursor.
-- Request [observations](../server-schema/src/lib.rs) to read arm state and camera
-  snapshots together. Required cameras must return an image. The returned arm
-  revisions let you reject motion based on a stale observation. Add a `wait`
-  with the selected arm and a deadline of up to five seconds to wait for
-  arm recovery and fresh required camera frames.
+| Stream data | Request header for replay | Expired cursor or server restart |
+| --- | --- | --- |
+| State | `Last-Event-ID` with the last applied event ID | Fresh state snapshot |
+| Run telemetry (`run`) | `X-RUA-Run-Cursor` with `<server-instance>:<sequence>` | `run_resync` and a fresh run snapshot |
+
+Omit the run cursor or send `latest` for the current snapshot. The response
+returns the server instance in `X-RUA-Run-Cursor`. After a hosted
+`rua_stream_rotate` marker and clean close, reopen the authenticated stream
+with both saved cursors. The marker has no ID. Handle failed reconnects
+as ordinary disconnects.
 
 ### Robot capabilities
 
-`GET /robot` describes the configured arms, supported motion types, grippers,
-and camera inventory without waiting for arm feedback. A null camera inventory
-means the server could not obtain it. Use `observe_robot` for current state and
-images. The SDK tool catalog also offers `describe_robot` for agents that need
-to look up capabilities during a task.
+`GET /robot` lists arms, motion types, grippers and cameras without waiting
+for feedback. A null camera inventory means lookup failed. Agents can use
+the optional `describe_robot` tool.
+
+Use `POST /observations` for current state, arm revisions and images. Each
+required camera must return an image. Set `wait` with an arm and a deadline
+of up to five seconds for recovery and fresh frames. Pass the revisions
+back with motion requests to reject stale observations. See
+[model observations](model-output.md) for `observe_robot`.
 
 ### SDK recovery behavior
 
@@ -202,13 +168,6 @@ an `origin_meters` position in the robot world frame. The server applies the
 configured base placement and includes driven arm joints with rigid paths from
 the robot base to their parent links. The list is empty when no fixed origins
 are available. Model-facing tool output uses `origin_mm`.
-
-## Cameras
-
-[Camera setup](cameras.md) covers USB, phone and LiveKit feeds. Start the server
-with `--local-only-no-remote-cameras` to serve local USB and simulator snapshots
-to SDK clients without LiveKit. See
-[simulator integration](simulators.md) for other engines.
 
 ## Guard process and stop behaviour
 
