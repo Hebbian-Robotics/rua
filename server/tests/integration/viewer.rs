@@ -311,6 +311,10 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     assert_eq!(get(address, "/viewer/api/recordings").0, 404);
     assert_eq!(get(address, "/").0, 404);
     assert_eq!(get_json(address, "/recording/enabled"), json!(true));
+    assert_eq!(
+        get_json(address, "/capabilities"),
+        json!({"remote_cameras": true, "recording": true}),
+    );
     assert_eq!(get_json(address, "/recordings")["recordings"], json!([]));
 
     let media = get_json(address, "/media/status");

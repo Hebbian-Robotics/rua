@@ -29,6 +29,25 @@ Use [controller configuration](controller-configuration.md) to check the
 server setup offline, inspect live feedback and replace a group's approved
 configuration on a running server.
 
+### Diagnose a CLI connection
+
+```sh
+rua doctor --server http://127.0.0.1:8792
+rua doctor --server http://127.0.0.1:8792 --api-url "$RUA_API_URL"
+rua capabilities --server http://127.0.0.1:8792
+```
+
+`rua doctor` fetches server build metadata and prints separate JSON results
+for the server, hosted account and arm assignments. Set `--api-url` or
+`RUA_API_URL` to include the hosted checks. That origin can be different from
+`--server`. A successful arm lookup can return an empty list. The command exits
+with code 1 if any requested check fails.
+
+`rua capabilities` reports whether remote cameras and new recordings are
+enabled on the selected server or controller. Use the result to decide which
+optional operations to offer. These settings describe configuration. Camera
+stream health and account access are checked separately.
+
 ### Check a running server
 
 ```sh

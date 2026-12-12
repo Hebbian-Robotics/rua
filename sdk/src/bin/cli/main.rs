@@ -1,6 +1,7 @@
 mod camera_publish;
 mod commands;
 mod configuration;
+mod doctor;
 mod hosted;
 mod hosted_session;
 mod oauth;
@@ -53,6 +54,7 @@ async fn main() -> ExitCode {
     let arguments = configuration.into_iter().chain(arguments);
     let mut matches = Cli::command()
         .subcommand(version::command())
+        .subcommand(doctor::command())
         .subcommand(configuration::Configuration::command())
         .subcommand(hosted::auth_command())
         .subcommand(hosted::arms_command())
@@ -63,6 +65,12 @@ async fn main() -> ExitCode {
             .get_one::<String>("server")
             .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
         return version::run(version, server).await;
+    }
+    if let Some(diagnostics) = matches.subcommand_matches("doctor") {
+        let server = matches
+            .get_one::<String>("server")
+            .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
+        return doctor::run(diagnostics, server).await;
     }
     if let Some(configuration) = matches.subcommand_matches("configuration") {
         let server = matches
@@ -170,6 +178,7 @@ async fn dispatch(
 ) -> Result<Value, Failure> {
     let options = || session.options.clone();
     match command {
+        Command::Capabilities => json_value(&server.get_server_capabilities().await?),
         Command::Describe => json_value(&server.describe_robot().await?),
         Command::State => json_value(&server.get_state().await?),
         Command::Observation {

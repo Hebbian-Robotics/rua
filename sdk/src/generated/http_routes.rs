@@ -6,7 +6,8 @@ use hebbian_contracts::{
     HistoryQuery, Job, JobCameraHistory, JobRun, ObservationAnswer, ObservationRequest,
     OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
     PosePreviewBatchResponse, RecordingStatus, RobotDescription, RobotState, RoomAccess, RunEvent,
-    RunSpansRequest, ServerInstance, SubmitJobRunRequest, TraceFile,
+    RunSpansRequest, ServerCapabilities, ServerInstance, ServerVersion, SubmitJobRunRequest,
+    TraceFile,
 };
 use reqwest::{Method, Response};
 
@@ -32,6 +33,18 @@ impl RuaClient {
     pub async fn get_camera(&self, name: &str) -> Result<Response> {
         self.request(Method::GET, &["cameras", name], None::<&()>)
             .await
+    }
+
+    /// Report configured optional features for this server or controller.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn get_server_capabilities(&self) -> Result<ServerCapabilities> {
+        Ok(self
+            .request(Method::GET, &["capabilities"], None::<&()>)
+            .await?
+            .json()
+            .await?)
     }
 
     /// Submit an individual arm command.
@@ -455,6 +468,18 @@ impl RuaClient {
     pub async fn list_controllers(&self) -> Result<Vec<ControllerDescriptor>> {
         Ok(self
             .request(Method::GET, &["v1", "controllers"], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// Return the running server's package version and source revision.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn get_server_version(&self) -> Result<ServerVersion> {
+        Ok(self
+            .request(Method::GET, &["version"], None::<&()>)
             .await?
             .json()
             .await?)

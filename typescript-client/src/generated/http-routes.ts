@@ -26,6 +26,14 @@ export function createServerEffectApi(serverUrl: string | URL) {
         "GET",
       );
     },
+    /** Report configured optional features for this server or controller. */
+    getServerCapabilities() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/capabilities`),
+        "GET",
+        (payload) => schemas.serverCapabilitiesSchema.parse(payload),
+      );
+    },
     /** Submit an individual arm command. */
     submitCommandHttp(
       body: z.input<typeof schemas.commandSubmissionRequestSchema>,
@@ -346,6 +354,14 @@ export function createServerEffectApi(serverUrl: string | URL) {
         () => serverRouteUrl(serverUrl, `/v1/controllers`),
         "GET",
         (payload) => z.array(schemas.controllerDescriptorSchema).parse(payload),
+      );
+    },
+    /** Return the running server's package version and source revision. */
+    getServerVersion() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/version`),
+        "GET",
+        (payload) => schemas.serverVersionSchema.parse(payload),
       );
     },
   };

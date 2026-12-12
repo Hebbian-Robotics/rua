@@ -75,6 +75,8 @@ pub(crate) fn duplicate_expected_revision(values: &[(String, u64)]) -> Option<&s
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Report optional features configured on the selected server or controller.
+    Capabilities,
     /// Print one state snapshot: arms, measured joints, tool pose, faults, interlocks.
     ///
     /// Example: rua state
