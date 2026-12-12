@@ -315,6 +315,10 @@ async fn reject_while_shutting_down(
     next.run(request).await
 }
 
+pub fn health_routes() -> Router {
+    Router::new().route("/health", get(|| async { Json(Health { status: "ok" }) }))
+}
+
 fn router(server_state: Arc<ServerHttpState>) -> Router {
     let admission_routes = Router::new()
         .route("/commands", post(submit_command))
@@ -331,7 +335,6 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
             Arc::clone(&server_state.runtime),
             Arc::clone(&server_state.agent_task_observer),
         ))
-        .route("/health", get(|| async { Json(Health { status: "ok" }) }))
         .route(
             "/model/{arm}/{*asset}",
             get(super::model_assets::read_model_asset),
@@ -361,6 +364,7 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .route("/operations/{id}", get(read_operation))
         .route("/operations/{id}/completion", post(wait_operation))
         .with_state(server_state)
+        .merge(health_routes())
 }
 
 fn arms_not_set_up() -> Response {

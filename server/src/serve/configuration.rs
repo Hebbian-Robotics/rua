@@ -278,6 +278,23 @@ impl ServerConfiguration {
         Ok(())
     }
 
+    fn prepare(
+        &mut self,
+        config_directory: &Path,
+        arguments: &ServeArguments,
+        web: &WebSettings,
+        purpose: Purpose,
+    ) -> anyhow::Result<()> {
+        self.assign_registered_serials()?;
+        self.validate_assignments(config_directory)?;
+        self.resolve_pairing_files(config_directory)?;
+        // INVARIANT: With no controllers there is no implicit shared API or media room.
+        if self.controllers.is_empty() {
+            self.api_groups.get_or_insert_default();
+        }
+        self.validate_api_groups(arguments, web, purpose)
+    }
+
     fn validate_api_groups(
         &self,
         arguments: &ServeArguments,
@@ -361,11 +378,6 @@ impl ServerConfiguration {
     }
 
     fn validate_assignments(&self, config_directory: &Path) -> anyhow::Result<()> {
-        ensure!(!self.arms.is_empty(), "The server config has no arms");
-        ensure!(
-            !self.controllers.is_empty(),
-            "The server config has no controllers"
-        );
         profile::validate_arm_names(self.arms.keys().map(String::as_str))?;
         profile::validate_arm_names(self.controllers.keys().map(String::as_str))?;
         let mut assigned = BTreeSet::new();
@@ -661,35 +673,15 @@ fn configured_arm(
     write_arm_config(name, work_directory, input, uses_local_hardware)
 }
 
-fn load_server_configuration(
-    arguments: &mut ServeArguments,
-    profile_directory: &Path,
-) -> anyhow::Result<(ServerConfiguration, PathBuf, Option<RobotProfile>)> {
-    let (mut configuration, config_directory, discovered) = if let Some(path) =
-        arguments.config.take()
-    {
-        let path = std::fs::canonicalize(&path)
-            .with_context(|| format!("Cannot open {}", path.display()))?;
-        let configuration = crate::tools::read_json(&path)?;
-        let directory = path
-            .parent()
-            .context("Server config has no parent directory")?
-            .to_owned();
-        (configuration, directory, None)
-    } else {
-        let profile = arguments
-            .selection
-            .load_profile("auto", profile_directory, false, None)?;
-        (
-            ServerConfiguration::discovered(&profile),
-            std::env::current_dir()?,
-            Some(profile),
-        )
-    };
-    configuration.assign_registered_serials()?;
-    configuration.validate_assignments(&config_directory)?;
-    configuration.resolve_pairing_files(&config_directory)?;
-    Ok((configuration, config_directory, discovered))
+fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration, PathBuf)> {
+    let path =
+        std::fs::canonicalize(path).with_context(|| format!("Cannot open {}", path.display()))?;
+    let configuration = crate::tools::read_json(&path)?;
+    let directory = path
+        .parent()
+        .context("Server config has no parent directory")?
+        .to_owned();
+    Ok((configuration, directory))
 }
 
 fn isolated_directory(root: &Path, group: &str) -> anyhow::Result<PathBuf> {
@@ -861,10 +853,23 @@ struct PreparedGroup {
 fn prepare_groups(
     configuration: &mut ServerConfiguration,
     arguments: &ServeArguments,
-    profiles: &ArmProfiles<'_>,
+    config_directory: &Path,
+    discovered: Option<&RobotProfile>,
     web: &WebSettings,
     directory: &Path,
 ) -> anyhow::Result<Vec<PreparedGroup>> {
+    if configuration.controllers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let profile_directory = arguments
+        .profile_directory
+        .clone()
+        .map_or_else(profile::default_profile_directory, Ok)?;
+    let profiles = ArmProfiles {
+        config_directory,
+        profile_directory: &profile_directory,
+        discovered,
+    };
     let default_trace_root = web.recordings_directory.join("api-groups").join("traces");
     let trace_root = arguments
         .trace_directory
@@ -892,7 +897,7 @@ fn prepare_groups(
                     arm,
                     &group.deployment,
                     arguments,
-                    profiles,
+                    &profiles,
                     directory,
                     &trace_storage,
                 )
@@ -913,33 +918,30 @@ pub(crate) fn check_setup(
     mut arguments: ServeArguments,
     mut web: WebSettings,
 ) -> anyhow::Result<()> {
-    ensure!(
-        arguments.config.is_some(),
-        "A read-only setup check needs --config server.json"
-    );
-    let profile_directory = arguments
-        .profile_directory
-        .take()
-        .map_or_else(profile::default_profile_directory, Ok)?;
-    let (mut source, config_directory, _) =
-        load_server_configuration(&mut arguments, &profile_directory)?;
-    source.validate_api_groups(&arguments, &web, Purpose::Inspect)?;
+    let source_path = arguments
+        .config
+        .as_deref()
+        .context("A read-only setup check needs --config server.json")?;
+    let (mut source, config_directory) = read_server_configuration(source_path)?;
+    source.prepare(&config_directory, &arguments, &web, Purpose::Inspect)?;
     // WHY: Profile resolution can materialize registered calibrations and trace paths.
     // Preflight must not touch the live work directory or acquire a device lock.
     let scratch = tempfile::tempdir()?;
     web.recordings_directory = scratch.path().join("recordings");
     arguments.trace_directory = Some(scratch.path().join("traces"));
-    let profiles = ArmProfiles {
-        config_directory: &config_directory,
-        profile_directory: &profile_directory,
-        discovered: None,
-    };
     apply_camera_overrides(
         &mut source.cameras,
         &mut source.usb_cameras,
         std::mem::take(&mut arguments.cameras),
     );
-    let groups = prepare_groups(&mut source, &arguments, &profiles, &web, scratch.path())?;
+    let groups = prepare_groups(
+        &mut source,
+        &arguments,
+        &config_directory,
+        None,
+        &web,
+        scratch.path(),
+    )?;
     let mut configurations = BTreeMap::new();
     for group in groups {
         let (fixed, usb) = source
@@ -975,33 +977,59 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         arguments.config.is_some() || std::env::var_os("RUA_MANAGEMENT_TOKEN").is_none(),
         "Provide --config with explicit device bindings to manage this setup"
     );
-    let capabilities = MediaCapabilities::resolve(&web)?;
-    web.media_address = Some(arguments.media_address);
-    let profile_directory = arguments
-        .profile_directory
-        .take()
-        .map_or_else(profile::default_profile_directory, Ok)?;
-    let (mut configuration, config_directory, discovered) =
-        load_server_configuration(&mut arguments, &profile_directory)?;
-    configuration.validate_api_groups(&arguments, &web, Purpose::Serve)?;
-    let profiles = ArmProfiles {
-        config_directory: &config_directory,
-        profile_directory: &profile_directory,
-        discovered: discovered.as_ref(),
+    let configured = arguments
+        .config
+        .as_deref()
+        .map(read_server_configuration)
+        .transpose()?;
+    // WHY: Automatic discovery can install calibrations. Check media prerequisites first.
+    let capabilities = match &configured {
+        Some((configuration, _)) if configuration.controllers.is_empty() => {
+            MediaCapabilities::LocalOnly
+        }
+        _ => MediaCapabilities::resolve(&web)?,
     };
+    web.media_address = Some(arguments.media_address);
+    let (mut configuration, config_directory, discovered) = if let Some((source, directory)) =
+        configured
+    {
+        (source, directory, None)
+    } else {
+        let profile_directory = arguments
+            .profile_directory
+            .take()
+            .map_or_else(profile::default_profile_directory, Ok)?;
+        let profile = arguments
+            .selection
+            .load_profile("auto", &profile_directory, false, None)?;
+        arguments.profile_directory = Some(profile_directory);
+        (
+            ServerConfiguration::discovered(&profile),
+            std::env::current_dir()?,
+            Some(profile),
+        )
+    };
+    configuration.prepare(&config_directory, &arguments, &web, Purpose::Serve)?;
     let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
     let directory = work_directory.path();
     clear_simulator_arms(directory)?;
-    let groups = prepare_groups(&mut configuration, &arguments, &profiles, &web, directory)?
-        .into_iter()
-        .map(|prepared| {
-            Ok(ControllerGroup {
-                name: prepared.name,
-                arms: prepared.arms,
-                deployment: prepared.deployment.build(&config_directory, directory)?,
-            })
+    let groups = prepare_groups(
+        &mut configuration,
+        &arguments,
+        &config_directory,
+        discovered.as_ref(),
+        &web,
+        directory,
+    )?
+    .into_iter()
+    .map(|prepared| {
+        Ok(ControllerGroup {
+            name: prepared.name,
+            arms: prepared.arms,
+            deployment: prepared.deployment.build(&config_directory, directory)?,
         })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    })
+    .collect::<anyhow::Result<Vec<_>>>()?;
     let has_simulator = prepare_simulator(directory, &groups)?;
     if configuration.api_groups.is_some() {
         let deployments = group_api_deployments(groups, &mut configuration, &web)?;

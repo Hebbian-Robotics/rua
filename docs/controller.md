@@ -51,6 +51,13 @@ controller group.
 }
 ```
 
+You can start the server before assigning any arms. Use
+`{"arms": {}, "controllers": {}}` as the configuration. The server answers
+`GET /health` and reports empty inventories without starting a controller or
+media process. Add an arm and its controller to the file and restart the
+server when the hardware is ready. Each configured controller must own at
+least one arm.
+
 The local deployment modes are `hardware`, `simulator`, and `stand_in`.
 For a separately launched controller, use `remote` with `address`,
 `tls_certificate`, `tls_key`, and `credential_env`. Give each remote group
