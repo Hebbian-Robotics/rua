@@ -81,6 +81,10 @@ fn server_without_arms_reports_unavailable() {
         Some(deployment_revision.as_str())
     };
     assert_eq!(version.commit.as_deref(), expected_commit);
+    assert_eq!(
+        version.binary_commit.as_deref(),
+        option_env!("RUA_BUILD_COMMIT")
+    );
     server.close();
 }
 

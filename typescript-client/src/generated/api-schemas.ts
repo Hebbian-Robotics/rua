@@ -3094,6 +3094,10 @@ export type ServerMessageSchemaType = z.infer<typeof serverMessageSchema>;
  */
 export const serverVersionSchema = z
   .object({
+    binary_commit: z
+      .string()
+      .nullish()
+      .describe("Source commit embedded in the executable at compile time."),
     commit: z.string().nullish(),
     version: z.string(),
   })

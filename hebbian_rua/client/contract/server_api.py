@@ -1562,6 +1562,10 @@ class ServerVersion(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    binary_commit: Annotated[
+        str | None,
+        Field(description="Source commit embedded in the executable at compile time."),
+    ] = None
     commit: str | None = None
     version: str
 

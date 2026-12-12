@@ -228,15 +228,17 @@ pub fn health_routes() -> Router {
 }
 
 async fn server_version() -> impl IntoResponse {
+    let binary_commit = option_env!("RUA_BUILD_COMMIT");
     let commit = std::env::var("RUA_DEPLOYMENT_REVISION")
         .ok()
         .filter(|revision| !revision.is_empty())
-        .or_else(|| option_env!("RUA_BUILD_COMMIT").map(str::to_owned));
+        .or_else(|| binary_commit.map(str::to_owned));
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(hebbian_contracts::ServerVersion {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             commit,
+            binary_commit: binary_commit.map(str::to_owned),
         }),
     )
 }

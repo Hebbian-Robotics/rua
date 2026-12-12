@@ -123,6 +123,8 @@ pub struct ServerInstance {
 pub struct ServerVersion {
     pub version: String,
     pub commit: Option<String>,
+    /// Source commit embedded in the executable at compile time.
+    pub binary_commit: Option<String>,
 }
 
 /// A position in one server process's retained event stream.

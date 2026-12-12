@@ -157,6 +157,7 @@ jobs:
           version="$(./bin/rua --version)"
           printf '%s\n' "$version"
           [[ "$version" == *"(commit $GITHUB_SHA)" ]]
+          ./bin/rua version --json | python -c 'import json, os, sys; sys.exit(json.load(sys.stdin)["commit"] != os.environ["GITHUB_SHA"])'
           ./bin/rua state --help
           ./bin/rua debug --help
       - name: Upload standalone CLI
@@ -194,6 +195,11 @@ jobs:
           Write-Output $version
           if (-not $version.EndsWith("(commit $env:GITHUB_SHA)")) {
             throw "Windows client did not report the expected build commit: $version"
+          }
+          $metadata = & $client version --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (($metadata | ConvertFrom-Json).commit -ne $env:GITHUB_SHA) {
+            throw "Windows client JSON did not report the expected build commit: $metadata"
           }
           & $client state --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

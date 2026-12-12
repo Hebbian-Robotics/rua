@@ -6417,6 +6417,13 @@
       "ServerVersion": {
         "description": "Identifies the server release and its source commit, when available.",
         "properties": {
+          "binary_commit": {
+            "description": "Source commit embedded in the executable at compile time.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "commit": {
             "type": [
               "string",
